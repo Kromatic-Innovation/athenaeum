@@ -1098,10 +1098,11 @@ def _resolve_live_page(
                         return _LivePage(reason="email-handle-cross-type", named=landed.named)
                 return landed
             # An ``alt_emails`` address a page still lists resolves as any handle
-            # does, unless the contact records name several people for it.
+            # does, unless the contact records say whose it is and cannot settle
+            # it: several people, or one whose page is missing.
             if (
                 key == EMAIL_HANDLE_KEY
-                or found.reason == "email-handle-ambiguous"
+                or found.reason in ("email-handle-ambiguous", "email-handle-orphan-uid")
                 or not _handle_matches(registry_entities, key, value.strip(), declared or "")
             ):
                 return _LivePage(reason=found.reason)
@@ -1261,6 +1262,13 @@ def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
 
 
 def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
+    from athenaeum import pii
+
+    # Addresses match whatever their case, as on the contact records.
+    said: Callable[[str], str] = str.strip
+    if key in ADDRESS_HANDLE_KEYS:
+        said = pii.normalize_identifier
+    value = said(value)
     matches: list[str] = []
     for candidate_uid, entity in registry_entities.items():
         if not isinstance(entity, dict):
@@ -1271,7 +1279,7 @@ def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[s
         hv = handles.get(key)
         held = hv if isinstance(hv, list) else [hv]
         # Spaces around a handle are not part of it, on either side.
-        if any(isinstance(v, str) and v.strip() == value for v in held):
+        if any(isinstance(v, str) and said(v) == value for v in held):
             matches.append(candidate_uid)
     return matches
 
@@ -1453,12 +1461,23 @@ def resolve_target_for_apply(
     if not isinstance(etype, str) or not etype.strip():
         return TargetResolution(kind="unresolvable")
 
+    if _holds_an_address(value):
+        # The new page would be named after it, under whatever key it came.
+        return TargetResolution(kind="unresolvable", reason="handle-value-is-an-address")
+
     return TargetResolution(
         kind="creatable",
         entity_type=etype.strip(),
         handle_key=key,
         handle_value=value,
     )
+
+
+def _holds_an_address(value: str) -> bool:
+    """Whether *value* carries an e-mail address, behind ``mailto:`` or not."""
+    from athenaeum import pii
+
+    return re.search(pii.EMAIL_PATTERN, value) is not None
 
 
 def _cross_type_guard(

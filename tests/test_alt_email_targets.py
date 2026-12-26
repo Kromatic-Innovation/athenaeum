@@ -176,3 +176,54 @@ def test_the_address_is_said_nowhere_more_than_for_an_email_target(
         seen[key] = ([str(n) for n in said], held)
 
     assert seen["alt_emails"] == seen["email"]
+
+
+def _lists(page: Path, line: str) -> None:
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("type: person\n", f"type: person\n{line}\n"), encoding="utf-8")
+
+
+def test_an_address_whose_person_has_no_page_is_not_given_to_another(
+    tmp_path: Path, content_reader: Any
+) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    _contact(tmp_path, "gone", ADDRESS)
+    _lists(wiki / "p1-person-1.md", f"alt_emails: [{ADDRESS}]")
+    before = _wiki_text(wiki)
+
+    result = _send(tmp_path, content_reader, _target("alt_emails", ADDRESS))
+
+    assert result.reason == "target unresolvable: email-handle-orphan-uid"
+    assert _wiki_text(wiki) == before
+
+
+@pytest.mark.parametrize("key", ["domains", "linkedin_url", "slack_user_ids"])
+@pytest.mark.parametrize("value", [ADDRESS, f"mailto:{ADDRESS}", "MAILTO:Jane@X.Test"])
+def test_no_page_is_created_from_a_handle_that_holds_an_address(
+    tmp_path: Path, content_reader: Any, key: str, value: str
+) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    before = _wiki_text(wiki)
+
+    result = _send(tmp_path, content_reader, _target(key, value))
+
+    assert (result.disposition, result.reason) == (
+        "raised-tier",
+        "target unresolvable: handle-value-is-an-address",
+    )
+    assert _wiki_text(wiki) == before
+
+
+@pytest.mark.parametrize(
+    ("listed", "asked"), [("Jane@X.Test", ADDRESS), (ADDRESS, "JANE@x.test ")]
+)
+def test_an_address_on_a_page_matches_whatever_its_case(
+    tmp_path: Path, content_reader: Any, listed: str, asked: str
+) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    _lists(wiki / "p1-person-1.md", f"alt_emails: [{listed}]")
+
+    result = _send(tmp_path, content_reader, _target("alt_emails", asked))
+
+    assert result.disposition == "applied"
+    assert len(_wiki_text(wiki)) == 2
