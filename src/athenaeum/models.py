@@ -2120,6 +2120,9 @@ class EscalationItem:
     # high-confidence ``forget_*`` / ``correct_*`` verdict auto-applies.
     # Empty for non-source-attributed escalations (the enactment lane then
     # no-ops). Stored as strings to keep the dataclass trivially copyable.
+    # Settled-pair matching reads the members from this list only, never from
+    # a ``Members involved:`` line in the description. Nothing in the package
+    # fills it today, so matching by member key is unused.
     members: list[str] = field(default_factory=list)
     # Issue athenaeum#1993: the block's ``**Decision kind**:`` tag -- the
     # SAME generic field athenaeum#1290 added to

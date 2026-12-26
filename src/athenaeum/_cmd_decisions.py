@@ -779,10 +779,13 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         # ``count`` count them.
         include_held=sub in ("list", "next", "count"),
     )
-    held = 0
+    held = not_offered = 0
     if sub == "next":
         open_ones = [d for d in decisions if d.get("state") != STATE_HELD]
-        held, decisions = len(decisions) - len(open_ones), open_ones
+        held = len(decisions) - len(open_ones)
+        # athenaeum#4239: an item not offered is listed, never handed out.
+        decisions = [d for d in open_ones if not d.get("not_offered")]
+        not_offered = len(open_ones) - len(decisions)
 
     if sub == "count":
         # athenaeum#4238: held answers are counted apart, so ``count`` and
@@ -824,9 +827,18 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         if not decisions:
             if args.json:
                 # athenaeum#4044: nothing to answer is not the same as nothing held.
-                empty = {"id": None, "type": None, "held": held} if held else None
+                left = {"held": held} if held else {}
+                if not_offered:
+                    left["not_offered"] = not_offered
+                empty = {"id": None, "type": None, **left} if left else None
                 sys.stdout.write(json.dumps(empty) + "\n")
-            elif held:
+                return 0
+            if not_offered:
+                print(
+                    f"No decision to offer: {not_offered} pending, not offered "
+                    "(see `decisions list`)."
+                )
+            if held:
                 print(held_notice(held))
             return 0
         decision = decisions[0]

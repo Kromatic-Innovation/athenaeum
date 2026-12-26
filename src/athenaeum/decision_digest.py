@@ -163,7 +163,9 @@ def queue_digest(
     field. ``location`` names a surface wiki of ``store`` (``None`` is its own wiki).
     """
     when = now or datetime.now(timezone.utc)
-    today = when.astimezone(timezone.utc).date()
+    # Ages count local days, as ``decisions count`` does; the daily budget is by UTC day.
+    today = when.astimezone().date()
+    budget_day = when.astimezone(timezone.utc).date()
     caps = resolve_decisions_surface_caps(config)
     batch_size = resolve_decisions_digest_batch_size(config)
 
@@ -198,7 +200,7 @@ def queue_digest(
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
 
-    answered = _answered_today(store, today.isoformat(), location=location)
+    answered = _answered_today(store, budget_day.isoformat(), location=location)
     per_type_daily = {
         t: {
             "cap": cap,

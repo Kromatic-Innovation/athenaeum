@@ -311,3 +311,31 @@ def test_a_sensitive_surfaces_own_queue_shows_its_own_pages(tmp_path: Path) -> N
 
     assert other.resolve() in roots_more_private_than(store)
     assert other.resolve() not in roots_more_private_than(store, location="vault")
+
+
+def test_next_passes_over_an_item_not_offered_while_another_is_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "knowledge"
+    hidden = [_page(root / "wiki" / f"{h}.md", h) for h in (HEX_A, HEX_B)]
+    named = [
+        _page(root / "wiki" / "one.md", "Auth design", "Public auth."),
+        _page(root / "wiki" / "two.md", "Auth design", "Refresh tokens."),
+    ]
+    older = _block(hidden).replace("auth", HEX_A)
+    queue = root / "wiki" / "_pending_merges.md"
+    queue.write_text(
+        "# Pending Merges\n\n" + older + "\n\n---\n\n" + _block(named), encoding="utf-8"
+    )
+
+    main(["decisions", "next", "--json", "--path", str(root)])
+
+    assert "not_offered" not in json.loads(capsys.readouterr().out)
+
+    queue.write_text("# Pending Merges\n\n" + older, encoding="utf-8")
+    main(["decisions", "next", "--json", "--path", str(root)])
+    assert json.loads(capsys.readouterr().out) == {"id": None, "type": None, "not_offered": 1}
+    main(["decisions", "next", "--path", str(root)])
+    assert capsys.readouterr().out == (
+        "No decision to offer: 1 pending, not offered (see `decisions list`).\n"
+    )
