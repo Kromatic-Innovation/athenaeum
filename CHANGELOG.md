@@ -301,6 +301,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   earlier version cannot always show that a body is unchanged, so on an existing
   ledger the backlog can be large: at 50 a pass, 5,000 waiting pairs take 100
   passes.
+- A pair the provider keeps refusing no longer stops the wiki dedup pass: failures
+  of undecided pairs are remembered and taken last. A pair whose paid answer
+  cannot be read three times on the same bodies is left alone until a body
+  changes, and counted as `pairs_given_up`. A fifth of the changed pairs taken in
+  a pass are ones that cannot tell whether a body changed, and each page is read
+  once a pass (athenaeum#4226).
 - The wiki dedup pass and `recompare --apply` read the verdict ledger once and
   then only what was added to it, not once for every pair.
 - The comparator no longer drops a real contradiction because the model quoted
