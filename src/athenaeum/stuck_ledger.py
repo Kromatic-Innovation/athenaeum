@@ -181,7 +181,9 @@ def _loaded_key(store: StorageFacade, name: str, location: str | None) -> tuple[
     return (os.path.abspath(os.fspath(wiki_dir)), name)
 
 
-def _read_manifest(store: StorageFacade, name: str, location: str | None = None) -> Any:
+def _read_manifest(
+    store: StorageFacade, name: str, location: str | None = None, *, strict: bool = False
+) -> Any:
     """The parsed JSON of manifest *name* in the store's wiki (or a surface *location*).
 
     ``None`` when missing/unreadable.
@@ -189,8 +191,18 @@ def _read_manifest(store: StorageFacade, name: str, location: str | None = None)
     Every read failure (an absent file, a refused path, malformed JSON) degrades to
     ``None``: the callers' documented stance is that a corrupt ledger never wedges them.
     The version read is remembered for the write that follows (see :data:`_LOADED`).
+
+    With *strict* (``athenaeum doctor``), a refused read raises
+    :class:`~athenaeum.storage.AccessDenied` and a file that is there but holds no
+    list raises ``ValueError``.
     """
-    from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
+    from athenaeum.storage import (
+        AccessDenied,
+        BackendKeyError,
+        ConflictError,
+        dir_view,
+        local,
+    )
 
     try:
         wiki_dir = store.directory("wiki", location=location)
@@ -199,7 +211,9 @@ def _read_manifest(store: StorageFacade, name: str, location: str | None = None)
     key = _loaded_key(store, name, location)
     try:
         found = dir_view(wiki_dir).files.read_versioned(name)
-    except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError):
+    except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError) as exc:
+        if strict and isinstance(exc, AccessDenied):
+            raise
         with _LOADED_LOCK:
             _LOADED.pop(key, None)
         return None
@@ -208,9 +222,14 @@ def _read_manifest(store: StorageFacade, name: str, location: str | None = None)
     if found is None:
         return None
     try:
-        return json.loads(found[0].decode("utf-8"))
+        data = json.loads(found[0].decode("utf-8"))
     except ValueError:
+        if strict:
+            raise
         return None
+    if strict and not (isinstance(data, dict) and isinstance(data.get("files"), dict)):
+        raise ValueError(f"{name} holds no list")
+    return data
 
 
 def _write_manifest(
@@ -218,10 +237,11 @@ def _write_manifest(
     name: str,
     ledger: dict[str, dict[str, Any]],
     location: str | None = None,
-) -> None:
+) -> bool:
     """Persist *ledger* as manifest *name* in the store's wiki (or a surface *location*).
 
-    Removes the manifest instead when *ledger* is empty.
+    Removes the manifest instead when *ledger* is empty. ``False`` when the write was
+    skipped.
 
     Replaces only the version this process last loaded. When the file changed since, the
     write is skipped with a warning and the other writer's file is kept: the ledger is
@@ -239,11 +259,11 @@ def _write_manifest(
     try:
         if not ledger:
             if expect is None:
-                return  # absent when loaded: nothing to remove
+                return True  # absent when loaded: nothing to remove
             files.delete(name, expect=expect)
             with _LOADED_LOCK:
                 _LOADED[key] = None
-            return
+            return True
         payload = {"updated": now_iso(), "files": ledger}
         version = files.put(
             name,
@@ -257,9 +277,10 @@ def _write_manifest(
         )
         with _LOADED_LOCK:
             _LOADED.pop(key, None)
-        return
+        return False
     with _LOADED_LOCK:
         _LOADED[key] = version
+    return True
 
 
 def request_errors_needing_a_person(
@@ -486,6 +507,40 @@ def latest_failure(
 # content-hashed at hold-out time, never the whole backlog.
 
 NEVER_INGEST_HOLDOUT_MANIFEST_NAME = "_never_ingest_holdouts.json"
+
+
+def check_manifest(store: StorageFacade, name: str) -> None:
+    """Raise when manifest *name* cannot be read; the loaders call that empty.
+
+    :class:`~athenaeum.storage.AccessDenied` for a refused read, ``ValueError``
+    for a file that is there but holds no list.
+    """
+    _read_manifest(store, name, strict=True)
+
+
+#: athenaeum#4190: pages created while their names could not be compared.
+UNCOMPARED_NAMES_MANIFEST_NAME = "_uncompared_names.json"
+
+
+def load_uncompared_names(
+    store: StorageFacade, location: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """``uid -> {"name", "since"}`` of pages still to be compared. Missing/corrupt -> empty."""
+    data = _read_manifest(store, UNCOMPARED_NAMES_MANIFEST_NAME, location)
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {uid: entry for uid, entry in files.items() if isinstance(entry, dict)}
+
+
+def write_uncompared_names(
+    store: StorageFacade, ledger: dict[str, dict[str, Any]], location: str | None = None
+) -> bool:
+    """Persist the pages still to be compared, or remove the file when there are none.
+
+    ``False`` when the file changed since it was read, so nothing was written.
+    """
+    return _write_manifest(store, UNCOMPARED_NAMES_MANIFEST_NAME, ledger, location)
 
 
 def load_never_ingest_holdouts(

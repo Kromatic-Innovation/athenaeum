@@ -512,8 +512,11 @@ def cmd_registry(args: argparse.Namespace) -> int:
     """
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
+        body_email_index_state,
+        body_email_retry_state,
         build_body_email_index,
         build_registry,
+        drop_gone_body_email_entries,
         render_registry,
     )
 
@@ -560,7 +563,30 @@ def cmd_registry(args: argparse.Namespace) -> int:
                 f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
                 "the body-address index now lives in the cache"
             )
-    local.state("body_email_index").put(build_body_email_index(store), expect=local.ANY)
+    sidecar = body_email_index_state(knowledge_root / "wiki")
+    refused: list[str] = []
+    built = build_body_email_index(store, refused)
+    if refused:
+        left = drop_gone_body_email_entries(knowledge_root / "wiki")
+        kept = (
+            "there is no earlier index to keep"
+            if left is None
+            else f"the earlier index is kept, without the pages that are gone "
+            f"({left} address(es) remain)"
+        )
+        print(
+            f"warning: {len(refused)} page(s) were refused: {', '.join(refused)}. The "
+            f"body-address index was not rebuilt; {kept}",
+            file=sys.stderr,
+        )
+    else:
+        sidecar.put(built, expect=local.ANY)
+        body_email_retry_state(knowledge_root / "wiki").delete()
+    # The unkeyed file of an older version may still name erased people. It stays,
+    # emptied, as the mark that tells another root on this machine to build its own.
+    unkeyed = local.state("body_email_index_unkeyed")
+    if local.probe(unkeyed.path).is_file:
+        unkeyed.put({"version": 1, "addresses": {}}, expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "
@@ -987,6 +1013,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
+        # athenaeum#4046: an upgraded machine gets its body-address index from a run
+        # that compiles. A store is opened only when the index has to be built.
+        if not args.dry_run:
+            from athenaeum.registry import (
+                body_email_index_needs_build,
+                upgrade_body_email_index,
+            )
+
+            try:
+                if body_email_index_needs_build(wiki_root):
+                    upgrade_body_email_index(facade_for(knowledge_root, cfg), wiki_root)
+            except Exception as exc:  # noqa: BLE001 - never stop or fail a tick
+                logging.getLogger(__name__).warning(
+                    "body-address index was not built: %s", type(exc).__name__
+                )
         result = ingest(
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,

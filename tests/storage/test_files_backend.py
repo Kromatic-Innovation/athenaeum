@@ -713,7 +713,11 @@ def test_a_redirected_mount_has_no_path_under_the_root(tmp_path: Path) -> None:
 # -- racily clean files (athenaeum#3444) ---------------------------------------------------
 
 
-def test_a_recently_written_file_is_listed_with_the_strong_version(backend: FilesBackend) -> None:
+def test_a_recently_written_file_is_listed_with_the_strong_version(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a clock that never leaves the racy window, however slow the machine
+    monkeypatch.setattr(files_mod, "_now_ns", lambda: 0)
     backend.put(PAGE, b"abc")
     listed = backend.list("pages").items[0].version
     assert not listed.startswith("stat:")
