@@ -294,3 +294,151 @@
   expected:
     escalates: false
     must_include_substrings: ["billing", "price lock", "founders"]
+
+# Issue athenaeum#4292: a long note. The observation is built by tiers.note_excerpt, as
+# the librarian builds it, from a transcript about several companies.
+- id: long_note_one_fact_among_many
+  outcome_class: long_note
+  entity_type: company
+  page_name: Pagemoor
+  existing_body: |
+    # Pagemoor
+
+    Pagemoor is the document hosting tool Thornhollow uses for client drafts.[^1]
+
+    [^1]: sessions/2026-01-05.md
+  note: |
+    Transcript of the Thornhollow operations call.
+
+    Priya: Before anything else, Hostmoor wrote to say the storage fee goes to 40 pounds a month from next quarter.
+
+    Priya: Next, the October offsite agenda. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide the October offsite agenda today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the travel budget. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the travel budget today; I would rather hear from everyone first and come back with a short list.
+
+    Jo: Next, the intern rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the intern rota today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the style guide. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the style guide today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the quarterly review format. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the quarterly review format today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the office plants. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the office plants today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the expense tool. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the expense tool today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, lunch and learns. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide lunch and learns today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the shared drive layout. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide the shared drive layout today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the holiday rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the holiday rota today; I would rather hear from everyone first and come back with a short list.
+
+    Jo: Next, the October offsite agenda. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the October offsite agenda today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the travel budget. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the travel budget today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the intern rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the intern rota today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the style guide. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the style guide today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the quarterly review format. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the quarterly review format today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the office plants. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the office plants today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the expense tool. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide the expense tool today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, lunch and learns. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide lunch and learns today; I would rather hear from everyone first and come back with a short list.
+
+    Jo: Next, the shared drive layout. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the shared drive layout today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the holiday rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the holiday rota today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the October offsite agenda. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the October offsite agenda today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the travel budget. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the travel budget today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the intern rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide the intern rota today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the style guide. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the style guide today; I would rather hear from everyone first and come back with a short list.
+
+    Jo: Next, the quarterly review format. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the quarterly review format today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: One more on Pagemoor. Their account team confirmed the renewal date moves to 1 September, so the notice period starts in June.
+
+    Morgan: And Tallyfold has changed its billing address to the Leeds office, so invoices go there now.
+
+    Lee: Next, the office plants. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the office plants today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the expense tool. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the expense tool today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, lunch and learns. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide lunch and learns today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the shared drive layout. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the shared drive layout today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the holiday rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Sam: Agreed. Let us not decide the holiday rota today; I would rather hear from everyone first and come back with a short list.
+
+    Priya: Next, the October offsite agenda. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Lee: Agreed. Let us not decide the October offsite agenda today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the travel budget. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the travel budget today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the intern rota. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the intern rota today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the style guide. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the style guide today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, the quarterly review format. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide the quarterly review format today; I would rather hear from everyone first and come back with a short list.
+
+    Morgan: Next, the office plants. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Jo: Agreed. Let us not decide the office plants today; I would rather hear from everyone first and come back with a short list.
+
+    Lee: Next, the expense tool. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Morgan: Agreed. Let us not decide the expense tool today; I would rather hear from everyone first and come back with a short list.
+
+    Sam: Next, lunch and learns. I have nothing settled to report on it this week, only that we should look at it again once the others have had a chance to read the notes.
+    Priya: Agreed. Let us not decide lunch and learns today; I would rather hear from everyone first and come back with a short list.
+  source_ref: "sessions/2026-06-02.md"
+  expected:
+    escalates: false
+    any_of_substrings: ["sept", "2026-09-01"]
+    max_occurrences:
+      "storage fee": 0
+      "£40": 0
+      "40 pounds": 0
+      "leeds": 0
+      "billing address": 0
+      "hostmoor": 0
+      "tallyfold": 0
+    max_growth_chars: 600
