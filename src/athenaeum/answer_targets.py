@@ -25,7 +25,6 @@ from athenaeum import storage
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify
 from athenaeum.storage import local
-from athenaeum.storage.routing import EXCLUDED, available_adapters
 from athenaeum.store_boundary import extra_surface_roots
 
 SIGHTING_HOURS = 24
@@ -72,15 +71,15 @@ class Places:
         # A declared surface that is not indexed is still a place a page can be.
         # The pages of a sensitive one are never read, only their file names.
         sensitive: set[str] = set()
-        for adapter_name, adapter in available_adapters(config).items():
-            root = adapter.resolve_root(raw.parent)
+        for surface in storage.declared_surfaces(raw.parent, config):
+            root = surface.root
             if root == wiki or wiki in root.parents:
                 continue
-            name = next((n for n, r in roots.items() if r == root), f"surface-{adapter_name}")
-            if adapter.sensitive:
+            name = next((n for n, r in roots.items() if r == root), f"surface-{surface.name}")
+            if surface.sensitive:
                 sensitive.add(name)
-                if adapter_name == EXCLUDED.name and not local.probe(root).exists:
-                    continue  # the built-in one is only made when first used
+                if surface.made_when_used and not local.probe(root).exists:
+                    continue
             if name not in roots:
                 roots[name] = root
                 if not _listable(root):
@@ -266,6 +265,8 @@ def _listable(root: Path) -> bool:
 def _path_unclear(path: Path) -> str:
     """Why *path* cannot be called absent, or ``""``."""
     try:
+        if "\0" in str(path):
+            return "it names a file the system cannot hold"
         for part in [path, *path.parents]:
             seen = local.probe(part)
             if seen.is_symlink and not seen.exists:
