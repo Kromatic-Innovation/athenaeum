@@ -427,15 +427,15 @@ def test_a_read_only_lookup_answers_from_the_registry_alone(
 ) -> None:
     """Recall and ``resolve-handles`` read no page to answer a handle."""
     _seed(tmp_path, pages=2)
-    entry = {"type": "person", "name": "P", "handles": {key: "Kept.Off@the.page"}}
+    entry = {"type": "person", "name": "P", "handles": {key: "Kept.Off@example.com"}}
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"p1": entry}}), encoding="utf-8"
     )
     reads = _counted_reads(monkeypatch)
     registry = corrections.load_registry(facade_for(tmp_path))
 
-    found = corrections._handle_matches(registry, key, "Kept.Off@the.page")
-    missed = corrections._handle_matches(registry, key, "kept.off@the.page")
+    found = corrections._handle_matches(registry, key, "Kept.Off@example.com")
+    missed = corrections._handle_matches(registry, key, "kept.off@example.com")
 
     assert (found, missed, reads[0]) == (["p1"], [], 0)
 
