@@ -167,7 +167,15 @@ compared; on a mismatch the surface is scanned afresh. `reindex` and server star
 build the indexes (`identity_resolution.warm_record_indexes`); a run builds the
 record index in its do-not-email phase.
 
-A look-up still lists the location and stats every file. That cannot be avoided
-while another process may edit a record in place: an edit that gives some other
-record the asked uid changes neither the indexed file nor a directory's time, so
-only a stat of each file sees it (athenaeum#4229's last criterion).
+Neither `recall`'s join nor the warm-up asks a key source. In a cache written
+under a key, a record that changed is kept with no digests (`null`) until a load
+that has the key; unchanged records keep theirs. With no cache, or one holding
+uids only, uids only are written. A by-uid `read_entity` and the run still load a
+held key after a change, as before. A server's warm-up rows carry the request id
+`index-warm-up`; an engine command's reads stay counted.
+
+A look-up lists the location and stats every file. That is what keeps an answer
+fresh: an edit by another process can give any record the asked uid without
+changing the indexed file or a directory's time. So the time of a read grows with
+the number of records, and athenaeum#4229's criterion that it should not is
+dropped.

@@ -811,8 +811,8 @@ def uid_record_index(
 ) -> ExcludedRecordIndex:
     """The index a join looks one entity's record up in, by uid (athenaeum#4295).
 
-    With *cache_dir* it is the persisted one; without it, or with a refused erasure key
-    configuration, the plain index. Both are read as the ambient caller.
+    With *cache_dir* it is the persisted one, which asks for no erasure key; without
+    it, the plain index. Both are read as the ambient caller.
     """
     from athenaeum import pii
 
@@ -820,20 +820,16 @@ def uid_record_index(
     if cache_dir is None:
         return pii.ExcludedRecordIndex(root)
 
-    from athenaeum.config import StorageConfigError
     from athenaeum.contact_index_cache import PersistedUidIndex
-    from athenaeum.erasure import key_source_from_config
 
-    try:
-        key_source = key_source_from_config(config, store, cache_dir=cache_dir)
-    except StorageConfigError as exc:
-        log.warning("contact index cache: %s; answering uncached", exc)
-        return pii.ExcludedRecordIndex(root)
-    return PersistedUidIndex(root, cache_dir, key_source)
+    return PersistedUidIndex(root, cache_dir)
 
 
 #: The name of the thread a server builds the record indexes on.
 WARM_THREAD_NAME = "athenaeum-warm-indexes"
+
+#: The request id of the warm-up's ledger rows on a server, so they read as no request.
+WARM_REQUEST_ID = "index-warm-up"
 
 
 def excluded_record_roots(
@@ -869,15 +865,15 @@ def warm_record_indexes(
 ) -> None:
     """Build the persisted indexes uid look-ups read, before a caller waits on one.
 
-    For ``reindex`` and server start (athenaeum#4295). *surfaces* and *reader* are the
-    extra indexed surfaces and the page reader a look-up would use. Only what changed is parsed, no
-    erasure key is created, and nothing new is read once *stop* answers true. A failure
+    For ``reindex`` and server start (athenaeum#4295). No erasure key source is asked,
+    so a key kept in a password manager is never fetched unprompted. *surfaces* and *reader* are the
+    extra indexed surfaces and the page reader a look-up would use. Only what changed is parsed, and
+    nothing new is read once *stop* answers true. A failure
     is logged and leaves the look-up to read for itself, as it did before. *records*
     false leaves the excluded locations closed, for a server that looks up no record.
     """
     from athenaeum import contact_index_cache, entity_index_cache
-    from athenaeum.erasure import key_source_from_config
-    from athenaeum.request_context import internal_listing
+    from athenaeum.request_context import background_listing
 
     def skipped(path: Path, exc: Exception) -> None:
         log.warning("index warm-up: a file was passed over (%s)", type(exc).__name__)
@@ -887,8 +883,8 @@ def warm_record_indexes(
             contact_index_cache.load_with_stats(
                 root,
                 cache_dir,
-                key_source=key_source_from_config(config, store, cache_dir=cache_dir),
                 uid_only=True,
+                ask_key=False,
                 stop=stop,
                 skipped=skipped,
             )
@@ -907,7 +903,7 @@ def warm_record_indexes(
     for name, build in [*builds, ("page", pages)]:
         try:
             # No value leaves: what is built is what a look-up would build for itself.
-            with internal_listing():
+            with background_listing(WARM_REQUEST_ID):
                 build()
         except Exception as exc:  # noqa: BLE001 - an optimisation, never fails its caller
             log.warning("index warm-up: the %s index was not built (%s)", name, type(exc).__name__)

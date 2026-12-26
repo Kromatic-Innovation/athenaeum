@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import access, identity_resolution, pii, storage
+from athenaeum import access, contact_index_cache, erasure, identity_resolution, pii, storage
 from athenaeum.mcp_server import _excluded_block_for_hit, entity_read, recall_search
 from athenaeum.models import EntityIndex
 from athenaeum.request_context import acting_as
@@ -47,6 +47,9 @@ def _fresh_locations() -> Any:
 def _corpus(tmp_path: Path) -> tuple[Any, Path, Path]:
     config = _person_config()
     knowledge = _people(tmp_path, COUNT)
+    for i in range(COUNT):  # a word of its own, so a query can name one page
+        page = knowledge / "wiki" / f"p{i:03d}.md"
+        page.write_text(f"{page.read_text('utf-8')}\nmarker{i}x\n", "utf-8")
     records = knowledge / "excluded"
     return _store(tmp_path, config), knowledge, records
 
@@ -65,11 +68,12 @@ def _recall(store: Any, query: str, cache_dir: Path | None) -> str:
 
 
 def _emails(text: str) -> list[str]:
-    return sorted(
+    """The addresses of the hits, in the order of the hits."""
+    return [
         line.removeprefix("**emails:**").strip()
         for line in text.splitlines()
         if line.startswith("**emails:**")
-    )
+    ]
 
 
 def _record(path: Path, uid: str, email: str) -> None:
@@ -182,12 +186,15 @@ def test_a_record_another_process_edits_is_never_answered_stale(
 ) -> None:
     store, _knowledge, records = _corpus(tmp_path)
     cache = tmp_path / "cache"
-    _recall(store, "Person 3", cache)
+    query = "marker3x marker4x"
+    before = _emails(_recall(store, query, cache))
+    assert before == ["p3@example.org", "p4@example.org"]
 
     edit(records)
 
-    cached = _recall(store, "Person 3", cache)
-    assert _emails(cached) == _emails(_recall(store, "Person 3", None))
+    fresh = _emails(_recall(store, query, None))
+    assert (fresh == before) is (edit is _move)  # a moved record answers as it did
+    assert _emails(_recall(store, query, cache)) == fresh
 
 
 def test_a_cache_that_names_the_wrong_record_is_not_believed_by_recall(tmp_path: Path) -> None:
@@ -376,6 +383,110 @@ def test_the_server_warm_up_is_permitted_under_an_access_policy(
 
     assert error is False, text
     assert set(parsed) == {"p001-contact.md"}
+
+
+def test_the_server_warm_up_rows_name_the_warm_up_and_no_request(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _permitted_server(tmp_path, COUNT, issuer, monkeypatch)
+    knowledge, cache = tmp_path / "knowledge", tmp_path / "cache"
+    config = _person_config()
+
+    def warm() -> None:
+        with acting_as(access.context.serve()), access.authorizing():
+            held = storage.open_facade(
+                config,
+                knowledge,
+                cache_dir=cache,
+                vault_read_allowed=caller_vault_read_check(
+                    enforce=True, config=config, store=lambda: held
+                ),
+            )
+            identity_resolution.start_warming_record_indexes(
+                held,
+                config,
+                surfaces=[],
+                reader=storage.content_reader_for(knowledge, config),
+                cache_dir=cache,
+            ).join(30)
+
+    decisions, audit, _ = _rows_of(tmp_path, warm)
+
+    on_records = [r for r in audit if r["location"] == EXCLUDED]
+    assert on_records, audit
+    assert {r["request_id"] for r in on_records} == {"index-warm-up"}
+    assert not [r for r in [*audit, *decisions] if r.get("request_id") == "served-request"]
+
+
+# -- no erasure key is asked for ---------------------------------------------------------
+
+
+def _no_key_may_be_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every key source fails the test if it is asked."""
+
+    def asked(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("an erasure key source was asked")
+
+    for source in (
+        erasure.LocalFileKeySource,
+        erasure.KeychainKeySource,
+        erasure.OnePasswordKeySource,
+    ):
+        monkeypatch.setattr(source, "load", asked)
+        monkeypatch.setattr(source, "load_or_create", asked)
+
+
+@pytest.mark.parametrize("key_source", ["local-file", "1password"])
+def test_a_warm_up_and_a_sensitive_recall_ask_for_no_erasure_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_source: str
+) -> None:
+    store, _knowledge, records = _corpus(tmp_path)
+    cache = tmp_path / "cache"
+    config = _person_config()
+    if key_source == "1password":
+        config["erasure"] = {
+            "key_source": {"type": "1password", "ref": "op://vault/item/field"}
+        }
+    monkeypatch.setattr(scan_rows, "_person_config", lambda: config)
+    _no_key_may_be_asked(monkeypatch)
+
+    _warm(store, tmp_path, cache)  # cold
+    _change(records)
+    _warm(store, tmp_path, cache)  # a record changed
+    assert "changed-longer@example.org" in _recall(store, "marker3x", cache)
+    _record(records / "p003-contact.md", "p003", "again@example.org")
+    assert "again@example.org" in _recall(store, "marker3x", cache)
+    assert "again@example.org" in _recall(store, "marker3x", tmp_path / "cold")
+
+
+def test_an_identifier_look_up_completes_the_digests_a_uid_look_up_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store_, _knowledge, records = _corpus(tmp_path)
+    cache = tmp_path / "cache"
+
+    def keyed() -> Any:
+        with acting_as(access.context.cli(request_id="r")):
+            return contact_index_cache.load_with_stats(records, cache)
+
+    keyed()
+    _record(records / "p003-contact.md", "p003", "new-address@example.org")
+    with monkeypatch.context() as patch:
+        _no_key_may_be_asked(patch)
+        parsed = _parsed_records(patch)
+        assert "new-address@example.org" in _recall(_store_, "marker3x", cache)
+        assert "p003-contact.md" in parsed and "p007-contact.md" not in parsed
+    parsed = _parsed_records(monkeypatch)
+
+    index, stats = keyed()
+
+    assert stats.reparsed == 1 and parsed == ["p003-contact.md"]
+    found = index.all_by_identifier("new-address@example.org")
+    assert [p.name for p in found] == ["p003-contact.md"]
+    assert [p.name for p in index.all_by_identifier("p7@example.org")] == ["p007-contact.md"]
 
 
 def test_reindex_builds_the_record_indexes(

@@ -34,6 +34,7 @@ __all__ = [
     "RequestContext",
     "SYSTEM_PREFIX",
     "acting_as",
+    "background_listing",
     "current_caller",
     "internal_listing",
 ]
@@ -155,3 +156,20 @@ def internal_listing() -> Iterator[RequestContext]:
     with acting_as(listing) as caller:
         assert caller is not None
         yield caller
+
+
+@contextmanager
+def background_listing(request_id: str) -> Iterator[RequestContext]:
+    """:func:`internal_listing` for work that no request asked for (athenaeum#4295).
+
+    Where the listing would be written as rows, as on a server, the rows carry
+    *request_id* rather than a request's. An engine command's own reads are unchanged
+    and stay counted.
+    """
+    with internal_listing() as listing:
+        if listing.request_id is None:
+            yield listing
+            return
+        with acting_as(replace(listing, request_id=request_id)) as caller:
+            assert caller is not None
+            yield caller
