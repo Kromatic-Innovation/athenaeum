@@ -20,8 +20,9 @@ import keyring.errors as keyring_errors
 import pytest
 from keyring.backend import KeyringBackend
 
-from athenaeum import erasure
+from athenaeum import contact_index_cache, erasure
 from athenaeum.config import StorageConfigError, erasure_key_source_ref, resolve_erasure_key_source
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local
 
 REF = "op://Private/athenaeum-erasure/password"
@@ -507,3 +508,41 @@ def test_loading_a_key_never_creates_one(op: Path, tmp_path: Path) -> None:
     assert [source.load() for source in sources if source.load_or_create()] == [
         source.load_or_create() for source in sources
     ]
+
+
+def _null_uid(cache: Path, contacts: Path) -> None:
+    """Make the record index cache one an earlier release wrote: a null uid."""
+    path = contact_index_cache.cache_path(contacts, cache)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["records"]["anon.md"][1] = None
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+
+def test_a_damaged_index_cache_stops_asking_a_key_command_that_fails(
+    op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contacts, cache = tmp_path / "records", tmp_path / "cache"
+    contacts.mkdir()
+    (contacts / "anon.md").write_text("---\nemails: [a@example.org]\n---\n", encoding="utf-8")
+    (contacts / "one.md").write_text("---\nuid: u1\n---\n", encoding="utf-8")
+    source = _source(CONFIG_1P, tmp_path)
+    with acting_as(Caller.system("cli")):
+        contact_index_cache.load_with_stats(contacts, cache, key_source=source)
+        _null_uid(cache, contacts)
+        monkeypatch.setenv("FAKE_OP_MODE", "signedout")
+        asked = len(_calls(op))
+
+        counts = []
+        for _ in range(3):
+            index, _ = contact_index_cache.load_with_stats(
+                contacts, cache, key_source=source, uid_only=True
+            )
+            assert index.by_uid("u1") == contacts / "one.md"
+            counts.append(len(_calls(op)) - asked)
+
+        (contacts / "two.md").write_text("---\nuid: u2\n---\n", encoding="utf-8")
+        for _ in range(3):
+            contact_index_cache.load_with_stats(contacts, cache, key_source=source, uid_only=True)
+
+    assert counts == [1, 1, 1]  # asked while rebuilding, and not again
+    assert len(_calls(op)) - asked == 2  # once more for the added record

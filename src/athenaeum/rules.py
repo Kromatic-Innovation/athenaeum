@@ -1935,6 +1935,7 @@ def run_shape_rule_phase(
     wiki_location: str | None = None,
     raw_store: StorageFacade | None = None,
     raw_location: str | None = None,
+    raw_folder: str | None = None,
 ) -> dict[str, Any]:
     """Load rules, evaluate every candidate raw file from
     `intake.discover_raw_files` PLUS `intake.discover_shape_rule_extra_intake_files`
@@ -2050,9 +2051,11 @@ def run_shape_rule_phase(
     candidates: list[tuple[RawFile, bool]] = [
         (r, False)
         for r in (
-            discover_raw_files(raw_store, config, reader=reader, location=raw_location)
+            discover_raw_files(
+                raw_store, config, reader=reader, location=raw_location, raw_folder=raw_folder
+            )
             + discover_shape_rule_extra_intake_files(
-                raw_store, config, reader=reader, location=raw_location
+                raw_store, config, reader=reader, location=raw_location, raw_folder=raw_folder
             )
         )
     ]

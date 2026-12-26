@@ -369,6 +369,11 @@ def apply_move(
         for role, history in histories.items():
             history.restore(before[role])
         raise
+    from athenaeum.registry import prune_body_email_index
+
+    for wiki in {m.src.parent for m in plan.moves}:  # athenaeum#4241
+        moved = [m.src.name for m in plan.moves if m.src.parent == wiki]
+        prune_body_email_index(wiki, [name for name in moved if name not in skipped])
     record = MoveRecord(
         record_id=f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}",
         entity_type=plan.entity_type,
