@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage import facade_for
+
 SECURITY_POSTURE_PATH = (
     Path(__file__).resolve().parents[1] / "docs" / "design" / "security-posture.md"
 )
@@ -107,7 +109,7 @@ def _build_server(tmp_path: Path):
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    return create_server(store=raw, wiki_store=wiki)
+    return create_server(facade_for(wiki.parent))
 
 
 class TestSecurityPostureToolParity:

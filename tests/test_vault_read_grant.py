@@ -20,8 +20,8 @@ import yaml
 from athenaeum import pii, store_rights
 from athenaeum.access.providers import request as ip
 from athenaeum.remote_policy import build_remote_policy
-from athenaeum.storage import local
-from tests.store_support import wiki_store
+from athenaeum.storage import facade_for, local
+from tests.store_support import callers_store, wiki_store
 from tests.test_mcp_oauth_resource_server import (
     _FakeIssuer,
     _mcp_client,
@@ -152,8 +152,7 @@ class _Served:
             ip, "request_principal", lambda provider, access_token, *, config=None: self.principal
         )
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            callers_store(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(),
@@ -257,7 +256,8 @@ class TestPerVault:
         payload = json.loads(_read(served, None, "alex", "person"))
         assert payload["contact"] == {}
         assert payload["contact_included"] is False
-        assert payload["redactions"]
+        assert payload["contact_details_withheld"] is True
+        assert payload["redactions"] == []
         assert not any(v in json.dumps(payload) for v in ALL_VALUES)
         assert not any(v in _recall(served, None) for v in ALL_VALUES)
 
@@ -363,8 +363,7 @@ class TestUnchangedWithoutAServedProcess:
         from athenaeum.mcp_server import create_server
 
         return create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )
@@ -426,7 +425,11 @@ class TestAuditLog:
     ) -> None:
         served.call(ALICE, "read_entity", uid="alex", entity_class="person")
         served.call(ALICE, "recall", query="shared widgets")
-        assert served.records() == []
+        # Whether the read may say anything about a record is itself asked of the vault
+        # (athenaeum#4229); no record is opened for a value.
+        assert [(r["location"], r["outcome"]) for r in served.records()] == [
+            ("vault_a", "granted")
+        ]
 
 
 class TestHelpers:
@@ -539,9 +542,16 @@ class TestInternalListingsDisposition:
         assert granted["do_not_email"]["marked"] is True
         for principal in (BOB, NOBODY, None):
             denied = json.loads(_read(served, principal, "alex", "person"))
-            assert denied["do_not_email"] == granted["do_not_email"]
-            assert denied["contact"] == {} and denied["redactions"]
+            # athenaeum#4229: no record is opened for this caller, so a mark only the
+            # record holds is not reported until it is on the page.
+            assert denied["do_not_email"]["marked"] is False
+            assert denied["contact"] == {} and denied["redactions"] == []
             assert not any(v in json.dumps(denied) for v in ALL_VALUES)
+        page = knowledge / "wiki" / "alex.md"
+        text = page.read_text(encoding="utf-8")
+        page.write_text(text.replace("---\n", "---\ndo_not_email: true\n", 1), encoding="utf-8")
+        denied = json.loads(_read(served, NOBODY, "alex", "person"))
+        assert denied["do_not_email"]["marked"] is True
 
     def test_a_request_principal_calling_the_store_directly_is_still_refused(
         self, served: _Served, knowledge: Path

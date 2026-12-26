@@ -1049,6 +1049,7 @@ Read-only health check of an athenaeum install — package version, interpreter,
 | `--claude-config-dir` | — | — | Claude Code config directory holding settings.json/.claude.json (default: CLAUDE_CONFIG_DIR env, else ~/.claude) |
 | `--home` | — | — | Home directory to check the `athenaeum schedule` state under, and to search for a home-level.claude.json MCP registration; default: the real home directory. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--scan` | off (flag absent) | — | Also run the checks that read every page. Without it they report their last measurement, with its time. |
 
 ## `athenaeum drain`
 
@@ -2159,7 +2160,7 @@ Start the MCP memory server
 | `--auth-scopes` | — | — | Rename the two OAuth scopes this server requires, as `read=<name>,write=<name>`. A read tool call must carry the read scope and a write tool call the write scope, where read/write is each tool's own readOnlyHint annotation. Both roles are required and must differ. Overrides ATHENAEUM_SERVE_AUTH_SCOPES and serve.auth.scopes in athenaeum.yaml. Unset = athenaeum:read / athenaeum:write. |
 | `--cache-dir` | — | — | Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). Point it at the directory the compiler writes to, so recall does not serve a stale or empty index. |
 | `--host` | — | — | Bind address for --transport http (default: 127.0.0.1). While no auth issuer is configured only a loopback address literal is accepted: any 127.0.0.0/8 address, the IPv6 loopback [::1] (brackets optional), or an IPv4-mapped IPv6 loopback. Every other address, and every hostname (names are never resolved), is refused with a non-zero exit before anything binds. Ignored under stdio. Overrides ATHENAEUM_SERVE_HOST and serve.host in athenaeum.yaml. |
-| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). KNOWLEDGE_RAW_PATH must be <path>/raw. |
 | `--path-prefix` | `/mcp` | — | URL path the streamable HTTP endpoint is mounted at (default: /mcp). Ignored under stdio. CLI-only: unlike --transport, --host and --port this knob has no environment variable and no athenaeum.yaml key. |
 | `--port` | — | — | TCP port for --transport http (default: 8000, FastMCP's own default). Ignored under stdio. Overrides ATHENAEUM_SERVE_PORT and serve.port in athenaeum.yaml. |
 | `--profile` | — | — | Apply a serve-time profile preset. 'remote' pins this server for exposure to a third-party host: the three owner-only decision-queue mutators (resolve_question, resolve_merge, review_audit_item) are not registered at all, while remember, raise_decision and set_capture_rule (which over HTTP only files a proposal into the decision queue) stay registered, and sensitive fields are withheld (see --sensitive-reads). Under an access: policy the caller also needs the right each tool uses: remember needs write, while raise_decision and set_capture_rule write into the wiki and need compile, so a caller without it is refused. Overrides ATHENAEUM_SERVE_PROFILE and serve.profile in athenaeum.yaml. Unset = no preset = unchanged behaviour. |
@@ -2218,7 +2219,8 @@ Show knowledge base status
 | `--cache-dir` | — | — | Cache directory holding the kill-switch state and the ingest stamp (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit the whole status snapshot as JSON on stdout instead of the human-readable report (the kill-switch line is suppressed so the output is parseable). The API dollar limits are under spend_limit_fields.per_run and.per_day, each with amount (dollars, null for no limit), source (environment, config, default, none or skipped) and is_default. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--verbose` | off (flag absent) | — | Also list the page names behind the page-recompile backlog counts. Without it the backlog block is counts only. |
+| `--scan` | off (flag absent) | — | Read every page to measure the entity counts, the page backlog and the uncited pages, and keep the counts. Without it they come from the last measurement, with its time. |
+| `--verbose` | off (flag absent) | — | Implies --scan. Also list the page names behind the page-recompile backlog counts. Without it the backlog block is counts only. |
 
 ## `athenaeum stopwords`
 

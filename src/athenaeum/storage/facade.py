@@ -1839,14 +1839,23 @@ class RawSpace(Space):
         facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
         return [key.name for key in facade._unadopted_raw(DEFAULT_ADAPTER_NAME)]
 
-    def held(self, config: dict[str, Any] | None = None) -> list[str]:
+    def held(self, config: dict[str, Any] | None = None, *, read: bool = True) -> list[str]:
         """The dropped files nobody can be named for, which stay as they are, sorted.
 
         *config* is the caller's, for a store that was opened without it. Only an
         ``access:`` policy can hold a file, so with none nothing more is opened or read.
+        With *read* false no file is opened: one never taken in counts, one that was is
+        taken to be unchanged.
         """
         under = self._under(config)
-        return [] if under is None else under._held()
+        return [] if under is None else under._held(read)
+
+    def names(self) -> list[str]:
+        """The name of every raw file, taken in or not, sorted."""
+        facade = self._facade
+        facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
+        backend = facade._locations[DEFAULT_ADAPTER_NAME].backend
+        return sorted(m.key.name for m in _backend.list_all(backend, "raw", ""))
 
     def settle_drops(self, config: dict[str, Any] | None = None) -> list[str]:
         """Label the dropped files given to somebody else, and return the held ones.
@@ -1886,16 +1895,26 @@ class RawSpace(Space):
         opened = open_store(config, facade._knowledge_root, cache_dir=facade._cache_dir)
         return RawSpace(opened, self.namespace)
 
-    def _held(self) -> list[str]:
+    def _held(self, read: bool = True) -> list[str]:
         facade = self._facade
         if not facade._screening.active or getattr(facade._stamper, "holds_drop", None) is None:
             return []  # nothing is ever unadopted, or nothing is ever held
         caller = facade._caller()
-        return [
-            name
-            for name in self.unadopted()
-            if facade._holds_drop(caller, Ref("raw", name, None, DEFAULT_ADAPTER_NAME))
-        ]
+        facade._gate(caller, "list", [DEFAULT_ADAPTER_NAME])
+        ledger = facade._screening.load()
+        backend = facade._locations[DEFAULT_ADAPTER_NAME].backend
+        found = []
+        # The name is asked first, and only a file nobody is named for is looked at.
+        for meta in _backend.list_all(backend, "raw", ""):
+            key = meta.key
+            ref = Ref("raw", key.name, None, DEFAULT_ADAPTER_NAME)
+            if not facade._holds_drop(caller, ref):
+                continue
+            if not read and f"raw/{key.name}" in ledger:
+                continue
+            if facade._is_unadopted(key, ledger):
+                found.append(key.name)
+        return sorted(found)
 
 
 class VaultSpace:

@@ -47,6 +47,7 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+from athenaeum.storage import facade_for
 from tests.conftest import init_git_repo
 from tests.store_support import queue_store, scratch_store
 
@@ -2664,11 +2665,11 @@ _LEGACY_MCP_RESPONSE_KEYS = {"block", "error", "resolved_block"}
 
 
 class TestMutatorsDefer:
-    def _server(self, tmp_path: Path, *, wiki: Path, raw: Path):
+    def _server(self, tmp_path: Path, *, wiki: Path):
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        return create_server(store=raw, wiki_store=wiki)
+        return create_server(facade_for(wiki.parent))
 
     def _call(self, server, name: str, caller):
         import asyncio
@@ -2678,30 +2679,6 @@ class TestMutatorsDefer:
             return caller(tool.fn)
 
         return asyncio.run(_run())
-
-    def test_a_raw_folder_that_is_not_the_stores_is_refused_not_filed_elsewhere(
-        self, tmp_path: Path
-    ) -> None:
-        """The answer writers file under the store's own ``raw/answers/``, so a server
-        given another raw folder refuses the adjudication tools (athenaeum#3919)."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        raw = tmp_path / "elsewhere" / "raw"
-        raw.mkdir(parents=True)
-        qid = _write_question_block(wiki / "_pending_questions.md")
-
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
-        calls = {
-            "resolve_question": lambda fn: fn(qid, "Series B.", apply="deferred"),
-            "resolve_merge": lambda fn: fn(qid, "approve", apply="deferred"),
-        }
-        for name, caller in calls.items():
-            result = self._call(server, name, caller)
-            assert result["ok"] is False, name
-            assert result["error_code"] == "unsupported_layout", name
-            assert result["answer_file"] is None, name
-        assert not list((tmp_path / "raw").rglob("*.md"))  # nothing filed under the store's raw
-        assert not list(raw.rglob("*.md"))
 
     def test_resolve_question_defers_and_writes_answer_file(
         self, tmp_path: Path
@@ -2713,7 +2690,7 @@ class TestMutatorsDefer:
         pending_path = wiki / "_pending_questions.md"
         qid = _write_question_block(pending_path)
 
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(
             server, "resolve_question", lambda fn: fn(qid, "Series B.", apply="deferred")
         )
@@ -2740,7 +2717,7 @@ class TestMutatorsDefer:
 
         resolve_by_id(pending_path, qid, "already answered")
 
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(server, "resolve_question", lambda fn: fn(qid, "second"))
 
         assert result["ok"] is False
@@ -2762,7 +2739,7 @@ class TestMutatorsDefer:
             src_b=wiki / "feedback_mcp_b.md",
         )
 
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(
             server, "resolve_merge", lambda fn: fn(mid, "approve", "note text", apply="deferred")
         )
@@ -2783,7 +2760,7 @@ class TestMutatorsDefer:
         wiki.mkdir()
         raw = tmp_path / "raw"
         raw.mkdir()
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(
             server, "resolve_merge", lambda fn: fn("whatever", "bogus-decision")
         )
@@ -2802,7 +2779,7 @@ class TestMutatorsDefer:
         raw.mkdir()
         audit_id = _seed_audit_item(wiki, pid="mcp-proposal")
 
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(
             server, "review_audit_item", lambda fn: fn(audit_id, "approve", apply="deferred")
         )
@@ -2826,7 +2803,7 @@ class TestMutatorsDefer:
         wiki.mkdir()
         raw = tmp_path / "raw"
         raw.mkdir()
-        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        server = self._server(tmp_path, wiki=wiki)
         result = self._call(
             server, "review_audit_item", lambda fn: fn("no-such-id", "approve")
         )
@@ -2862,7 +2839,7 @@ class TestMutatorsDefer:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(store=raw, wiki_store=wiki, cache_dir=cache_dir)
+        server = create_server(facade_for(wiki.parent), cache_dir=cache_dir)
         result = self._call(server, name, call)
 
         assert result["ok"] is False

@@ -281,6 +281,8 @@ def _contact_details(value: Any, path: str) -> None:
 
 
 def _drop_owner(value: Any, path: str) -> None:
+    if value == "service:librarian":
+        raise PolicyError(path, "the librarian is the engine, not the owner of a dropped file")
     if value == "owner":
         return
     kind, sep, ident = str(value).partition(":")
@@ -296,7 +298,10 @@ def _drops(value: Any, path: str) -> None:
             )
         return
     for folder, who in _mapping(value, path).items():
-        if folder != "default" and any(part in ("", ".", "..") for part in folder.split("/")):
+        parts = folder.split("/")
+        if folder != "default" and (
+            folder != folder.strip() or parts[0] == "raw" or {"", ".", ".."} & set(parts)
+        ):
             raise PolicyError(
                 f"{path}.{folder}", "expected 'default' or a folder under raw/, like 'notes'"
             )

@@ -24,6 +24,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
+from athenaeum.storage import facade_for
 from tests import unbound_writes
 from tests.unbound_writes import record_unbound_writes
 
@@ -265,7 +266,7 @@ def test_mcp_set_capture_rule_applies_bound(tmp_path: Path) -> None:
 
     kb = _policy_kb(tmp_path)
     # The server holds its store for its lifetime: it IS the entry point's store here.
-    server = create_server(store=kb / "raw", wiki_store=kb / "wiki")
+    server = create_server(facade_for(kb))
     with record_unbound_writes() as writes:
         out = _call_tool(server, "set_capture_rule", verdict="always", tag="personal/travel")
     assert out["ok"] and out["mode"] == "applied"

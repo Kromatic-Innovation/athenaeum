@@ -26,6 +26,7 @@ import pytest
 
 from athenaeum import access, storage
 from athenaeum.cli import main
+from athenaeum.storage import facade_for
 from tests.test_decision_answers import _write_question_block
 
 
@@ -88,7 +89,7 @@ def test_mcp_act_gate_reads_the_knowledge_root(
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    server = create_server(store=raw, wiki_store=wiki, cache_dir=tmp_path / "cache")
+    server = create_server(facade_for(wiki.parent), cache_dir=tmp_path / "cache")
     seen = _record_authorize(monkeypatch)
 
     async def _call() -> Any:

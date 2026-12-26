@@ -744,6 +744,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # anything not named below is raised again
+        # athenaeum#3293: a policy that does not compile refuses every write; say which.
+        from athenaeum.storage import AccessDenied
+
+        if isinstance(exc, AccessDenied) and exc.reason == "policy-invalid":
+            print(
+                f"error: {exc}. The access: block does not compile; `athenaeum doctor` "
+                "says where.",
+                file=sys.stderr,
+            )
+            return 2
         # athenaeum#3919: a command opens its store from the settings, so a failing git
         # repository stops it. Say so instead of a traceback.
         from athenaeum.storage import HistoryError

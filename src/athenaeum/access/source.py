@@ -448,7 +448,9 @@ class AccessStamper:
             return out
         policy = self._policy
         target = policy.drop_principal(name) if isinstance(policy, Policy) else None
-        ours = (None, owner, _LIBRARIAN_ID)
+        # A label with no submitter is what "given to nobody" writes: believing it
+        # were the owner's would hand the file over at its next adoption.
+        ours = (owner, _LIBRARIAN_ID, target)
         theirs = earlier is not None and earlier.get("submitter") not in ours
         if target == "owner" and not theirs:
             out.update(submitter=owner, asserter_principal=owner)

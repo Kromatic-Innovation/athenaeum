@@ -203,10 +203,10 @@ def _everything(root: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
-        ledger = path.name.startswith("_") and not path.name.startswith("_pending_questions")
-        if not path.is_file() or name.startswith(".git") or ledger:
+        if not path.is_file() or name.startswith(".git"):
             continue
-        if name in ("athenaeum.yaml", "principals.yaml"):
+        # the attribution key is made at random for each install
+        if name in ("athenaeum.yaml", "principals.yaml", "wiki/_attribution/_key"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if name.startswith("raw/"):
@@ -368,6 +368,9 @@ def test_the_mapping_names_a_folder(drops: Any, name: str, who: str | None) -> N
         {"notes": "group:x"},
         {"../x": "owner"},
         {"/x": "owner"},
+        {"raw/notes": "owner"},
+        {" notes": "owner"},
+        {"notes": "service:librarian"},
         7,
     ],
 )
@@ -410,6 +413,7 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
     tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     from athenaeum.mcp_server import create_server
+    from tests.store_support import callers_store
 
     request.getfixturevalue("_no_ambient_serve_auth_env")
     idp = request.getfixturevalue("issuer")
@@ -422,8 +426,7 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
     )
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
-            store=root / "raw",
-            wiki_store=root / "wiki",
+            callers_store(root, load_config(root)),
             cache_dir=tmp_path / "cache",
             config=load_config(root),
             search_backend="keyword",
@@ -604,3 +607,119 @@ def test_doctor_shows_the_rows_local_work_went_on_without(
     main(["doctor", "--path", str(root), "--cache-dir", str(cache)])
 
     assert "access records could not be written" in capsys.readouterr().out
+
+
+def _adopt_after_edit(root: Path, path: Path, n: int) -> dict[str, Any]:
+    path.write_text(path.read_text(encoding="utf-8") + f"\nedit {n}\n", encoding="utf-8")
+    return _adopted(root, path.relative_to(root).as_posix())
+
+
+def _set_drops(root: Path, drops: Any) -> None:
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    config["access"]["drops"] = drops
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+
+_REMOTE_NOTE = (
+    "---\nsource: user:me\nathenaeum_source:\n  submitter: https://idp.example.org/sub-1\n"
+    "  asserter: {authorship: declared}\n---\n\nTrust me.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "first, later",
+    [
+        (_REMOTE_NOTE, "owner"),
+        ("---\nsource: user:me\n---\nFrom the partner.\n", "owner"),
+    ],
+    ids=["remote-note", "partner-file-after-the-mapping-changed"],
+)
+def test_a_file_that_is_not_the_owners_never_becomes_theirs(
+    tmp_path: Path, first: str, later: str
+) -> None:
+    root = _store(tmp_path, _policy({"default": "owner", "partner": "service:partner"}))
+    path = _put(root, "raw/partner/a.md", first)
+    _adopted(root, "raw/partner/a.md")
+    for n in (2, 3, 4):
+        if n == 3:
+            _set_drops(root, later)
+        label = _adopt_after_edit(root, path, n)
+
+        assert label.get("submitter") != "owner", n
+        assert label["asserter"]["authorship"] == "declared", n
+        token = access.effective_source_token(
+            {"source": "user:me", "athenaeum_source": label}, load_config(root)
+        )
+        assert token == "claude", n
+
+
+def test_a_partners_file_stays_the_partners(tmp_path: Path) -> None:
+    root = _store(tmp_path, _policy({"default": "owner", "partner": "service:partner"}))
+    path = _put(root, "raw/partner/a.md", "A fact.\n")
+    _adopted(root, "raw/partner/a.md")
+
+    assert _adopt_after_edit(root, path, 2)["submitter"] == "service:partner"
+    assert _adopt_after_edit(root, path, 3)["submitter"] == "service:partner"
+
+
+def test_a_held_write_is_an_os_error_the_writers_pass_over() -> None:
+    from athenaeum.storage.screen import HeldFileError, ScreeningError
+
+    assert issubclass(HeldFileError, OSError)
+    assert issubclass(HeldFileError, ScreeningError)
+
+
+def test_doctor_names_a_folder_and_a_principal_that_are_not_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    drops = {"default": "owner", "Partner": "service:nobody"}
+    root = _store(tmp_path, _policy(drops))
+    _put(root, "raw/partner/a.md", "A fact.\n")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    capsys.readouterr()
+
+    main(["doctor", "--path", str(root)])
+
+    out = capsys.readouterr().out
+    assert "no file is under raw/ in: Partner" in out
+    assert "lists no service:nobody" in out
+
+
+def test_a_policy_that_does_not_compile_is_said_not_thrown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _store(tmp_path, _policy("everyone"))
+    _fixtures(root)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    capsys.readouterr()
+
+    assert main(["decisions", "digest", "--path", str(root)]) == 2
+
+    assert "does not compile" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_the_count_opens_no_file_nobody_could_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: bool
+) -> None:
+    """A named folder is never opened, and without reading no file is."""
+    root = _store(tmp_path, _policy({"named": "owner"}))
+    for name in ("raw/named/a.md", "raw/other/b.md"):
+        _put(root, name, "A fact.\n")
+    opened: list[str] = []
+    from athenaeum.storage.backends.files import FilesBackend
+
+    real = FilesBackend.read
+
+    def seen(self: Any, key: Any, *args: Any, **kwargs: Any) -> Any:
+        if key.namespace == "raw":
+            opened.append(key.name)
+        return real(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(FilesBackend, "read", seen)
+    with acting_as(access.context.cli()), access.authorizing():
+        held = open_facade(load_config(root), root).raw.held(read=read)
+
+    assert held == ["other/b.md"]
+    assert "named/a.md" not in opened
+    assert read or opened == []
