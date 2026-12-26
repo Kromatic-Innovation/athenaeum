@@ -32,6 +32,7 @@ from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
@@ -176,7 +177,7 @@ class TestNormalIntakePath:
             "Diagnostic: 550 5.1.1 user unknown."
         )
         remember_write(
-            raw_root,
+            facade_for(raw_root.parent),
             content,
             source="voltaire-bounce-relay",
             sources="script:voltaire-bounce-relay",
@@ -199,7 +200,7 @@ class TestNormalIntakePath:
             "Diagnostic: 550 5.1.1 user unknown."
         )
         remember_write(
-            raw_root,
+            facade_for(raw_root.parent),
             content,
             source="voltaire-bounce-relay",
             sources="script:voltaire-bounce-relay",

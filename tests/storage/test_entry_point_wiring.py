@@ -13,6 +13,7 @@ import pytest
 
 from athenaeum import claude_code_adapter, cli, codex_adapter
 from athenaeum.request_context import RequestContext, acting_as, current_caller
+from athenaeum.storage import facade_for
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ def test_each_mcp_tool_call_runs_as_the_request_principal(tmp_path: Path) -> Non
     # In production ``athenaeum serve`` builds the server inside the CLI's
     # ``acting_as(system:serve)`` (athenaeum#3225: a store read with no caller refuses).
     with acting_as(RequestContext.system("serve")):
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
     middleware = [m for m in server.middleware if type(m).__name__ == "_ActingAsRequestPrincipal"]
     assert len(middleware) == 1
     seen: list[Any] = []

@@ -27,6 +27,7 @@ from athenaeum.config import (
     resolve_serve_sensitive_reads,
 )
 from athenaeum.remote_policy import RemotePolicyError
+from athenaeum.storage import facade_for
 from athenaeum.storage.value_routing import _route_values
 from tests.store_support import root_store
 
@@ -80,7 +81,7 @@ def _server(knowledge: Path):
 
     raw = knowledge / "raw"
     raw.mkdir(parents=True, exist_ok=True)
-    return create_server(store=raw, wiki_store=knowledge / "wiki", config=EXCLUDED_CONFIG)
+    return create_server(facade_for(knowledge, EXCLUDED_CONFIG), config=EXCLUDED_CONFIG)
 
 
 def _tool(server, name: str):

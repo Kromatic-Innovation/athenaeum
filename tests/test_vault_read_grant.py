@@ -20,8 +20,8 @@ import yaml
 from athenaeum import pii, store_rights
 from athenaeum.access.providers import request as ip
 from athenaeum.remote_policy import build_remote_policy
-from athenaeum.storage import local
-from tests.store_support import wiki_store
+from athenaeum.storage import facade_for, local
+from tests.store_support import callers_store, wiki_store
 from tests.test_mcp_oauth_resource_server import (
     _FakeIssuer,
     _mcp_client,
@@ -152,8 +152,7 @@ class _Served:
             ip, "request_principal", lambda provider, access_token, *, config=None: self.principal
         )
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            callers_store(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(),
@@ -363,8 +362,7 @@ class TestUnchangedWithoutAServedProcess:
         from athenaeum.mcp_server import create_server
 
         return create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )

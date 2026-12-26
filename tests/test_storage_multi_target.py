@@ -18,6 +18,7 @@ from athenaeum.status import format_status, status
 from athenaeum.storage import (
     StorageConfigError,
     configured_routes,
+    facade_for,
     legacy_multi_destination_routes,
     resolve_adapter_for_class,
     route_for,
@@ -358,8 +359,8 @@ def test_remember_refuses_a_multi_destination_config_and_writes_nothing(tmp_path
     cfg = _cfg(tmp_path, [FIELD_RULE])
     before = sorted(p for p in (kb / "raw").rglob("*") if p.is_file())
     result = remember_write(
-        kb / "raw", _NOTE, "sessions", wiki_store=kb / "wiki", sources="user-stated:test",
-        config=cfg, knowledge_store=kb,
+        facade_for(kb, cfg), _NOTE, "sessions", sources="user-stated:test",
+        config=cfg,
     )  # fmt: skip
     assert not result.startswith("Saved to") and "one destination" in result
     assert "alex@example.org" not in result
