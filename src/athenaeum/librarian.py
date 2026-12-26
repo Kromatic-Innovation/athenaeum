@@ -3667,6 +3667,7 @@ def process_one(
     calls_before_file: int = 0,
     started_at_file: float | None = None,
     before_classify: "Callable[[], None] | None" = None,
+    before_matching: "Callable[[], None] | None" = None,
     write_client: LLMBackend | None = None,
     never_ingest_manifest: AuthorityManifest | None = None,
     relevance_policy: RelevancePolicy | None = None,
@@ -4166,6 +4167,10 @@ def process_one(
         address_escalations = []
         hint_decisions = {}
     else:
+        # athenaeum#4190: what follows matches the file against every name, so
+        # a caller that will put the file back says so first.
+        if before_matching is not None and not dry_run:
+            before_matching()
         # --- Tier 0 (person-registry consult): resolve a mention of an
         # EXISTING type: person record via the consult-only registry into a
         # HINT for the reasoning tiers, LLM-free (issue athenaeum#1866).
@@ -12946,6 +12951,16 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     else file_start + (names.fill_seconds - filled) + file_limit,
                                 )
 
+                            def _wait_before_matching(file: RawFile = raw) -> None:
+                                """With the model already known down, put the
+                                file back before the matching, not after it."""
+                                down = _name_model_down or (
+                                    index.name_vectors.failed and embedder_installed()
+                                )
+                                if down and _model_waits(stuck_ledger, file) < _NAME_MODEL_WAITS:
+                                    _unchecked.add(file.ref)
+                                    raise NameModelUnavailable
+
                             result = process_one(
                                 raw,
                                 index,
@@ -12963,6 +12978,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 calls_before_file=_file_calls_before,
                                 started_at_file=_file_start,
                                 before_classify=_prefill_names,
+                                before_matching=_wait_before_matching,
                                 # Issue athenaeum#841: tier3_derive_actions (the
                                 # ``write`` knob) gets its own client — ``None``
                                 # falls back to *client* (``classify``)

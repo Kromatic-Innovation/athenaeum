@@ -1771,3 +1771,41 @@ def test_a_run_keeps_and_uses_the_start_caches(
 
     assert list((tmp_path / "cache" / "entity-index").glob("*.json"))
     assert [t.__name__ for t in used] == ["CachedExcludedRecordIndex"]
+
+
+def test_only_the_first_file_is_matched_before_a_model_known_down_puts_files_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=3)
+    matched: list[str] = []
+    real = librarian.tier1_programmatic_match
+
+    def match(raw: Any, *args: Any, **kwargs: Any) -> Any:
+        matched.append(raw.ref)
+        return real(raw, *args, **kwargs)
+
+    monkeypatch.setattr("athenaeum.librarian.tier1_programmatic_match", match)
+
+    _compile(root)
+
+    assert len(matched) == 1
+    assert [e["model_waits"] for e in _stuck_entries(root)] == [1, 1, 1]
+
+
+def test_a_file_the_deadline_cut_off_gets_no_wait_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=3)
+    real = librarian._record_model_wait
+
+    def counted(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
+        real(ledger, raw)
+        clock.now += 10_000
+
+    monkeypatch.setattr(librarian, "_record_model_wait", counted)
+    stats: dict[str, Any] = {}
+
+    _compile(root, max_runtime=1_000, out_run_stats=stats)
+
+    assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
+    assert len(stats["deferred_refs"]) == 3
