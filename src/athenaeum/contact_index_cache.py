@@ -222,11 +222,13 @@ def _read_cache(
     contacts_root: Path,
     key_fingerprint: str | None,
     found: list[str] | None = None,
+    unreadable: list[bool] | None = None,
 ) -> dict[str, tuple[_Stamp, _CachedRecord]] | None:
     """Parse the cache file, or ``None`` when missing, malformed, or built under a different key.
 
     With *key_fingerprint* ``None`` the key is not compared, and the fingerprint the file
-    was written under is appended to *found*; only its uids may be used that way.
+    was written under is appended to *found*; only its uids may be used that way. A file
+    that is there and could not be read appends to *unreadable*.
     """
     path = cache_path(contacts_root, cache_dir)
     try:
@@ -235,6 +237,8 @@ def _read_cache(
         return None
     except (OSError, ValueError) as exc:
         log.warning("contact index cache %s unreadable (%s); rebuilding", path, exc)
+        if unreadable is not None and isinstance(exc, OSError):
+            unreadable.append(True)
         return None
     try:
         if (
@@ -437,10 +441,12 @@ def _load_for_uids(
     a later identifier lookup rebuilds it. A source that fails leaves a cache that holds
     digests alone. A missing or damaged cache, one in another format and one already
     holding uids only have nothing to keep and are written all the same, so that an
-    unchanged surface asks for no key.
+    unchanged surface asks for no key. A file that could not be read for now may hold
+    digests, so it is never written with uids only.
     """
     found: list[str] = []
-    cached = _read_cache(cache_dir, contacts_root, None, found)
+    unreadable: list[bool] = []
+    cached = _read_cache(cache_dir, contacts_root, None, found, unreadable)
     old = cached or {}
     present: list[tuple[Path, str, _Stamp]] = [
         (fpath, rel, stamp)
@@ -476,7 +482,9 @@ def _load_for_uids(
         if uid:
             by_uid.setdefault(uid, []).append(fpath)
     wrote = False
-    if cached is None or ((changed or removed) and (not failed or found == [""])):
+    if not unreadable and (
+        cached is None or ((changed or removed) and (not failed or found == [""]))
+    ):
         wrote = _write_cache(cache_dir, contacts_root, "", fresh)
     index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
     return index, LoadStats(

@@ -192,7 +192,8 @@ def cmd_drain(args: argparse.Namespace) -> int:
         )
     )
     if backlog == 0:
-        print("Raw backlog is empty — nothing to drain.")
+        under = "" if raw_folder is None else f" under raw/{raw_folder}"
+        print(f"Raw backlog{under} is empty — nothing to drain.")
         return 0
 
     records = spend.read_ledger(spend.resolve_ledger_path(config))

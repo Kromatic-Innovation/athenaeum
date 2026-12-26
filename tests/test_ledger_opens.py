@@ -33,11 +33,15 @@ def test_another_file_is_not_recorded(tmp_path: Path) -> None:
 
 
 def test_a_lease_thread_that_does_not_end_is_named() -> None:
+    before = ledger_opens.lease_threads()
     stop = threading.Event()
     thread = threading.Thread(target=stop.wait, name="athenaeum-lease-probe", daemon=True)
     thread.start()
     try:
-        assert ledger_opens.join_lease_threads(timeout=0.05) == ["athenaeum-lease-probe"]
+        named = ledger_opens.join_lease_threads(timeout=0.05, before=before)
+        assert named == ["athenaeum-lease-probe"]
+        later = ledger_opens.lease_threads()
+        assert ledger_opens.join_lease_threads(timeout=0.05, before=later) == []
     finally:
         stop.set()
         thread.join()
