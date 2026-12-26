@@ -10732,7 +10732,7 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
                     op="do-not-email mark",
                 )
                 _write_page_text(page, render_frontmatter(merged) + "\n" + body)
-        except (ReadOnlySurfaceError, ValueError, OSError) as exc:
+        except (ReadOnlySurfaceError, ValueError) as exc:  # a storage refusal stops the run
             log.warning(
                 "do-not-email: the mark was not copied to the page of uid %s: %s",
                 uid,
