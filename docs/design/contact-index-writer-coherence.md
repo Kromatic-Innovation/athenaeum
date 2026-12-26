@@ -156,3 +156,18 @@ it calls `contact_index_cache.invalidate_cached_record` for each removed record
 rather than `erase_contact_record`, which would unlink the file a second time.
 The cache coherence is the same: the persisted entry is dropped in the same
 run that removes the record.
+
+## 5. `recall`'s join and the builders (athenaeum#4295)
+
+`recall` joins a hit to its record through `PersistedUidIndex`: the persisted
+cache, loaded on the first `by_uid` and as the ambient caller, so the surface is
+opened when and by whom it was before, and a caller refused the surface is
+refused whether or not it holds a record. The record it names is read and its uid
+compared; on a mismatch the surface is scanned afresh. `reindex` and server start
+build the indexes (`identity_resolution.warm_record_indexes`); a run builds the
+record index in its do-not-email phase.
+
+A look-up still lists the location and stats every file. That cannot be avoided
+while another process may edit a record in place: an edit that gives some other
+record the asked uid changes neither the indexed file nor a directory's time, so
+only a stat of each file sees it (athenaeum#4229's last criterion).
