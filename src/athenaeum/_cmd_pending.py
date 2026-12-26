@@ -285,7 +285,8 @@ def _resolve_fold_question(
     Never raises — every failure path is converted to one of the four
     outcomes above.
     """
-    from athenaeum.answers import _parse_correction_answer
+    from athenaeum.answers import _answer_body, _parse_correction_answer
+    from athenaeum.comparator_answers import MOOT_FORM_RE
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
@@ -377,10 +378,6 @@ def _resolve_fold_question(
         # "reject"; anything else (including empty) -> None. Same closed
         # ratify/reject grammar _apply_field_correction already uses — reused
         # verbatim rather than re-deriving a second vocabulary.
-        answer_token = _parse_correction_answer(pq)
-        if answer_token is None:
-            return "held", "answer is not a recognized approve/reject token"
-
         pair_key = pq.source.removeprefix("comparator:").strip()
         ids = pair_key.split("+", 1)
         if len(ids) != 2 or not all(ids):
@@ -391,6 +388,17 @@ def _resolve_fold_question(
         listing = storage.dir_view(wiki_dir)
         names = [lookup.name_of(listing, i) for i in (id_a, id_b)]
         path_a, path_b = (None if n is None else wiki_dir / n for n in names)
+        # athenaeum#4242: with a page gone there is nothing to fold, whatever
+        # the answer says.
+        moot = _nothing_to_fold(lookup, listing, wiki_dir, (id_a, id_b), (path_a, path_b))
+        if moot:
+            return "closed", moot
+        words = _answer_body(pq).strip().lower()
+        if MOOT_FORM_RE.match(words) and "\n" not in words:
+            return "closed", f"answered moot: {words[4:].strip(' :.,;-()') or 'nothing to fold'}"
+        answer_token = _parse_correction_answer(pq)
+        if answer_token is None:
+            return "reword", 'Answer "approve" or "reject"'
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
@@ -690,6 +698,42 @@ def _build_answer_clients(cfg: Any, store: storage.StorageFacade) -> tuple[Any, 
     return clients[0], clients[1]
 
 
+def _nothing_to_fold(
+    lookup: "_FoldPageLookup",
+    listing: Any,
+    wiki_dir: Path,
+    ids: tuple[str, str],
+    paths: tuple[Path | None, Path | None],
+) -> str:
+    """Why this pair has nothing left to fold, else ``""``.
+
+    A page is gone only when no file has its id and no live page answers to it
+    by name; one folded into the other is said as such.
+    """
+    from athenaeum.comparator_answers import _UNREADABLE, _link_owners
+    from athenaeum.models import parse_frontmatter, slugify, tombstone_target
+
+    for page_id, path in zip(ids, paths):
+        if path is None:
+            if lookup.names_of(listing, page_id):
+                continue
+            owners = lookup.link_owners(
+                lambda: _link_owners(wiki_dir / "_pending_questions.md")
+            )
+            named = owners.get(page_id, set()) | owners.get("", set())
+            if not any(o.startswith(_UNREADABLE) for o in named) and not named:
+                return f"nothing to fold: the page {page_id!r} no longer exists"
+    for index, path in enumerate(paths):
+        if path is None:
+            continue
+        meta, _ = parse_frontmatter(_read_page_text(path))
+        target = tombstone_target(meta) if isinstance(meta, dict) else None
+        other = ids[1 - index]
+        if target and slugify(target) == other:
+            return f"nothing to fold: {ids[index]!r} was folded into {other!r}"
+    return ""
+
+
 def run_answer_pass(
     store: storage.StorageFacade,
     target: Path,
@@ -706,7 +750,11 @@ def run_answer_pass(
     The one pass behind ``ingest-answers`` and ``ingest`` (athenaeum#4242).
     *should_stop* is asked before each block; blocks not reached stay as they are.
     """
-    from athenaeum.answers import IngestAnswersReport, ingest_answers
+    from athenaeum.answers import (
+        IngestAnswersReport,
+        ingest_answers,
+        parsing_each_block_once,
+    )
     from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
     from athenaeum.decision_answers import answer_file_names, apply_decision_answers
     from athenaeum.pii_attribution import deciding_enforced_classes_once
@@ -714,7 +762,8 @@ def run_answer_pass(
     anthropic_client, classify_client = clients
     pending_path = target / "wiki" / "_pending_questions.md"
     progress = progress or _PassProgress(sys.stderr)
-    with deciding_enforced_classes_once():  # athenaeum#4164
+    # athenaeum#4164, #4242: the classes are read once, and each block parsed once.
+    with deciding_enforced_classes_once(), parsing_each_block_once():
         progress.phase("decision answers")
         # athenaeum#908: decision-answer files first. A `question` answer only
         # flips the checkbox here; ingest_answers below completes it. The classify

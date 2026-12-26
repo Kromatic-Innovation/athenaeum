@@ -136,6 +136,23 @@ def test_the_deadline_leaves_the_rest_untouched_and_fires_again(
     assert second["answers"]["applied"] == 1
 
 
+def test_a_tick_with_nothing_new_reads_no_queue(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import answers
+
+    root, wiki = _root(home)
+    _pending(wiki, [_block(1, {"uid": "p1"}, answer="perhaps")])
+    _ingest(root, capsys, "--if-triggered")
+
+    def no_read(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("an unchanged queue was parsed")
+
+    monkeypatch.setattr(answers, "parse_pending_questions", no_read)
+
+    assert _ingest(root, capsys, "--if-triggered")["trigger"] != "answers"
+
+
 def test_a_dry_run_applies_nothing(
     home: Path, capsys: pytest.CaptureFixture[str], passes: list[int]
 ) -> None:

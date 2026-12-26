@@ -966,11 +966,14 @@ class LiveQueue:
         self._location = location
         self._config = config
         self._views: dict[bool, dict[tuple[str, str], dict[str, Any]]] = {}
+        self._stale = False
 
     def invalidate(self) -> None:
-        self._views.clear()
+        """An answer changed the queue: rebuild before a fingerprint is compared."""
+        self._stale = True
 
     def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
+        """The queue as built; callers that need it current clear it first."""
         if with_proposal not in self._views:
             from athenaeum.config import resolve_decisions_max_sources_per_merge
             from athenaeum.decision_framing import STATE_HELD, answerable_as
@@ -996,7 +999,13 @@ class LiveQueue:
         return self._views[with_proposal]
 
     def item(self, decision_type: str, decision_id: str) -> dict[str, Any] | None:
-        """The pending item an answer of *decision_type* would resolve, or None."""
+        """The pending item an answer of *decision_type* would resolve, or None.
+
+        An item's type does not change and an answer is never older than its
+        item, so a queue built before an earlier answer was applied still
+        serves (athenaeum#4242): rebuilding it per answer read every merge's
+        pages again each time.
+        """
         return self._view(False).get((decision_type, decision_id))
 
     def fingerprints(
@@ -1023,6 +1032,9 @@ class LiveQueue:
         )
         from athenaeum.decision_presentations import load_presentations, stored_presentation
 
+        if self._stale:
+            self._views.clear()
+            self._stale = False
         stored = load_presentations(self._store, location=self._location)
         found: set[str] = set()
         for with_proposal in (False, True):

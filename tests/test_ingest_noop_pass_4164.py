@@ -50,7 +50,10 @@ def _blocks() -> list[str]:
     """1,000 blocks: 250 answered and held, none newly answerable."""
     held: list[str] = []
     for n in range(100):
-        held.append(_question(n, f"notes/missing-{n}.md", answer="the second is right"))
+        # Naming a page keeps it held; without one a lost note is closed (athenaeum#4242).
+        block = _question(n, f"notes/missing-{n}.md", answer="the second is right")
+        named = f"**Compiled page**: notes/missing-{n}.md\n**Conflict type**"
+        held.append(block.replace("**Conflict type**", named, 1))
     for n in range(50):
         held.append(_block(n, {"uid": f"dead{n}"}))
     for n in range(50):

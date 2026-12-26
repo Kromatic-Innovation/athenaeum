@@ -167,7 +167,9 @@ wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
 wb10-merge-dedupe,tests/test_4193_merge_screen_config.py
 wb06-answers,tests/test_4242_answers_get_applied.py
-wb07-decisions-verdicts,tests/test_4242_ingest_applies_answers.py
+wb06-answers,tests/test_4242_answers_in_words.py
+wb06-answers,tests/test_4242_ingest_applies_answers.py
+wb06-answers,tests/test_4242_pass_cost.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py

@@ -1195,39 +1195,43 @@ class _Answers(NamedTuple):
 def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     """What an answer pass would find, against what the last one saw.
 
-    Reads the pending-questions file and lists ``raw/answers/``; no page.
+    A tick with nothing new pays one stat of the pending-questions file and one
+    listing of ``raw/answers/``; no file is read unless one of those changed.
     """
     from datetime import datetime, timedelta, timezone
 
     from athenaeum.answers import parse_pending_questions
     from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
 
-    blocks = [
-        pq.raw_block
-        for pq in parse_pending_questions(knowledge_dir / "wiki" / "_pending_questions.md")
-        if pq.answered
-    ]
+    pending_path = knowledge_dir / "wiki" / "_pending_questions.md"
+    seen = local.probe(pending_path)
     listing = storage.dir_view(knowledge_dir / "raw" / "answers").files.list()
     names = sorted(info.key.name for info in listing)
     digest = hashlib.sha256(
-        json.dumps([_ANSWER_PASS_RULES, blocks, names]).encode("utf-8")
+        json.dumps([_ANSWER_PASS_RULES, seen.mtime_ns, seen.size, names]).encode("utf-8")
     ).hexdigest()
-    present = bool(blocks or names)
     stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
     stamp = stamp if isinstance(stamp, dict) else {}
+    changed = stamp.get("digest") != digest
+    if changed:
+        present = bool(names) or (
+            seen.exists and any(pq.answered for pq in parse_pending_questions(pending_path))
+        )
+    else:
+        present = bool(stamp.get("present"))
     day_ago = datetime.now(timezone.utc) - timedelta(hours=_ANSWER_RETRY_HOURS)
     stale = str(stamp.get("at", "")) < day_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
-    return _Answers(digest, present, present and stamp.get("digest") != digest, present and stale)
+    return _Answers(digest, present, present and changed, present and stale)
 
 
-def _stamp_answer_pass(cache_dir: Path | None, digest: str) -> None:
+def _stamp_answer_pass(cache_dir: Path | None, seen: _Answers) -> None:
     from athenaeum.clock import now_iso
     from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _write_state
 
     try:
         _write_state(
             resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME,
-            {"digest": digest, "at": now_iso()},
+            {"digest": seen.digest, "present": seen.present, "at": now_iso()},
         )
     except OSError as exc:
         logging.getLogger(__name__).warning("ingest: cannot stamp the answer pass: %s", exc)
@@ -1277,10 +1281,10 @@ def _apply_answers(
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
-        _stamp_answer_pass(cache_dir, before.digest)  # not again until something changes
+        _stamp_answer_pass(cache_dir, before)  # not again until something changes
         return {"error": f"{type(exc).__name__}: {exc}"}
     if not stopped:
-        _stamp_answer_pass(cache_dir, _answers_to_apply(target, cache_dir).digest)
+        _stamp_answer_pass(cache_dir, _answers_to_apply(target, cache_dir))
     return {
         "applied": count,
         "decision_files_applied": decisions.applied,

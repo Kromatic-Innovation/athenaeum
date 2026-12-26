@@ -101,7 +101,18 @@ _CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
 _AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
 # A guard result, not a reason: the question has to be put again.
 _ASK_AGAIN = "ask-again"
-_ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
+# athenaeum#4242: a sentence counts only when it opens with one of these forms;
+# the rest of it is the reason. Nothing is read from the middle of a text.
+_END = r"(?:$|\s*[:.,;(\u2014-])"
+_SIDE_FORM_RE = re.compile(
+    rf"^side (?P<side>[ab])(?:\s*\([^)]*\))?(?:{_END}| is (?:the )?(?:more )?specific\b)"
+)
+_NEITHER_FORM_RE = re.compile(
+    rf"^neither(?:{_END}| (?:side )?(?:is )?(?:the )?more specific\b)"
+)
+_NO_CONFLICT_FORM_RE = re.compile(rf"^no conflict{_END}")
+_SUPERSEDES_FORM_RE = re.compile(rf"^([ab]) supersedes ([ab]){_END}")
+MOOT_FORM_RE = re.compile(rf"^moot{_END}")
 
 
 class _PageNames(Protocol):
@@ -124,6 +135,24 @@ def _first_line(answer_body: str) -> str:
         if line.strip():
             return " ".join(line.strip().strip("*\"'`").replace("_", " ").split()).lower()
     return ""
+
+
+def _opening_form(answer: str, *, direction: bool, contradiction: bool) -> tuple[str, str]:
+    """*answer* as ``(accepted words, the reason that followed them)``.
+
+    Returns ``(answer, "")`` when it opens with no unmistakable form.
+    """
+    for pattern, words in (
+        (_NO_CONFLICT_FORM_RE, "no conflict"),
+        (_NEITHER_FORM_RE if direction else None, "no conflict"),
+        (_SIDE_FORM_RE if direction else None, "{side}"),
+        (_SUPERSEDES_FORM_RE if contradiction else None, "{0} supersedes {1}"),
+    ):
+        match = pattern.match(answer) if pattern else None
+        if match:
+            said = words.format(*match.groups(), **match.groupdict())
+            return said, answer[match.end() :].strip(" :.,;\u2014-()")
+    return answer, ""
 
 
 def _find_sides(
@@ -571,6 +600,14 @@ def _apply(
     specific_named = _NAMED_SPECIFIC_RE.search(pq.description)
     is_direction = "Which side is the more specific claim?" in pq.description
     is_contradiction = "actually conflict" in pq.description
+    if MOOT_FORM_RE.match(answer) and one_line:
+        why = answer[len("moot") :].strip(" :.,;\u2014-()") or "nothing to apply"
+        return "closed", f"answered moot: {why}"
+    answer, reason_given = _opening_form(
+        answer, direction=is_direction, contradiction=is_contradiction
+    )
+    because = f"; reason: {reason_given}" if reason_given else ""
+
     accepted = ['"no conflict"']
     if is_contradiction:
         accepted += ['"A supersedes B"', '"B supersedes A"']
@@ -578,12 +615,13 @@ def _apply(
         accepted += ['"A"', '"B" (the more specific side)']
     elif specific_named:
         accepted += ['"yes" (write the declaration)']
+    accepted += ['"moot" (nothing to decide any more)']
 
     if _NO_CONFLICT_RE.match(answer) and " supersedes " not in answer:
         if missing:
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
-            return "held", _ONE_LINE_REASON
+            return "reword", " or ".join(accepted)
         if reason := _guard(pq, sides, store, location, pending_path, pages):
             return _refused(reason, sides)
         _clear_contested(pq, sides, pending_path)
@@ -597,6 +635,7 @@ def _apply(
         )
         return "applied", (
             "no conflict; recorded, and not raised again while both pages are unchanged"
+            + because
         )
 
     winner: int | None = None
@@ -615,11 +654,9 @@ def _apply(
             specific = 1 - ids.index(general)
 
     if winner is None and specific is None:
-        return "held", (
-            f"the answer is not one this question accepts; answer {' or '.join(accepted)}"
-        )
+        return "reword", " or ".join(accepted)
     if not one_line:
-        return "held", _ONE_LINE_REASON
+        return "reword", " or ".join(accepted)
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
     if reason := _guard(pq, sides, store, location, pending_path, pages):

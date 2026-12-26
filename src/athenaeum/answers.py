@@ -67,6 +67,9 @@ import hashlib
 import logging
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -634,6 +637,16 @@ def mint_unique_block_id(
 
 
 def _split_blocks(text: str) -> list[str]:
+    """:func:`_split_blocks_text`, remembered for the pass when one is running."""
+    memo = _SPLIT_TEXTS.get()
+    if memo is None:
+        return _split_blocks_text(text)
+    if text not in memo:
+        memo[text] = _split_blocks_text(text)
+    return list(memo[text])
+
+
+def _split_blocks_text(text: str) -> list[str]:
     """Split ``_pending_questions.md`` text into per-question blocks.
 
     Only a canonical question header (``## [DATE] Entity: "..." (from ...)`` —
@@ -706,7 +719,46 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+#: One pass's split files, by their exact text.
+_SPLIT_TEXTS: "ContextVar[dict[str, list[str]] | None]" = ContextVar(
+    "athenaeum_split_texts", default=None
+)
+
+#: One pass's parsed blocks, by their exact text.
+_PARSED_BLOCKS: "ContextVar[dict[str, PendingQuestion | None] | None]" = ContextVar(
+    "athenaeum_parsed_blocks", default=None
+)
+
+
+@contextmanager
+def parsing_each_block_once() -> Iterator[None]:
+    """Within this context a file text already split, or a block parsed, is not redone.
+
+    Each decision answer reads the whole pending file, so without this a pass
+    costs answers times blocks (athenaeum#4242).
+    """
+    token = _PARSED_BLOCKS.set({})
+    split_token = _SPLIT_TEXTS.set({})
+    try:
+        yield
+    finally:
+        _SPLIT_TEXTS.reset(split_token)
+        _PARSED_BLOCKS.reset(token)
+
+
 def _parse_block(
+    block_text: str, *, quiet: bool = False, block_index: int | None = None
+) -> PendingQuestion | None:
+    """:func:`_parse_block_text`, remembered for the pass when one is running."""
+    memo = _PARSED_BLOCKS.get()
+    if memo is None:
+        return _parse_block_text(block_text, quiet=quiet, block_index=block_index)
+    if block_text not in memo:
+        memo[block_text] = _parse_block_text(block_text, quiet=quiet, block_index=block_index)
+    return memo[block_text]  # no caller changes a parsed block in place
+
+
+def _parse_block_text(
     block_text: str, *, quiet: bool = False, block_index: int | None = None
 ) -> PendingQuestion | None:
     """Parse one block. Returns ``None`` on malformed input.
@@ -2357,13 +2409,18 @@ class _CorrectionPass:
         if self._page_files is None:
             from athenaeum.models import has_unreadable_frontmatter
 
-            view = storage.dir_view(self.index().wiki_directory())
+            index = self.index()
+            # The index parsed these already: they are not read a second time.
+            indexed = {path.name for _uid, _name, path in index.uid_pages()}
+            view = storage.dir_view(index.wiki_directory())
             stems: list[str] = []
             readable = True
             for info in view.pages.list(hidden=True):
                 if info.key.name.startswith("_"):
                     continue
                 stems.append(Path(info.key.name).stem)
+                if info.key.name in indexed:
+                    continue
                 try:
                     raw = view.pages.read(info.key.name)
                     if raw is None or has_unreadable_frontmatter(raw.decode("utf-8")):
@@ -2895,7 +2952,14 @@ def note_refused_answer(pending_path: Path, question_id: str, name: str) -> None
         return
 
 
-def _asked_again(pq: PendingQuestion, pages_line: str, answer_files: list[str]) -> str:
+#: In the note of a question put again because its answer was not in the accepted
+#: words; a second such answer is held instead (athenaeum#4242).
+_REWORD_MARK = "not one of the accepted words"
+
+
+def _asked_again(
+    pq: PendingQuestion, pages_line: str, answer_files: list[str], why: str = ""
+) -> str:
     """*pq* as an open question again, its answer kept as superseded.
 
     *answer_files* are the answers on disk for it now: each was given before
@@ -2922,19 +2986,19 @@ def _asked_again(pq: PendingQuestion, pages_line: str, answer_files: list[str]) 
             kept[i] = f"- [ ] {pq.question}"
             break
     answer = " ".join(_answer_body(pq).split())
-    note = (
-        f"{_SUPERSEDED_ANSWER_PREFIX} {answer} -- not applied: the pages could not be "
-        "shown to read as they did when this was asked, so please answer again"
+    why = why or (
+        "the pages could not be shown to read as they did when this was asked, "
+        "so please answer again"
     )
+    note = f"{_SUPERSEDED_ANSWER_PREFIX} {answer} -- not applied: {why}"
     reopened = f"{_REOPENED_PREFIX} {now_iso()}"
     if refused := sorted({*pq.refused_answers, *answer_files}):
         reopened += f" refused: {', '.join(refused)}"
-    return (
-        _with_pages_as_asked(
-            "\n".join(kept).rstrip("\n"), pages_line, note=f"{note}\n{reopened}"
-        )
-        + "\n"
-    )
+    body = "\n".join(kept).rstrip("\n")
+    added = f"{note}\n{reopened}"
+    if pages_line:
+        return _with_pages_as_asked(body, pages_line, note=added) + "\n"
+    return f"{body}\n{added}\n"
 
 
 def _rewrite_primary_after_conflict(
@@ -3376,6 +3440,24 @@ def ingest_answers(
                 # not say is taken to have.
                 if getattr(fold_outcome, "wrote", True):
                     shared.invalidate()
+            if fold_outcome[0] == "reword":
+                if _REWORD_MARK in pq.raw_block:
+                    fold_outcome = ("held", f"the answer is {_REWORD_MARK}; {fold_outcome[1]}")
+                else:
+                    asked = _asked_again(
+                        pq,
+                        pq.pages_as_asked,
+                        answer_files(pq.id) if answer_files else [],
+                        why=f"{_REWORD_MARK}. {fold_outcome[1]}",
+                    )
+                    held_rewrites[pq.raw_block] = asked
+                    primary_dirty = True
+                    unanswered.append(
+                        replace(pq, raw_block=asked, answered=False, answer_lines=[])
+                    )
+                    if report is not None:
+                        report.could_not_apply.append(f"{pq.id}: asked again in accepted words")
+                    continue
             if fold_outcome[0] == "held":
                 will_hold = True
 
@@ -3386,6 +3468,27 @@ def ingest_answers(
                 ruling_outcome = ("held", "no comparator applier wired into this run")
             else:
                 ruling_outcome = comparator_applier(pq)
+            if ruling_outcome[0] == "reword":
+                if _REWORD_MARK in pq.raw_block:
+                    ruling_outcome = (
+                        "held",
+                        f"the answer is {_REWORD_MARK}; answer {ruling_outcome[1]}",
+                    )
+                else:
+                    asked = _asked_again(
+                        pq,
+                        pq.pages_as_asked,
+                        answer_files(pq.id) if answer_files else [],
+                        why=f"{_REWORD_MARK}. Answer {ruling_outcome[1]}",
+                    )
+                    held_rewrites[pq.raw_block] = asked
+                    primary_dirty = True
+                    unanswered.append(
+                        replace(pq, raw_block=asked, answered=False, answer_lines=[])
+                    )
+                    if report is not None:
+                        report.could_not_apply.append(f"{pq.id}: asked again in accepted words")
+                    continue
             if ruling_outcome[0] == "reask":
                 asked = _asked_again(
                     pq, ruling_outcome[1], answer_files(pq.id) if answer_files else []
@@ -3573,7 +3676,9 @@ def ingest_answers(
                 assert fold_outcome is not None
                 outcome, detail = fold_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
-                if report is not None:
+                if outcome == "closed":
+                    closed_reason = detail
+                elif report is not None:
                     if outcome == "folded":
                         report.folds_applied += 1
                     elif outcome == "rejected":
@@ -3589,7 +3694,9 @@ def ingest_answers(
                 assert ruling_outcome is not None
                 outcome, detail = ruling_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
-                if report is not None:
+                if outcome == "closed":
+                    closed_reason = detail
+                elif report is not None:
                     if writeback_class == "comparator":
                         report.comparator_applied += 1
                         report.rulings_applied.append(f"{pq.id} ({pq.entity}): {detail}")
