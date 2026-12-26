@@ -43,6 +43,7 @@ be imported at that module's scope at all.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 
 from athenaeum.storage import local
@@ -120,6 +121,11 @@ def render_overflow_line(withheld_by_type: Mapping[str, int], *, at_least: bool)
     return template.format(count=count_str, types=types_str)
 
 
+def name_key(value: object) -> str:
+    """*value* as a name is compared: NFC, case and runs of whitespace ignored."""
+    return " ".join(unicodedata.normalize("NFC", str(value)).split()).casefold()
+
+
 def unmatched_name_terms(query: str, shown_text: str) -> list[str]:
     """The name-like words of *query* that appear nowhere in *shown_text*.
 
@@ -145,7 +151,8 @@ def unmatched_name_terms(query: str, shown_text: str) -> list[str]:
     ("parental leave policy"); see
     ``docs/measurements/abstention-cost-2026-11-21.md``.
     """
-    haystack = shown_text.casefold()
+    query = unicodedata.normalize("NFC", query)
+    haystack = unicodedata.normalize("NFC", shown_text).casefold()
     out: list[str] = []
     seen: set[str] = set()
     words = _QUERY_WORD_RE.findall(query)
@@ -173,6 +180,21 @@ def unmatched_name_terms(query: str, shown_text: str) -> list[str]:
         if folded not in haystack:
             out.append(term)
     return out
+
+
+def matched_aliases(query: str, aliases: Sequence[str], shown_text: str) -> list[str]:
+    """The *aliases* of one page that account for *query* finding it.
+
+    An alias counts when it is the whole query, or holds a name-like query word
+    that *shown_text* (the page's rendered block) does not.
+    """
+    wanted = name_key(query)
+    missing = [term.casefold() for term in unmatched_name_terms(query, shown_text)]
+    return [
+        alias
+        for alias in aliases
+        if name_key(alias) == wanted or any(term in name_key(alias) for term in missing)
+    ]
 
 
 def load_unmatched_names_template() -> str:

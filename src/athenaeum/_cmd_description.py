@@ -26,7 +26,7 @@ from athenaeum._cli_shared import (
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 @exit_when_compile_disabled("description")
@@ -51,6 +51,19 @@ def cmd_description(args: argparse.Namespace) -> int:
 
     client: Any = None
     config: dict[str, Any] | None = None
+    if args.only is not None and not args.stale:
+        print("error: --only is for --stale", file=sys.stderr)
+        return 2
+    if args.stale:
+        from athenaeum.storage import load_config
+
+        return _cmd_stale(
+            args,
+            facade_for(knowledge_root, None),
+            load_config(knowledge_root) if should_write else None,
+            str(wiki_root),
+        )
+
     if not args.mechanical:
         from athenaeum.provider import build_llm_client
         from athenaeum.provider_gate import store_allowed_providers
@@ -139,6 +152,150 @@ def cmd_description(args: argparse.Namespace) -> int:
             lock.release()
 
 
+def _cmd_stale(
+    args: argparse.Namespace,
+    store: "StorageFacade",
+    config: dict[str, Any] | None,
+    under: str,
+) -> int:
+    """``description backfill --stale`` (athenaeum#4290). No model is asked.
+
+    *config* is given when the pages are to be written, ``None`` for a dry run;
+    *under* is what the report says was scanned.
+    """
+    from athenaeum.storage import AccessDenied
+
+    try:
+        return _run_stale(args, store, config, under)
+    except AccessDenied as exc:
+        print(f"error: not allowed for this caller: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_stale(
+    args: argparse.Namespace,
+    store: "StorageFacade",
+    config: dict[str, Any] | None,
+    under: str,
+) -> int:
+    from athenaeum.page_description import (
+        apply_stale_descriptions,
+        build_stale_description_report,
+    )
+    from athenaeum.storage import BackendKeyError, local, read_file
+
+    should_write = config is not None
+    only: dict[str, str | None] | None = None
+    if args.only is not None:
+        path = args.only.expanduser()
+        try:
+            if local.probe(path).is_dir:
+                raise IsADirectoryError("it is a folder")
+            data = read_file(path)
+            if data is None:
+                raise FileNotFoundError("no such file")
+            listed_text = data.decode("utf-8-sig")
+        except (OSError, ValueError, local.LocalRefusal, BackendKeyError) as exc:
+            print(f"error: cannot read the list {args.only}: {exc}", file=sys.stderr)
+            return 1
+        only = {}
+        for number, line in enumerate(listed_text.splitlines(), start=1):
+            name, tab, new = line.partition("\t")
+            name, new = name.strip(), new.strip()
+            if not name or name.startswith("#"):
+                continue
+            if name in only or (tab and not new):
+                fault = "is listed twice" if name in only else "has a tab and no text"
+                print(
+                    f"error: line {number} of the list: {name} {fault}; nothing was written",
+                    file=sys.stderr,
+                )
+                return 2
+            only[name] = new or None
+
+    report = build_stale_description_report(
+        store, include_retired=args.include_retired, limit=args.limit, only=only
+    )
+    lock: "RunLock | int | None" = None
+    if should_write:
+        lock = _acquire_or_exit(store, args, config)
+        if isinstance(lock, int):
+            return lock
+
+    try:
+        changed, failed = apply_stale_descriptions(report) if should_write else (0, [])
+        for failure in failed:
+            print(f"error: not written: {failure}", file=sys.stderr)
+        listed = [
+            o
+            for o in report.outcomes
+            if o.reason in ("stale", "not-listed", "text-differs") or args.needs_person
+        ]
+        # Each listed page that was not (or in a dry run would not be) written.
+        left: dict[str, str] = {}
+        if only is not None:
+            outcomes = {o.page: o for o in report.outcomes}
+            for name in only:
+                o = outcomes.get(name)
+                if o is None:
+                    left[name] = (
+                        "no such page, it is retired or folded, or its description names "
+                        "no ended employer"
+                    )
+                elif o.reason != "stale":
+                    left[name] = f"{o.why} (source: {o.source})"
+            for failure in failed:
+                name, _colon, why = failure.partition(": ")
+                left[name] = why
+        status = 1 if failed or left else 0
+        if args.json:
+            payload = report.to_dict()
+            payload["applied"] = should_write
+            payload["files_changed"] = changed
+            payload["failed"] = failed
+            payload["pages"] = [
+                {
+                    "page": o.page,
+                    "reason": o.reason,
+                    "why": o.why,
+                    "from": o.previous,
+                    "to": o.description,
+                    "held": o.held,
+                    "source": o.source,
+                }
+                for o in listed
+            ]
+            payload["listed_not_written"] = [{"page": n, "why": w} for n, w in left.items()]
+            sys.stdout.write(json.dumps(payload) + "\n")
+            return status
+        print(f"scanned: {report.scanned} page(s) under {under}")
+        print(f"stale descriptions: {len(report.assignments)}")
+        counts = report.counts_by_reason()
+        for reason, count in counts.items():
+            if reason != "stale":
+                print(f"  {reason.replace('-', ' ')}: {count}")
+        if counts.keys() - {"stale"} and not args.needs_person:
+            print("  (--needs-person lists them)")
+        for o in listed:
+            old = " ".join((o.previous or "").split())
+            if o.description is not None:
+                print(f"  {o.page}: {old!r} -> {o.description!r} | source: {o.source}")
+            else:
+                held = " ".join(o.held.split())
+                print(f"  {o.page} ({o.why}): {old!r} | held: {held} | source: {o.source}")
+        for name, why in left.items():
+            print(f"  listed, not written: {name}: {why}")
+        print(
+            f"applied: {changed} file(s) written"
+            if should_write
+            else "dry run: nothing written (pass --apply to write)"
+        )
+        return status
+    finally:
+        if lock is not None and not isinstance(lock, int):
+            lock.release()
+
+
 def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum description`` and its ``backfill`` mode."""
     parser = subparsers.add_parser(
@@ -175,6 +332,27 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Report without writing. Already the default; OVERRIDES --apply "
         "when both are given (safe mode wins).",
+    )
+    backfill.add_argument(
+        "--stale",
+        action="store_true",
+        help="Instead of filling empty descriptions, replace one that says no more "
+        "than a job the history says has ended with the jobs it says are held, "
+        "keeping the first old text in description_previous. No LLM call.",
+    )
+    backfill.add_argument(
+        "--only",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="With --stale, change only the pages named in FILE, one path below "
+        "wiki/ per line. A tab and a new text after it allows that text only.",
+    )
+    backfill.add_argument(
+        "--needs-person",
+        action="store_true",
+        help="With --stale, also list each page that names an ended employer but "
+        "is not changed, with the reason and the held jobs.",
     )
     backfill.add_argument(
         "--mechanical",
