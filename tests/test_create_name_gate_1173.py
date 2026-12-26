@@ -67,7 +67,7 @@ from athenaeum.tiers import (
     resolve_create_name_escalate_max_chars,
     validate_create_name,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -762,7 +762,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -819,7 +819,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -875,7 +875,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -929,7 +929,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],

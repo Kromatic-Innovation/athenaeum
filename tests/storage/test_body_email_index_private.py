@@ -17,7 +17,11 @@ from pathlib import Path
 import pytest
 
 from athenaeum._cmd_index import cmd_registry
-from athenaeum.registry import BODY_EMAIL_INDEX_NAME, lookup_body_email
+from athenaeum.registry import (
+    BODY_EMAIL_INDEX_NAME,
+    body_email_index_state,
+    lookup_body_email,
+)
 from athenaeum.storage import local
 
 ADDRESS = "ada@example.org"
@@ -44,12 +48,13 @@ def test_body_email_index_is_a_private_cache_kind_and_never_written_at_the_knowl
     assert _build(kb) == 0
     assert not (kb / BODY_EMAIL_INDEX_NAME).exists()
     assert not list(kb.rglob(BODY_EMAIL_INDEX_NAME))
-    cached = _isolate_cache_dir / BODY_EMAIL_INDEX_NAME
+    cached = body_email_index_state(kb / "wiki").path
+    assert cached.parent == _isolate_cache_dir
     assert cached.is_file()
     assert stat.S_IMODE(cached.stat().st_mode) == 0o600
     assert lookup_body_email(open_test_store(kb), ADDRESS) == ["aaaa0001"]
     kind = local.kind("body_email_index")
-    assert kind.private and kind.relpath == BODY_EMAIL_INDEX_NAME
+    assert kind.private and kind.relpath == "registry-body-emails-{key}.json"
 
 
 def test_body_email_index_is_not_written_beside_a_custom_out_path(
@@ -60,7 +65,7 @@ def test_body_email_index_is_not_written_beside_a_custom_out_path(
     assert _build(kb, out) == 0
     assert out.is_file()
     assert not (out.parent / BODY_EMAIL_INDEX_NAME).exists()
-    assert (_isolate_cache_dir / BODY_EMAIL_INDEX_NAME).is_file()
+    assert body_email_index_state(kb / "wiki").path.is_file()
 
 
 def test_registry_build_removes_a_stale_root_sidecar(

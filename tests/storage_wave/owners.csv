@@ -169,6 +169,7 @@ wb23-spend-batch,tests/test_4191_batch_excluded_index.py
 wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
 wb10-merge-dedupe,tests/test_4193_merge_screen_config.py
+wb15-raw-recovery,tests/test_4222_batch_request_errors.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -183,6 +184,7 @@ wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_ledger_bounds_4171.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
+wb19-sync-federation,tests/test_access_log_head_note_4253.py
 wb19-sync-federation,tests/test_access_log_torn_4199.py
 wb19-sync-federation,tests/test_access_log_unsealed_4160.py
 wb19-sync-federation,tests/test_access_migrate.py
@@ -214,6 +216,8 @@ wa2-models,tests/test_attribution_metrics.py
 wb26-ops-health,tests/test_audit.py
 wb26-ops-health,tests/test_audit_1667.py
 wb26-ops-health,tests/test_audit_1869.py
+wb26-ops-health,tests/test_audit_config_env_4046.py
+wb26-ops-health,tests/test_audit_file_on_check.py
 wb26-ops-health,tests/test_audit_on_touch.py
 wb26-ops-health,tests/test_audit_on_touch_run_summary.py
 wb26-ops-health,tests/test_audit_queue.py
@@ -235,6 +239,8 @@ wb24-metrics,tests/test_backlog_price_sheet.py
 wb23-spend-batch,tests/test_batch_deadline_4159.py
 wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
+wb09-retire-erasure,tests/test_body_email_index_removal_4241.py
+wb03-pii-attribution,tests/test_body_email_index_roots_4046.py
 wb02-pii,tests/test_bounce_contract.py
 wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
@@ -273,6 +279,7 @@ wb27-cli-ledgers,tests/test_cli_external_wiki_root.py
 wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb27-cli-ledgers,tests/test_cli_store_forwarding_3919.py
+wb27-cli-ledgers,tests/test_cli_subparser_defaults_4046.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
 wx-shared,tests/test_clock.py
@@ -307,6 +314,7 @@ wb10-merge-dedupe,tests/test_comparator_phase2_integration.py
 wb10-merge-dedupe,tests/test_comparator_question_answers.py
 wb10-merge-dedupe,tests/test_compile_as_of.py
 wb21-storage-ops,tests/test_compile_routing_1949.py
+wl1-wl3-librarian,tests/test_compile_store_3919.py
 wa1-config,tests/test_config.py
 wa1-config,tests/test_config_intake_runtime_floor.py
 wa1-config,tests/test_config_local_accessors.py
@@ -352,6 +360,7 @@ wb23-spend-batch,tests/test_create_name_variant_gate_1657.py
 wb09-retire-erasure,tests/test_decay_bucket.py
 wb09-retire-erasure,tests/test_decay_bucket_classify.py
 wb09-retire-erasure,tests/test_decay_sweep.py
+wb06-answers,tests/test_decision_answer_faults_4044.py
 wb07-decisions-verdicts,tests/test_decision_answer_record_2530.py
 wb06-answers,tests/test_decision_answer_supersession_2514.py
 wb06-answers,tests/test_decision_answers.py
@@ -510,6 +519,7 @@ wx-shared,tests/test_json_utils.py
 wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
+wx-shared,tests/test_ledger_opens.py
 wb10-merge-dedupe,tests/test_ledger_yaml_dates_callers.py
 wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
@@ -553,6 +563,7 @@ wb05-mcp-memory,tests/test_mcp_remote_mode_safety.py
 wb05-mcp-memory,tests/test_mcp_remote_profile.py
 wb05-mcp-memory,tests/test_mcp_server.py
 wb05-mcp-memory,tests/test_mcp_steered_recall.py
+wb05-mcp-memory,tests/test_mcp_types_not_utf8.py
 wb24-metrics,tests/test_measure_cli.py
 wb25-ops-host,tests/test_measure_contradiction_baseline.py
 wb22-subjects-owner,tests/test_measure_coordinate_coverage_cli.py
@@ -681,6 +692,7 @@ wb07-decisions-verdicts,tests/test_queue_block_text.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
+wb06-answers,tests/test_quoted_headings_4248.py
 wb20-raise-witness,tests/test_raise_acceptance.py
 wb20-raise-witness,tests/test_raise_acceptance_ledger.py
 wb06-answers,tests/test_raise_decision.py
@@ -691,6 +703,7 @@ wb20-raise-witness,tests/test_raise_provenance.py
 wb20-raise-witness,tests/test_raise_retract.py
 wa2-models,tests/test_raw_member_subject_population.py
 wa1-config,tests/test_raw_retention.py
+wb14-intake,tests/test_raw_root_subfolder.py
 wx-shared,tests/test_read_blob_callers.py
 wb11-fold-repair,tests/test_read_only_surface.py
 wb27-cli-ledgers,tests/test_readme_commands.py
@@ -887,7 +900,7 @@ wb07-decisions-verdicts,tests/test_thinking_seam.py
 wa2-models,tests/test_tier1_junk_match.py
 wa2-models,tests/test_tier1_mention_density.py
 wa2-models,tests/test_tier4_dedup.py
-wb07-decisions-verdicts,tests/test_tier4_store_3919.py
+wb06-answers,tests/test_tier4_store_3919.py
 legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py

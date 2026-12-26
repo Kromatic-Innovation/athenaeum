@@ -711,13 +711,24 @@ def _torn(log: Path) -> None:
         )
 
 
+def _cut_off(log: Path) -> None:
+    """A write cut off part way: half a row and no newline, nothing appended since."""
+    last = log.read_text(encoding="utf-8").splitlines()[-1]
+    with log.open("a", encoding="utf-8") as out:
+        out.write(last[: len(last) // 2])
+
+
 def _unwritable(log: Path) -> None:
     log.chmod(0o400)
 
 
-@pytest.mark.parametrize("damage", [_unsealed, _torn, _unwritable])
+@pytest.mark.parametrize(
+    ("damage", "command"),
+    [(_unsealed, "verify"), (_torn, "reseal"), (_unwritable, "verify")],
+)
 def test_session_start_says_the_decision_log_needs_attention(
     damage: Callable[[Path], None],
+    command: str,
     kroot: Path,
     cache: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -728,7 +739,7 @@ def test_session_start_says_the_decision_log_needs_attention(
     try:
         notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
         assert "the access decision log" in notice
-        assert "athenaeum access log verify" in notice
+        assert f"athenaeum access log {command}" in notice
         assert _start("resume", monkeypatch, capsys) == ""
         assert _start("compact", monkeypatch, capsys) == ""
         assert _start("clear", monkeypatch, capsys) == ""
@@ -1230,3 +1241,14 @@ def test_rebuild_with_a_store_that_cannot_be_opened_is_refused_in_the_log(
     assert "rebuild: REFUSED: knowledge store could not be opened: no repository here" in _log(
         cache
     )
+
+
+def test_session_start_says_a_write_to_the_decision_log_was_cut_off(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cut_off(_decision_log(cache))
+
+    notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
+
+    assert "holds a torn line" in notice
+    assert "athenaeum access log reseal" in notice

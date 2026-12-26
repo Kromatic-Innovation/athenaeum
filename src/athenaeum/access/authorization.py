@@ -107,6 +107,7 @@ from athenaeum.storage import (
     flush_counts,
     is_own_read,
     local,
+    note_unlogged_refusal,
     using_authorizer,
     using_stamper,
 )
@@ -348,7 +349,9 @@ class AccessAuthorizer:
         self._config = config
         self._clock = clock
         self._root = Path(root)
-        self._cache_dir = cache_dir
+        # Fixed here, as a store fixes its own: the decision log, its head record and
+        # locks stay beside the audit log when the environment changes (athenaeum#3181).
+        self._cache_dir = local.cache_root(cache_dir)
         self._base = DefaultAuthorizer(config, self._root, vault_read_allowed=vault_read_allowed)
         self._adapters: dict[str, StorageAdapter] = available_adapters(config)
         if policy is None:
@@ -920,6 +923,7 @@ class AccessAuthorizer:
                 # about once and counted. Everyone else is refused below.
                 _warn_unlogged(self._cache_dir, exc)
                 return decision
+            note_unlogged_refusal(location)
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
 

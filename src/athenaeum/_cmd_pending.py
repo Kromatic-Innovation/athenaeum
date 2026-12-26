@@ -178,6 +178,18 @@ class _FoldPageLookup:
     def __init__(self, *, trust_misses: bool = False) -> None:
         self._names: dict[str, list[str]] | None = None
         self._trust_misses = trust_misses
+        self._owners: dict[str, set[str]] | None = None
+
+    def link_owners(
+        self, build: Callable[[], dict[str, set[str]]]
+    ) -> dict[str, set[str]]:
+        """Which pages answer to each link, built once until :meth:`forget_owners`."""
+        if self._owners is None:
+            self._owners = build()
+        return self._owners
+
+    def forget_owners(self) -> None:
+        self._owners = None
 
     def names_of(self, view: Any, page_id: str) -> list[str]:
         if self._names is not None:
@@ -466,7 +478,11 @@ def _resolve_fold_question(
         merge_id = _make_id(sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
 
-        answerer = f"agent:{pq.answered_by_agent}" if pq.answered_by_agent else "operator"
+        answerer = (
+            f"agent:{pq.answered_by_agent}"
+            if pq.answered_by_agent
+            else "an unidentified answerer" if pq.answerer_unknown else "operator"
+        )
         try:
             write_pending_merge(
                 merges_path,
@@ -556,9 +572,13 @@ def _resolve_fold_question(
 
     def _wrote() -> bool:
         try:
-            return bool(pair_names) and _versions() != before
+            wrote = bool(pair_names) and _versions() != before
         except Exception:  # noqa: BLE001 - unknown is taken as written
-            return True
+            wrote = True
+        # A fold changes which pages answer to a name.
+        if wrote and pages is not None:
+            pages.forget_owners()
+        return wrote
 
     try:
         outcome, detail = _attempt()
@@ -836,6 +856,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 comparator_applier=lambda pq: apply_comparator_answer(
                     pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
                 ),
+                on_names_changed=fold_pages.forget_owners,
                 answer_files=lambda decision_id: answer_file_names(store, decision_id),
         comparator_stamper=lambda pq: direction_pages_as_asked(
                     pq, pending_path=pending_path, pages=fold_pages
@@ -934,6 +955,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    for note in report.notes:
+        print(f"Note: {note}")
     # athenaeum#4158: printed only when there is something to say.
     if report.comparator_applied or report.coordinates_archived or report.could_not_apply:
         print(

@@ -215,7 +215,7 @@ class TestEveryWritePathRefuses:
                 ],
                 updated_uids=["recipe-loaf"],
                 escalations=[],
-                store=kb / "wiki",
+                store=wiki_store(kb / "wiki"),
                 index=index,
                 config=cfg,
             )
@@ -254,7 +254,7 @@ class TestEveryWritePathRefuses:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            store=kb / "wiki",
+            store=wiki_store(kb / "wiki"),
             index=wiki_index(kb / "wiki", reader=content_reader),
             config=cfg,
         )
@@ -281,7 +281,7 @@ class TestEveryWritePathRefuses:
             wiki_index(
                 kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
             ),
-            kb / "wiki",
+            wiki_store(kb / "wiki"),
             MagicMock(),
             valid_types=["recipe"],
             valid_tags=[],
@@ -702,7 +702,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            store=kb / "wiki",
+            store=wiki_store(kb / "wiki"),
             index=wiki_index(kb / "wiki", reader=content_reader),
             config=_config(),
         )

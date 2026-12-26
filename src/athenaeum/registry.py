@@ -33,11 +33,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+from collections.abc import Collection
+from pathlib import Path
 from typing import Any, Iterable
 
 from athenaeum import storage
+from athenaeum.clock import now_epoch
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, local
+from athenaeum.request_context import current_caller
+from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
+
+log = logging.getLogger(__name__)
 
 #: List-valued source-handle keys — each holds zero or more string handles.
 LIST_HANDLE_KEYS: tuple[str, ...] = (
@@ -214,11 +221,14 @@ def assert_handles_placed(
         )
 
 
-def _top_level_pages(store: storage.StorageFacade) -> list[tuple[str, str]]:
+def _top_level_pages(
+    store: storage.StorageFacade, refused: list[str] | None = None
+) -> list[tuple[str, str]]:
     """``(file name, text)`` of each readable top-level ``*.md`` page, sorted by name.
 
     A leading-underscore file is not a page and is left out; an unreadable or
-    non-UTF-8 file is skipped. A missing wiki directory yields nothing.
+    non-UTF-8 file is skipped. A missing wiki directory yields nothing. The name of a
+    page skipped because reading it was refused goes into *refused*.
     """
     files = dir_view(store.directory("wiki")).files
     found: list[tuple[str, str]] = []
@@ -231,9 +241,30 @@ def _top_level_pages(store: storage.StorageFacade) -> list[tuple[str, str]]:
             if raw is None:
                 continue
             found.append((name, raw.decode("utf-8")))
-        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            if refused is not None:
+                refused.append(name)
+        except (OSError, UnicodeDecodeError):
             continue
     return found
+
+
+def _page_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
+    """``(front matter, body)`` of a page; ``None`` front matter when it cannot be used.
+
+    A page whose block is a list or a bare value, or that the parser cannot build (an
+    impossible date, nesting too deep), is one page to skip, never a failed build.
+    """
+    try:
+        meta, body = parse_frontmatter(text)
+    except Exception:  # noqa: BLE001 - one page's text, whatever it raises
+        return None, ""
+    return (meta, body) if isinstance(meta, dict) else (None, body)
+
+
+def _warn_unusable(count: int) -> None:
+    if count:
+        log.warning("%d page(s) left out of the index: unusable front matter", count)
 
 
 def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
@@ -254,8 +285,10 @@ def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
     ``entity_count`` is ``0``.
     """
     entities: dict[str, dict[str, Any]] = {}
+    unusable = 0
     for _name, text in _top_level_pages(store):
-        meta, _ = parse_frontmatter(text)
+        meta, _ = _page_front_matter(text)
+        unusable += meta is None
         if not meta:
             continue
         uid = _clean_scalar(meta.get("uid"))
@@ -270,6 +303,7 @@ def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
             "handles": handles,
         }
 
+    _warn_unusable(unusable)
     ordered = {uid: entities[uid] for uid in sorted(entities)}
     return {
         "version": REGISTRY_VERSION,
@@ -322,7 +356,11 @@ def _is_person_page(meta: dict[str, Any] | None) -> bool:
     return bool(meta) and _clean_scalar(meta.get("type") if meta else "") == "person"
 
 
-def build_body_email_index(store: storage.StorageFacade) -> dict[str, Any]:
+def build_body_email_index(
+    store: storage.StorageFacade,
+    refused: list[str] | None = None,
+    read: list[str] | None = None,
+) -> dict[str, Any]:
     """Compile ``address digest -> [[uid, filename], ...]`` from page BODIES.
 
     One pass over the wiki's ``*.md`` pages at build time (athenaeum#2714), so a
@@ -330,20 +368,207 @@ def build_body_email_index(store: storage.StorageFacade) -> dict[str, Any]:
     are indexed; frontmatter addresses are not (they belong to the registry
     handle set / excluded store). Only ``type: person`` pages are indexed, so
     an address a non-person page merely mentions never resolves to that page.
-    Deterministic: sorted keys and entries.
+    Deterministic: sorted keys and entries. A page refused to this caller is left out
+    and named in *refused*: an index built that way is not complete.
     """
     index: dict[str, set[tuple[str, str]]] = {}
-    for name, text in _top_level_pages(store):
-        meta, body = parse_frontmatter(text)
+    unusable = 0
+    for name, text in _top_level_pages(store, refused):
+        if read is not None:
+            read.append(name)
+        meta, body = _page_front_matter(text)
+        unusable += meta is None
         uid = _clean_scalar(meta.get("uid")) if meta else ""
         if not uid or not _is_person_page(meta):
             continue
         for address in _body_emails(body):
             index.setdefault(body_email_key(address), set()).add((uid, name))
+    _warn_unusable(unusable)
     return {
         "version": REGISTRY_VERSION,
         "addresses": {k: [list(e) for e in sorted(index[k])] for k in sorted(index)},
     }
+
+
+def body_email_index_state(wiki: Path) -> local.State:
+    """The body-address index file of the knowledge root whose wiki is *wiki* (athenaeum#4046)."""
+    resolved = local.probe(wiki).resolved
+    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return local.state("body_email_index", key=key)
+
+
+def _page_name(entry: object) -> str | None:
+    """The file name of a well-formed ``[uid, file name]`` index entry, else ``None``."""
+    if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], str):
+        return entry[1]
+    return None
+
+
+def prune_body_email_index(wiki: Path, removed: Collection[str] | None = None) -> int | None:
+    """Take removed pages out of *wiki*'s body-address index (athenaeum#4241).
+
+    A caller that knows which page files it removed or renamed names them in
+    *removed*, and only their entries go: a folder that is half there for now costs
+    nothing. With ``None`` (``registry``, a record-only retire) the wiki folder is
+    listed once and an entry whose name it does not show goes. A folder that is
+    missing, cannot be listed or shows no page may only be briefly away (an empty
+    mount point), so then nothing goes: an emptied index would count as complete. A
+    malformed entry goes either way. A damaged file is emptied, and the next tick or
+    lookup rebuilds it. The unkeyed file of an older version is emptied: nothing
+    reads its entries. A failure is logged, never raised. Returns how many addresses
+    the root's index still holds, ``None`` when it has no usable file.
+    """
+    remaining = None
+    try:
+        state = body_email_index_state(wiki)
+        if local.probe(state.path).is_file:
+            addresses = _stored_addresses(state)[1]
+            if addresses is None:
+                # emptied, and still damaged enough for the next tick to rebuild
+                state.put({"version": REGISTRY_VERSION}, expect=local.ANY)
+                body_email_retry_state(wiki).delete()
+            else:
+                listed = local.page_names(wiki) if removed is None else None
+                if removed is None and not listed:
+                    log.warning(
+                        "body-address index: the wiki folder shows no page, so no "
+                        "entry is dropped"
+                    )
+                gone = set(removed or ())
+                kept = {
+                    key: live
+                    for key, entries in addresses.items()
+                    if isinstance(entries, list)
+                    and (
+                        live := [
+                            e
+                            for e in entries
+                            if (name := _page_name(e)) is not None
+                            and name not in gone
+                            and (not listed or name in listed)
+                        ]
+                    )
+                }
+                if kept != addresses:
+                    built = {"version": REGISTRY_VERSION, "addresses": kept}
+                    state.put(built, expect=local.ANY)
+                remaining = len(kept)
+    except Exception as exc:  # noqa: BLE001 - never stop a removal half way
+        _log_unpruned(exc)
+    try:
+        unkeyed = local.state("body_email_index_unkeyed")
+        if local.probe(unkeyed.path).is_file:
+            unkeyed.put({"version": REGISTRY_VERSION, "addresses": {}}, expect=local.ANY)
+    except Exception as exc:  # noqa: BLE001 - never stop a removal half way
+        _log_unpruned(exc)
+    return remaining
+
+
+def _log_unpruned(exc: Exception) -> None:
+    log.error(
+        "body-address index may still name a removed page (%s); run `athenaeum registry`",
+        type(exc).__name__,
+    )
+
+
+_SAVES_BODY_EMAIL_INDEX = ("cli", "hook", "librarian", "scheduled")
+
+
+#: How long a tick waits before it builds again an index that could not be saved.
+_RETRY_AFTER_SECONDS = 86400
+
+
+def _stored_addresses(state: local.State) -> tuple[bool, dict[str, Any] | None]:
+    """``(present, addresses)``: *addresses* is ``None`` when the file is damaged."""
+    try:
+        stored = state.get()
+    except (ValueError, OSError, RecursionError):
+        return True, None
+    if stored is None:
+        return False, None
+    value = stored.value
+    addresses = value.get("addresses") if isinstance(value, dict) else None
+    return True, addresses if isinstance(addresses, dict) else None
+
+
+def body_email_retry_state(wiki: Path) -> local.State:
+    """When a tick last failed to save *wiki*'s body-address index."""
+    key = hashlib.sha256(str(local.probe(wiki).resolved).encode("utf-8")).hexdigest()[:16]
+    return local.state("body_email_index_retry", key=key)
+
+
+def body_email_index_needs_build(wiki: Path) -> bool:
+    """Whether an upgraded machine still lacks a usable index file for *wiki*, and no
+    build failed to be saved within the last day. Opens no store."""
+    present, addresses = _stored_addresses(body_email_index_state(wiki))
+    if addresses is not None:
+        return False
+    if not present and not local.probe(local.state("body_email_index_unkeyed").path).is_file:
+        return False
+    if not local.page_names(wiki):
+        return False  # nothing to build from yet, and no reason to wait a day
+    retry = body_email_retry_state(wiki)
+    if not local.probe(retry.path).is_file:
+        return True
+    try:
+        failed = retry.get()
+        at = float(failed.value["at"]) if failed is not None else 0.0
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return True
+    # a time ahead of the clock, or no time at all, holds nothing back
+    return not 0 <= now_epoch() - at < _RETRY_AFTER_SECONDS
+
+
+def upgrade_body_email_index(store: storage.StorageFacade, wiki: Path) -> None:
+    """Build this root's body-address index where only the unkeyed one exists
+    (athenaeum#4046), so a long-running server does not rebuild it on every lookup.
+
+    A tick calls this: it never raises. What goes wrong is one warning, and the
+    build is not tried again for a day.
+    """
+    try:
+        if not body_email_index_needs_build(wiki):
+            return
+        # recorded first, so a build that fails part way also waits a day
+        body_email_retry_state(wiki).put({"at": now_epoch()}, expect=local.ANY)
+        # A lookup of an address nobody has: it builds and saves the index if it may.
+        lookup_body_email(store, "nobody@example.invalid")
+        if _stored_addresses(body_email_index_state(wiki))[1] is not None:
+            body_email_retry_state(wiki).delete()
+    except Exception as exc:  # noqa: BLE001 - never stop or fail a tick
+        log.warning("body-address index was not built: %s", type(exc).__name__)
+
+
+def _load_body_email_addresses(store: storage.StorageFacade, wiki: Path) -> object:
+    """The ``addresses`` map for this root, or ``None`` when no index was ever built.
+
+    A machine that upgraded has only the unkeyed file, which may hold another root's
+    pages, so it is never read: the index is built from this store instead. So is a
+    damaged file of this root.
+    """
+    state = body_email_index_state(wiki)
+    present, addresses = _stored_addresses(state)
+    if addresses is not None:
+        return addresses
+    if not present and not local.probe(local.state("body_email_index_unkeyed").path).is_file:
+        return None
+    refused: list[str] = []
+    read: list[str] = []
+    built = build_body_email_index(store, refused, read)
+    # Saved only when the whole wiki was read: by the owner's own command line or
+    # hook, or a scheduled or librarian run, with nothing refused. A narrower view
+    # would be kept as the index for everyone.
+    caller = current_caller()
+    if not read:  # missing or empty for now: an empty index would count as complete
+        log.warning("body-address index not saved: no page could be read")
+    elif refused:
+        log.warning("body-address index not saved: %d page(s) were refused", len(refused))
+    elif caller is not None and caller.system_name in _SAVES_BODY_EMAIL_INDEX:
+        try:
+            state.put(built, expect=local.ANY)
+        except (OSError, local.LocalRefusal):
+            log.warning("body-address index could not be saved; rebuilt for this call only")
+    return built["addresses"]
 
 
 def lookup_body_email(
@@ -357,9 +582,9 @@ def lookup_body_email(
     O(1) after one JSON load of the sidecar. Each hit is re-verified against
     its page (one file read per candidate, never a corpus scan), so a page
     edited since the build cannot resolve on an address it no longer carries.
-    The sidecar is the private ``body_email_index`` cache kind. Missing/unreadable/malformed
-    sidecar (a machine that never ran ``athenaeum registry``) returns ``[]``: the caller
-    reports plain ``no-match``.
+    The sidecar is the private ``body_email_index`` cache kind, one file per knowledge
+    root. Missing/unreadable/malformed sidecar (a machine that never ran ``athenaeum
+    registry``) returns ``[]``: the caller reports plain ``no-match``.
 
     *sidecar_cache* (issue athenaeum#3786): a dict the caller keeps for one
     read-only window, so many lookups load the sidecar once. The first call
@@ -371,13 +596,13 @@ def lookup_body_email(
         addresses = sidecar_cache["addresses"]
     else:
         try:
-            stored = local.state("body_email_index").get()
+            addresses = _load_body_email_addresses(store, wiki_path)
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
         except (OSError, ValueError):
             if sidecar_cache is not None:
                 sidecar_cache["addresses"] = None
             return []
-        raw = stored.value if stored is not None else None
-        addresses = raw.get("addresses") if isinstance(raw, dict) else None
         if sidecar_cache is not None:
             sidecar_cache["addresses"] = addresses
     entries = addresses.get(body_email_key(address)) if isinstance(addresses, dict) else None
@@ -398,7 +623,7 @@ def lookup_body_email(
             text = raw_page.decode("utf-8")
         except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
             continue
-        meta, body = parse_frontmatter(text)
+        meta, body = _page_front_matter(text)
         if _clean_scalar(meta.get("uid") if meta else "") != uid or not _is_person_page(meta):
             continue
         if any(a.lower() == wanted for a in _body_emails(body)):

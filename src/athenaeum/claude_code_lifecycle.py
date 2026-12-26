@@ -778,6 +778,12 @@ def access_log_warning() -> str:
             status = _run_within_timeout(_NOTICE_WAIT_SEC, log_status, cache_dir=cache_dir)
         except _HookTimeoutExceeded:
             return ""
+        if status.torn and status.state != "broken":
+            return (
+                "athenaeum: the access decision log holds a torn line: a write was cut "
+                "off. Your local work goes on; run `athenaeum access log reseal` to see "
+                "the repair."
+            )
         if status.state == "sealed":
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key="main")
             # ``size`` first: a log that was never written is not created here.
@@ -787,7 +793,7 @@ def access_log_warning() -> str:
         elif status.state == "unsealed":
             problem = "is unsealed"
         elif status.state == "broken":
-            problem = "is not recording"
+            problem = "is not recording" if status.refuses else "is damaged but still recording"
         else:  # busy: another process holds the lock
             return ""
     except Exception:  # noqa: BLE001 -- a notice must never stop a session

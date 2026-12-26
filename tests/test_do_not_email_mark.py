@@ -39,7 +39,7 @@ from unittest.mock import MagicMock
 from athenaeum.librarian import process_one, tier0_do_not_email_mark
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 
 def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
@@ -503,7 +503,7 @@ class TestProcessOneShortCircuits:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             client,
             valid_types=["person", "company"],
             valid_tags=[],

@@ -40,6 +40,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -69,6 +70,7 @@ from athenaeum.config import (
 from athenaeum.entity_index_cache import entity_index_for_uid
 from athenaeum.entity_schema import (
     QUERYABLE_FIELDS,
+    EntityTypesNotUtf8,
     declared_entity_classes,
     resolve_entity_classes_cached,
 )
@@ -230,6 +232,7 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
         "deferred": result.deferred,
         "applied": result.status == "applied",
         "apply_status": result.status,
+        "pending_write": bool(result.outcome and result.outcome.pending_write),
         "answer_file": str(result.path),
         "decision_id": decision_id,
     }
@@ -275,7 +278,7 @@ def _answer_record_kwargs(
     version, host ``unknown``) under whatever the caller supplied. *actor* is
     the athenaeum#2523 placeholder. It is dropped only for a named human
     answerer, whose id becomes the actor; an answerer of kind ``unknown``
-    keeps it, so a merge it decides is still stamped as human-originated
+    keeps it, so a merge it decides is stamped ``unknown:unattributed``
     rather than as a pipeline decision (and an ``agent`` answerer is stamped
     ``agent:<id>`` regardless, see ``decision_answers._decided_by``).
     """
@@ -876,6 +879,10 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
+
+#: The most entities one ``enumerate_entities`` call returns over HTTP (athenaeum#4229).
+#: Each one returned is a row in the access ledgers.
+REMOTE_ENUMERATE_CAP = 200
 
 
 def read_refused_message(reason: str, *, local: bool) -> str:
@@ -2345,11 +2352,14 @@ def _recall_via_backend(
         # scan on EVERY `recall(type=...)` call — ~28s per call against the
         # real corpus. Under `serve` it is now computed at most once per
         # process; a one-shot CLI is unaffected (it resolves once either way).
-        known_names = {
-            c.name
-            for c in resolve_entity_classes_cached(store, location=location)
-        }
-        unrecognized = [t for t in normalized_types if t not in known_names]
+        try:
+            known_names = {
+                c.name for c in resolve_entity_classes_cached(store, location=location)
+            }
+            unrecognized = [t for t in normalized_types if t not in known_names]
+        except EntityTypesNotUtf8 as exc:
+            unrecognized = []
+            unrecognized_note = f"\n\nNote: the type filter was not checked: {exc}."
         if unrecognized:
             classes_str = ", ".join(sorted(known_names)) if known_names else "(none)"
             unrecognized_note = (
@@ -4254,6 +4264,9 @@ def create_server(
             _declared_class_names = sorted(
                 declared_entity_classes(_wiki_store_arg, location=_wiki_location)
             )
+        except EntityTypesNotUtf8 as exc:
+            _declared_class_names = []
+            log.warning("%s; the server starts without the declared entity classes", exc)
         except storage.AccessDenied:
             # Even the operator is refused the store (no read grant, or a broken
             # policy). The server still starts, with no classes to describe, and
@@ -4383,6 +4396,49 @@ def create_server(
     # the default ``tools/list`` byte-identical.
     _candidate_tool_names: list[str] = []
 
+    def _record_or_raise(**kwargs: Any) -> None:
+        """Append one audit record, or log loudly and propagate on failure.
+
+        The logging is purely for operator-side diagnosability (an
+        ``error``-level line naming the path, the tool and the outcome,
+        BEFORE the ``OSError`` reaches the caller as a failed call) — it
+        changes nothing about the fail-closed decision above; the
+        ``raise`` is unconditional.
+        """
+        from athenaeum.audit_log import record_tool_call
+
+        # Every call site below only calls this when `audit_log_path is
+        # not None` -- asserted rather than re-checked so mypy narrows
+        # the `Path | None` parameter the same way the caller already
+        # has, instead of carrying an unreachable `None` branch here too.
+        assert audit_log_path is not None
+        caller = _current_caller()
+        # The id the access ledgers' rows for this call carry, so the two join.
+        kwargs["request_id"] = None if caller is None else caller.request_id
+        try:
+            record_tool_call(audit_log_path, **kwargs)
+        except OSError:
+            log.error(
+                "Failed to append a remote-audit-log record to %s "
+                "(tool=%r, outcome=%r): the audit log is unwritable "
+                "(full disk, permissions, or a read-only path). Failing "
+                "CLOSED: this call is reported as an error rather than "
+                "recorded unaudited.",
+                audit_log_path,
+                kwargs.get("tool_name"),
+                kwargs.get("outcome"),
+                exc_info=True,
+            )
+            raise
+
+    def _refused_by_policy(exc: BaseException) -> bool:
+        """Whether *exc* is the call being refused, not failing (athenaeum#4229)."""
+        from fastmcp.exceptions import ToolError
+
+        return _is_refusal(exc) or (
+            isinstance(exc, ToolError) and str(exc) == REMOTE_NOT_PERMITTED
+        )
+
     def _scope_guarded(fn: Any, required_scope: str) -> Any:
         """Wrap *fn* so a call without *required_scope* is refused.
 
@@ -4462,38 +4518,6 @@ def create_server(
         that denies either way.
         """
 
-        def _record_or_raise(**kwargs: Any) -> None:
-            """Append one audit record, or log loudly and propagate on failure.
-
-            The logging is purely for operator-side diagnosability (an
-            ``error``-level line naming the path, the tool and the outcome,
-            BEFORE the ``OSError`` reaches the caller as a failed call) — it
-            changes nothing about the fail-closed decision above; the
-            ``raise`` is unconditional.
-            """
-            from athenaeum.audit_log import record_tool_call
-
-            # Every call site below only calls this when `audit_log_path is
-            # not None` -- asserted rather than re-checked so mypy narrows
-            # the `Path | None` parameter the same way the caller already
-            # has, instead of carrying an unreachable `None` branch here too.
-            assert audit_log_path is not None
-            try:
-                record_tool_call(audit_log_path, **kwargs)
-            except OSError:
-                log.error(
-                    "Failed to append a remote-audit-log record to %s "
-                    "(tool=%r, outcome=%r): the audit log is unwritable "
-                    "(full disk, permissions, or a read-only path). Failing "
-                    "CLOSED: this call is reported as an error rather than "
-                    "recorded unaudited.",
-                    audit_log_path,
-                    kwargs.get("tool_name"),
-                    kwargs.get("outcome"),
-                    exc_info=True,
-                )
-                raise
-
         @functools.wraps(fn)
         def _guarded(*args: Any, **kwargs: Any) -> Any:
             from fastmcp.exceptions import InsufficientScopeError
@@ -4532,23 +4556,27 @@ def create_server(
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 if audit_log_path is not None:
+                    refused = _refused_by_policy(exc)
                     _record_or_raise(
                         tool_name=fn.__name__,
-                        outcome="error",
+                        outcome="refused" if refused else "error",
                         claims=claims,
                         args=args,
                         kwargs=kwargs,
-                        reason=type(exc).__name__,
+                        reason="not_permitted" if refused else type(exc).__name__,
                     )
                 raise
             if audit_log_path is not None:
+                # A tool that answers a refusal as a result rather than raising it.
+                refused = isinstance(result, dict) and result.get("error_code") == "forbidden"
                 _record_or_raise(
                     tool_name=fn.__name__,
-                    outcome="ok",
+                    outcome="refused" if refused else "ok",
                     claims=claims,
                     args=args,
                     kwargs=kwargs,
                     result=result,
+                    reason="not_permitted" if refused else None,
                 )
             return result
 
@@ -4564,6 +4592,26 @@ def create_server(
     except _access.PolicyError as _policy_error:
         _listing_policy = _policy_error
     _listing_over_http = transport == "http" or serve_auth is not None
+
+    def _whole_or_refused(fn: Any) -> Any:
+        """Refuse a read during which something was refused for want of a log row.
+
+        athenaeum#4229: the answer would otherwise be silently short, or empty.
+        """
+        from fastmcp.exceptions import ToolError
+
+
+        @functools.wraps(fn)
+        def _checked(*args: Any, **kwargs: Any) -> Any:
+            with storage.noting_unlogged_refusals() as refused:
+                result = fn(*args, **kwargs)
+            if refused:
+                raise ToolError(
+                    read_refused_message("audit-unwritable", local=not _over_http())
+                )
+            return result
+
+        return _checked
 
     def _register_tool(**kwargs: Any) -> Callable[[Any], Any]:
         def _register(fn: Any) -> Any:
@@ -4583,7 +4631,8 @@ def create_server(
                 # callable (so nothing in this closure breaks), but FastMCP
                 # never learns the tool exists.
                 return fn
-            registered = fn
+            annotations = kwargs.get("annotations") or {}
+            registered = _whole_or_refused(fn) if annotations.get("readOnlyHint") else fn
             if serve_auth is not None:
                 # Issue athenaeum#2384: the read/write class comes from the
                 # tool's OWN `readOnlyHint` annotation -- the one already
@@ -4592,9 +4641,8 @@ def create_server(
                 # never disagree with the annotation a client reads. A tool
                 # registered with no annotation requires the WRITE scope
                 # (`ServeAuth.required_scope` fails closed).
-                annotations = kwargs.get("annotations") or {}
                 registered = _scope_guarded(
-                    fn,
+                    registered,
                     serve_auth.required_scope(read_only=annotations.get("readOnlyHint")),
                 )
             return mcp.tool(**kwargs)(registered)
@@ -4766,6 +4814,22 @@ def create_server(
         from fastmcp.exceptions import ToolError
 
         _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+        if audit_log_path is not None and serve_auth is not None:
+            # athenaeum#4229: refused before any tool runs, so recorded here.
+            from fastmcp.server.dependencies import get_access_token
+
+            token = get_access_token()
+            # The call is refused whether or not this line can be written, and the
+            # caller is told so either way; the failure is logged where it happens.
+            with contextlib.suppress(OSError, storage.local.LocalRefusal):
+                _record_or_raise(
+                    tool_name=name,
+                    outcome="refused",
+                    claims=token.claims if token is not None else None,
+                    args=(),
+                    kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                    reason="not_permitted",
+                )
         raise ToolError(REMOTE_NOT_PERMITTED)
 
     _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
@@ -5080,6 +5144,10 @@ def create_server(
               actually implement today — exactly `["type"]`. Never advertises
               a field no filter implements.
         """
+        try:
+            classes = _entity_classes()
+        except EntityTypesNotUtf8 as exc:
+            return {"error": str(exc), "queryable_fields": list(QUERYABLE_FIELDS)}
         return {
             "classes": [
                 {
@@ -5089,7 +5157,7 @@ def create_server(
                     "observed": c.observed,
                     "fields": list(c.fields),
                 }
-                for c in _entity_classes()
+                for c in classes
             ],
             "queryable_fields": list(QUERYABLE_FIELDS),
         }
@@ -5298,6 +5366,10 @@ def create_server(
         include_split: bool = False,
     ) -> dict:
         include_sensitive_value = bool(include_sensitive)
+        # athenaeum#4229: a remote caller cannot ask for everything in one call.
+        capped = _over_http() and not 0 < limit <= REMOTE_ENUMERATE_CAP
+        if capped:
+            limit = REMOTE_ENUMERATE_CAP
         try:
             parsed_predicates = [_predicate_from_dict(p) for p in (predicates or [])]
             # Issue athenaeum#2383: under the sensitive-reads pin, a PII-scoped
@@ -5357,6 +5429,9 @@ def create_server(
             "next_cursor": result.next_cursor,
             "known_classes": list(result.known_classes),
         }
+        if capped and result.next_cursor is not None:
+            out["truncated"] = True
+            out["limit_applied"] = REMOTE_ENUMERATE_CAP
         return out
 
     # Issue athenaeum#965: same reason `recall`'s docstring is built above rather
@@ -5412,6 +5487,9 @@ def create_server(
                 documented deterministic tiebreak.
             limit: Max rows to return. `0` = unlimited (matching
                 `athenaeum people --limit 0`). Default {_ENUMERATE_DEFAULT_LIMIT}.
+                Over HTTP one call returns at most {REMOTE_ENUMERATE_CAP} rows, `0`
+                included; a result that ceiling cut carries `truncated: true` and
+                `limit_applied`, and `next_cursor` continues it.
             cursor: An opaque continuation token from a prior call's
                 `next_cursor`. Must be reused with the IDENTICAL
                 `entity_type`/`sort_key`/`descending` it was minted under.
@@ -6450,7 +6528,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

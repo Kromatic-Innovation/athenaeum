@@ -48,7 +48,9 @@ it:
   atomic (temp file + ``os.replace``, via :func:`athenaeum.storage.filestore.atomic_write_text`);
   records are applied in :func:`athenaeum.pii.iter_contact_records`'s own
   sorted order, preserving first-match-wins. The cache can only cost a
-  re-parse, never change an answer (AC1).
+  re-parse, never change an answer (AC1). Examining the surface is one ``stat``
+  per file and nothing else; it is listed record by record only when it holds a
+  symlink (athenaeum#4229).
 - **Modes at least as tight as the PII store it caches.** ``0600`` inside a
   ``0700`` directory, on create AND on rewrite (the rewrite path narrows an
   unexpectedly-wide existing file before replacing it — see :func:`_write_cache`
@@ -87,6 +89,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -175,6 +178,25 @@ def _stamp(path: Path) -> _Stamp | None:
     return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
 
 
+def _examined(contacts_root: Path) -> Iterator[tuple[Path, str, _Stamp]]:
+    """``(path, cache key, stamp)`` of each record, in the order the full scan reads them.
+
+    One ``stat`` per file (:func:`athenaeum.pii.contact_record_stamps`). A surface a
+    ``stat`` cannot answer for (a symlink in it) is listed and examined file by file.
+    """
+    stamps = pii.contact_record_stamps(contacts_root)
+    if stamps is not None:
+        for fpath, name in sorted((contacts_root / name, name) for name in stamps):
+            yield fpath, name, stamps[name]
+        return
+    for fpath in pii.iter_contact_records(contacts_root):
+        stamp = _stamp(fpath)
+        # Unstat-able (broken symlink, racing delete): the full scan's read would
+        # fail too and skip it. Not cached, retried next load.
+        if stamp is not None:
+            yield fpath, _record_key(contacts_root, fpath), stamp
+
+
 def _key_fingerprint(key: bytes) -> str:
     return erasure_content_hash(_KEY_FINGERPRINT_MARKER, key=key)
 
@@ -200,11 +222,13 @@ def _read_cache(
     contacts_root: Path,
     key_fingerprint: str | None,
     found: list[str] | None = None,
+    damaged: list[bool] | None = None,
 ) -> dict[str, tuple[_Stamp, _CachedRecord]] | None:
     """Parse the cache file, or ``None`` when missing, malformed, or built under a different key.
 
     With *key_fingerprint* ``None`` the key is not compared, and the fingerprint the file
-    was written under is appended to *found*; only its uids may be used that way.
+    was written under is appended to *found*; only its uids may be used that way. A file
+    that is there and cannot be parsed appends to *damaged*.
     """
     path = cache_path(contacts_root, cache_dir)
     try:
@@ -213,6 +237,8 @@ def _read_cache(
         return None
     except (OSError, ValueError) as exc:
         log.warning("contact index cache %s unreadable (%s); rebuilding", path, exc)
+        if damaged is not None and isinstance(exc, ValueError):
+            damaged.append(True)
         return None
     try:
         if (
@@ -231,7 +257,9 @@ def _read_cache(
             stamp = tuple(int(v) for v in stamp_raw)
             if len(stamp) != 4:
                 raise ValueError("bad stamp")
-            if uid_raw is not None and not isinstance(uid_raw, str):
+            # A record with no uid is written as "". A null is never written, so it
+            # means the file was damaged, and it is rebuilt (athenaeum#4229).
+            if not isinstance(uid_raw, str):
                 raise ValueError("bad uid")
             if not isinstance(hmacs_raw, list) or not all(
                 isinstance(h, str) and _HEX64_RE.match(h) for h in hmacs_raw
@@ -239,7 +267,7 @@ def _read_cache(
                 raise ValueError("bad hmacs")
             records[rel] = (
                 (stamp[0], stamp[1], stamp[2], stamp[3]),
-                _CachedRecord(uid=uid_raw, identifier_hmacs=tuple(hmacs_raw)),
+                _CachedRecord(uid=uid_raw or None, identifier_hmacs=tuple(hmacs_raw)),
             )
         return records
     # AttributeError too: a cache file whose `records` is null, a list or a
@@ -248,6 +276,8 @@ def _read_cache(
     # on PR athenaeum#2274).
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         log.warning("contact index cache %s malformed (%s); rebuilding", path, exc)
+        if damaged is not None:
+            damaged.append(True)
         return None
 
 
@@ -262,7 +292,7 @@ def _write_cache(
         "contacts_root": str(_resolved(contacts_root)),
         "key_fingerprint": key_fingerprint,
         "records": {
-            rel: [list(stamp), rec.uid, list(rec.identifier_hmacs)]
+            rel: [list(stamp), rec.uid or "", list(rec.identifier_hmacs)]
             for rel, (stamp, rec) in records.items()
         },
     }
@@ -410,16 +440,19 @@ def _load_for_uids(
     A uid is kept in the cache as it is, so over unchanged records no key is loaded.
     After a change the key already held, if any, is returned for the caller to refresh
     the cache with. With none held, the cache is written with uids only, under no key;
-    a later identifier lookup rebuilds it. A source that fails leaves the file alone.
+    a later identifier lookup rebuilds it. A source that fails leaves a cache that holds
+    digests alone. A damaged cache, or one already holding uids only, has nothing to
+    keep and is written all the same, so that an unchanged surface asks for no key.
     """
     found: list[str] = []
-    cached = _read_cache(cache_dir, contacts_root, None, found)
+    damaged: list[bool] = []
+    cached = _read_cache(cache_dir, contacts_root, None, found, damaged)
     old = cached or {}
-    present: list[tuple[Path, str, _Stamp]] = []
-    for fpath in pii.iter_contact_records(contacts_root):
-        stamp = _stamp(fpath)
-        if stamp is not None:
-            present.append((fpath, _record_key(contacts_root, fpath), stamp))
+    present: list[tuple[Path, str, _Stamp]] = [
+        (fpath, rel, stamp)
+        for fpath, rel, stamp in _examined(contacts_root)
+        if stamp is not None
+    ]
     changed = [p for p in present if p[1] not in old or old[p[1]][0] != p[2]]
     removed = len(set(old) - {rel for _, rel, _ in present})
 
@@ -449,7 +482,7 @@ def _load_for_uids(
         if uid:
             by_uid.setdefault(uid, []).append(fpath)
     wrote = False
-    if not failed and (cached is None or changed or removed):
+    if (not failed or damaged or found == [""]) and (cached is None or changed or removed):
         wrote = _write_cache(cache_dir, contacts_root, "", fresh)
     index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
     return index, LoadStats(
@@ -510,13 +543,7 @@ def load_with_stats(
     by_digest: dict[str, list[Path]] = {}
     reparsed = 0
     once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
-    for fpath in pii.iter_contact_records(contacts_root):
-        rel = _record_key(contacts_root, fpath)
-        stamp = _stamp(fpath)
-        if stamp is None:
-            # Unstat-able (broken symlink, racing delete): the full scan's
-            # read would fail too and skip it. Not cached, retried next load.
-            continue
+    for fpath, rel, stamp in _examined(contacts_root):
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp:
             record = prior[1]

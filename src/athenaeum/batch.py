@@ -1022,6 +1022,44 @@ def execute_batch(
     return BatchOutcome(batch_id=batch.id, results=results)
 
 
+#: Provider error types that say something about the request sent (athenaeum#4222).
+_REQUEST_ERROR_TYPES = frozenset(
+    {"invalid_request", "invalid_request_error", "request_too_large"}
+)
+
+
+def is_about_the_request(error_type: str, message: str) -> bool:
+    """Whether a per-request error would recur for the same file (athenaeum#4222).
+
+    Overload, rate limit, server, credential and billing errors would not. An
+    exhausted balance arrives as an invalid request, so its message is read too.
+    """
+    text = message.lower()
+    return error_type in _REQUEST_ERROR_TYPES and not (
+        "credit balance" in text or "billing" in text
+    )
+
+
+class BatchResults(dict[str, Any]):
+    """``{custom_id: Message | None}``, with why each ``errored`` one did."""
+
+    def __init__(self, results: Any = None) -> None:
+        super().__init__(results or {})
+        #: ``custom_id -> (provider error type, message)``; a copy keeps them.
+        self.errors: dict[str, tuple[str, str]] = dict(
+            getattr(results, "errors", {})
+        )
+
+    @property
+    def fault(self) -> str:
+        """The error type all of a batch of two or more errored with, else ``""``.
+
+        That points at the configuration or the provider, not at the files.
+        """
+        types = {self.errors.get(cid, ("",))[0] for cid in self}
+        return types.pop() if len(self) >= 2 and len(types) == 1 else ""
+
+
 def collect_batch_results(
     client: anthropic.Anthropic,
     batch_id: str,
@@ -1051,7 +1089,7 @@ def collect_batch_results(
     per-file failure path. Raises :class:`BatchExecutionError` if the results
     cannot be read at all.
     """
-    results: dict[str, Any] = {cid: None for cid in model_by_cid}
+    results = BatchResults({cid: None for cid in model_by_cid})
     by_model: dict[str | None, list[int]] = {}
     try:
         entries = with_retry(
@@ -1077,6 +1115,13 @@ def collect_batch_results(
                 # run), never on the keep-the-handle path. Counted by type so
                 # the two can be told apart in the run summary rather than
                 # only in log text.
+                if rtype == "errored":
+                    error = getattr(result, "error", None)
+                    error = getattr(error, "error", None) or error
+                    results.errors[entry.custom_id] = (
+                        str(getattr(error, "type", None) or "unknown"),
+                        str(getattr(error, "message", None) or ""),
+                    )
                 if out_result_types is not None and isinstance(rtype, str):
                     out_result_types[rtype] = out_result_types.get(rtype, 0) + 1
                 log.warning(
@@ -1089,6 +1134,15 @@ def collect_batch_results(
         raise BatchExecutionError(
             f"batch results failed ({description}): {exc}"
         ) from exc
+    if results.fault:
+        log.warning(
+            "every request of batch %s errored with %s (%s, model %s): taken as a "
+            "configuration or provider fault, so its files wait and are not set aside",
+            batch_id,
+            results.fault,
+            description,
+            ", ".join(sorted({m for m in model_by_cid.values() if m})) or "unknown",
+        )
     counts = [
         dict(zip(("model", *BATCH_COUNT_KEYS), (model, *totals)))
         for model, totals in by_model.items()
@@ -1195,6 +1249,16 @@ def _refuse_oversized_batch(
 
 class _BatchItemError(Exception):
     """A required per-request batch result was errored/canceled/expired."""
+
+
+def _note_request_error(
+    result: "BatchRunResult", st: "_FileState", results: Any, cid: str
+) -> None:
+    """Record why the provider errored *st*'s request *cid*, if it did."""
+    error = getattr(results, "errors", {}).get(cid)
+    if error is not None:
+        fault = bool(getattr(results, "fault", ""))
+        result.request_errors[st.raw.ref] = (st.raw, *error, fault)
 
 
 @dataclass
@@ -1312,6 +1376,11 @@ class BatchRunResult:
     #: Writes refused because the page lives on a ``read_only`` surface
     #: (athenaeum#2621); the raw file is retained, never deleted.
     read_only_refused: int = 0
+    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
+    #: file whose request the provider errored.
+    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+        default_factory=dict
+    )
     failed_refs: list[str] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
@@ -2048,7 +2117,9 @@ def process_batch_run(
     # has breached the ceiling we must not submit another batch that would run
     # to completion server-side. Defer every not-yet-resolved file and fall
     # through to finalize (which still writes the zero-cost T0 passthroughs).
-    t2_results: dict[str, Any] = dict(resume.t2_results) if resume is not None else {}
+    t2_results: dict[str, Any] = BatchResults(
+        resume.t2_results if resume is not None else None
+    )
     # A resumed run submits no tier-2 batch, so there is no pre-submit ceiling
     # decision to make here — the athenaeum#483 gate exists to refuse a SUBMIT, and
     # refusing one that is not happening would defer every collected file
@@ -2196,6 +2267,7 @@ def process_batch_run(
                     "Tier-2 batch result failed for %s — retried next run",
                     st.raw.ref,
                 )
+                _note_request_error(result, st, t2_results, st.t2_id)
                 st.failed = True
                 continue
             try:
@@ -2673,7 +2745,7 @@ def process_batch_run(
     # ``classify`` handle leaves ``t3_results`` unseeded and assembles/submits
     # a new tier-3 batch below, exactly like a fresh cohort.
     t3_results: dict[str, Any] = (
-        dict(resume.t3_results or {}) if resume is not None and _t3_seeded else {}
+        BatchResults(resume.t3_results) if resume is not None and _t3_seeded else {}
     )
     t3_ceiling = (
         None
@@ -3418,6 +3490,7 @@ def process_batch_run(
                 st.raw.ref,
                 exc,
             )
+            _note_request_error(result, st, t3_results, str(exc))
             result.failed_refs.append(st.raw.ref)
         except TransientAPIError as exc:
             log.error(
@@ -3482,6 +3555,11 @@ class BatchCollectResult:
     #: claim — the athenaeum#470 backlog-drain advisor must see them.
     collected_refs: list[str] = field(default_factory=list)
     #: Refs whose application failed; raw stays on disk, re-claimed next run.
+    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
+    #: file whose request the provider errored.
+    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+        default_factory=dict
+    )
     failed_refs: list[str] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
@@ -4280,6 +4358,7 @@ def collect_pending_batches(
         out.oversize_log_demoted += applied.oversize_log_demoted  # issue athenaeum#1248
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
+        out.request_errors.update(applied.request_errors)
         out.in_flight_refs.extend(applied.in_flight_refs)
         unresolved = (
             set(applied.failed_refs)

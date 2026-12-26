@@ -1155,6 +1155,7 @@ def line_break(last: bytes, data: bytes) -> bytes:
 #: After a wait that timed out, how long appends to that file stop waiting.
 _APPEND_STUCK_SECONDS = 30.0
 _append_stuck: dict[tuple[int, int], float] = {}  # (st_dev, st_ino) -> until
+_append_clock = time.monotonic  # a test seam
 
 
 @contextmanager
@@ -1172,7 +1173,7 @@ def append_turn(fd: int, wait_seconds: float = 2.0) -> Iterator[None]:
     """
     file = os.fstat(fd)
     key = (file.st_dev, file.st_ino)
-    now = time.monotonic()
+    now = _append_clock()
     stuck = _append_stuck.get(key, 0.0) > now
     deadline = now + (0.0 if stuck else wait_seconds)
     held = False
@@ -1181,9 +1182,9 @@ def append_turn(fd: int, wait_seconds: float = 2.0) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             held = True
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            if _append_clock() >= deadline:
                 if not stuck:
-                    _append_stuck[key] = time.monotonic() + _APPEND_STUCK_SECONDS
+                    _append_stuck[key] = _append_clock() + _APPEND_STUCK_SECONDS
                 break
             time.sleep(0.002)
         except OSError:
