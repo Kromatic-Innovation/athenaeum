@@ -243,10 +243,6 @@ def drain_spend_usd(ledger_path: Path, *, since: datetime) -> float:
     return total
 
 
-#: The locations a store alone stands for; a surface's folder needs passing instead.
-_DEFAULT_LOCATIONS = (None, storage.DEFAULT_ADAPTER_NAME)
-
-
 def run_drain(
     *,
     store: StorageFacade,
@@ -306,12 +302,10 @@ def run_drain(
     raw_dir = raw_store.directory("raw", location=raw_location)
     wiki_dir = wiki_store.directory("wiki", location=wiki_location)
 
-    # athenaeum#3919: ``librarian.run`` takes a root as a store, which stands for the
-    # store's default location only, or as the folder of any other (a surface). Hand it
-    # the store for the former and the folder for the latter, so a surface keeps its
-    # location.
-    raw_arg = raw_store if raw_location in _DEFAULT_LOCATIONS else raw_dir
-    wiki_arg = wiki_store if wiki_location in _DEFAULT_LOCATIONS else wiki_dir
+    # athenaeum#3919: ``librarian.run`` takes one store and locations of it.
+    home = store.directory()
+    if raw_store.directory() != home or wiki_store.directory() != home:
+        raise ValueError("raw_store and wiki_store must be over the knowledge store's root")
 
     def _raw_backlog(intake_dir: Path) -> int:
         return len(
@@ -384,11 +378,11 @@ def run_drain(
         )
 
         rc = run_fn(
-            raw_store=raw_arg,
+            store,
+            raw_location=raw_location,
             # athenaeum#3919: a window compiles the same folder the backlog counts.
-            **({} if raw_folder is None else {"raw_folder": raw_folder}),
-            wiki_store=wiki_arg,
-            store=store,
+            raw_folder=raw_folder,
+            wiki_location=wiki_location,
             max_files=max_files,
             max_runtime=0,
             batch_mode=True,

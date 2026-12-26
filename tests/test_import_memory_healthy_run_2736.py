@@ -73,9 +73,7 @@ def _staged_root(tmp_path: Path) -> Path:
 
 def _run(root: Path, tmp_path: Path, **kw: object) -> int:
     return run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         projects_root=tmp_path / "_no_projects",
         live_session_guard=False,
         **kw,  # type: ignore[arg-type]

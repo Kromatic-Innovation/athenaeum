@@ -90,7 +90,7 @@ class TestRunRefreshesIndex:
         raw_files = [p for p in (knowledge / "raw").rglob("*.md") if NOTE in p.read_text()]
         assert raw_files
 
-        def _fake_run(**kwargs: object) -> int:
+        def _fake_run(*args: object, **kwargs: object) -> int:
             # Stand-in for the LLM compile: page written, raw note deleted.
             (knowledge / "wiki" / "project-zephyr.md").write_text(PAGE, encoding="utf-8")
             for p in raw_files:
@@ -114,7 +114,7 @@ class TestRunRefreshesIndex:
 
         store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-        monkeypatch.setattr("athenaeum.librarian.run", lambda **k: 0)
+        monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: 0)
         monkeypatch.setattr(
             "athenaeum.librarian._reindex_would_change",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
@@ -138,7 +138,7 @@ class TestRunRefreshesIndex:
 
         store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-        monkeypatch.setattr("athenaeum.librarian.run", lambda **k: compile_rc)
+        monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: compile_rc)
         monkeypatch.setattr("athenaeum.librarian._reindex_would_change", lambda *a, **k: True)
 
         def _boom(*a: object, **k: object) -> None:
@@ -158,7 +158,7 @@ class TestRunRefreshesIndex:
 
         store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-        monkeypatch.setattr("athenaeum.librarian.run", lambda **k: 0)
+        monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: 0)
 
         def _interrupt(*a: object, **k: object) -> bool:
             raise KeyboardInterrupt

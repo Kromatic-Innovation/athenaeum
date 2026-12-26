@@ -10,9 +10,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.cli import main
 from athenaeum.librarian import _apply_tier3_results, _compile_store, process_one, run
 from athenaeum.models import EscalationItem, ProcessingResult, RawFile
-from athenaeum.storage import StorageFacade, location_of
+from athenaeum.storage import StorageFacade, facade_for, location_of
 from tests.store_support import wiki_index
 
 
@@ -119,8 +120,8 @@ def test_run_fails_once_for_a_wiki_that_is_no_location(tmp_path: Path) -> None:
     raw.parent.mkdir(parents=True)
     raw.write_text("A note.\n", encoding="utf-8")
     (root / "other").mkdir()
-    code = run(
-        raw_store=root / "raw", wiki_store=root / "other", store=root, dry_run=True
+    code = main(
+        ["run", "--knowledge-root", str(root), "--wiki-root", str(root / "other"), "--dry-run"]
     )
     assert code == 1
     assert not list(root.rglob("*stuck*"))
@@ -191,7 +192,8 @@ def test_run_refuses_a_surface_not_directly_under_the_root_once(
         "athenaeum.librarian.process_one", lambda raw, *a, **k: compiled.append(raw.ref)
     )
     stats: dict = {}
-    code = run(raw_store=root / "raw", wiki_store=surface, store=root, out_run_stats=stats)
+    store = facade_for(root)
+    code = run(store, wiki_location="shared", out_run_stats=stats)
     assert code == 1
     assert compiled == []
     assert stats.get("stuck_files", []) == []

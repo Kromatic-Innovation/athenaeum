@@ -631,7 +631,7 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
     def compile_once(**kwargs: Any) -> int:
         kstore = storage.open_facade(storage.load_config(root), root)
         with storage.acting_as(RequestContext.system("cli")):
-            return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+            return run(kstore, **kwargs)
 
     def pages() -> dict[str, str]:
         return {
@@ -726,7 +726,7 @@ def _decide_only(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def _compile(root: Path, **kwargs: Any) -> int:
     kstore = storage.open_facade(storage.load_config(root), root)
     with storage.acting_as(RequestContext.system("cli")):
-        return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+        return run(kstore, **kwargs)
 
 
 def _no_prefill(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1094,7 +1094,7 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
         (sessions / f"2024041{n}T120000Z-aabbccd{n}.md").write_text("A note.\n")
         kstore = storage.open_facade(storage.load_config(root), root)
         with storage.acting_as(RequestContext.system("cli")):
-            assert run(raw_store=kstore, wiki_store=kstore, store=kstore, cache_dir=cache_dir) == 0
+            assert run(kstore, cache_dir=cache_dir) == 0
 
     compile_once(0)
     assert stub.seen["alpha person"] == 1

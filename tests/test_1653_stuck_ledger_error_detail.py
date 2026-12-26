@@ -45,6 +45,7 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import RawFile
+from athenaeum.storage import facade_for
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     error_detail,
@@ -372,9 +373,7 @@ class TestRunHarnessCallSites:
 
         stats: dict = {}
         run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,
@@ -433,9 +432,7 @@ class TestRunHarnessCallSites:
 
         stats: dict = {}
         run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,
@@ -481,9 +478,7 @@ class TestRunHarnessCallSites:
         def _run() -> dict:
             stats: dict = {}
             run(
-                raw_store=root / "raw",
-                wiki_store=root / "wiki",
-                store=root,
+                facade_for(root),
                 max_api_calls=100,
                 max_runtime=0,
                 out_run_stats=stats,

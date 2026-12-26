@@ -174,9 +174,7 @@ def test_a_non_boolean_setting_fails_the_run(tmp_path: Path) -> None:
     kb = _kb(tmp_path, cfg)
     assert (
         run(
-            raw_store=_store_over(kb),
-            wiki_store=_store_over(kb),
-            store=_store_over(kb),
+            _store_over(kb),
             merge_only=True,
         )
         == 1
@@ -678,9 +676,7 @@ def test_sentinel_with_the_hold_on_reaches_no_commit_of_either_repository(
     _put_raw(kb, f"Mail {ROUTED} and {DISCARDED}.\n")  # written straight into raw intake
     caplog.set_level(logging.INFO)
     run(
-        raw_store=_store_over(kb),
-        wiki_store=_store_over(kb),
-        store=_store_over(kb),
+        _store_over(kb),
         push_after_run=True,
     )
     assert ROUTED not in _all_history(kb) and DISCARDED not in _all_history(kb)
@@ -703,9 +699,7 @@ def test_sentinel_with_the_hold_off_and_a_failing_vault_commits_the_file_and_nam
     _put_raw(kb, f"Mail {ROUTED}.\n")
     caplog.set_level(logging.INFO)
     run(
-        raw_store=_store_over(kb),
-        wiki_store=_store_over(kb),
-        store=_store_over(kb),
+        _store_over(kb),
         push_after_run=True,
     )
     assert ROUTED in _git(kb, "show", f"HEAD:{RAW_REL}")
@@ -719,7 +713,7 @@ def test_run_summary_counts_held_files(tmp_path: Path, caplog: pytest.LogCapture
     kb = _kb(tmp_path, cfg)
     _put_raw(kb, "no declared type here\n")
     caplog.set_level(logging.INFO)
-    run(raw_store=_store_over(kb), wiki_store=_store_over(kb), store=_store_over(kb))
+    run(_store_over(kb))
     segment = _summary_segment(caplog)
     assert "raw-screen" in segment and "held=1" in segment
 
@@ -733,7 +727,7 @@ def test_a_run_with_no_rule_commits_raw_files_untouched_and_reports_no_phase(
     raw = _put_raw(kb, f"Mail {ROUTED}.\n")
     original = raw.read_bytes()
     caplog.set_level(logging.INFO)
-    run(raw_store=_store_over(kb), wiki_store=_store_over(kb), store=_store_over(kb))
+    run(_store_over(kb))
     assert raw.read_bytes() == original
     assert _git(kb, "show", f"HEAD:{RAW_REL}") == original.decode("utf-8")
     assert _summary_segment(caplog) == ""
@@ -748,9 +742,7 @@ def test_screening_runs_before_the_first_snapshot_of_a_run(tmp_path: Path) -> No
     _put_raw(kb, f"Mail {ROUTED}.\n")
     head = _git(kb, "rev-parse", "HEAD").strip()
     run(
-        raw_store=_store_over(kb),
-        wiki_store=_store_over(kb),
-        store=_store_over(kb),
+        _store_over(kb),
         merge_only=True,
     )
     assert ROUTED not in _all_history(kb)
@@ -824,9 +816,7 @@ def test_a_run_prints_the_notice_when_the_rule_is_loaded(
     kb = _kb(tmp_path, cfg)
     caplog.set_level(logging.WARNING)
     run(
-        raw_store=_store_over(kb),
-        wiki_store=_store_over(kb),
-        store=_store_over(kb),
+        _store_over(kb),
         merge_only=True,
     )
     assert raw_screening.NOTICE_TEXT in [r.getMessage() for r in caplog.records]

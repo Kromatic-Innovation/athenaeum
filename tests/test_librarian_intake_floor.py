@@ -87,9 +87,7 @@ class TestIntakeFloorDefaultOff:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -132,9 +130,7 @@ class TestIntakeFloorForcesEarlierYield:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -168,9 +164,7 @@ class TestIntakeFloorForcesEarlierYield:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -221,9 +215,7 @@ class TestOversizedFloorRefused:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -256,9 +248,7 @@ class TestOversizedFloorRefused:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )

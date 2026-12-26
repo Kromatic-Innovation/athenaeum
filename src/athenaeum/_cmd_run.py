@@ -30,6 +30,7 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.logconf import configure_logging
 from athenaeum.registry import upgrade_body_email_index
+from athenaeum.storage import local as local_storage
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -370,17 +371,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused = refuse_if_migration_pending(store)
     if refused is not None:
         return refused
-    raw_root = args.raw_root or (knowledge_root / "raw")
+    # athenaeum#3919: run() takes the store and locations of it. A --raw-root names a
+    # folder inside raw/ (refused above otherwise) and a --wiki-root the store's wiki/
+    # folder or a surface root.
+    raw_folder = None
+    if args.raw_root is not None:
+        raw_folder = local_storage.subfolder_of(args.raw_root.expanduser(), knowledge_root / "raw")
+    wiki_location = None
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
+    if args.wiki_root is not None:
+        try:
+            wiki_location = storage.location_of(store, args.wiki_root, "wiki")
+        except TypeError as exc:
+            print(f"error: `run` --wiki-root: {exc}", file=sys.stderr)
+            return 1
 
     # Issue athenaeum#309: a --dry-run reads nothing mutating, so it does NOT take the
     # single-machine run lock. A real run acquires it so overlapping runs
     # (nightly cron + manual) don't race wiki writes or the API-call budget.
     if args.dry_run:
         return run(
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            store,
+            raw_folder=raw_folder,
+            wiki_location=wiki_location,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,
@@ -418,9 +431,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         # athenaeum#4046: so no server has to rebuild the index on every lookup.
         upgrade_body_email_index(store, knowledge_root / "wiki")
         rc = run(
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            store,
+            raw_folder=raw_folder,
+            wiki_location=wiki_location,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,

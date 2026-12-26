@@ -690,9 +690,7 @@ class TestRunHeartbeatWiring:
             calls["n"] += 1
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=False,
             max_runtime=0,
             retire=False,
@@ -712,9 +710,7 @@ class TestRunHeartbeatWiring:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
         root = self._seed_root(tmp_path)
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=False,
             max_runtime=0,
             retire=False,

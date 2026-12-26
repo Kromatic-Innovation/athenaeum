@@ -18,7 +18,7 @@ from athenaeum.corrections import find_correction_batches
 from athenaeum.intake import check_raw_retention, discover_raw_files
 from athenaeum.intake_audit import find_unclaimed_raw_files
 from athenaeum.librarian import run
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import content_reader_for, facade_for
 from tests.test_librarian_deadline import _seed_knowledge_root
 
 _IN_FOLDER = "notes/20261201T000000Z-bbbb2222.md"
@@ -44,9 +44,9 @@ def _no_provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def _compiled_refs(
-    monkeypatch: pytest.MonkeyPatch, root: Path, raw_root: Path
+    monkeypatch: pytest.MonkeyPatch, root: Path, raw_folder: str | None = None
 ) -> tuple[set[str], set[str]]:
-    """The refs a run over *raw_root* hands the compile, and the stuck-ledger keys."""
+    """The refs a run over *raw_folder* hands the compile, and the stuck-ledger keys."""
     seen: set[str] = set()
 
     def fail(raw, *args, **kwargs):
@@ -60,9 +60,8 @@ def _compiled_refs(
     # The store is held open, as the command holds it.
     held = storage.facade_for(root)
     run(
-        raw_store=raw_root,
-        wiki_store=root / "wiki",
-        store=root,
+        held,
+        raw_folder=raw_folder,
         max_api_calls=100,
         max_runtime=0,
         out_run_stats=stats,
@@ -97,8 +96,8 @@ def test_sub_folder_run_keeps_the_refs_and_ledger_keys_of_a_whole_run(
 ) -> None:
     whole_root = _knowledge_root(tmp_path / "whole")
     part_root = _knowledge_root(tmp_path / "part")
-    whole_refs, whole_keys = _compiled_refs(monkeypatch, whole_root, whole_root / "raw")
-    part_refs, part_keys = _compiled_refs(monkeypatch, part_root, part_root / "raw" / "notes")
+    whole_refs, whole_keys = _compiled_refs(monkeypatch, whole_root)
+    part_refs, part_keys = _compiled_refs(monkeypatch, part_root, "notes")
 
     assert part_refs == {ref for ref in whole_refs if ref.startswith("notes/")}
     assert part_keys == {key for key in whole_keys if key.startswith("notes/")}
@@ -111,7 +110,15 @@ def test_a_link_inside_raw_limits_the_run_to_the_folder_it_names(
 ) -> None:
     root = _knowledge_root(tmp_path)
     (root / "raw" / "alias").symlink_to(root / "raw" / "other", target_is_directory=True)
-    refs, _keys = _compiled_refs(monkeypatch, root, root / "raw" / "alias")
+    refs: set[str] = set()
+
+    def fail(raw, *args, **kwargs):
+        refs.add(raw.ref)
+        raise ValueError("boom")
+
+    monkeypatch.setattr("athenaeum.librarian.process_one", fail)
+    alias = root / "raw" / "alias"
+    main(["run", "--knowledge-root", str(root), "--raw-root", str(alias)])
     assert {ref.split("/")[0] for ref in refs} == {"other"}
 
 
@@ -120,9 +127,7 @@ def test_run_refuses_a_raw_folder_outside_raw(tmp_path: Path, folder: str) -> No
     root = _knowledge_root(tmp_path)
     with pytest.raises(ValueError, match="not a folder inside raw/"):
         run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             raw_folder=folder,
             dry_run=True,
         )
@@ -218,7 +223,7 @@ def test_a_ref_in_the_exempt_manifest_is_skipped_by_both_runs(
     for name, folder in (("whole", ()), ("part", ("notes",))):
         root = _knowledge_root(tmp_path / name)
         mark_exempt(storage.facade_for(root), [_IN_FOLDER])
-        refs, _keys = _compiled_refs(monkeypatch, root, root.joinpath("raw", *folder))
+        refs, _keys = _compiled_refs(monkeypatch, root, *folder)
         # A file of a source's subfolder has the ref "<source>/<name>".
         assert "notes/20261201T000000Z-cccc3333.md" in refs
         assert _IN_FOLDER not in refs
@@ -249,5 +254,5 @@ def test_every_phase_of_a_run_is_handed_the_folder(
     for name in walks:
         monkeypatch.setattr(librarian, name, spy(name))
     root = _knowledge_root(tmp_path)
-    _compiled_refs(monkeypatch, root, root / "raw" / "notes")
+    _compiled_refs(monkeypatch, root, "notes")
     assert handed == {name: {"notes"} for name in walks}

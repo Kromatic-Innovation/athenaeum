@@ -359,9 +359,7 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
         )
         assert rc == 0
@@ -392,9 +390,7 @@ class TestRunPullIntegration:
         monkeypatch.setattr(librarian, "_capture_head", spy_capture_head)
 
         rc = librarian.run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )
@@ -408,9 +404,7 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
             dry_run=True,
             pull_before_run=True,
@@ -425,9 +419,7 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch, succeed=False)
         rc = run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )
@@ -445,9 +437,7 @@ class TestRunPullIntegration:
         )
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
             # No explicit pull_before_run — must resolve via yaml.
         )
@@ -465,9 +455,7 @@ class TestRunPullIntegration:
         )
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_store=_store_over(pull_root),
-            wiki_store=_store_over(pull_root),
-            store=_store_over(pull_root),
+            _store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )

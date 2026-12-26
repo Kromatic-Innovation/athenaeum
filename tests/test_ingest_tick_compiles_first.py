@@ -185,9 +185,7 @@ class _Harness:
     def run(self, *, max_runtime: int, triggered: bool = True, **kwargs: Any) -> int:
         self.stats: dict[str, Any] = {}
         return run(
-            raw_store=_store_over(self.root),
-            wiki_store=_store_over(self.root),
-            store=_store_over(self.root),
+            _store_over(self.root),
             max_api_calls=kwargs.pop("max_api_calls", 100),
             max_runtime=max_runtime,
             out_run_stats=self.stats,

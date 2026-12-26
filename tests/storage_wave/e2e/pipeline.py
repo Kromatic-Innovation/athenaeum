@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from athenaeum.storage import facade_for
 from tests.storage_wave.support import Guard, run_entry
 from tests.store_support import queue_store, wiki_index, wiki_store
 
@@ -79,9 +80,7 @@ def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     def go() -> None:
         with acting_as(_caller()):
             librarian.run(
-                raw_store=root / RAW,
-                wiki_store=root / WIKI,
-                store=root,
+                facade_for(root),
                 dry_run=False,
                 retire=False,
                 push_after_run=False,

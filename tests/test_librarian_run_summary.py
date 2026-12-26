@@ -344,9 +344,7 @@ class TestCleanRunSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -381,9 +379,7 @@ class TestDurableRunSummaryLedger:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -406,9 +402,7 @@ class TestDurableRunSummaryLedger:
 
         for _ in range(2):
             rc = run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_api_calls=100,
             )
             assert rc == 0
@@ -458,9 +452,7 @@ class TestEconomicsWiring:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -537,9 +529,7 @@ class TestEconomicsWiring:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -601,9 +591,7 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -670,9 +658,7 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -715,9 +701,7 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=3600,
         )
@@ -782,9 +766,7 @@ class TestNoBehaviorChange:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=2,
         )
 
@@ -852,9 +834,7 @@ class TestEntityOutputTokensPerCall:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -886,9 +866,7 @@ class TestEntityOutputTokensPerCall:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 

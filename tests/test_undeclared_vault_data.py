@@ -309,7 +309,7 @@ class TestWritersRefuse:
 
         root = _fixture(tmp_path / "kb")
         before = _snapshot(root)
-        assert run(raw_store=root / "raw", wiki_store=root / "wiki", store=root) == 1
+        assert run(facade_for(root)) == 1
         assert _snapshot(root) == before
         assert "fields: [emails, phones, former_emails, alt_emails]" in capsys.readouterr().err
 

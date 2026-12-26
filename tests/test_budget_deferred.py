@@ -109,9 +109,7 @@ class TestDeferredManifest:
 
         # Budget of 1: file 1 burns 2 calls, files 2+3 are deferred.
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=1,
         )
 
@@ -159,9 +157,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=100,
         )
 
@@ -188,9 +184,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=1,
         )
 
@@ -222,9 +216,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
         )
 
         assert rc == 0
@@ -264,9 +256,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
         )
 
         assert rc == 0
@@ -295,9 +285,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             dry_run=True,
             max_api_calls=1,
         )
@@ -324,11 +312,10 @@ class TestDeferredManifest:
         )
         caplog.set_level(logging.INFO, logger="athenaeum")
 
-        kwargs = dict(raw_store=kstore, wiki_store=kstore)
         # Run 1: file 0 processed (and deleted), files 1+2 deferred.
-        assert run(store=kstore, max_api_calls=1, **kwargs) == 0
+        assert run(kstore, max_api_calls=1) == 0
         # Run 2: file 1 processed, file 2 deferred.
-        assert run(store=kstore, max_api_calls=1, **kwargs) == 0
+        assert run(kstore, max_api_calls=1) == 0
 
         text = (root / "wiki" / "_deferred_work.md").read_text(encoding="utf-8")
         assert text.count("# Deferred work — librarian run budget exhausted") == 1
@@ -359,9 +346,7 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_files=2,
             max_api_calls=1,
         )
@@ -402,9 +387,7 @@ class TestDeferredManifest:
 
         # Budget 1: file 0 fails (burns nothing), file 1 burns 2, file 2 trips.
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=1,
         )
 
@@ -471,9 +454,7 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=None,
         )
 
@@ -499,9 +480,7 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=200,
         )
 
@@ -539,9 +518,7 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=None,
         )
 
@@ -592,9 +569,7 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=None,
         )
 
@@ -632,9 +607,7 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=100,
         )
 
@@ -659,9 +632,7 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=None,
         )
 
@@ -689,9 +660,7 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=None,
         )
 
@@ -768,9 +737,7 @@ class TestRunLevelBudgetThreading:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=5,
         )
 
@@ -842,9 +809,7 @@ class TestEarlyReturnPathsClearStaleManifest:
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             **{mode: True},
         )
 
@@ -865,9 +830,7 @@ class TestEarlyReturnPathsClearStaleManifest:
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             dry_run=True,
             **{mode: True},
         )
@@ -901,9 +864,7 @@ class TestStrictBudget:
         kstore = _open_store(root)
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=1,
             strict_budget=True,
         )
@@ -920,9 +881,7 @@ class TestStrictBudget:
         kstore = _open_store(root)
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=1,
         )
 
@@ -936,9 +895,7 @@ class TestStrictBudget:
         kstore = _open_store(root)
 
         rc = run(
-            raw_store=kstore,
-            wiki_store=kstore,
-            store=kstore,
+            kstore,
             max_api_calls=50,
             strict_budget=True,
         )

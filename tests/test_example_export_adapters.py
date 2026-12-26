@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main as athenaeum_main
+from athenaeum.storage import facade_for
 from tests.conftest import FakeLLMClient
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -348,9 +349,7 @@ def test_compile_of_the_output_produces_pages(
     wiki = kb / "wiki"
     before = {p.name for p in wiki.glob("*.md")}
     code = run(
-        raw_store=kb / "raw",
-        wiki_store=wiki,
-        store=kb,
+        facade_for(kb),
         max_api_calls=50,
         provider_override="api",
     )

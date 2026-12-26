@@ -685,72 +685,28 @@ class TestDefaultCompileBatch:
     of the function under test); neither makes a real compile call.
     """
 
-    def test_passes_raw_and_wiki_roots_derived_from_knowledge_root(
+    def test_runs_the_store_of_the_named_root(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
-        """AC2: a real call records the raw and wiki directories (``raw_store`` /
-        ``wiki_store``) under the NAMED root, never missing and never pointing
-        outside it."""
-        recorded: dict[str, object] = {}
+        """AC2: a real call runs the store opened on the NAMED root. ``run`` has no
+        default root (athenaeum#3919), so no other corpus can be compiled."""
+        recorded: list[object] = []
+        options: dict[str, object] = {}
 
-        def _fake_run(**kwargs: object) -> int:
-            recorded.update(kwargs)
+        def _fake_run(store: object, **kwargs: object) -> int:
+            recorded.append(store)
+            options.update(kwargs)
             return 0
 
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
 
-        knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(open_test_store(knowledge_root), max_files=7, max_api_calls=42)
+        opened = open_test_store(tmp_path / "named-root")
+        rc = _default_compile_batch(opened, max_files=7, max_api_calls=42)
 
         assert rc == 0
-        # Fails loudly (KeyError) if either kwarg is missing, as the
-        # pre-fix call left them. athenaeum#2582.
-        raw_root = recorded["raw_store"]
-        wiki_root = recorded["wiki_store"]
-        assert raw_root == knowledge_root / "raw"
-        assert wiki_root == knowledge_root / "wiki"
-        assert knowledge_root in Path(raw_root).parents
-        assert knowledge_root in Path(wiki_root).parents
-        assert recorded["store"] == knowledge_root
-        assert recorded["max_files"] == 7
-        assert recorded["max_api_calls"] == 42
-
-    def test_default_roots_are_never_touched(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
-    ) -> None:
-        """AC3 counter-example: with ``librarian.run``'s OWN defaults
-        pointed at a sentinel directory (mirroring its real
-        ``DEFAULT_RAW_ROOT``/``DEFAULT_WIKI_ROOT`` contract — a param used
-        only when a caller omits the keyword), an import into a temp root
-        leaves the sentinel directory untouched. Regressing to the pre-fix
-        call (the knowledge root only) would make this stand-in fall back
-        to its own sentinel defaults and write there — failing this test.
-        """
-        sentinel_raw = tmp_path / "sentinel-home" / "raw"
-        sentinel_wiki = tmp_path / "sentinel-home" / "wiki"
-
-        def _fake_run(
-            *,
-            raw_store: Path = sentinel_raw,
-            wiki_store: Path = sentinel_wiki,
-            **_: object,
-        ) -> int:
-            # Simulate a real compile touching both roots it was given —
-            # exactly what the home-corpus pass athenaeum#2582 reported did.
-            raw_store.mkdir(parents=True, exist_ok=True)
-            wiki_store.mkdir(parents=True, exist_ok=True)
-            (raw_store / "touched.marker").write_text("x", encoding="utf-8")
-            return 0
-
-        monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
-
-        knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(open_test_store(knowledge_root), max_files=5, max_api_calls=10)
-
-        assert rc == 0
-        assert (knowledge_root / "raw" / "touched.marker").exists()
-        assert not sentinel_raw.exists()
-        assert not sentinel_wiki.exists()
+        assert recorded == [opened]
+        assert options["max_files"] == 7
+        assert options["max_api_calls"] == 42
 
 
 def _stub_claude(bin_dir: Path, body: str = "exit 1") -> Path:

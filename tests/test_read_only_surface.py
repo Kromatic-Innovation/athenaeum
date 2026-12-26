@@ -319,7 +319,7 @@ class TestEveryWritePathRefuses:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(kb.with_name(kb.name + "-cache")))
-        librarian.run(raw_store=kb / "raw", wiki_store=kb / "wiki", store=kb)
+        librarian.run(facade_for(kb))
         assert raw_path.exists(), "a read-only refusal must never consume the raw"
         assert page.read_bytes() == before
 
@@ -873,6 +873,6 @@ class TestRunEndSnapshotNeverCommitsInAMount:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
-        librarian.run(raw_store=kr / "raw", wiki_store=kr / "wiki", store=kr)
+        librarian.run(facade_for(kr))
         assert _git(repo, "rev-parse", "HEAD") == head
         assert _git(repo, "status", "--porcelain") == "?? dirty.md"

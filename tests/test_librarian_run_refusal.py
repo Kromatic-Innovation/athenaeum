@@ -468,9 +468,7 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -519,9 +517,7 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             allow_degraded=True,
         )

@@ -591,9 +591,7 @@ class TestBatchModeCLI:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=False,
         )
         assert rc == 0
@@ -728,9 +726,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_sync),
-                wiki_store=_store_over(root_sync),
-                store=_store_over(root_sync),
+                _store_over(root_sync),
                 now=frozen_now,
             )
             == 0
@@ -748,9 +744,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_batch),
-                wiki_store=_store_over(root_batch),
-                store=_store_over(root_batch),
+                _store_over(root_batch),
                 batch_mode=True,
                 now=frozen_now,
             )
@@ -869,9 +863,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 batch_mode=True,
                 now=datetime(2026, 1, 1, tzinfo=timezone.utc),
             )
@@ -910,9 +902,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_sync),
-                wiki_store=_store_over(root_sync),
-                store=_store_over(root_sync),
+                _store_over(root_sync),
                 now=frozen_now,
             )
             == 0
@@ -923,9 +913,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_batch),
-                wiki_store=_store_over(root_batch),
-                store=_store_over(root_batch),
+                _store_over(root_batch),
                 batch_mode=True,
                 now=frozen_now,
             )
@@ -995,18 +983,14 @@ class TestBatchSyncEquivalence:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: sync_client)
         _patch_uids(monkeypatch)
         rc_sync = run(
-            raw_store=_store_over(root_sync),
-            wiki_store=_store_over(root_sync),
-            store=_store_over(root_sync),
+            _store_over(root_sync),
         )
 
         batch_client = _FakeClient(responder, allow_sync=False)
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: batch_client)
         _patch_uids(monkeypatch)
         rc_batch = run(
-            raw_store=_store_over(root_batch),
-            wiki_store=_store_over(root_batch),
-            store=_store_over(root_batch),
+            _store_over(root_batch),
             batch_mode=True,
         )
 
@@ -1046,9 +1030,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_sync),
-                wiki_store=_store_over(root_sync),
-                store=_store_over(root_sync),
+                _store_over(root_sync),
             )
             == 0
         )
@@ -1058,9 +1040,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_batch),
-                wiki_store=_store_over(root_batch),
-                store=_store_over(root_batch),
+                _store_over(root_batch),
                 batch_mode=True,
             )
             == 0
@@ -1113,9 +1093,7 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_store=_store_over(root_batch),
-                wiki_store=_store_over(root_batch),
-                store=_store_over(root_batch),
+                _store_over(root_batch),
                 batch_mode=True,
             )
             == 0
@@ -1239,9 +1217,7 @@ class TestBatchSelfResolvingGuard:
         _patch_uids(monkeypatch)
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
 
@@ -1274,9 +1250,7 @@ class TestBatchBudget:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=1,
             batch_mode=True,
         )
@@ -1312,9 +1286,7 @@ class TestBatchBudget:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=0,
             batch_mode=True,
         )
@@ -1338,9 +1310,7 @@ class TestBatchBudget:
 class TestPhase2BudgetGate:
     def _run(self, root: Path, cap: int) -> int:
         return run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=cap,
             batch_mode=True,
         )
@@ -1461,9 +1431,7 @@ class TestBatchSpendCeiling:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -1510,9 +1478,7 @@ class TestBatchSpendCeiling:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -1568,9 +1534,7 @@ class TestNonTransientBatchErrors:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1618,9 +1582,7 @@ class TestBatchFailures:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         # Failure accounting matches the sync path: failed files → exit 1.
@@ -1658,9 +1620,7 @@ class TestBatchFailures:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1691,9 +1651,7 @@ class TestSamePageMerges:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -1818,9 +1776,7 @@ class TestBatchDedupDivergence:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -1866,9 +1822,7 @@ class TestMidAssemblyFailure:
         monkeypatch.setattr(batch_mod, "tier3_merge_params", boom)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1955,9 +1909,7 @@ class TestSectionScopedMergeBothTransports:
         monkeypatch.setattr(batch_mod, "tier3_merge_params", spy)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -2140,9 +2092,7 @@ class TestBatchDryRun:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=True,
             batch_mode=True,
         )
@@ -2175,9 +2125,7 @@ class TestBatchTruncationRetry:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -2525,9 +2473,7 @@ class TestLibrarianDeadlineThreading:
 
         stats: dict[str, Any] = {}
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -3247,9 +3193,7 @@ class TestCollectOrderingAndIndexFreshness:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
         )
 
@@ -3278,9 +3222,7 @@ class TestCollectOrderingAndIndexFreshness:
 
         stats: dict[str, Any] = {}
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -3309,9 +3251,7 @@ class TestCollectOrderingAndIndexFreshness:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
             dry_run=True,
         )
@@ -3725,9 +3665,7 @@ class TestHandleReconciliation:
 
         stats: dict[str, Any] = {}
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -3999,9 +3937,7 @@ class TestPerKnobBatchTransport:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         assert rc == 0

@@ -434,7 +434,7 @@ class TestRunDrainLoop:
         start = datetime(2026, 7, 10, tzinfo=timezone.utc)
         calls = {"n": 0}
 
-        def fake_run(**_kwargs):
+        def fake_run(*args: object, **_kwargs):
             i = calls["n"]
             calls["n"] += 1
             drained, cost = per_window[i] if i < len(per_window) else (0, 0.0)
@@ -466,31 +466,36 @@ class TestRunDrainLoop:
         )
         return kwargs, calls, backlog
 
-    def test_run_fn_gets_the_store_for_a_default_location_and_the_folder_for_a_surface(
+    def test_run_fn_gets_the_store_and_the_surface_wiki_location(
         self, tmp_path: Path
     ) -> None:
-        # athenaeum#3919: a store stands for its default location only, so a surface
-        # (a non-default wiki) must reach ``run_fn`` as its folder or it is lost.
+        # athenaeum#3919: ``run`` takes one store; a surface (a non-default wiki)
+        # must reach ``run_fn`` as its location or it is lost.
         kwargs, _calls, backlog = self._harness(tmp_path, 1, [(1, 0.1)])
         ks = kwargs["store"]
         surface_dir = tmp_path / "surface"
 
         class _Surfaced:
-            def directory(self, namespace: str, *, location: str | None = None) -> Path:
+            def directory(
+                self, namespace: str | None = None, *, location: str | None = None
+            ) -> Path:
+                if namespace is None:
+                    return ks.directory()
                 assert location == "surface"
                 return surface_dir
 
         seen: dict[str, object] = {}
 
-        def run_fn(**kw: object) -> int:
-            seen.update(kw)
+        def run_fn(*args: object, **kw: object) -> int:
+            seen.update(kw, args=args)
             backlog[0] = 0
             return 0
 
         kwargs.update(run_fn=run_fn, wiki_store=_Surfaced(), wiki_location="surface")
         assert drain.run_drain(max_usd=10.0, **kwargs) == 0
-        assert seen["raw_store"] is ks and seen["store"] is ks
-        assert seen["wiki_store"] == surface_dir
+        assert seen["args"] == (ks,)
+        assert seen["raw_location"] is None
+        assert seen["wiki_location"] == "surface"
 
     def test_heartbeat_is_threaded_into_every_window(self, tmp_path: Path) -> None:
         # Issue athenaeum#1230: the drain loop forces max_runtime=0 (unbounded —
@@ -502,7 +507,7 @@ class TestRunDrainLoop:
         received: list[object] = []
         backlog = [20]
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             received.append(kwargs.get("heartbeat"))
             backlog[0] = 0  # this window drains the whole (fake) backlog
             return 0

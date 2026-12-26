@@ -120,7 +120,6 @@ def cmd_drain(args: argparse.Namespace) -> int:
         facade_for,
         load_config,
         location_of,
-        resolve_store_arg,
     )
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
@@ -173,19 +172,11 @@ def cmd_drain(args: argparse.Namespace) -> int:
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
     # A folder inside raw/ limits the drain to it; the intake stays <knowledge-root>/raw.
     raw_folder = _local_storage.subfolder_of(raw_root, knowledge_root / "raw")
-    if raw_folder is not None:
-        raw_root = knowledge_root / "raw"
-    raw_is_default = raw_root == knowledge_root / "raw"
-    if raw_is_default:
-        backlog_store, backlog_location = facade_for(knowledge_root, config), None
-    else:
-        backlog_store, backlog_location = resolve_store_arg(raw_root, "raw_root")
     backlog = len(
         discover_raw_files(
-            backlog_store,
+            facade_for(knowledge_root, config),
             config,
-            reader=content_reader_for(raw_root.parent, config),
-            location=backlog_location,
+            reader=content_reader_for(knowledge_root, config),
             raw_folder=raw_folder,
         )
     )
@@ -243,20 +234,15 @@ def cmd_drain(args: argparse.Namespace) -> int:
 
     knowledge_store = facade_for(knowledge_root)
     # athenaeum#3919: the raw intake and wiki are the knowledge store's own; a --raw-root
-    # names another raw location (resolved once, here) and a --wiki-root names one of the
-    # store's wiki locations (resolved above).
-    if raw_is_default:
-        raw_store, raw_location = knowledge_store, None
-    else:
-        raw_store, raw_location = backlog_store, backlog_location
+    # is a folder of that intake and a --wiki-root one of the store's wiki locations
+    # (both resolved above).
     lock = _acquire_or_exit(knowledge_store, args, config)
     if isinstance(lock, int):
         return lock
     try:
         return drain.run_drain(
             store=knowledge_store,
-            raw_store=raw_store,
-            raw_location=raw_location,
+            raw_store=knowledge_store,
             raw_folder=raw_folder,
             wiki_store=knowledge_store,
             wiki_location=wiki_location,

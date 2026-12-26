@@ -358,9 +358,7 @@ class TestRunDistinctGiveUpLog:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         messages = [r.getMessage() for r in caplog.records]
@@ -398,9 +396,7 @@ class TestRunDistinctGiveUpLog:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         messages = [r.getMessage() for r in caplog.records]

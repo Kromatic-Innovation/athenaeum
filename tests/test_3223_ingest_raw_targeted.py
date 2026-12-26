@@ -489,9 +489,9 @@ class TestDryRun:
         seen: list[dict[str, Any]] = []
         real_run = lib.run
 
-        def spy(**kwargs: Any) -> int:
+        def spy(*args: Any, **kwargs: Any) -> int:
             seen.append(kwargs)
-            return real_run(**kwargs)
+            return real_run(*args, **kwargs)
 
         monkeypatch.setattr(lib, "run", spy)
         result = _ingest(root, tmp_path, "sessions/*.md", dry_run=True)
@@ -676,8 +676,6 @@ class TestPhaseGating:
         stats: dict[str, Any] = {}
         store = _store(root)
         rc = lib.run(
-            store,
-            store,
             store,
             max_api_calls=50,
             out_run_stats=stats,

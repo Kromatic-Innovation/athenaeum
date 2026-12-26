@@ -209,9 +209,7 @@ class TestExactNameMatchIsHandledButNotByTier1:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=10,
         )
 
@@ -286,9 +284,7 @@ class TestDecoratedNameMismatchStillDuplicates:
         monkeypatch.setattr("athenaeum.tiers.tier3_merge", _fake_tier3_merge)
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=10,
         )
 

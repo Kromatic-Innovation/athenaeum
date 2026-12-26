@@ -109,7 +109,7 @@ def _compile(knowledge: Path) -> None:
     from athenaeum.librarian import run
 
     store = facade_for(knowledge)
-    run(raw_store=store, wiki_store=store, store=store)
+    run(store)
 
 
 def test_owner_preference_compiles_and_recall_returns_it(

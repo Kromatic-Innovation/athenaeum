@@ -314,7 +314,7 @@ def test_a_compile_keeps_lookalike_text_in_one_open_block(
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
     _patch_uids(monkeypatch)
     store = _store_over(root)
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch) == 0
+    assert run(store, batch_mode=batch) == 0
     pending = root / "wiki" / "_pending_questions.md"
 
     blocks = parse_pending_questions(pending)
