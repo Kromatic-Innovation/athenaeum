@@ -36,6 +36,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum.request_context import RequestContext
@@ -215,3 +216,23 @@ def close_index_stores() -> None:
     """
     while _INDEX_STORES:
         storage.close_facade(_INDEX_STORES.pop())
+
+
+def run_roots(ctx: Any) -> Any:
+    """Give a run context a test built itself what :func:`athenaeum.librarian.run` sets.
+
+    athenaeum#3919: the librarian's ``_wiki_res``, ``_raw_res`` and ``_knowledge_store``
+    no longer turn a context's folders into stores; they read ``knowledge_res``,
+    ``wiki_res`` and ``raw_res``, which ``run()`` always sets. A test that builds a
+    ``RunContext`` (or a stand-in with its root attributes) resolves each folder it has
+    here, the way those helpers did, and gets *ctx* back. A field already set is kept.
+    """
+    for field, root, kind in (
+        ("knowledge_res", "knowledge_root", "knowledge_root"),
+        ("wiki_res", "wiki_root", "wiki_root"),
+        ("raw_res", "raw_root", "raw_root"),
+    ):
+        folder = getattr(ctx, root, None)
+        if getattr(ctx, field, None) is None and folder is not None:
+            setattr(ctx, field, storage.resolve_store_arg(folder, kind))
+    return ctx
