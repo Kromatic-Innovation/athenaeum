@@ -3232,6 +3232,17 @@ def tree_stamp(path: Path | str) -> str:
     return digest.hexdigest()[:16]
 
 
+def page_names(folder: Path | str) -> frozenset[str] | None:
+    """The names of the pages a listing of *folder* shows (``*.md``, no leading ``_``),
+    or ``None`` when it is missing or cannot be listed. Names only: no file is looked at,
+    so a page that cannot be read is still named (athenaeum#4241)."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    return frozenset(n for n in names if n.endswith(".md") and not n.startswith("_"))
+
+
 def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
     """Look at an operator-supplied *path* without reading or changing it.
 
