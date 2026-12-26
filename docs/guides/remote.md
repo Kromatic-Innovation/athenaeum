@@ -836,7 +836,7 @@ Without the right:
 Page text is not a contact record. An address written in the body of a page the caller
 may read is found as before.
 
-The command line, hooks, scheduled runs and the librarian on the machine that holds
+The command line, hooks, nightly runs and the librarian on the machine that holds
 the store are unchanged.
 
 ### A listing is at most 200 rows a call
