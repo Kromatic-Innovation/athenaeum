@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import drain, storage
+from athenaeum import drain, librarian, storage
 from athenaeum.cli import main
+from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.corrections import find_correction_batches
 from athenaeum.intake import check_raw_retention, discover_raw_files
 from athenaeum.intake_audit import find_unclaimed_raw_files
@@ -66,8 +67,9 @@ def _compiled_refs(
         max_runtime=0,
         out_run_stats=stats,
     )
-    del held
-    return seen, {entry["ref"] for entry in stats["stuck_files"]}
+    keys = set(librarian._load_stuck_ledger(held))
+    assert keys == {entry["ref"] for entry in stats["stuck_files"]}
+    return seen, keys
 
 
 @pytest.mark.parametrize("extra", [["--cluster-only"], ["--dry-run"], []])
@@ -208,3 +210,43 @@ def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
     # The file left in other/ is not backlog: the drain ends after one window.
     assert code == 0
     assert [window["raw_folder"] for window in windows] == ["notes"]
+
+
+def test_a_ref_in_the_exempt_manifest_is_skipped_by_both_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, folder in (("whole", ()), ("part", ("notes",))):
+        root = _knowledge_root(tmp_path / name)
+        mark_exempt(storage.facade_for(root), [_IN_FOLDER])
+        refs, _keys = _compiled_refs(monkeypatch, root, root.joinpath("raw", *folder))
+        assert _DEEPER in refs
+        assert _IN_FOLDER not in refs
+
+
+def test_every_phase_of_a_run_is_handed_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walks = (
+        "discover_raw_files",
+        "discover_unclaimed_shape_rule_candidates",
+        "run_shape_rule_phase",
+        "run_intake_audit",
+        "check_raw_retention",
+        "run_correction_phase",
+    )
+    handed: dict[str, set[str | None]] = {name: set() for name in walks}
+
+    def spy(name: str):
+        walk = getattr(librarian, name)
+
+        def call(*args, **kwargs):
+            handed[name].add(kwargs.get("raw_folder"))
+            return walk(*args, **kwargs)
+
+        return call
+
+    for name in walks:
+        monkeypatch.setattr(librarian, name, spy(name))
+    root = _knowledge_root(tmp_path)
+    _compiled_refs(monkeypatch, root, root / "raw" / "notes")
+    assert handed == {name: {"notes"} for name in walks}
