@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.cli import build_parser, main
+from athenaeum.storage import DEFAULT_ADAPTER_NAME
 from tests.env_contract import require
 
 
@@ -282,14 +283,13 @@ class TestServe:
         """Issue athenaeum#355: KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH override the
         raw/wiki roots individually so `athenaeum serve` is a drop-in
         replacement for the legacy standalone knowledge-mcp server, whose
-        MCP config pins those env vars. The raw folder must lie inside
-        ``<knowledge-root>/raw`` (athenaeum#3919)."""
-        alt_raw = knowledge_with_wiki / "raw" / "alt-raw"
-        alt_wiki = knowledge_with_wiki / "alt-wiki"
-        alt_raw.mkdir(parents=True)
-        alt_wiki.mkdir()
-        monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(alt_raw))
-        monkeypatch.setenv("KNOWLEDGE_WIKI_PATH", str(alt_wiki))
+        MCP config pins those env vars. Each names a location of the ``--path``
+        store (athenaeum#3919): ``<root>/raw`` and, here, a surface for the wiki."""
+        surface = knowledge_with_wiki / "excluded"
+        surface.mkdir()
+        (knowledge_with_wiki / "raw").mkdir()
+        monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(knowledge_with_wiki / "raw"))
+        monkeypatch.setenv("KNOWLEDGE_WIKI_PATH", str(surface))
 
         captured: dict[str, object] = {}
 
@@ -307,14 +307,13 @@ class TestServe:
 
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
-        assert captured["store"] == alt_raw.resolve()
-        assert captured["wiki_store"] == alt_wiki.resolve()
+        assert captured["store"].directory() == knowledge_with_wiki.resolve()
+        assert captured["wiki_location"] == "excluded"
 
     def test_serve_env_vars_absent_uses_path_derived_roots(
         self, knowledge_with_wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Without the env vars, raw/wiki derive from --path (unchanged
-        default behavior)."""
+        """Without the env vars the server takes the --path store's own wiki."""
         monkeypatch.delenv("KNOWLEDGE_RAW_PATH", raising=False)
         monkeypatch.delenv("KNOWLEDGE_WIKI_PATH", raising=False)
 
@@ -334,8 +333,8 @@ class TestServe:
 
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
-        assert captured["store"] == knowledge_with_wiki / "raw"
-        assert captured["wiki_store"] == knowledge_with_wiki / "wiki"
+        assert captured["store"].directory() == knowledge_with_wiki.resolve()
+        assert captured["wiki_location"] == DEFAULT_ADAPTER_NAME
 
     def test_serve_missing_path_renders_path_in_message(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
