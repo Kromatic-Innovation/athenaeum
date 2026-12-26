@@ -95,6 +95,7 @@ def test_append_mode_delta_lands_above_footnote_block() -> None:
         name = "Acquisition"
         from_person_hint = False
         existing_uid = ""
+        observations = ""
 
     merged, esc = parse_tier3_merge_append(
         "ADDS_NEW_CLAIM: true\nA new claim.[^1]\n\n[^1]: raw/z.md",

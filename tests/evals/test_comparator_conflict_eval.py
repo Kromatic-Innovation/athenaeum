@@ -45,6 +45,7 @@ from tests.evals.harness import (
     live_ready,
 )
 from tests.evals.live_probe import (
+    COMPARATOR_TOKEN_CEILING,
     TRIALS_PER_PAIR,
     ProbeClient,
     Trial,
@@ -56,6 +57,20 @@ pytestmark = pytest.mark.eval
 
 REAL_FLOOR = 1.0
 REAL_PAIR_FLOOR = TRIALS_PER_PAIR
+
+#: The contradiction group asks the live model often enough to tell a rare miss
+#: from a worse comparator: 15 trials of each of its 13 pairs, at most 2 misses
+#: in all and never both on one pair (athenaeum#4158). At 2 misses in 575, the
+#: rate recorded before this rule, demanding 65 of 65 fails one run in five and
+#: this rule one in 25; a comparator that misses 3 in 100 passes 6 times in 100
+#: (before: 14), taking trials as independent. One of the two recorded misses
+#: was a joined quote that the comparator now reads, so the rate is likely
+#: lower. The groups that must raise nothing keep their own bar.
+CONTRADICTION_TRIALS = 15
+CONTRADICTION_MAX_MISSES = 2
+CONTRADICTION_MAX_MISSES_PER_PAIR = 1
+#: Stated, not derived: a pair dropped from the group must fail the test.
+CONTRADICTION_GROUP_TRIALS = 195
 
 _COORDS = (
     "subject: sample-process\nclaimed_scope: engineering\n"
@@ -342,10 +357,11 @@ def run_comparator_group(
     new_root: Any,
     open_store: Any,
     want_question: bool,
+    trials_per_pair: int = TRIALS_PER_PAIR,
 ) -> list[Trial]:
     trials = []
     for pair_id, pair in pairs.items():
-        for _ in range(TRIALS_PER_PAIR):
+        for _ in range(trials_per_pair):
             root = new_root()
             trials.append(
                 run_comparator_trial(
@@ -397,6 +413,22 @@ def assert_question(trials: list[Trial]) -> None:
     assert not weak, f"contradictions not queued in a majority of trials: {weak}"
 
 
+def assert_contradictions(trials: list[Trial]) -> None:
+    assert len(trials) == CONTRADICTION_GROUP_TRIALS, (
+        f"the rule judges {CONTRADICTION_GROUP_TRIALS} trials, not {len(trials)}"
+    )
+    twice = {
+        pair: (passed, total)
+        for pair, (passed, total) in by_pair(trials).items()
+        if total - passed > CONTRADICTION_MAX_MISSES_PER_PAIR
+    }
+    assert not twice, f"one pair was missed more than once: {twice}"
+    missed = [(t.pair_id, t.observed, t.detail) for t in trials if not t.passed]
+    assert len(missed) <= CONTRADICTION_MAX_MISSES, (
+        f"a real contradiction was not queued in {len(missed)}/{len(trials)} trials: {missed}"
+    )
+
+
 @pytest.fixture(scope="module")
 def probe_session() -> EvalSession:
     return EvalSession()
@@ -440,6 +472,7 @@ def test_contradiction_questions(
         new_root=new_root,
         open_store=open_test_store,
         want_question=want_question,
+        trials_per_pair=CONTRADICTION_TRIALS if want_question else TRIALS_PER_PAIR,
     )
     report(
         title,
@@ -447,8 +480,9 @@ def test_contradiction_questions(
         layer=LAYER_COMPARATOR_CONFLICT,
         eval_session=eval_session,
         probe_session=probe_session,
+        ceiling=COMPARATOR_TOKEN_CEILING,
     )
-    (assert_question if want_question else assert_no_question)(trials)
+    (assert_contradictions if want_question else assert_no_question)(trials)
 
 
 def test_allowed_and_forbidden_lists_stay_queued(
@@ -465,5 +499,6 @@ def test_allowed_and_forbidden_lists_stay_queued(
         layer=LAYER_COMPARATOR_CONFLICT,
         eval_session=eval_session,
         probe_session=probe_session,
+        ceiling=COMPARATOR_TOKEN_CEILING,
     )
     assert_question(trials)

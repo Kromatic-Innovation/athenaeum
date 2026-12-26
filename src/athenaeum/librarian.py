@@ -5630,7 +5630,12 @@ def _stuck_backoff_window_open(
         )
     except ValueError:
         return False
-    return (now - last_failed_at).total_seconds() < window
+    elapsed = (now - last_failed_at).total_seconds()
+    # athenaeum#4222: no batch wait is longer than the cap, so a longer one means
+    # the clock moved backwards: due now (as BatchHandle.backing_off).
+    if "waits" in entry and window - elapsed > batch_state.BACKOFF_CAP_SECONDS:
+        return False
+    return elapsed < window
 
 
 def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:
@@ -5880,15 +5885,17 @@ _BATCH_REQUEST_ERROR = "BatchRequestError:"
 
 def _record_request_errors(
     ctx: "RunContext",
-    errors: dict[str, tuple[Any, str, str, bool]],
+    errors: dict[str, tuple[Any, str, str, str]],
     done_refs: Iterable[str],
 ) -> None:
-    """Put the files a batch errored into the stuck ledger (athenaeum#4222).
+    """Put the files a batch gave no answer for into the stuck ledger (athenaeum#4222).
 
-    Every error makes the file wait, longer each time in a row. Only one about
-    the request itself counts toward setting it aside, and none does when every
-    request of its batch errored alike: those are counted in ``faults``, for a
-    person to look at. A file that compiled loses its entry.
+    An error, an expiry or a cancellation makes the file wait, longer each time in
+    a row. Only an error about the request itself counts toward setting it aside,
+    and not one of a fault group (:meth:`~athenaeum.batch.BatchResults.fault_of`)
+    unless every file of the group is already failing on its own request. What
+    does not count is counted in ``faults``, for a person to look at. A file that
+    compiled loses its entry.
     """
     from athenaeum.batch import is_about_the_request
 
@@ -5900,11 +5907,24 @@ def _record_request_errors(
     if not errors and not cleared:
         return
     threshold = librarian_stuck_file_threshold(ctx.config)
-    for ref, (raw, error_type, message, fault) in errors.items():
-        previous = dict(ledger.get(ref) or {})  # a copy: the call below mutates
-        if not previous or previous.get("hash") != _stuck_content_hash(raw):
-            previous = {}
-        about = not fault and is_about_the_request(error_type, message)
+    earlier: dict[str, dict[str, Any]] = {}
+    for ref, (raw, *_rest) in errors.items():
+        entry = dict(ledger.get(ref) or {})  # a copy: the calls below mutate
+        earlier[ref] = entry if entry.get("hash") == _stuck_content_hash(raw) else {}
+    # A group whose files were all failing on their own request already is those
+    # files come back together, not a fault.
+    faults = {
+        group
+        for ref, (_raw, _type, _message, group) in errors.items()
+        if group
+        and not (
+            str(earlier[ref].get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
+            and earlier[ref].get("failures", 0) > 0
+        )
+    }
+    for ref, (raw, error_type, message, group) in errors.items():
+        previous = earlier[ref]
+        about = group not in faults and is_about_the_request(error_type, message)
         crossed = _record_stuck_failure(
             ledger,
             raw,
@@ -5919,7 +5939,7 @@ def _record_request_errors(
             entry["failures"] = int(previous.get("failures", 0))
         entry["waits"] = int(previous.get("waits", 0)) + 1
         entry.pop("faults", None)
-        if fault:
+        if not about:
             entry["faults"] = int(previous.get("faults", 0)) + 1
         if entry["failures"] < threshold:
             ctx.request_error_waiting.add(ref)
@@ -14284,6 +14304,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     **(
                         {"malformed_merges": ctx.usage.malformed_merges}
                         if ctx.usage.malformed_merges
+                        else {}
+                    ),
+                    # athenaeum#4227: merge escalations queued without both quotes.
+                    **(
+                        {"unverified_escalations": ctx.usage.unverified_escalations}
+                        if ctx.usage.unverified_escalations
                         else {}
                     ),
                     # athenaeum#1196: NEW entity writes the write-boundary type guard

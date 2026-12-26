@@ -393,3 +393,58 @@ def test_archives_are_hashed_before_the_append_lock_is_taken(
         assert reseal_chain(cache_dir=cache, apply=True).applied
 
     assert held and not any(held)
+
+
+@pytest.mark.parametrize("step", ["verify", "reseal"])
+def test_the_archive_lock_is_held_while_an_archive_is_hashed(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    _archived(cache)
+    _old_append(cache)
+    held: list[bool] = []
+    real = local.Ledger.digest
+
+    def digest(self: local.Ledger) -> Any:
+        held.append(holds_lock("access_ledger_archive_lock", cache_dir=cache))
+        return real(self)
+
+    monkeypatch.setattr(local.Ledger, "digest", digest)
+
+    if step == "verify":
+        assert verify_chain(cache_dir=cache).head_note_lost
+    else:
+        assert reseal_chain(cache_dir=cache, apply=True).applied
+
+    assert held and all(held)
+
+
+def test_the_reseal_checks_the_archives_itself(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive changed after ``verify`` looked at it restores nothing."""
+    _archived(cache)
+    _old_append(cache)
+    real = audit_mod.verify_chain
+
+    def then_change(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        if found.head_note_lost:
+            _changed_archive(cache)
+        return found
+
+    monkeypatch.setattr(audit_mod, "verify_chain", then_change)
+
+    reseal_chain(cache_dir=cache, apply=True)
+
+    assert "start" not in _head().get().value
+
+
+def test_verify_reports_a_changed_archive_when_nothing_else_is_wrong(cache: Path) -> None:
+    _archived(cache)
+    assert verify_chain(cache_dir=cache).ok
+    _changed_archive(cache)
+
+    result = verify_chain(cache_dir=cache)
+
+    assert result.ok is False
+    assert "is not the file that was archived" in str(result.problem)

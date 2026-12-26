@@ -153,6 +153,10 @@ block like:
 **Description**: Prior wiki says Series A; the 2026-04 raw file implies Series B.
 ```
 
+A block typed `principled_unverified` is a merge conflict the model flagged
+without quoting a passage from both the page and the new observation. Check
+both texts before answering; you answer it the same way.
+
 Resolve it one of two ways.
 
 **Edit the file directly.** Flip `[ ]` to `[x]` and type your answer below
