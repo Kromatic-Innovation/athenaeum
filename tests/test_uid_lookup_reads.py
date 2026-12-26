@@ -145,6 +145,34 @@ def test_a_second_page_with_the_uid_is_read_for_the_mark_and_the_warning(
     assert "resolves to 2 contact records" in caplog.text
 
 
+@pytest.mark.parametrize("marked", ["aa.md", "u1-n.md"])
+def test_a_page_named_for_the_uid_does_not_hide_a_second_one(
+    tmp_path: Path, store: StorageFacade, marked: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for filename in ("aa.md", "u1-n.md"):
+        mark = "do_not_email: true\n" if filename == marked else ""
+        (wiki / filename).write_text(
+            f"---\nuid: u1\nname: {filename}\ntype: person\n{mark}---\n", encoding="utf-8"
+        )
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    for _ in ("cold", "warm"):
+        caplog.clear()
+        out = json.loads(entity_read(store, "u1", page_class="person", cache_dir=cache))
+        assert out["do_not_email"]["marked"] is True
+        assert "resolves to 2 contact records" in caplog.text
+    read = pii.read_entity(
+        store,
+        None,
+        "u1",
+        reader=content_reader_for(tmp_path, None),
+        surface_class="person",
+        cache_dir=cache,
+    )
+    assert read is not None and read.do_not_email.marked
+
+
 def test_a_held_read_entity_does_not_hold_up_recall(
     tmp_path: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
 ) -> None:

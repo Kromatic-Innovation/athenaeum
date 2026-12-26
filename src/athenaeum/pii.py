@@ -2961,12 +2961,14 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
 
 
-def contact_record_stamps(contacts_root: Path) -> dict[str, tuple[int, int, int, int]] | None:
+def contact_record_stamps(
+    contacts_root: Path, unreadable: Callable[[str, OSError], None] | None = None
+) -> dict[str, tuple[int, int, int, int]] | None:
     """The file stamps of :func:`iter_contact_records`'s files, by relative name, or ``None``."""
     root = Path(contacts_root)
     if not _is_directory(root):
         return None
-    return dir_view(root).pages.stamps()
+    return dir_view(root).pages.stamps(unreadable)
 
 
 def _log_collision_summary(
@@ -3859,15 +3861,13 @@ def do_not_email_state(
     **Precedence, not merge** (2026-08-20 AC amendment, operator-ratified):
     the wiki page is checked FIRST. If it carries the mark, its own
     ``source`` / ``observed_at`` / ``reason`` are returned exactly as read
-    from the page — ``surface="wiki"`` — and *record_meta* is never
-    consulted. Only when the page carries no mark does *record_meta*'s own
-    mark answer (``surface="excluded"``), preserving the exact shape issue
-    athenaeum#851 shipped so no existing record-side caller regresses. The
+    from the page (``surface="wiki"``). A page holding only the bare mark,
+    with none of those, gives way to a *record_meta* that is marked too
+    (``surface="excluded"``): the librarian copies a record's mark to the page
+    without its details (athenaeum#4229), and a caller who passes the record may
+    read them. When the page carries no mark, *record_meta*'s own answers. The
     two are never blended: a caller reading ``.source``/``.reason`` never
-    receives a value assembled from both surfaces. Neither is backfilled onto
-    the other — the wiki page remains the sole authoring surface, and a
-    future divergence (the excluded surface newly carrying the field) is
-    athenaeum#963's guard's job to flag, not this function's to resolve.
+    receives a value assembled from both surfaces.
 
     A contact with no mark on EITHER surface returns ``marked=False`` with
     every provenance field (including ``surface``) ``None`` — "nothing
@@ -3880,9 +3880,11 @@ def do_not_email_state(
     consumer's send loop.
     """
     page_state = _do_not_email_from_page(page_frontmatter)
-    if page_state.marked:
-        return replace(page_state, surface="wiki")
     record_state = _do_not_email_from_record_meta(record_meta)
+    # athenaeum#4229: the page's bare mark is a copy of the record's, without its details.
+    bare = page_state.reason is None and page_state.observed_at is None
+    if page_state.marked and not (bare and record_state.marked):
+        return replace(page_state, surface="wiki")
     if record_state.marked:
         return replace(record_state, surface="excluded")
     return DoNotEmailState(marked=False)
@@ -6893,8 +6895,14 @@ def read_entity(
     excluded_index: "ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
+    contacts_withheld: bool = False,
 ) -> EntityRead | None:
     """Read one entity's wiki page, with excluded data gated by *include_excluded*.
+
+    With *contacts_withheld* the caller has no right to the records behind the entity
+    (athenaeum#4229): no record is looked up or opened, so the result, the work done
+    and the rows written are the same whether or not there is one. A do-not-email mark
+    is then the page's own (the librarian copies a record's mark onto its page).
 
     The entity-class-generic form of the person-shaped read that preceded it
     (issue athenaeum#883; the ``read_person`` wrapper itself was removed in
@@ -6994,6 +7002,9 @@ def read_entity(
         athenaeum.storage.UndeclaredVaultDataError: *include_excluded* is set
             and the installation has undeclared vault data (athenaeum#3170).
     """
+    if contacts_withheld:
+        include_excluded = False
+        excluded_index = None
     if include_excluded:
         # athenaeum#3170: with undeclared vault data a field the read was never
         # told about cannot be told apart from an absent one, so refuse.
@@ -7002,12 +7013,14 @@ def read_entity(
         require_declared_for_sensitive_read(config)
     if entity_index is None:
         from athenaeum.entity_index_cache import entity_index_for_uid
+        from athenaeum.storage import is_excluded
 
         entity_index = entity_index_for_uid(
             store,
             uid,
             cache_dir=cache_dir,
             reader=reader,
+            every_page=not is_excluded(surface_class, config),
         )
     record_path = None
     stale = False
@@ -7020,7 +7033,7 @@ def read_entity(
         if record_path is None and _normalize_frontmatter_uid(uid):
             with internal_listing():  # whether the index named any record at all
                 stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
-    if excluded_index is None or stale:
+    if (excluded_index is None or stale) and not contacts_withheld:
         contacts_root = storage.records_root_for_read(
             store, config, surface_class=surface_class
         )
@@ -7062,6 +7075,17 @@ def read_entity(
     )
     if read is None:
         return _vault_page_read(uid, store, include_excluded, config)
+    if contacts_withheld:
+        return replace(
+            read,
+            redactions=(),
+            contact_record_path=None,
+            classifications={},
+            validity={},
+            sections={},
+            section_redactions=(),
+            do_not_email=do_not_email_state(None, read.frontmatter),
+        )
     # A second page under the same uid may carry the do-not-email mark.
     for other in others:
         if read.do_not_email.marked:
