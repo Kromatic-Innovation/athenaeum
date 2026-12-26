@@ -538,6 +538,35 @@ logging.getLogger(__name__).debug(
 )
 
 
+#: The deepest nesting the C loader is given. It recurses once per level with no limit,
+#: and past some tens of thousands the process dies where no ``except`` can act.
+_MAX_C_DEPTH = 1000
+
+
+def _too_deep_for_c(block: str) -> bool:
+    """Whether *block* could nest past :data:`_MAX_C_DEPTH`; errs towards yes.
+
+    An upper bound from characters alone. Every flow level needs a ``[`` or a ``{``.
+    Every block level needs a column of indentation, or a ``-`` or ``?`` on its line.
+    """
+    if len(block) <= _MAX_C_DEPTH:
+        return False
+    flow = block.count("[") + block.count("{")
+    column = max(
+        len(line) - len(line.lstrip(" \t")) + line.count("-") + line.count("?")
+        for line in block.splitlines()
+    )
+    return flow + column > _MAX_C_DEPTH
+
+
+def _pure_safe_load(block: str) -> Any:
+    """``yaml.safe_load``, with nesting past the interpreter's limit as a ``YAMLError``."""
+    try:
+        return yaml.safe_load(block)
+    except RecursionError as exc:
+        raise yaml.YAMLError("nested too deeply to read") from exc
+
+
 def _safe_load_frontmatter(block: str) -> Any:
     """``yaml.safe_load`` *block*, preferring libyaml (issue athenaeum#1194).
 
@@ -560,13 +589,14 @@ def _safe_load_frontmatter(block: str) -> Any:
 
     Raises :exc:`yaml.YAMLError` only when BOTH loaders reject the block, so
     every caller's existing ``except yaml.YAMLError`` handling is unchanged.
+    A block that could nest very deep never reaches the C loader.
     """
-    if _C_SAFE_LOADER is not None:
+    if _C_SAFE_LOADER is not None and not _too_deep_for_c(block):
         try:
             return yaml.load(block, Loader=_C_SAFE_LOADER)
         except yaml.YAMLError:
             pass
-    return yaml.safe_load(block)
+    return _pure_safe_load(block)
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
@@ -743,7 +773,7 @@ def parse_frontmatter_selective(
 
     def _fallback_full_parse() -> dict[str, object] | None:
         try:
-            full = yaml.safe_load(block) or {}
+            full = _pure_safe_load(block) or {}
         except yaml.YAMLError:
             return None
         if not isinstance(full, dict):
@@ -751,7 +781,7 @@ def parse_frontmatter_selective(
         return {k: v for k, v in full.items() if k in wanted}
 
     meta: dict[str, object] | None
-    if _C_SAFE_LOADER is None:
+    if _C_SAFE_LOADER is None or _too_deep_for_c(block):
         meta = _fallback_full_parse()
     else:
         try:

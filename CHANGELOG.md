@@ -193,6 +193,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- Front matter nested very deeply is now treated as unreadable front matter. It could end the process while being parsed.
+
 - A page or raw file that cannot be read no longer makes the whole listing of its folder fail when it was changed in the last 20 ms or its modification time is ahead of the clock. A run or a command then saw an error, or no pages or intake at all. The file is listed with a version that says it is unknown, so nothing caches it or writes over it, and reading it still fails (athenaeum#4280).
 - Checking whether the access audit log can be written no longer creates it, and a store writes its audit rows to the cache it was opened with, so a store left open cannot put a file into another one (athenaeum#3181).
 - A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
