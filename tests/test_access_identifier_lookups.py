@@ -441,7 +441,7 @@ def test_one_bad_file_does_not_stop_the_copy(
     assert _is_marked(knowledge / "wiki" / "p001.md")
     assert _is_marked(knowledge / "wiki" / "p002.md")
     if trouble != "link-out":
-        assert bad.name in caplog.text or "p000" in caplog.text
+        assert bad.name in caplog.text
 
 
 def test_an_unchanged_store_is_copied_without_reading_it_again(
