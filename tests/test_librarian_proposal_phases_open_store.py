@@ -28,11 +28,10 @@ from athenaeum.librarian import (
     _run_tier_movement_proposals_phase,
     _write_cluster_report_and_prune,
 )
-from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes
-from tests.store_support import run_roots, scratch_store
+from tests.store_support import run_roots, scratch_store, unopened_store
 from tests.test_librarian_run_phases import _rule_proposal_ctx, _rule_proposals_config
 from tests.test_rule_proposals import _fake_client
 from tests.test_sibling_proposal_rail_phases import (
@@ -157,9 +156,9 @@ def test_rule_proposal_phase_appends_its_proposal_bound(tmp_path: Path) -> None:
     ctx.knowledge_root = tmp_path
     ctx.knowledge_res = ctx.wiki_res = ctx.raw_res = None
     _settle(tmp_path)
-    # athenaeum#3919: the store run() is handed, over the new root; a detached one, so
+    # athenaeum#3919: the store run() is handed, over the new root; one no lookup finds, so
     # the phase still opens the first live store itself.
-    run_roots(ctx, store=as_store(tmp_path))
+    run_roots(ctx, store=unopened_store(tmp_path))
     with (
         record_unbound_writes() as writes,
         patch("athenaeum.librarian.build_llm_client", return_value=_fake_client()),
@@ -232,7 +231,7 @@ def test_cluster_report_write_and_prune_are_bound(
     config = {"librarian": {"rotation_retention": 1}}
     _settle(tmp_path)
     with record_unbound_writes() as writes:
-        _write_cluster_report_and_prune(clusters, out, as_store(knowledge), config)
+        _write_cluster_report_and_prune(clusters, out, unopened_store(knowledge), config)
     assert out.is_file()  # write_cluster_report: put
     assert not any(p.exists() for p in old)  # prune_cluster_rotations: delete
     _assert_bound(writes)

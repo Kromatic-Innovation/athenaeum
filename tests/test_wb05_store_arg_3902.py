@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A store stands for the path the MCP server and memory adapter modules used to take
 (athenaeum#3902, plan athenaeum#3275): the converted functions give the same result for a
-store from the ``store`` fixture as for the path form."""
+store from the ``store`` fixture as for one no path lookup finds."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ import pytest
 from athenaeum.auto_memory_prune import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
-from athenaeum.storage import as_store, resolve_store_arg
-from tests.store_support import wiki_store
+from tests.store_support import unopened_store, wiki_store
 
 
 def _wiki(root: Path) -> Path:
@@ -25,43 +24,43 @@ def _wiki(root: Path) -> Path:
     return wiki
 
 
-def test_discover_auto_pages_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_discover_auto_pages_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    by_path = discover_auto_pages(resolve_store_arg(wiki, "wiki_root").store)
-    assert discover_auto_pages(store) == by_path == [wiki / "auto-one.md"]
+    by_unopened = discover_auto_pages(unopened_store(tmp_path))
+    assert discover_auto_pages(store) == by_unopened == [wiki / "auto-one.md"]
 
 
-def test_discover_wiki_pages_store_matches_path(store: Any, tmp_path: Path) -> None:
-    wiki = _wiki(tmp_path)
+def test_discover_wiki_pages_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> None:
+    _wiki(tmp_path)
     assert discover_wiki_pages(store) == discover_wiki_pages(
-        resolve_store_arg(wiki, "wiki_root").store
+        unopened_store(tmp_path)
     )
     assert {p.name for p in discover_wiki_pages(store)} == {"auto-one.md", "plain.md"}
 
 
-def test_build_backfill_report_store_matches_path(store: Any, tmp_path: Path) -> None:
-    wiki = _wiki(tmp_path)
+def test_build_backfill_report_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> None:
+    _wiki(tmp_path)
     from_store = build_backfill_report(store).to_dict()
-    from_path = build_backfill_report(resolve_store_arg(wiki, "wiki_root").store).to_dict()
-    assert from_store == from_path
+    from_unopened = build_backfill_report(unopened_store(tmp_path)).to_dict()
+    assert from_store == from_unopened
     assert from_store["scanned"] == 2
 
 
-def test_drift_report_and_config_lines_store_match_path(
+def test_drift_report_and_config_lines_reads_any_store_of_the_root(
     store: Any, tmp_path: Path, open_test_store: Any
 ) -> None:
     missing = tmp_path / "absent"
-    assert drift_report(store) == drift_report(as_store(tmp_path))
+    assert drift_report(store) == drift_report(unopened_store(tmp_path))
     assert drift_report(open_test_store(missing)) == ""
-    assert _config_lines(store) == _config_lines(as_store(tmp_path))
+    assert _config_lines(store) == _config_lines(unopened_store(tmp_path))
 
 
-def test_sidecar_context_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_sidecar_context_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     (wiki / "a.md").write_text('---\nname: "Widget Works"\ntags: [widgetworks]\n---\nbody\n')
-    from_path = sidecar_context("/projects/widgetworks", resolve_store_arg(wiki, "wiki_root").store)
-    assert "Widget Works" in from_path
-    assert sidecar_context("/projects/widgetworks", store) == from_path
+    from_unopened = sidecar_context("/projects/widgetworks", unopened_store(tmp_path))
+    assert "Widget Works" in from_unopened
+    assert sidecar_context("/projects/widgetworks", store) == from_unopened
 
 
 def test_remember_write_files_under_the_stores_raw_folder(store: Any, tmp_path: Path) -> None:
@@ -136,19 +135,21 @@ def test_recall_search_and_entity_read_refuse_a_path(
         entity_read(root_arg, "0000", page_class="entity")
 
 
-def test_corpus_relative_saved_reply_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_corpus_relative_saved_reply_reads_any_store_of_the_root(
+    store: Any, tmp_path: Path
+) -> None:
     from athenaeum.mcp_server import _corpus_relative_saved_reply
 
     raw = tmp_path / "raw"
     (raw / "s").mkdir(parents=True)
     result = f"Saved to {raw / 's' / 'n.md'}"
     assert _corpus_relative_saved_reply(result, store) == _corpus_relative_saved_reply(
-        result, resolve_store_arg(raw, "raw_root").store
+        result, unopened_store(tmp_path)
     )
     assert _corpus_relative_saved_reply(result, store) == "Saved to raw/s/n.md"
 
 
-def test_staged_path_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_staged_path_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> None:
     from athenaeum._cmd_import_memory import _staged_path
     from athenaeum.memory_discovery import MemoryFile, ProjectMemory
 

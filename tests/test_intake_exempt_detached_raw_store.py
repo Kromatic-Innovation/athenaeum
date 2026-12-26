@@ -1,8 +1,7 @@
-"""A raw store detached from a bare raw path still honours the knowledge root's exemptions.
+"""Raw discovery honours the exemptions recorded in its store (athenaeum#3919).
 
-``athenaeum ingest --evaluate-only`` hands discovery a store rooted at ``<k>/raw``.
-``compiled-exempt.json`` lives at the knowledge root ``<k>``, so reading it through that
-store finds nothing and re-discovers compiled-exempt raw files (athenaeum#3919).
+``compiled-exempt.json`` lives at the knowledge root, which is where the store that holds
+the raw intake is open, whichever way the caller names the raw location.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from athenaeum import storage
 from athenaeum.compiled_exempt import COMPILED_EXEMPT_FILENAME
 from athenaeum.intake import discover_raw_files
 from athenaeum.request_context import RequestContext
+from tests.store_support import root_store
 
 REF = "sessions/2024-01-01T00-00-00Z-abcd1234.md"
 
@@ -30,19 +30,20 @@ def knowledge(tmp_path: Path) -> Path:
     return k
 
 
-def test_bare_raw_path_store_excludes_a_compiled_exempt_file(knowledge: Path) -> None:
+def test_a_compiled_exempt_file_is_not_discovered(knowledge: Path) -> None:
+    store = root_store(knowledge)
     with storage.acting_as(RequestContext.system("cli")):
-        detached_res = storage.resolve_store_arg(knowledge / "raw", "raw_root")
-        detached = detached_res.store
-        try:
-            reader = detached.content_reader()
-            by_path = discover_raw_files(
-                detached, {}, reader=reader, location=detached_res.location
-            )
-            by_store = discover_raw_files(storage.as_store(knowledge), {}, reader=reader)
-        finally:
-            close = getattr(detached, "close", None)
-            if callable(close):
-                close()
-    assert [f.ref for f in by_path] == []
-    assert [f.ref for f in by_store] == []
+        by_default = discover_raw_files(store, {}, reader=store.content_reader())
+        by_name = discover_raw_files(
+            store, {}, reader=store.content_reader(), location=storage.DEFAULT_ADAPTER_NAME
+        )
+    assert [f.ref for f in by_default] == []
+    assert [f.ref for f in by_name] == []
+
+
+def test_negative_control_the_file_is_discovered_without_the_exemption(knowledge: Path) -> None:
+    (knowledge / COMPILED_EXEMPT_FILENAME).unlink()
+    store = root_store(knowledge)
+    with storage.acting_as(RequestContext.system("cli")):
+        found = discover_raw_files(store, {}, reader=store.content_reader())
+    assert [f.ref for f in found] == [REF]

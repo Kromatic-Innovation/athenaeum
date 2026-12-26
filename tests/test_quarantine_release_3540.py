@@ -15,7 +15,11 @@ from athenaeum.decision_answers import (
     current_fingerprints,
     write_decision_answer,
 )
-from athenaeum.quarantine import list_pending_quarantine, read_quarantine_ledger
+from athenaeum.models import RawFile
+from athenaeum.quarantine import (
+    list_pending_quarantine,
+    read_quarantine_ledger,
+)
 from tests.test_quarantine_retry_2075 import _legacy_park
 
 _OPENER: list = []
@@ -104,7 +108,6 @@ class TestFreshAttemptCount:
         dropped when a file is parked, so the next violation is attempt 1 and a
         later quarantine of the same file carries no inherited history."""
         from athenaeum.librarian import _record_bound_violation
-        from athenaeum.models import RawFile
 
         rec = _scheduled(tmp_path, content_reader)
         assert rec["attempts"]
@@ -185,6 +188,32 @@ class TestAnswerApplier:
         ledger = read_quarantine_ledger(_kstore(tmp_path / "wiki"))
         closing = [r for r in ledger if r["kind"] == "release"]
         assert closing and closing[-1]["disposition"] == "discarded"
+
+    def test_a_discard_queued_in_a_surface_is_answered_there(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        """athenaeum#3919: the surface's folder was handed on where the store is expected."""
+        rec = _scheduled(tmp_path, content_reader)
+        surface = tmp_path / "excluded"
+        surface.mkdir(exist_ok=True)
+        for entry in list((tmp_path / "wiki").iterdir()):
+            entry.rename(surface / entry.name)
+        held = surface / rec["quarantine_path"]
+        assert held.exists()
+        store = _kstore(tmp_path / "wiki")
+        shown = min(current_fingerprints(store, "quarantine", rec["id"], location="excluded"))
+        write_decision_answer(
+            store,
+            decision_id=rec["id"],
+            decision_type="quarantine",
+            verdict="discard",
+            shown_fingerprint=shown,
+            location="excluded",
+        )
+        report = apply_decision_answers(store, location="excluded")
+        assert report.applied == 1
+        assert not held.exists()
+        assert list_pending_quarantine(store, location="excluded") == []
 
     def test_discard_of_already_deleted_file_still_closes(
         self, tmp_path: Path, content_reader

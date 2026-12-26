@@ -17,7 +17,6 @@ _cmd_merges,_resolve_wiki_page,1
 _cmd_owner,apply_owner_set,1
 _cmd_pending,_resolve_fold_question,1
 _cmd_pii_restore,_post_apply_index_step,1
-_cmd_query,_excluded_suffix_for_hit,1
 _cmd_query,_recall_index_unusable,1
 _cmd_recovery_yield,_scan_corpus,1
 _cmd_retire,_cmd_retire_reversible,1
@@ -202,7 +201,6 @@ librarian,_write_never_ingest_holdouts,1
 librarian,_write_stuck_ledger,1
 mcp_server,_LinkNameIndex.__init__,1
 mcp_server,_corpus_relative_saved_reply,1
-mcp_server,_excluded_block_for_hit,1
 mcp_server,_recall_via_backend,1
 mcp_server,_refresh_extra_root_index,1
 mcp_server,_resolve_hit_path,1

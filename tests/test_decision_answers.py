@@ -1647,9 +1647,8 @@ class TestApplyShortNameEscalated:
     ) -> None:
         """athenaeum#3919: the short-name applier looks the target page up through
         the store ``apply_decision_answers`` was handed, and no longer turns the
-        pending file's folder back into a store through the path seam."""
+        pending file's folder back into a store."""
         import athenaeum.entity_rename as entity_rename
-        from athenaeum import storage
 
         pending_path = wiki_root / "_pending_questions.md"
         qid = _write_short_name_escalated_block(pending_path)
@@ -1665,11 +1664,7 @@ class TestApplyShortNameEscalated:
             seen.append(arg)
             return real(arg, *a, **kw)
 
-        def _no_seam(*_a: Any, **_kw: Any) -> Any:
-            raise AssertionError("the short-name applier resolved a path to a store")
-
         monkeypatch.setattr(entity_rename, "resolve_rename_target", _spy)
-        monkeypatch.setattr(storage, "resolve_store_arg", _no_seam)
 
         report = apply_decision_answers(store)
 

@@ -3072,8 +3072,7 @@ def find_correction_batches(
 
     *store* is the store whose raw intake is walked, at *location* (a surface of
     it; the store's default raw intake when omitted). A caller holding a raw folder
-    resolves it first with ``storage.resolve_store_arg(<folder>, "raw_root")``
-    (athenaeum#3919).
+    names it first with ``storage.location_of(store, folder, "raw")`` (athenaeum#3919).
 
     With *leave_held*, the run's config, a dropped batch no principal is named for is
     not returned (athenaeum#3293): the caller would apply it and then fail to write it.

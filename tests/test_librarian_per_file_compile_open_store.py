@@ -43,7 +43,7 @@ from athenaeum.models import (
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import facade_for, wiki_dir
 from tests.reader_support import facade_over
-from tests.store_support import wiki_index, wiki_store
+from tests.store_support import unopened_store, wiki_index, wiki_store
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -610,7 +610,7 @@ class TestBatchKnowledgeScope3919:
         (knowledge / "wiki").mkdir(parents=True)
         scope = storage.facade_for(knowledge)
         ctx = SimpleNamespace(knowledge_root=knowledge, config=None)
-        wiki = storage.resolve_store_arg(knowledge / "wiki", "wiki_root")
+        wiki = storage.Resolved(scope, storage.DEFAULT_ADAPTER_NAME)
         with librarian_mod._batch_knowledge_scope(ctx, scope, wiki) as got:
             assert got is scope
 
@@ -627,7 +627,7 @@ class TestBatchKnowledgeScope3919:
         (elsewhere / "wiki").mkdir(parents=True)
         scope = storage.facade_for(knowledge)
         ctx = SimpleNamespace(knowledge_root=knowledge, config=None)
-        wiki = storage.resolve_store_arg(elsewhere / "wiki", "wiki_root")
+        wiki = storage.Resolved(unopened_store(elsewhere), storage.DEFAULT_ADAPTER_NAME)
         with librarian_mod._batch_knowledge_scope(ctx, scope, wiki) as got:
             assert got is not scope
             assert got.directory().resolve() == elsewhere.resolve()

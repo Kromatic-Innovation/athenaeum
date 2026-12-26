@@ -4,16 +4,18 @@
 ``scripts/public_signatures.py`` reads public signatures from source (AST only), and
 ``tests/fixtures/public_signatures_v0.35.0.json`` is its output for the ``v0.35.0`` tag,
 committed because CI's test jobs clone without tags. These tests pin the generator's
-determinism and the fixture's canonical form. The check that every public signature
-changed since ``v0.35.0`` is named in the CHANGELOG comes with the final pull request of
-athenaeum#3919, once the waves have stopped changing signatures.
+determinism and the fixture's canonical form, and that the CHANGELOG names every public
+function whose folder parameter has changed since ``v0.35.0``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -188,3 +190,66 @@ def test_the_script_writes_the_file_it_is_asked_for(tmp_path: Path) -> None:
     out = tmp_path / "snap.json"
     assert sigs.main(["--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["generated_from"] == "working-tree"
+
+
+# -- the CHANGELOG names every folder parameter that changed (athenaeum#3919) ------------
+
+#: Parameter names that held a folder of the store in ``v0.35.0``.
+_FOLDER_PARAMS = frozenset({"knowledge_root", "wiki_root", "raw_root"})
+_STORE_ANNOTATION = re.compile(r"\b(StorageFacade|Ref|Resolved|DirView)\b")
+
+
+def _folder_parameter_changed(old: list[Any], new: list[Any]) -> bool:
+    """Whether a folder parameter of *old* is gone from *new*, or a store one appeared."""
+    takes_store = [any(_STORE_ANNOTATION.search(p[2]) for p in params) for params in (old, new)]
+    lost = (_FOLDER_PARAMS & {p[0] for p in old}) - {p[0] for p in new}
+    return bool(lost) or takes_store == [False, True]
+
+
+def _unnamed(before: Mapping[str, Any], after: Mapping[str, Any], changelog: str) -> list[str]:
+    """The functions of *before* whose folder parameter changed or that are gone, and that
+    *changelog* names neither by function name nor by a whole module or class."""
+    words = set(re.findall(r"\w+", changelog))
+    # ``module`` (`a`, `b`) lists functions; a bare ``module`` names all of it.
+    named = re.findall(r"`([^`\n]+)`( \()?", changelog)
+    whole = {name.removeprefix("athenaeum.") for name, listed in named if not listed}
+    missing = []
+    for function, params in before.items():
+        now = after.get(function)
+        if now is not None and not _folder_parameter_changed(params, now):
+            continue
+        parts = function.removeprefix("athenaeum.").split(".")
+        prefixes = {".".join(parts[:n]) for n in range(1, len(parts))}
+        if parts[-1] not in words and not prefixes & whole:
+            missing.append(function)
+    return sorted(missing)
+
+
+def _changelog_since_the_snapshot() -> str:
+    text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    start, end = text.index("## [Unreleased]"), text.index("\n## [0.35.0]")
+    return text[start:end]
+
+
+def test_the_changelog_names_every_function_whose_folder_parameter_changed() -> None:
+    before = json.loads(FIXTURE.read_text(encoding="utf-8"))["functions"]
+    after = sigs.extract(sigs.working_tree_sources())["functions"]
+    assert _unnamed(before, after, _changelog_since_the_snapshot()) == []
+
+
+def test_negative_control_an_unnamed_change_is_found() -> None:
+    folder, store = [["wiki_root", "positional", "Path", False]], [
+        ["store", "positional", "StorageFacade", False]
+    ]
+    before = {f"athenaeum.m.{n}": folder for n in ("told", "silent", "same", "gone")}
+    before["athenaeum.whole.f"] = folder
+    after = {
+        "athenaeum.m.told": store,
+        "athenaeum.m.silent": store,
+        "athenaeum.m.same": folder,
+        "athenaeum.whole.f": store,
+    }
+    assert _unnamed(before, after, "`m` (`told`) and `whole` take a store") == [
+        "athenaeum.m.gone",
+        "athenaeum.m.silent",
+    ]

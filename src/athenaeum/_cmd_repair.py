@@ -567,7 +567,9 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     contacts_where = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else record_destination(knowledge_root, cfg, page_type=PII_ENTITY_CLASS)
+        else record_destination(
+            storage.facade_for(knowledge_root), cfg, page_type=PII_ENTITY_CLASS
+        )
     )
     contacts_root = contacts_where if isinstance(contacts_where, Path) else contacts_where.root
     if not local.probe(contacts_root).is_dir:

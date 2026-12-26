@@ -25,6 +25,7 @@ from athenaeum.storage import (
     route_for,
     value_class_destination,
 )
+from tests.store_support import unopened_store as _at
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 CONTACT_FIELDS = ("emails", "phones", "former_emails", "alt_emails")
@@ -88,16 +89,24 @@ def test_field_destination_follows_resolution_order(tmp_path: Path) -> None:
     for uid, page_type in (("p1", "person"), ("c1", "company"), ("k1", "concept")):
         _page(tmp_path, uid, page_type)
     # The rule for the field of that page type wins over the rule on every page type.
-    assert _where(field_destination(tmp_path, cfg, uid="p1", field="emails"), tmp_path) == "vault"
+    assert _where(
+        field_destination(_at(tmp_path), cfg, uid="p1", field="emails"), tmp_path
+    ) == "vault"
     # The rule on every page type wins over the whole-type rule of the page's type.
-    assert _where(field_destination(tmp_path, cfg, uid="c1", field="badge"), tmp_path) == "vault2"
-    assert _where(field_destination(tmp_path, cfg, uid="k1", field="emails"), tmp_path) == "vault2"
+    assert _where(
+        field_destination(_at(tmp_path), cfg, uid="c1", field="badge"), tmp_path
+    ) == "vault2"
+    assert _where(
+        field_destination(_at(tmp_path), cfg, uid="k1", field="emails"), tmp_path
+    ) == "vault2"
     # The whole-type rule places a field no field rule names.
     assert (
-        _where(field_destination(tmp_path, cfg, uid="c1", field="nickname"), tmp_path) == "archive"
+        _where(
+        field_destination(_at(tmp_path), cfg, uid="c1", field="nickname"), tmp_path
+    ) == "archive"
     )
     # A destination carries the location's directory.
-    dest = field_destination(tmp_path, cfg, uid="p1", field="emails")
+    dest = field_destination(_at(tmp_path), cfg, uid="p1", field="emails")
     assert dest is not None and dest.root == tmp_path / "vault"
 
 
@@ -110,18 +119,20 @@ def test_orphan_uid_matches_the_wildcard(tmp_path: Path) -> None:
     )
     # No page carries this uid: only the rule on every page type can apply.
     assert (
-        _where(field_destination(tmp_path, cfg, uid="nobody", field="badge"), tmp_path) == "vault2"
+        _where(
+        field_destination(_at(tmp_path), cfg, uid="nobody", field="badge"), tmp_path
+    ) == "vault2"
     )
-    assert field_destination(tmp_path, cfg, uid="nobody", field="emails") is None
+    assert field_destination(_at(tmp_path), cfg, uid="nobody", field="emails") is None
 
 
 def test_unrouted_field_stays_on_the_page(tmp_path: Path) -> None:
     cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault"]}])
     _page(tmp_path, "p1", "person")
     _page(tmp_path, "c1", "company")
-    assert field_destination(tmp_path, cfg, uid="p1", field="nickname") is None
-    assert field_destination(tmp_path, cfg, uid="c1", field="emails") is None
-    assert field_destination(tmp_path, _cfg(), uid="p1", field="emails") is None
+    assert field_destination(_at(tmp_path), cfg, uid="p1", field="nickname") is None
+    assert field_destination(_at(tmp_path), cfg, uid="c1", field="emails") is None
+    assert field_destination(_at(tmp_path), _cfg(), uid="p1", field="emails") is None
 
 
 def test_default_rule_places_a_written_value_for_every_page_type(tmp_path: Path) -> None:
@@ -131,12 +142,14 @@ def test_default_rule_places_a_written_value_for_every_page_type(tmp_path: Path)
         _page(tmp_path, f"u{i}", page_type)
     for i, _ in enumerate(types):
         for name in CONTACT_FIELDS:
-            dest = field_destination(tmp_path, cfg, uid=f"u{i}", field=name)
+            dest = field_destination(_at(tmp_path), cfg, uid=f"u{i}", field=name)
             assert dest is not None and dest.location == "excluded", (i, name)
             assert dest.root == tmp_path / "excluded"
     # A uid with no page lands there too, and a field no rule names stays on the page.
-    assert _where(field_destination(tmp_path, cfg, uid="x", field="emails"), tmp_path) == "excluded"
-    assert field_destination(tmp_path, cfg, uid="u1", field="nickname") is None
+    assert _where(
+        field_destination(_at(tmp_path), cfg, uid="x", field="emails"), tmp_path
+    ) == "excluded"
+    assert field_destination(_at(tmp_path), cfg, uid="u1", field="nickname") is None
     # The company's own frontmatter is not moved by the rule for written values.
     assert route_for("company", "emails", config=cfg).targets == ()
 
@@ -145,7 +158,7 @@ def test_discarded_field_has_no_destination(tmp_path: Path) -> None:
     cfg = _cfg([{"page_type": "person", "fields": ["salary"], "to": []}])
     _page(tmp_path, "p1", "person")
     with pytest.raises(DiscardedPlacement):
-        field_destination(tmp_path, cfg, uid="p1", field="salary")
+        field_destination(_at(tmp_path), cfg, uid="p1", field="salary")
 
 
 # --- the other two questions ------------------------------------------------
@@ -153,9 +166,9 @@ def test_discarded_field_has_no_destination(tmp_path: Path) -> None:
 
 def test_record_destination_asks_the_table(tmp_path: Path) -> None:
     cfg = _cfg(mapping={"recipe": "archive"})
-    dest = record_destination(tmp_path, cfg, page_type="recipe")
+    dest = record_destination(_at(tmp_path), cfg, page_type="recipe")
     assert (dest.location, dest.root) == ("archive", tmp_path / "archive")
-    other = record_destination(tmp_path, cfg, page_type="company")
+    other = record_destination(_at(tmp_path), cfg, page_type="company")
     assert other.location == "wiki-markdown-embedded"
     assert other.root == tmp_path / "wiki"
 
@@ -164,27 +177,27 @@ def test_location_destination_issues_the_named_location_and_refuses_an_unknown_o
     tmp_path: Path,
 ) -> None:
     cfg = _cfg()
-    dest = location_destination(tmp_path, cfg, location="vault2")
+    dest = location_destination(_at(tmp_path), cfg, location="vault2")
     assert is_issued(dest)
     assert (dest.location, dest.root) == ("vault2", tmp_path / "vault2")
     # It asks no rule: a location no route names still answers.
-    assert location_destination(tmp_path, cfg, location="archive").root == tmp_path / "archive"
+    assert location_destination(_at(tmp_path), cfg, location="archive").root == tmp_path / "archive"
     with pytest.raises(StorageConfigError, match="unknown storage location 'nosuch'"):
-        location_destination(tmp_path, cfg, location="nosuch")
+        location_destination(_at(tmp_path), cfg, location="nosuch")
 
 
 def test_value_class_destination_is_the_class_vault_or_none(tmp_path: Path) -> None:
     cfg = _cfg(mapping={"secret": "vault"})
-    dest = value_class_destination(tmp_path, cfg, value_class="secret")
+    dest = value_class_destination(_at(tmp_path), cfg, value_class="secret")
     assert dest is not None
     assert (dest.location, dest.root) == ("vault", tmp_path / "vault" / "sensitivity" / "secret")
-    assert value_class_destination(tmp_path, cfg, value_class="other") is None
+    assert value_class_destination(_at(tmp_path), cfg, value_class="other") is None
 
 
 def test_value_class_rule_that_discards_has_no_destination(tmp_path: Path) -> None:
     cfg = _cfg([{"sensitivity_class": "secret", "to": []}])
     with pytest.raises(DiscardedPlacement):
-        value_class_destination(tmp_path, cfg, value_class="secret")
+        value_class_destination(_at(tmp_path), cfg, value_class="secret")
 
 
 def test_every_question_refuses_a_conflict(tmp_path: Path) -> None:
@@ -193,11 +206,11 @@ def test_every_question_refuses_a_conflict(tmp_path: Path) -> None:
     )
     _page(tmp_path, "p1", "person")
     with pytest.raises(PlacementConflictError):
-        field_destination(tmp_path, cfg, uid="p1", field="emails")
+        field_destination(_at(tmp_path), cfg, uid="p1", field="emails")
     with pytest.raises(PlacementConflictError):
-        record_destination(tmp_path, cfg, page_type="pii")
+        record_destination(_at(tmp_path), cfg, page_type="pii")
     with pytest.raises(PlacementConflictError):
-        value_class_destination(tmp_path, cfg, value_class="pii")
+        value_class_destination(_at(tmp_path), cfg, value_class="pii")
 
 
 def test_a_destination_cannot_be_made_outside_the_store(tmp_path: Path) -> None:
@@ -211,7 +224,9 @@ def test_a_destination_cannot_be_made_outside_the_store(tmp_path: Path) -> None:
 
 
 def test_write_helpers_put_move_remove_and_append(tmp_path: Path) -> None:
-    dest = record_destination(tmp_path, _cfg(mapping={"recipe": "archive"}), page_type="recipe")
+    dest = record_destination(
+        _at(tmp_path), _cfg(mapping={"recipe": "archive"}), page_type="recipe"
+    )
     put_record(dest, "a.md", "one\n")
     assert (tmp_path / "archive" / "a.md").read_text() == "one\n"
     move_record(dest, "a.md", "b.md")
@@ -302,7 +317,7 @@ def test_writers_accept_a_destination(writer: str, tmp_path: Path) -> None:
     via_dest = tmp_path / "by-destination"
     via_path.mkdir()
     via_dest.mkdir()
-    dest = record_destination(via_dest, cfg, page_type="pii")
+    dest = record_destination(_at(via_dest), cfg, page_type="pii")
     assert dest.root == via_dest / "excluded"
     dest.root.mkdir(parents=True)
     path_root = via_path / "excluded"
@@ -328,7 +343,7 @@ def test_contacts_surface_root_is_a_wrapper_over_the_table(
         (_cfg(), "wiki"),
     ):
         root = pii.contacts_surface_root(open_test_store(tmp_path), cfg)
-        assert root == record_destination(tmp_path, cfg, page_type=pii.PII_ENTITY_CLASS).root
+        assert root == record_destination(_at(tmp_path), cfg, page_type=pii.PII_ENTITY_CLASS).root
         assert root == tmp_path / expected
         assert pii.excluded_surface_root(
             pii.PII_ENTITY_CLASS, open_test_store(tmp_path), cfg
@@ -340,7 +355,7 @@ def test_the_resolver_follows_the_table_not_the_mapping_alone(
 ) -> None:
     # A whole-type route is a record entry of the table; the resolver reads it from there.
     cfg = _cfg([{"page_type": "recipe", "to": ["vault"]}])
-    assert record_destination(tmp_path, cfg, page_type="recipe").location == "vault"
+    assert record_destination(_at(tmp_path), cfg, page_type="recipe").location == "vault"
     assert pii.excluded_surface_root("recipe", open_test_store(tmp_path), cfg) == tmp_path / "vault"
 
 
@@ -356,7 +371,9 @@ def test_place_module_takes_no_contact_name() -> None:
 
 
 def _issued(tmp_path: Path) -> Destination:
-    return record_destination(tmp_path, _cfg(mapping={"recipe": "archive"}), page_type="recipe")
+    return record_destination(
+        _at(tmp_path), _cfg(mapping={"recipe": "archive"}), page_type="recipe"
+    )
 
 
 def test_replace_cannot_make_a_destination(tmp_path: Path) -> None:
@@ -401,13 +418,15 @@ def test_a_hand_built_destination_is_refused_everywhere(tmp_path: Path) -> None:
 def test_field_destination_page_type_hint_applies_only_without_a_page(tmp_path: Path) -> None:
     cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault"]}])
     # No page for the uid: the caller's page type picks the rule.
-    dest = field_destination(tmp_path, cfg, uid="ghost", field="emails", page_type="person")
+    dest = field_destination(_at(tmp_path), cfg, uid="ghost", field="emails", page_type="person")
     assert dest is not None and dest.location == "vault"
-    assert field_destination(tmp_path, cfg, uid="ghost", field="emails") is None
+    assert field_destination(_at(tmp_path), cfg, uid="ghost", field="emails") is None
     # A page of another type wins over the hint.
     _page(tmp_path, "k1", "concept")
-    assert field_destination(tmp_path, cfg, uid="k1", field="emails", page_type="person") is None
+    assert field_destination(
+        _at(tmp_path), cfg, uid="k1", field="emails", page_type="person"
+    ) is None
     # A discard rule applies by the hint too.
     gone = _cfg([{"page_type": "person", "fields": ["emails"], "to": []}])
     with pytest.raises(DiscardedPlacement):
-        field_destination(tmp_path, gone, uid="ghost", field="emails", page_type="person")
+        field_destination(_at(tmp_path), gone, uid="ghost", field="emails", page_type="person")

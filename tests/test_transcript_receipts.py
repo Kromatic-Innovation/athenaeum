@@ -50,7 +50,7 @@ from athenaeum.transcript_receipts import (
     write_receipts_for_files,
 )
 from tests import witness_helpers as wh
-from tests.store_support import run_roots
+from tests.store_support import root_store, run_roots
 
 # ---------------------------------------------------------------------------
 # Fixture builders (mirrors tests/test_correct_authorship_gate.py's shapes)
@@ -1792,7 +1792,7 @@ def _receipts_ctx(tmp_path: Path, config: dict[str, Any], lock: RunLock) -> Any:
     (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
     ctx = RunContext(
         raw_root=knowledge_root / "raw",
-        wiki_root=_wiki_store(knowledge_root / "wiki"),
+        wiki_root=knowledge_root / "wiki",
         knowledge_root=knowledge_root,
         dry_run=False,
         max_files=None,
@@ -1861,15 +1861,14 @@ class TestLibrarianReceiptsInstrumentation:
     ) -> None:
         """athenaeum#3919: with the run's roots given as a store, the writer gets the store."""
         from athenaeum import transcript_receipts as tr_mod
-        from athenaeum.storage import StorageFacade, resolve_store_arg
+        from athenaeum.storage import DEFAULT_ADAPTER_NAME, Resolved, StorageFacade
 
         (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
-        store = ctx.wiki_root  # a StorageFacade over <root>
-        ctx.knowledge_res = resolve_store_arg(store, "knowledge_root")
-        ctx.wiki_res = resolve_store_arg(store, "wiki_root")
-        ctx.wiki_root = tmp_path / "knowledge" / "wiki"  # the path form a run also carries
+        store = root_store(tmp_path / "knowledge")
+        ctx.knowledge_res = Resolved(store, None)
+        ctx.wiki_res = Resolved(store, DEFAULT_ADAPTER_NAME)
         real = tr_mod.write_receipts_for_files
         seen: list[Any] = []
 

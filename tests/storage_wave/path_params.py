@@ -44,17 +44,15 @@ is false), so no wave edits a baseline by hand:
 A fourth census, *the transition census* (athenaeum#3919), counts what is left of the
 transitional store-argument seam outside ``storage/``, per function: each parameter
 annotated ``StoreArg`` (a store or a path) as ``param:<name>``, and the calls of
-``as_store`` and ``resolve_store_arg``. Its snapshot is
-``tests/storage_wave/transition_seam_baseline.csv``. A row may never be added and a
-count may never rise; the census reaches zero when ``StoreArg`` is narrowed to
-``StorageFacade`` and ``as_store`` refuses a path::
+``as_store`` and ``resolve_store_arg``. ``StoreArg`` and ``resolve_store_arg`` are
+deleted and ``as_store`` refuses a path, so the census is zero and its snapshot,
+``tests/storage_wave/transition_seam_baseline.csv``, stays empty: a function outside
+``storage/`` takes a ``StorageFacade`` and needs no conversion call.
 
-    python -m tests.storage_wave.path_params --write-transition
-
-Both the path and the legacy censuses are now empty, and so are their baselines:
-``STRICT`` is set, so each census must match its baseline exactly. A new store-path
-parameter or legacy keyword fails; a new ``directory`` call is a visible edit to the
-folder baseline.
+The path, legacy and transition censuses are all empty, and the tests assert that their
+baselines are too. ``STRICT`` is set, so each census must match its baseline exactly. A
+new store-path parameter, legacy keyword or transitional call fails; a new
+``directory`` call is a visible edit to the folder baseline.
 """
 
 from __future__ import annotations

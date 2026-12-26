@@ -2282,9 +2282,7 @@ def tier0_bounce_mark(
 
     # A bounce names an address, not an owner: no uid, so no field rule applies. The
     # store says where the contact records of the ``pii`` class are kept.
-    contacts_dest = _storage.record_destination(
-        _root_arg(store, "knowledge_root"), config, page_type=PII_ENTITY_CLASS
-    )
+    contacts_dest = _storage.record_destination(store, config, page_type=PII_ENTITY_CLASS)
     mark_bounced(
         contacts_dest,
         fact.identifier,
@@ -2909,7 +2907,7 @@ def _record_correspondent_contact(
         return
     identity_store = knowledge_store if knowledge_store is not None else store
     try:
-        knowledge_root = _root_arg(knowledge_store or store, "knowledge_root")
+        _root_arg(identity_store, "knowledge_root")
     except Exception:  # fail-open: a refused argument records nothing
         log.warning(
             "  Could not resolve the knowledge root for %s; correspondent address "
@@ -2999,7 +2997,7 @@ def _record_correspondent_contact(
     # propagates, never read as "no rule" (athenaeum#3526).
     try:
         contacts_dest = _storage.field_destination(
-            knowledge_root, config, uid=entity.uid, field="emails", page_type=entity.type
+            identity_store, config, uid=entity.uid, field="emails", page_type=entity.type
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)
@@ -3008,7 +3006,7 @@ def _record_correspondent_contact(
         # No rule places the address: the contact record is kept where the
         # contact records of the `pii` class are kept, as it always was.
         contacts_dest = _storage.record_destination(
-            knowledge_root, config, page_type=PII_ENTITY_CLASS
+            identity_store, config, page_type=PII_ENTITY_CLASS
         )
     try:
         # Issue athenaeum#2210: the attribution seam runs HERE, in the
@@ -3182,6 +3180,18 @@ def _compile_root(ctx: Any) -> Path:
             f"{ctx.knowledge_root}; a run cannot compile into it"
         )
     return Path(ctx.knowledge_root)
+
+
+def _contacts_folder(ctx: Any, base: Path) -> Path:
+    """The folder the contact records beside the run's wiki are kept in.
+
+    *base* is the folder the run's wiki sits in: a store is opened on it to ask, and
+    closed again (athenaeum#3919).
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    with open_store_scope(base, ctx.config) as store:
+        return _storage.record_destination(store, ctx.config, page_type=PII_ENTITY_CLASS).root
 
 
 @contextlib.contextmanager
@@ -12907,9 +12917,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         config=ctx.config,
                         person_registry=person_registry,
                         excluded_index=ExcludedRecordIndex(
-                            _storage.record_destination(
-                                ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
-                            ).root
+                            _contacts_folder(ctx, Path(ctx.wiki_root).parent)
                         ),
                         location=_batch_wiki.location,
                     )
@@ -13073,9 +13081,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `None` and minting a duplicate record (athenaeum#850) —
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
-                        _storage.record_destination(
-                            _compile_root(ctx), ctx.config, page_type=PII_ENTITY_CLASS
-                        ).root
+                        _contacts_folder(ctx, _compile_root(ctx))
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
                     # Loaded ONCE per run (mirrors excluded_index above) and

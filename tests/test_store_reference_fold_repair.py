@@ -22,7 +22,6 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records_after_removal,
 )
 from athenaeum.contact_record_repair import plan_contact_record_repair
-from athenaeum.fold_graph_lint import scan_fold_graph
 from athenaeum.fold_target_repair import repair_dangling_fold_targets
 from athenaeum.models import render_frontmatter, stamp_tombstone
 from athenaeum.name_collisions import resolve_name_collisions, scan_name_collisions
@@ -38,9 +37,9 @@ from athenaeum.repair import (
     repair_trailing_prose,
     repair_value_quoting,
 )
-from athenaeum.storage import resolve_store_arg
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from athenaeum.unfold import find_fold_record
+from tests.store_support import wiki_store
 
 
 def _wiki(tmp_path: Path) -> Path:
@@ -111,22 +110,13 @@ def test_repair_family_takes_a_store_and_no_path_or_keyword(
         func()
 
 
-def test_a_bare_wiki_path_resolves_the_same_with_no_store_open(store: Any, tmp_path: Path) -> None:
-    wiki = _wiki(tmp_path)
-    collisions = scan_name_collisions(resolve_store_arg(wiki, "wiki_root").store)
-    assert [c.name for c in collisions] == ["Ada"]
-    assert scan_fold_graph(store).pages_scanned == 4
-
-
 def test_a_wiki_under_a_nonstandard_directory_of_an_open_store_still_reads(
     store: Any, tmp_path: Path
 ) -> None:
     """Store open at ``tmp_path``; the wiki sits at ``tmp_path/knowledge/wiki``."""
     (tmp_path / "knowledge").mkdir()
     wiki = _wiki(tmp_path / "knowledge")
-    assert [c.name for c in scan_name_collisions(resolve_store_arg(wiki, "wiki_root").store)] == [
-        "Ada"
-    ]
+    assert [c.name for c in scan_name_collisions(wiki_store(wiki))] == ["Ada"]
 
 
 def test_fold_target_resolves_takes_a_store_and_no_keyword(store: Any, tmp_path: Path) -> None:

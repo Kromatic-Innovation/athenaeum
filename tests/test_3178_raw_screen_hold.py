@@ -19,8 +19,9 @@ import yaml
 from athenaeum import raw_screening, sensitivity
 from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
-from athenaeum.storage import load_config, open_store, resolve_store_arg
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, Resolved, load_config, open_store
 from tests.conftest import copy_git_tree, disable_git_background_work
+from tests.store_support import unopened_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -453,12 +454,8 @@ def test_a_symlinked_raw_path_is_neither_screened_nor_held(open_test_store, tmp_
 
 
 def _raw(path: Path) -> Any:
-    """A run's raw root as the store and location a run hands the screen (athenaeum#3919).
-
-    A deliberate path form: the raw root here is ``<kb>/intake``, a location a real store
-    opened over the root cannot stand for (``for_directory`` takes only ``wiki/`` or ``raw/``).
-    """
-    return resolve_store_arg(path, "raw_root")
+    """The raw intake of the store over *path*, as a run hands it to the screen."""
+    return Resolved(unopened_store(path), DEFAULT_ADAPTER_NAME)
 
 
 def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(
@@ -467,7 +464,7 @@ def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(
 ) -> None:
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
-    custom = kb / "intake" / "src"
+    custom = kb / "intake" / "raw" / "src"
     custom.mkdir(parents=True)
     path = custom / "n.md"
     path.write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
@@ -477,11 +474,11 @@ def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(
     report = raw_screening.screen_raw_intake(open_test_store(kb), cfg, raw=_raw(kb / "intake"))
     assert len(report.rewritten) == 1 and ROUTED not in path.read_text(encoding="utf-8")
     assert open_store(cfg, kb).snapshot("snap") is not None
-    assert _committed(kb, "intake/src/n.md") and ROUTED not in _all_history(kb)
-    assert raw_screening._prefixes(open_test_store(kb)) == ["raw", "intake"]
+    assert _committed(kb, "intake/raw/src/n.md") and ROUTED not in _all_history(kb)
+    assert raw_screening._prefixes(open_test_store(kb)) == ["raw", "intake/raw"]
     # Outside the repository: ignored.
     raw_screening.register_raw_root(open_test_store(kb), _raw(tmp_path))
-    assert raw_screening._prefixes(open_test_store(kb)) == ["raw", "intake"]
+    assert raw_screening._prefixes(open_test_store(kb)) == ["raw", "intake/raw"]
 
 
 def test_history_none_still_rewrites_raw_files(open_test_store, tmp_path: Path) -> None:
@@ -511,6 +508,26 @@ def test_no_rule_every_commit_is_byte_identical_to_a_plain_add_all(tmp_path: Pat
     _git(kb_b, "commit", "-qm", "snap")
     assert _git(kb_a, "rev-parse", "HEAD^{tree}") == _git(kb_b, "rev-parse", "HEAD^{tree}")
     assert _committed(kb_a, RAW_REL)
+
+
+def test_the_hold_outlives_the_store_it_was_registered_for(tmp_path: Path) -> None:
+    """athenaeum#3919: the hold keeps no store, so it holds a file back once none is open."""
+    from athenaeum.storage import has_raw_hold
+    from athenaeum.storage.backends import git as git_backend
+
+    cfg = _cfg(tmp_path / "vault")
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    store = unopened_store(kb)
+    raw_screening.install_raw_hold(cfg, store)
+    del store
+    assert has_raw_hold(kb)
+    hold = git_backend._raw_hold_for(kb)
+    assert hold is not None and hold(kb, [RAW_REL]) == [RAW_REL]
+    raw_screening.install_raw_hold(None, unopened_store(kb))
+    assert has_raw_hold(kb)  # a caller with no configuration undoes nothing
+    raw_screening.install_raw_hold({}, unopened_store(kb))
+    assert not has_raw_hold(kb)
 
 
 def test_hold_registered_only_with_a_rule(tmp_path: Path) -> None:

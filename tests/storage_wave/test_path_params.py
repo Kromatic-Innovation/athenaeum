@@ -421,7 +421,7 @@ def test_transition_census_counts_storearg_parameters_and_transitional_calls() -
 
 def test_transition_census_matches_its_baseline_and_only_shrinks() -> None:
     """No function outside ``storage/`` gains a ``StoreArg`` parameter or a transitional
-    call: the census is the measured target for narrowing ``StoreArg`` to a store."""
+    call. The census is zero, so no row may be added to its baseline (athenaeum#3919)."""
     failures = path_params.ratchet_failures(
         "transition seam item",
         path_params.transition_census(),
@@ -432,12 +432,9 @@ def test_transition_census_matches_its_baseline_and_only_shrinks() -> None:
     )
     assert not failures, (
         "\n".join(failures[:20]) + "\nthe transition census changed; a new StoreArg "
-        "parameter or as_store / resolve_store_arg call takes a store instead. After a "
-        "conversion, regenerate with `python -m tests.storage_wave.path_params "
-        "--write-transition`"
+        "parameter or as_store / resolve_store_arg call takes a StorageFacade instead"
     )
-    rows = path_params.read_transition_baseline()
-    assert rows == sorted(set(rows)), "transition baseline must be sorted with no duplicate line"
+    assert path_params.read_transition_baseline() == []
 
 
 def test_negative_control_a_new_transitional_call_is_found(tmp_path: Path) -> None:

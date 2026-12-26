@@ -299,11 +299,10 @@ class TestVacuousQuantifierRegressionGuard:
 
 
 def test_retire_helpers_resolve_a_wiki_nested_in_a_store_opened_higher_up(tmp_path: Path) -> None:
-    """``run_retire_pass`` and its wiki-path helpers take a bare knowledge root in that shape.
+    """``run_retire_pass`` and its wiki-path helpers take the store of a root in that shape.
 
     A store is live at ``tmp_path``; none is on ``tmp_path/knowledge``, whose wiki is
-    ``tmp_path/knowledge/wiki`` (the shape the store-argument seam refused before
-    athenaeum#3956).
+    ``tmp_path/knowledge/wiki`` (athenaeum#3956).
     """
     from athenaeum import storage
     from athenaeum.request_context import RequestContext
@@ -318,9 +317,9 @@ def test_retire_helpers_resolve_a_wiki_nested_in_a_store_opened_higher_up(tmp_pa
         store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
         try:
             assert run_retire_pass([], storage.facade_for(kr), dry_run=True) is not None
-            wiki_store = storage.resolve_store_arg(kr / "wiki", "wiki_root").store
-            assert _unresolved_pending_text(wiki_store).strip() == ""
-            candidates, errors = resolve_uids(storage.as_store(kr), ["u1"])
+            nested = storage.facade_for(kr)
+            assert _unresolved_pending_text(nested).strip() == ""
+            candidates, errors = resolve_uids(nested, ["u1"])
             assert [c.path.name for c in candidates] == ["p.md"] and errors == []
         finally:
             close = getattr(store, "close", None)

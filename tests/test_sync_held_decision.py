@@ -31,6 +31,7 @@ from athenaeum.sync_integrate import (
     push_after_compile,
 )
 from tests.fixtures.two_clone_harness import TwoCloneHarness, git, make_two_clone_harness
+from tests.store_support import unopened_store
 
 STORE = "st_q7m2xk4vwz5d"
 ISS = "https://git.example.net"
@@ -405,12 +406,12 @@ def test_a_filer_with_no_open_store_logs_and_never_stops_the_sync(
 ) -> None:
     """athenaeum#3646: an unbound filing is refused; the filer logs it and files nothing,
     keeping its contract that it never stops a sync."""
-    # A detached store on purpose: ``env.store`` is an open store, and the point is a
-    # knowledge root that has none (env.store is opened on first use, after this).
+    # A store no lookup finds, on purpose: ``env.store`` is an open store, and the point is
+    # a knowledge root that has none (env.store is opened on first use, after this).
     filer = make_held_filer(
         env.h.second.root,
         (PageRoot("wiki"),),
-        store=storage.as_store(env.kr),
+        store=unopened_store(env.kr),
         store_id=STORE,
         asserter=ME,
     )

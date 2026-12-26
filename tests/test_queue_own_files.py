@@ -20,6 +20,7 @@ from athenaeum.pending_merges import (
 from athenaeum.storage import facade as storage_facade
 from athenaeum.storage import load_config
 from athenaeum.tiers import reresolve_open_questions
+from tests.store_support import scratch_store
 from tests.test_reresolve_open_questions import _fake_client, _payload
 
 
@@ -603,15 +604,12 @@ def test_a_merge_whose_source_moved_is_refused(
     assert (other.read_text(encoding="utf-8"), merges.read_text(encoding="utf-8")) == before
 
 
-def test_a_detached_store_reads_its_sensitive_locations_from_the_settings(
-    tmp_path: Path,
-) -> None:
+def test_the_sensitive_locations_are_also_read_from_the_settings(tmp_path: Path) -> None:
     root = _root(tmp_path, _VAULT.format(where="wiki/vault"))
     page = _page(root / "wiki" / "vault" / "c.md")
 
-    assert not storage.question_may_act_on(
-        storage.as_store(root), page, config=load_config(root)
-    )
+    with scratch_store(root) as plain:  # opened with no vault of its own
+        assert not storage.question_may_act_on(plain, page, config=load_config(root))
 
 
 def test_a_sensitive_location_the_store_was_opened_with_stays_refused(
