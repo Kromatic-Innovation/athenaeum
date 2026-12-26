@@ -11,7 +11,8 @@ from typing import Any
 from athenaeum import pii
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.mcp_server import recall_search
-from athenaeum.storage import local, wiki_dir
+from athenaeum.registry import body_email_index_state
+from athenaeum.storage import wiki_dir
 from tests.store_support import wiki_store
 
 
@@ -82,7 +83,7 @@ def test_contact_store_hit_unchanged(tmp_path: Path) -> None:
 def test_registry_handle_only_hit(tmp_path: Path) -> None:
     _page(tmp_path, "aaaa0002", "Bea Gadget", extra="alt_emails:\n  - bea@example.org\n")
     _build(tmp_path)
-    local.state("body_email_index").delete()  # prove it is the registry, not the sidecar
+    body_email_index_state(tmp_path / "wiki").delete()  # prove it is the registry, not the sidecar
     payload = _recall(tmp_path, "bea@example.org")
     assert payload["resolved"] is True
     assert payload["uid"] == "aaaa0002"
@@ -138,7 +139,8 @@ def test_stale_sidecar_entry_is_reverified(tmp_path: Path) -> None:
 def test_sidecar_stores_no_raw_address(tmp_path: Path) -> None:
     _page(tmp_path, "aaaa0010", "Ivy Hidden", body="ivy@example.org")
     _build(tmp_path)
-    assert "ivy@example.org" not in json.dumps(local.state("body_email_index").get().value)
+    stored = body_email_index_state(tmp_path / "wiki").get().value
+    assert "ivy@example.org" not in json.dumps(stored)
 
 
 def test_no_per_query_body_scan(tmp_path: Path, monkeypatch) -> None:

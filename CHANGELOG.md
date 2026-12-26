@@ -292,6 +292,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `recompare --apply` records the drop instead of a contradiction.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
+- After an upgrade, `athenaeum registry` empties the old shared body-address index, and a run that compiles builds the new per-root file, and a page with unusable front matter is skipped instead of failing the build, so a server does not rebuild it on every lookup (athenaeum#4046).
+- `athenaeum audit` uses a model set only in `config.env` (athenaeum#4046). It picked the model before it loaded that file, so `ATHENAEUM_CLASSIFY_MODEL` there was ignored. `--model` still wins.
+- `athenaeum entity --path X rename` now renames in X (athenaeum#4046). The `rename` command's own `--path` default replaced the one given before it, so the default knowledge root was changed instead.
+- The viewer now reports itself as stale when it was started on an older version than the one installed (athenaeum#4046). The check compared the version of a freshly started helper process, which is always the installed one; `push-metrics liveness` takes a new `--running-version` for this.
+- `athenaeum codex-context` no longer replaces a good snapshot with an empty one when the index is missing or locked (athenaeum#4046). It now keeps the snapshot, prints the reason and exits 1.
+- A body-address lookup in one knowledge root no longer finds nothing because another root sharing the cache directory built its index last (athenaeum#4046). The index is now one file per root. After the upgrade a lookup rebuilds it; the old shared file is left in place.
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
   no longer stops a verdict being recorded with `TypeError`. This stopped wiki
   dedupe, `recompare --apply` and applying a coordinate answer.
