@@ -2430,6 +2430,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         personal_data=True,
     ),
     ArtifactDeclaration(
+        name="status-corpus",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="storage.local kind status_corpus (athenaeum#4255): counts from the last "
+        "walk of the wiki pages and when it ran; no page name and no content",
+        face="local",
+        kind="status_corpus",
+        anchor="cache",
+        path="status-corpus-{key}.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-decision-head",
         persistence_class="operational",
         operational_scope="machine-local",

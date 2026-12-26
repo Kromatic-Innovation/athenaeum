@@ -37,6 +37,7 @@ import athenaeum_witness
 import pytest
 
 from athenaeum.cli import EXIT_LOCK_HELD, main
+from athenaeum.storage import facade_for
 
 # Issue athenaeum#896: reuse the deadline suite's FakeClock + writing-`process_one`
 # harness verbatim (same convention `test_librarian_heartbeat.py` follows) for
@@ -1630,7 +1631,7 @@ class TestCrossAgentRecall:
             "---\n\n"
             "Marie Curie pioneered research on radioactivity.\n"
         )
-        msg = remember_write(root / "raw", content, source="sess-A", sources="user-stated:e2e")
+        msg = remember_write(facade_for(root), content, source="sess-A", sources="user-stated:e2e")
         assert msg.startswith("Saved to")
         # Pre-condition (the gap): raw file exists, but NO compiled wiki page.
         assert list((root / "raw" / "sess-A").glob("*.md"))

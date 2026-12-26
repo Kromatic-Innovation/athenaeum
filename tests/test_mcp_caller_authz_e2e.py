@@ -21,7 +21,7 @@ from athenaeum.access.providers import request as ip
 from athenaeum.models import asserter_identity_key
 from athenaeum.request_context import Caller, acting_as, current_caller
 from athenaeum.serve_auth import verified_asserter
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import Key
 from athenaeum.storage.facade import open_store
@@ -109,8 +109,7 @@ class _World:
         self.store._locations["vault"].backend.put(Key("pages", "s.md"), b"the secret")
         self.listed: list[dict[str, Any]] = []
         self.server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, CONFIG),
             cache_dir=tmp_path / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(

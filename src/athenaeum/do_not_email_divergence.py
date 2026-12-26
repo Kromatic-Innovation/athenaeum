@@ -38,6 +38,10 @@ moving). Before athenaeum#1039, the CLI command (and the equivalent
 `surface-divergence --field do_not_email` predicate) alerted on EITHER
 direction, which meant alerting on the design's only legal state.
 
+Since athenaeum#4229 the librarian copies a record's mark to the pages. Taking
+the mark off a record does not take it off a page: such a mark is one of
+``marked_on_wiki_not_excluded``, which the report names by uid.
+
 **Both surfaces are keyed by ``uid``, not by address.** Unlike bounce (which
 marks individual email ADDRESSES), ``do_not_email`` is a per-RECORD /
 per-PAGE fact on both surfaces — so the join here is a plain uid-set
@@ -333,6 +337,12 @@ def render_report(report: DoNotEmailDivergenceReport) -> str:
     lines.append(f"  marked on wiki, not on excluded: {len(report.marked_on_wiki_not_excluded)}")
     for entry in report.marked_on_wiki_not_excluded:
         lines.append(f"      {entry.kind}:{entry.handle}")
+    if report.complete and report.marked_on_wiki_not_excluded:
+        names = ", ".join(entry.handle for entry in report.marked_on_wiki_not_excluded)
+        lines.append(
+            f"  These marks are on a page only: {names}. Taking a mark off a record "
+            "does not take it off the page."
+        )
     lines.append(f"  marked on excluded, not on wiki: {len(report.marked_on_excluded_not_wiki)}")
     for entry in report.marked_on_excluded_not_wiki:
         lines.append(f"      {entry.kind}:{entry.handle}")

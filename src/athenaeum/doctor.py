@@ -71,11 +71,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 import shlex
 import sqlite3
 import sys
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,11 +85,18 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
-from athenaeum.storage import BackendKeyError, dir_view, has_repository, is_vault_record_name, local
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    dir_view,
+    has_repository,
+    is_vault_record_name,
+    local,
+)
 
 if TYPE_CHECKING:
     from athenaeum.schedule import LoaderFn
-    from athenaeum.storage import StorageFacade
+    from athenaeum.storage import DirView, StorageFacade
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
@@ -1346,7 +1355,7 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
 
 
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
-    """WARN about files whose whole batch keeps erroring (athenaeum#4222)."""
+    """WARN about files whose batch requests keep failing (athenaeum#4222)."""
     from athenaeum.config import resolve_batch_failure_report_after
     from athenaeum.stuck_ledger import load_stuck_ledger, request_errors_needing_a_person
 
@@ -1354,14 +1363,15 @@ def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResul
     after = resolve_batch_failure_report_after(config)
     stalled = request_errors_needing_a_person(ledger, after)
     if not stalled:
-        return CheckResult("batch_request_errors", "ok", "no whole batch keeps erroring")
+        return CheckResult("batch_request_errors", "ok", "no file needs a person")
     types = sorted({str(ledger[ref].get("last_error", "unknown")) for ref in stalled})
     return CheckResult(
         "batch_request_errors",
         "warn",
-        f"{len(stalled)} raw file(s) need a person: every request of their batch "
-        f"errored {after} or more times in a row ({', '.join(types)}). They are "
-        "still retried; check the model and request settings",
+        f"{len(stalled)} raw file(s) need a person: their batch requests failed "
+        f"{after} or more times in a row for a reason that is not the file "
+        f"({', '.join(types)}). They are still retried; check the model, the request "
+        "settings and the provider",
     )
 
 
@@ -2654,6 +2664,152 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
         )
 
 
+_UNMEASURED = ("not measured yet", "could not be measured")
+
+#: The two checks that read every page, by row name.
+_PAGE_CHECKS: tuple[tuple[str, str], ...] = (
+    ("page_relations", "check_page_relations"),
+    ("merge_rejected_with_targets", "check_merge_rejected_with_targets"),
+)
+
+
+def _page_check(
+    name: str,
+    store: StorageFacade,
+    pages: DirView | None,
+    check: Callable[[StorageFacade], CheckResult],
+    scan: bool,
+) -> CheckResult:
+    """A check that reads every page: run with *scan*, else what it last found
+    (athenaeum#4255). Over a wiki with no readable page it measures nothing."""
+    from athenaeum.status import (
+        corpus_figures_age,
+        figure_age,
+        keep_check_figure,
+        kept_check_figure,
+        wiki_page_names,
+        wiki_pages_read,
+    )
+
+    command = "`athenaeum doctor --scan`"
+    if pages is None:
+        return CheckResult(name, "skip", "could not be measured: the wiki cannot be opened")
+    names = wiki_page_names(pages)
+    if names == []:
+        # An empty mount point looks like a new wiki: only a root that was never
+        # measured is one.
+        kept = kept_check_figure(pages.root, name)
+        if kept is None and not corpus_figures_age(pages.root)[0]:
+            return CheckResult(name, "ok", "no pages yet")
+        before = ""
+        if kept is not None:
+            before = f"; before: {kept[1]}, as of {kept[2] or '?'} ({figure_age(kept[2])})"
+        return CheckResult(
+            name,
+            "fail",
+            f"the wiki shows no page now{before}",
+            fix="check that the wiki folder is the one meant (an unmounted volume?)",
+        )
+    if scan:
+        read = wiki_pages_read(pages, names or [])
+        if not read:
+            return CheckResult(name, "skip", "could not be measured: no wiki page could be read")
+        try:
+            result = check(store)
+        except PermissionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad page never ends the report
+            return CheckResult(name, "skip", f"could not be measured: {type(exc).__name__}")
+        # A check skips a page it cannot read, so its answer is then not kept.
+        # the count before the colon: what follows it names pages
+        if read == len(names or []):
+            keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0])
+        return result
+    kept = kept_check_figure(pages.root, name)
+    if kept is None:
+        return CheckResult(name, "skip", f"not measured yet; run {command}")
+    status, detail, at = kept
+    return CheckResult(
+        name,
+        "ok" if status == "ok" else "warn" if status == "warn" else "fail",
+        f"{detail}, as of {at or '?'} ({figure_age(at)})",
+        fix="" if status == "ok" else f"run {command} to confirm a repair and name the pages",
+    )
+
+
+def refresh_kept_figures(
+    store: StorageFacade,
+    pages: DirView,
+    *,
+    deadline: float | None = None,
+    only_if_stale: bool = False,
+    before_work: bool = False,
+) -> bool:
+    """Keep what a default ``status`` and ``doctor`` show up to date, around ``run``
+    and ``ingest`` (athenaeum#4255). Return whether a measurement was started.
+
+    Nothing is started that the time left (*deadline*, a ``time.monotonic`` value)
+    may not cover, judged by how long the last measurement took. With
+    *only_if_stale* nothing is done while every figure is under a day old. With
+    *before_work* (a tick about to compile) only figures older than three days are
+    measured, and only when the time left covers the work after them too. A tick
+    that did not save everything waits a day before it measures again. Never raises.
+    """
+    from athenaeum.status import (
+        clear_refresh_attempt,
+        corpus_figures_age,
+        figure_is_stale,
+        kept_check_figure,
+        record_refresh_attempt,
+        refresh_attempted,
+        refresh_corpus_figures,
+        wiki_page_names,
+    )
+
+    try:
+        wiki = pages.root
+        at, seconds = corpus_figures_age(wiki)
+
+        def due() -> bool:
+            kept = [kept_check_figure(wiki, name) for name, _ in _PAGE_CHECKS]
+            ages = [at, *("" if k is None else k[2] for k in kept)]
+            return any(figure_is_stale(age) for age in ages)
+
+        if before_work and not figure_is_stale(at, hours=72):
+            return False
+        if only_if_stale and not due():
+            return False
+        a_tick = only_if_stale or before_work
+        if a_tick and refresh_attempted(wiki):
+            return False
+        if wiki_page_names(pages) == []:
+            return False
+        needed = max(2 * seconds, 60.0) if seconds else 120.0
+        if before_work:
+            needed *= 2
+
+        def out_of_time() -> bool:
+            return deadline is not None and deadline - time.monotonic() <= needed
+
+        if out_of_time():
+            return False
+        # recorded first, so a measurement that fails part way also waits a day
+        if not record_refresh_attempt(wiki) and a_tick:
+            return False
+        refresh_corpus_figures(store, wiki)
+        for name, check in _PAGE_CHECKS:
+            if out_of_time():
+                return True
+            _page_check(name, store, pages, globals()[check], True)
+        at, _ = corpus_figures_age(wiki)
+        if not due():
+            clear_refresh_attempt(wiki)
+        return True
+    except Exception as exc:  # noqa: BLE001 - a figure never fails a run
+        logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+        return False
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2662,10 +2818,14 @@ def run_checks(
     fetch: FetchFn | None = None,
     home: Path | None = None,
     cli_parser: Callable[[], Any] | None = None,
+    scan: bool = True,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
-    Strictly read-only (AC5): every argument is resolved exactly the way the
+    With *scan* false the two checks that read every page report their last
+    measurement instead (athenaeum#4255).
+
+    Read-only on the store (AC5): every argument is resolved exactly the way the
     hooks/MCP server already resolve it (:func:`athenaeum.storage.load_config`,
     :func:`athenaeum.config.resolve_cache_dir`, :func:`default_claude_config_dir`),
     and no check below writes anything. ``home`` (issue athenaeum#2304) is the
@@ -2684,6 +2844,12 @@ def run_checks(
     ).resolved
     config = load_config(knowledge_dir, enforce_spend_ledger=False)
 
+    try:
+        wiki_view = dir_view(knowledge_dir / "wiki")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except PermissionError:  # closed to reading for now: the page checks say so
+        wiki_view = None
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
     return [
         check_package_version(fetch=fetch),
@@ -2705,8 +2871,20 @@ def run_checks(
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
         _refusable("access_operator", lambda: check_access_operator(store, config)),
-        _refusable("page_relations", lambda: check_page_relations(store)),
-        _refusable("merge_rejected_with_targets", lambda: check_merge_rejected_with_targets(store)),
+        _refusable(
+            "page_relations",
+            lambda: _page_check("page_relations", store, wiki_view, check_page_relations, scan),
+        ),
+        _refusable(
+            "merge_rejected_with_targets",
+            lambda: _page_check(
+                "merge_rejected_with_targets",
+                store,
+                wiki_view,
+                check_merge_rejected_with_targets,
+                scan,
+            ),
+        ),
         _refusable("name_comparison", lambda: check_name_comparison(store)),
         check_removed_config_keys(config),
         check_page_dedup(),
@@ -2765,12 +2943,26 @@ def format_report(results: list[CheckResult]) -> str:
     failed = [r for r in results if r.status == "fail"]
     lines.append("")
     warned = [r for r in results if r.status == "warn"]
+    names = {name for name, _ in _PAGE_CHECKS}
+    unmeasured = [
+        r for r in results if r.name in names and r.detail.startswith(_UNMEASURED)
+    ]
     if failed:
         lines.append(f"{len(failed)} check(s) failed.")
+    if unmeasured:
+        said = f"{len(unmeasured)} check(s) not measured"
+        if warned and not failed:
+            said += f", with {len(warned)} warning(s)"
+        lines.append(f"{said}.")
+    elif failed:
+        pass
     elif warned:
         lines.append(f"All checks passed, with {len(warned)} warning(s).")
     else:
         lines.append("All checks passed.")
+    earlier = [r for r in results if r.name in names and ", as of " in r.detail]
+    if earlier:
+        lines[-1] = f"{lines[-1]} {len(earlier)} result(s) are from an earlier measurement."
     if failed:
         lines.append(_FRESH_INSTALL_NOTE)
     return "\n".join(lines)

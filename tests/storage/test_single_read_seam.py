@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum.request_context import Caller, RequestContext, acting_as
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 from athenaeum.storage.screen import ScreeningError
 from tests.storage.facade_support import _store_locations, facade  # noqa: F401
 from tests.storage.test_screening import NOTE, ROUTED, SentinelClassifier, config
@@ -290,8 +290,7 @@ def test_the_served_store_applies_the_class_policy_without_widening(
     (tmp_path / "raw").mkdir()
     (tmp_path / "wiki").mkdir()
     server = create_server(
-        store=tmp_path / "raw",
-        wiki_store=tmp_path / "wiki",
+        facade_for(tmp_path, cfg),
         cache_dir=tmp_path / "cache",
         config=cfg,
     )

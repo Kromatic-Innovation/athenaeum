@@ -810,6 +810,34 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _refresh_ingest_figures(
+    args: argparse.Namespace, cfg: dict[str, Any], started: float, *, before_work: bool = False
+) -> bool:
+    """Around an ``ingest``, keep what a default ``status`` and ``doctor`` show under
+    a day old (athenaeum#4255). Return whether a measurement was started. Never past
+    the run's deadline, never fatal."""
+    import logging
+
+    try:
+        from athenaeum.doctor import refresh_kept_figures
+        from athenaeum.librarian import librarian_max_runtime
+
+        knowledge_root = (
+            local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
+        )
+        budget = librarian_max_runtime(cfg)
+        return refresh_kept_figures(
+            facade_for(knowledge_root, cfg),
+            dir_view(knowledge_root / "wiki"),
+            deadline=started + budget if budget > 0 else None,
+            only_if_stale=not before_work,
+            before_work=before_work,
+        )
+    except Exception as exc:  # noqa: BLE001 - a figure never fails a tick
+        logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+        return False
+
+
 @exit_when_compile_disabled("ingest")
 def cmd_ingest(args: argparse.Namespace) -> int:
     """On-demand compile of new/changed raw intake (issue athenaeum#349).
@@ -832,6 +860,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     """
     import json
     import logging
+    import time
+
+    started = time.monotonic()
 
     from athenaeum._cli_shared import refresh_index_after_run
     from athenaeum.killswitch import DisabledError
@@ -1003,6 +1034,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             if args.session is not None:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
+            if not args.dry_run and trigger_reason != "quiesced":
+                _refresh_ingest_figures(args, cfg, started)
             return 0
         # The trigger fired and this run will compile: tag its spend
         # ``librarian-triggered`` unless ATHENAEUM_RUN_TYPE names something
@@ -1057,21 +1090,32 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             from athenaeum.librarian import librarian_max_runtime
 
             limit = librarian_max_runtime(cfg)
-            started = time.monotonic()
+            answers_started = time.monotonic()
             answers_summary = _apply_answers(
                 args,
                 cfg,
                 lock=lock,
                 every_time=not getattr(args, "if_triggered", False),
-                deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
+                deadline=answers_started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
                 # Half of that, so answer files never crowd out the questions.
                 files_deadline=(
-                    started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None
+                    answers_started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None
                 ),
             )
             if answers_summary is not None and limit > 0:
-                run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - started))
+                run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - answers_started))
+        # athenaeum#4255: ticks that each end at their deadline never reach the
+        # measurement after the compile. The time it takes comes out of this tick's.
+        clock: dict[str, Any] = {}
+        if (
+            not args.dry_run
+            and raw_targets is None
+            and _refresh_ingest_figures(args, cfg, started, before_work=True)
+        ):
+            clock["started_monotonic"] = started
+            run_limit.clear()  # counted from the tick's start, answers included
         result = ingest(
+            **clock,
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
             wiki_store=wiki_root,
@@ -1156,6 +1200,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for row in result.file_outcomes:
             detail = f"  ({row['reason']})" if row.get("reason") else ""
             print(f"{row['outcome']:<20} {row['path']}{detail}", file=sys.stderr)
+    if not args.dry_run and result.exit_code == 0:
+        _refresh_ingest_figures(args, cfg, started)
     return result.exit_code
 
 
@@ -1188,6 +1234,7 @@ def _evaluate_ingest_trigger(
     from datetime import datetime, timezone
 
     from athenaeum import batch_state
+    from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
     from athenaeum.intake_waiting import held_raw_refs
     from athenaeum.librarian import (
@@ -1216,6 +1263,8 @@ def _evaluate_ingest_trigger(
     # athenaeum#4192: nor is one already leased to a batch; the batch poll has it.
     leased = batch_state.leased_refs(batch_state.resolve_cache_dir())
     held = {**held, **dict.fromkeys(leased, "leased")}
+    # athenaeum#4222: nor is one only an orphaned batch's reservation names.
+    held = {**held, **dict.fromkeys(orphaned_refs(store), "orphaned")}
     backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location

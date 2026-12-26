@@ -33,6 +33,7 @@ from athenaeum.storage.sync_lease import (
     release_all_leases,
     release_repo_lease,
 )
+from tests.ledger_opens import join_lease_threads, lease_threads
 from tests.storage.facade_support import (  # noqa: F401
     RecordingAuthorizer,
     _store_locations,
@@ -608,19 +609,11 @@ def test_the_txn_lease_wait_is_bounded(tmp_path: Path) -> None:
 def test_a_rapid_sequence_of_commits_does_not_leave_renewal_threads_behind(
     tmp_path: Path,
 ) -> None:
-    import threading
-    import time
-
+    before = lease_threads()  # one an earlier test left behind is not this test's
     store = facade(tmp_path)
     for i in range(40):
         _commit(store, f"p{i}.md")
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        live = [t for t in threading.enumerate() if t.name.startswith("athenaeum-lease-")]
-        if not live:
-            break
-        time.sleep(0.05)
-    assert live == []
+    assert join_lease_threads(3.0, before=before) == []
     assert len(store.list("pages")) == 40
 
 

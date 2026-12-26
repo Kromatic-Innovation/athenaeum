@@ -162,6 +162,26 @@ def test_an_erasure_that_stops_part_way_prunes_what_it_erased(
     assert GONE not in body_email_index_state(root / "wiki").path.read_text(encoding="utf-8")
 
 
+def test_a_failed_erasure_names_only_the_pages_that_are_gone(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = erasure.erase_file
+
+    def removed_then_fails(path: Path) -> bool:
+        real(path)
+        raise OSError("no")
+
+    named: list[str] = []
+    monkeypatch.setattr(erasure, "erase_file", removed_then_fails)
+    monkeypatch.setattr(
+        "athenaeum.registry.prune_body_email_index", lambda wiki, removed: named.extend(removed)
+    )
+    pages = [(root / "wiki" / NAME, GONE), (root / "wiki" / f"{KEPT}-other.md", KEPT)]
+    with pytest.raises(OSError):
+        erase_pages_and_commit(root, pages)
+    assert named == [NAME]  # its file is gone; the page still there is not named
+
+
 @pytest.mark.parametrize(
     "damaged",
     [
@@ -377,9 +397,7 @@ def _away(wiki: Path, how: str) -> Callable[[], None]:
     return restore
 
 
-@pytest.mark.parametrize(
-    "how", ["missing", "empty", "mode-000", "mode-400", "one-unreadable"]
-)
+@pytest.mark.parametrize("how", ["missing", "empty", "mode-000", "mode-400", "one-unreadable"])
 def test_a_wiki_that_is_briefly_away_loses_nobody(root: Path, how: str) -> None:
     index = body_email_index_state(root / "wiki").path
     back = _away(root / "wiki", how)

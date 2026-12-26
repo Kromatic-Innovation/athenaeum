@@ -20,6 +20,7 @@ from athenaeum import access, pii, storage
 from athenaeum.request_context import acting_as
 from athenaeum.storage import dir_view, ledger_bounds, local, scan_checks
 from athenaeum.storage.authz import AccessDenied
+from tests.store_support import callers_store
 from tests.test_access_own_reads_policy_4171 import (
     EXCLUDED,
     _audit,
@@ -43,6 +44,7 @@ _no_ambient_serve_auth_env = _env_fixture
 issuer = _issuer_fixture
 
 FEW, MANY = 3, 30
+_READ_PAGE = {"uid": "p001", "entity_class": "person"}
 
 
 @pytest.fixture(autouse=True)
@@ -100,8 +102,7 @@ def _server(
         }
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            callers_store(knowledge, _person_config()),
             cache_dir=tmp_path / "cache",
             config=_person_config(),
             search_backend=backend,
@@ -136,18 +137,39 @@ def _remote(tmp_path: Path, issuer: _FakeIssuer, count: int, tool: str, **args: 
     return _rows_of(base, lambda: _call(app, issuer, tool, **args))
 
 
+def _permitted_server(
+    base: Path, count: int, issuer: _FakeIssuer, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """A server whose remote identity may read the contact records."""
+    from tests.test_access_identifier_lookups import grant_contacts
+
+    knowledge = _people(base, count)
+    grant_contacts(monkeypatch, knowledge)
+    return _server(base, knowledge, issuer)
+
+
 def test_a_remote_read_of_one_person_does_not_grow_with_the_store(
-    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    args = {"uid": "p001", "entity_class": "person"}
-    few, few_audit, (error, text) = _remote(tmp_path, issuer, FEW, "read_entity", **args)
-    many, many_audit, (many_error, _) = _remote(tmp_path, issuer, MANY, "read_entity", **args)
+    def read(count: int) -> Any:
+        base = tmp_path / str(count)
+        with monkeypatch.context() as patch:
+            app = _permitted_server(base, count, issuer, patch)
+            args = {"uid": "p001", "entity_class": "person"}
+            return _rows_of(base, lambda: _call(app, issuer, "read_entity", **args))
+
+    few, few_audit, (error, text) = read(FEW)
+    many, many_audit, (many_error, _) = read(MANY)
 
     assert (error, many_error) == (False, False), text
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
-    # the listing, the look-up of the record, the check of its uid, and the read of it
-    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 4
-    assert [r["location"] for r in many_audit].count(EXCLUDED) == 4
+    # whether the caller may read the records, the listing, the look-up of the record,
+    # the check of its uid, and the read of it
+    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 5
+    assert [r["location"] for r in many_audit].count(EXCLUDED) == 5
 
 
 def test_a_remote_listing_of_people_does_not_grow_with_the_store(
@@ -444,7 +466,7 @@ def test_an_unusable_erasure_key_does_not_change_what_a_read_answers(
     many, _, (many_error, _) = read(MANY)
 
     assert (error, many_error) == (False, False), text
-    assert "p001-contact" in text
+    assert "Person 1" in text
     assert len(many) == len(few)
 
 
@@ -580,7 +602,7 @@ def test_a_read_of_one_entity_uses_the_persisted_index(
     _no_ambient_serve_auth_env: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _server(tmp_path, _people(tmp_path, MANY), issuer)
+    app = _permitted_server(tmp_path, MANY, issuer, monkeypatch)
     args = {"uid": "p001", "entity_class": "person"}
     _call(app, issuer, "read_entity", **args)
     parsed: list[Path] = []
@@ -623,7 +645,7 @@ def test_a_read_creates_no_erasure_key(
     error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
 
     assert error is False, text
-    assert "p001-contact" in text
+    assert "Person 1" in text
     assert not _key_file(tmp_path).exists()
 
 
@@ -635,8 +657,7 @@ def test_a_read_of_unchanged_records_loads_no_erasure_key(
 ) -> None:
     from athenaeum import erasure
 
-    knowledge = _people(tmp_path, FEW)
-    app = _server(tmp_path, knowledge, issuer)
+    app = _permitted_server(tmp_path, FEW, issuer, monkeypatch)
     erasure.load_or_create_erasure_key(tmp_path / "cache")
     loads: list[str] = []
     real = erasure.LocalFileKeySource.load
@@ -789,6 +810,106 @@ def _audited(tmp_path: Path, issuer: _FakeIssuer, tool: str, **args: Any) -> Any
 _READ = {"uid": "p001", "entity_class": "person"}
 
 
+def _every_tool(app: Any, issuer: _FakeIssuer) -> list[str]:
+    from tests.test_mcp_oauth_resource_server import _mcp_client
+
+    async def go() -> list[str]:
+        async with app.router.lifespan_context(app):
+            async with _mcp_client(app, issuer.mint(sub=ALLOWED_SUBJECT)) as client:
+                return [tool.name for tool in await client.list_tools()]
+
+    with acting_as(access.context.serve()):
+        return asyncio.run(go())
+
+
+def test_no_tool_tells_a_remote_caller_of_a_failure_nobody_worded(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fastmcp.tools.function_tool import FunctionTool
+
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+    names = _every_tool(app, issuer)
+    secret = f"{tmp_path}/knowledge/wiki/p001.md"
+
+    async def fail(self: Any, arguments: Any) -> Any:
+        raise PermissionError(13, "Permission denied", secret)
+
+    monkeypatch.setattr(FunctionTool, "run", fail)
+    answers = {name: _call(app, issuer, name) for name in names}
+
+    assert {"recall", "read_entity", "enumerate_entities", "remember"} <= set(names)
+    # A tool the caller holds no right to is still refused before it runs.
+    assert set(answers.values()) <= {
+        (True, "athenaeum: the call failed; the server's log has the detail"),
+        (True, "athenaeum: not-permitted"),
+    }, answers
+    assert secret in caplog.text
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [("enumerate_entities", {"entity_type": "person"}), ("read_entity", _READ_PAGE)],
+)
+def test_an_unreadable_page_names_no_path_to_a_remote_caller(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    page = knowledge / "wiki" / "p001.md"
+    page.chmod(0)
+
+    error, text = _call(app, issuer, tool, **args)
+    page.chmod(0o600)
+
+    assert error is True
+    assert text == "athenaeum: the call failed; the server's log has the detail"
+
+
+def test_a_local_caller_keeps_the_detail_of_a_failure(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    server = _server(tmp_path, knowledge, None)
+    page = knowledge / "wiki" / "p001.md"
+    page.chmod(0)
+
+    error, text = _local_call(server, "enumerate_entities", entity_type="person")
+    page.chmod(0o600)
+
+    assert error is True
+    assert "p001.md" in text
+
+
+@pytest.mark.parametrize(
+    "tool, args, answer",
+    [
+        ("read_entity", _READ_PAGE, "athenaeum: the call could not be recorded"),
+        ("remember", {"content": "A note."}, "athenaeum: the call could not be recorded"),
+    ],
+)
+def test_an_audit_log_inside_a_store_is_refused_without_its_path(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    tool: str,
+    args: dict[str, Any],
+    answer: str,
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    log = knowledge / "wiki" / "remote-audit.jsonl"  # the local face refuses a store
+    app = _server(tmp_path, knowledge, issuer, audit_log_path=log)
+
+    assert _call(app, issuer, tool, **args) == (True, answer)
+
+
 def test_an_unwritable_audit_log_tells_a_permitted_caller_nothing_of_this_disk(
     tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
 ) -> None:
@@ -875,3 +996,213 @@ def test_a_refusal_inside_a_tool_is_told_from_a_failure(
     (line,), _ = _audited(tmp_path, issuer, "read_entity", **_READ)
 
     assert (line["outcome"], line["reason"]) == (outcome, reason)
+
+
+def _wide_server(tmp_path: Path, knowledge: Path, issuer: _FakeIssuer, monkeypatch: Any) -> Any:
+    """A server whose remote caller holds every right the recipe can give."""
+    from tests import test_access_scan_rows as rows
+
+    config = _person_config()
+    del config["access"]
+    monkeypatch.setattr(rows, "_person_config", lambda: config)
+    return _server(tmp_path, knowledge, issuer)
+
+
+def test_no_answer_of_a_tool_holds_a_path_of_the_server(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _wide_server(tmp_path, _people(tmp_path, FEW), issuer, monkeypatch)
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (name, {}) for name in _every_tool(app, issuer)
+    ]
+    calls += [
+        ("remember", {"content": "A note."}),
+        ("recall", {"query": "Person"}),
+        ("raise_decision", {"question": "Which?", "context": "Two pages.", "entity": "p001"}),
+        ("resolve_question", {"id": "nope", "answer": "yes"}),
+        ("resolve_merge", {"id": "nope", "decision": "approve"}),
+    ]
+
+    async def go() -> list[tuple[str, tuple[bool, str]]]:
+        from tests.test_mcp_oauth_resource_server import _mcp_client
+
+        found = []
+        async with app.router.lifespan_context(app):
+            async with _mcp_client(app, issuer.mint(sub=ALLOWED_SUBJECT)) as client:
+                for name, args in calls:
+                    got = await client.call_tool(name, args, raise_on_error=False)
+                    text = "".join(getattr(c, "text", "") for c in got.content)
+                    # clients read the structured part, so it is held to the same
+                    structured.append((name, json.dumps(got.structured_content)))
+                    found.append((name, (got.is_error, text)))
+        return found
+
+    structured: list[tuple[str, str]] = []
+    with acting_as(access.context.serve()):
+        answers = asyncio.run(go())
+
+    saved = [text for name, (_, text) in answers if name == "remember" and "Saved" in text]
+    assert saved and saved[0].startswith("Saved to raw/"), answers
+    assert [(n, t) for n, (_, t) in answers if str(tmp_path) in t] == []
+    assert any("Saved to raw/" in part for _, part in structured), structured
+    assert [(n, t) for n, t in structured if str(tmp_path) in t] == []
+
+
+def test_a_missing_wiki_folder_is_named_to_no_remote_caller(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    (knowledge / "wiki").rename(tmp_path / "moved")
+
+    assert _call(app, issuer, "recall", query="x") == (False, "Wiki directory not found.")
+
+
+@pytest.mark.parametrize("remote", [True, False], ids=["remote", "local"])
+def test_a_routing_error_is_told_to_the_local_caller_only(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    remote: bool,
+) -> None:
+    from athenaeum import storage
+
+    knowledge = _people(tmp_path, FEW)
+    server = _server(tmp_path, knowledge, issuer if remote else None)
+
+    def fail(*_a: Any, **_k: Any) -> Any:
+        raise storage.SensitivityRoutingError(f"cannot write {knowledge}/vault/a.md")
+
+    # setitem, not setattr: the name is resolved lazily, and an undone setattr would
+    # leave it set on the package for every later test.
+    monkeypatch.setitem(vars(storage), "screen_note_for_intake", fail)
+    content = "Mail p9@example.org."
+    if remote:
+        answer = _call(server, issuer, "remember", content=content)
+        assert answer == (False, "Error: value routing failed, nothing was written")
+    else:
+        assert "vault/a.md" in _local_call(server, "remember", content=content)[1]
+
+
+def test_a_refusal_keeps_its_words_on_an_install_without_a_policy(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastmcp.tools.function_tool import FunctionTool
+
+    from athenaeum import storage
+
+    app = _wide_server(tmp_path, _people(tmp_path, FEW), issuer, monkeypatch)
+
+    async def refuse(self: Any, arguments: Any) -> Any:
+        raise storage.AccessDenied("read", "vault", "not yours to read")
+
+    monkeypatch.setattr(FunctionTool, "run", refuse)
+
+    error, text = _call(app, issuer, "recall", query="x")
+
+    assert error is True
+    assert "not yours to read" in text
+
+
+def test_a_token_without_the_scope_is_told_so(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    from tests.test_mcp_oauth_resource_server import DEFAULT_READ_SCOPE, _mcp_client
+
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+
+    async def go() -> Any:
+        async with app.router.lifespan_context(app):
+            token = issuer.mint(sub=ALLOWED_SUBJECT, scope=DEFAULT_READ_SCOPE)
+            async with _mcp_client(app, token) as client:
+                return await client.call_tool(
+                    "remember", {"content": "A note."}, raise_on_error=False
+                )
+
+    with acting_as(access.context.serve()):
+        result = asyncio.run(go())
+    text = "".join(getattr(c, "text", "") for c in result.content)
+
+    assert result.is_error
+    assert "the call failed" not in text
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("/data/raw/a.md", "raw/a.md"),
+        ("saved to '/data/raw/a.md'", "saved to 'raw/a.md'"),
+        ('in "/data"', 'in "."'),
+        ("under /data", "under ."),
+        ("not in /data: stop", "not in .: stop"),
+        ("(see /data).", "(see .)."),
+        ("<file:///data>", "<.>"),
+        ("/data.base/a", "/data.base/a"),
+        ("/data:8080", "/data:8080"),
+        ("file:///data/raw/a.md", "raw/a.md"),
+        ('{"text": "one\\n/data/raw/a.md"}', '{"text": "one\\nraw/a.md"}'),
+        ("https://example.com/data/report", "https://example.com/data/report"),
+        ("/database/a.md", "/database/a.md"),
+        ("/data-backup/x.md", "/data-backup/x.md"),
+        ("/srv/data/x.md", "/srv/data/x.md"),
+        ("../data/x.md", "../data/x.md"),
+        ("metadata/data/x", "metadata/data/x"),
+    ],
+)
+def test_only_the_root_itself_is_taken_out_of_an_answer(text: str, shown: str) -> None:
+    from athenaeum.mcp_server import _without_server_paths
+
+    assert _without_server_paths({"a": [text]}, [("/data", "")]) == {"a": [shown]}
+
+
+def test_text_the_caller_sent_comes_back_unchanged(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _wide_server(tmp_path, knowledge, issuer, monkeypatch)
+    sent = f"see {knowledge}/wiki/p001.md"
+
+    error, text = _call(
+        app, issuer, "raise_decision", question=sent, context=sent, entity="p001"
+    )
+
+    assert error is False, text
+    assert sent in text
+
+
+def test_a_root_reached_by_a_link_is_taken_out_under_either_name(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "linked").symlink_to(tmp_path / "real")
+    app = _wide_server(tmp_path, _people(tmp_path / "linked", FEW), issuer, monkeypatch)
+
+    error, text = _call(app, issuer, "remember", content="A note.")
+
+    assert error is False, text
+    assert text.startswith("Saved to raw/")
+
+
+def test_a_read_with_no_wiki_folder_says_so(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    (knowledge / "wiki").rename(tmp_path / "moved")
+
+    error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+
+    assert json.loads(text) == {"ok": False, "error": "Wiki directory not found."}

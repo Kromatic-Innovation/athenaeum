@@ -96,7 +96,10 @@ from typing import Any, Callable, TypeVar
 
 from athenaeum import (
     batch_state,
+    contact_index_cache,
+    entity_index_cache,
     entity_resolution,
+    pii,
     pii_attribution,
     push_state,
     raw_screening,
@@ -209,6 +212,7 @@ from athenaeum.delta import (
     splice_cluster_report,
 )
 from athenaeum.entity_resolution import normalize_name
+from athenaeum.erasure import key_source_from_config
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
@@ -601,8 +605,9 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
 def _raw_folder(ctx: Any) -> str | None:
     """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
 
-    athenaeum#3919: every phase that walks raw intake takes it beside :func:`_raw_res`,
-    so refs and ledger keys stay the ones a run over all of the intake gives.
+    athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
+    corrections and the retention check take it beside :func:`_raw_res`, so refs and
+    ledger keys stay the ones a run over all of the intake gives.
     """
     return getattr(ctx, "raw_folder", None)
 
@@ -5629,7 +5634,12 @@ def _stuck_backoff_window_open(
         )
     except ValueError:
         return False
-    return (now - last_failed_at).total_seconds() < window
+    elapsed = (now - last_failed_at).total_seconds()
+    # athenaeum#4222: no batch wait is longer than the cap, so a longer one means
+    # the clock moved backwards: due now (as BatchHandle.backing_off).
+    if "waits" in entry and window - elapsed > batch_state.BACKOFF_CAP_SECONDS:
+        return False
+    return elapsed < window
 
 
 def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:
@@ -5879,15 +5889,17 @@ _BATCH_REQUEST_ERROR = "BatchRequestError:"
 
 def _record_request_errors(
     ctx: "RunContext",
-    errors: dict[str, tuple[Any, str, str, bool]],
+    errors: dict[str, tuple[Any, str, str, str]],
     done_refs: Iterable[str],
 ) -> None:
-    """Put the files a batch errored into the stuck ledger (athenaeum#4222).
+    """Put the files a batch gave no answer for into the stuck ledger (athenaeum#4222).
 
-    Every error makes the file wait, longer each time in a row. Only one about
-    the request itself counts toward setting it aside, and none does when every
-    request of its batch errored alike: those are counted in ``faults``, for a
-    person to look at. A file that compiled loses its entry.
+    An error, an expiry or a cancellation makes the file wait, longer each time in
+    a row. Only an error about the request itself counts toward setting it aside,
+    and not one of a fault group (:meth:`~athenaeum.batch.BatchResults.fault_of`)
+    unless every file of the group is already failing on its own request. What
+    does not count is counted in ``faults``, for a person to look at. A file that
+    compiled loses its entry.
     """
     from athenaeum.batch import is_about_the_request
 
@@ -5899,11 +5911,24 @@ def _record_request_errors(
     if not errors and not cleared:
         return
     threshold = librarian_stuck_file_threshold(ctx.config)
-    for ref, (raw, error_type, message, fault) in errors.items():
-        previous = dict(ledger.get(ref) or {})  # a copy: the call below mutates
-        if not previous or previous.get("hash") != _stuck_content_hash(raw):
-            previous = {}
-        about = not fault and is_about_the_request(error_type, message)
+    earlier: dict[str, dict[str, Any]] = {}
+    for ref, (raw, *_rest) in errors.items():
+        entry = dict(ledger.get(ref) or {})  # a copy: the calls below mutate
+        earlier[ref] = entry if entry.get("hash") == _stuck_content_hash(raw) else {}
+    # A group whose files were all failing on their own request already is those
+    # files come back together, not a fault.
+    faults = {
+        group
+        for ref, (_raw, _type, _message, group) in errors.items()
+        if group
+        and not (
+            str(earlier[ref].get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
+            and earlier[ref].get("failures", 0) > 0
+        )
+    }
+    for ref, (raw, error_type, message, group) in errors.items():
+        previous = earlier[ref]
+        about = group not in faults and is_about_the_request(error_type, message)
         crossed = _record_stuck_failure(
             ledger,
             raw,
@@ -5918,7 +5943,7 @@ def _record_request_errors(
             entry["failures"] = int(previous.get("failures", 0))
         entry["waits"] = int(previous.get("waits", 0)) + 1
         entry.pop("faults", None)
-        if fault:
+        if not about:
             entry["faults"] = int(previous.get("faults", 0)) + 1
         if entry["failures"] < threshold:
             ctx.request_error_waiting.add(ref)
@@ -6753,14 +6778,18 @@ def _clear_stale_deferred_manifest(
     store: _storage.StorageFacade,
     *,
     location: str | None = None,
+    raw_folder: str | None = None,
 ) -> None:
     """Remove a stale deferred-work manifest left by a budget-tripped run.
 
     Every clean (non-dry-run) exit path must call this — the full entity
     run, the empty-intake early return, and the merge-only / cluster-only
     early returns — so a stale manifest cannot outlive the backlog it
-    described.
+    described. A run limited to *raw_folder* leaves it: the list is of the whole
+    intake (athenaeum#3919).
     """
+    if raw_folder is not None:
+        return
     wiki_root = _root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
     if _path_exists(stale):
@@ -10719,6 +10748,179 @@ def _entity_page_type(entity_path: Path | None) -> str:
     return str(meta.get("type") or "").strip()
 
 
+def _with_do_not_email_line(text: str) -> str | None:
+    """*text* with ``do_not_email: true`` in its front matter and every other byte kept.
+
+    ``None`` when one line cannot say it: no front matter, or the key holds a value
+    over several lines.
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].lstrip("\ufeff").rstrip() != "---":
+        return None
+    newline = lines[0][len(lines[0].rstrip("\r\n")) :] or "\n"
+    mark = f"{pii.DO_NOT_EMAIL_FIELD}: true{newline}"
+    for end in range(1, len(lines)):
+        if lines[end].rstrip() == "---":
+            break
+    else:
+        return None
+    for i in range(1, end):
+        if lines[i].startswith(f"{pii.DO_NOT_EMAIL_FIELD}:"):
+            lines[i] = mark
+            break
+    else:
+        lines.insert(end, mark)
+    marked = "".join(lines)
+    meta, _ = parse_frontmatter(marked.replace("\r\n", "\n"))
+    # A block value can swallow the new line and read as some other text.
+    return marked if meta and meta.get(pii.DO_NOT_EMAIL_FIELD) is True else None
+
+
+def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
+    """Copy the mark to *page*; a page that cannot take it is named and left."""
+    try:
+        text = _read_bytes(page).decode("utf-8")
+        meta, _ = parse_frontmatter(text.replace("\r\n", "\n"))
+        if meta and pii.do_not_email_state(None, meta).marked:
+            return
+        marked = _with_do_not_email_line(text) if meta else None
+        if marked is None:
+            raise ValueError("no front matter that one line can mark")
+        validate_wiki_meta({**meta, pii.DO_NOT_EMAIL_FIELD: True}, config=ctx.config)
+        require_writable_path(page, ctx.knowledge_root, ctx.config, op="do-not-email mark")
+        if ctx.dry_run:
+            log.info("do-not-email: would mark the page of uid %s", uid)
+            return
+        _write_page_text(page, marked)
+        if pii.DO_NOT_EMAIL_FIELD in meta:  # not marked above, so it said no
+            log.warning(
+                "do-not-email: the page %s of uid %s said false; replaced, because the "
+                "record is marked",
+                page.name,
+                uid,
+            )
+    except (_storage.AccessDenied, _storage.NoCallerError):
+        raise
+    except (ReadOnlySurfaceError, OSError, ValueError, RecursionError) as exc:
+        log.warning(
+            "do-not-email: the mark was not copied to the page %s of uid %s: %s",
+            page.name,
+            uid,
+            type(exc).__name__,
+        )
+        return
+    log.info("do-not-email: marked the page of uid %s", uid)
+
+
+def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
+    """Put each record's do-not-email mark on the entity's own pages (athenaeum#4229).
+
+    A served caller with no right to the records reads the mark from the page, so a
+    mark only a record holds is copied there: one line, ``do_not_email: true``, and no
+    reason, date or source. A page already marked is left as it is, so a second run
+    changes nothing. A record with no page has no mark to show. The record keeps its
+    mark, which the send guards read as before; taking a mark off is not copied.
+
+    Only records and pages that changed since the last run are read. A file that cannot
+    be read is named and passed over, only a refusal of the caller stops the phase, and
+    what the deadline leaves is done by a later run.
+    """
+    wiki_at = _wiki_res(ctx)
+    deadline = _held_to_pre_entity(ctx, ctx.run_deadline)
+    stopped: list[bool] = []
+
+    def stop() -> bool:
+        if deadline is not None and time.monotonic() >= deadline:
+            stopped.append(True)
+        return bool(stopped)
+
+    def skipped(path: Path, exc: Exception) -> None:
+        log.warning(
+            "do-not-email: %s could not be read and was passed over: %s",
+            path.name,
+            type(exc).__name__,
+        )
+
+    # Every class of page whose records can carry the mark: each excluded location once.
+    surfaces = [
+        pii.surface_class_for_page_class("person", ctx.config),
+        *_storage.resolve_storage_mapping(ctx.config),
+        *_storage.configured_excluded_read_mapping(ctx.config).values(),
+    ]
+    roots: dict[Path, None] = {}
+    for surface in surfaces:
+        if surface and _storage.is_excluded(surface, ctx.config):
+            root = _storage.records_root_for_read(
+                wiki_at.store, ctx.config, surface_class=surface
+            )
+            roots[root] = None
+    if not roots:
+        return  # the records are the pages
+    cache_dir = _resolve_cache_dir(None)
+    uids: dict[str, None] = {}
+    for root in roots:
+        _, stats = contact_index_cache.load_with_stats(
+            root,
+            cache_dir,
+            key_source=key_source_from_config(ctx.config, wiki_at.store, cache_dir=cache_dir),
+            uid_only=True,
+            stop=stop,
+            skipped=skipped,
+        )
+        uids.update(dict.fromkeys(uid for uid, _record in stats.marked))
+    if not uids:
+        return
+
+    found = entity_index_cache.page_records(
+        wiki_at.store,
+        cache_dir,
+        resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+        reader=ctx.content_reader(),
+        location=wiki_at.location,
+        stop=stop,
+        skipped=skipped,
+    )
+    pages: dict[str, list[Path]] = {}
+    for page, record in found:
+        if record.uid in uids:
+            pages.setdefault(record.uid, []).append(page)
+    for uid in uids:
+        for page in pages.get(uid, ()):
+            if stop():
+                break
+            _mark_page_do_not_email(ctx, page, uid)
+    if stopped:
+        log.info("do-not-email: stopped at the deadline; a later run goes on")
+        return
+    try:
+        listed = wiki_at.store.list("pages", location=wiki_at.location)
+    except _storage.AccessDenied:
+        raise
+    except OSError as exc:  # a folder that cannot be opened: the marks are copied
+        log.warning("do-not-email: unindexed pages were not looked for: %s", type(exc).__name__)
+        return
+    _report_unindexed_pages([str(item.meta.key.name) for item in listed], uids, pages)
+
+
+def _report_unindexed_pages(
+    keys: list[str], uids: dict[str, None], pages: dict[str, list[Path]]
+) -> None:
+    """Name the files that look like a marked entity's page and are not indexed."""
+    known = {page.name for found in pages.values() for page in found}
+    for key in keys:
+        name = key.rsplit("/", 1)[-1]
+        hidden = any(part.startswith(("_", ".")) for part in key.split("/"))
+        if key in known or hidden or not name.endswith(".md"):
+            continue
+        for uid in uids:
+            if name == f"{uid}.md" or name.startswith(f"{uid}-"):
+                log.warning(
+                    "do-not-email: %s is not marked: a page in a subfolder, without a "
+                    "name or with broken front matter is not indexed",
+                    key,
+                )
+
+
 def _run_correction_phase(ctx: RunContext) -> None:
     """Field-correction fast path (issue athenaeum#797, `docs/design/field-corrections.md`).
 
@@ -11823,8 +12025,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _dwiki = _wiki_res(ctx)
-        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+        _w, _l = _wiki_res(ctx)
+        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         _knowledge_store(ctx),
@@ -12360,10 +12562,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
-                _dwiki = _wiki_res(ctx)
-                _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+                _w, _l = _wiki_res(ctx)
+                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                 _sweep_pending_batch_leases()
-            log.info("No raw files to process. Nothing to do.")
+            _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
+            log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
             if ctx.collected_refs and not ctx.dry_run:
                 _cwiki = _wiki_res(ctx)
@@ -13812,7 +14015,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # ``file_outcomes`` instead.
                     manifest_path = (
                         None
-                        if ctx.targeted
+                        if ctx.targeted or _raw_folder(ctx) is not None
                         else _write_deferred_manifest(
                             _wiki_res(ctx).store,
                             ctx.deferred_refs,
@@ -13851,8 +14054,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _dwiki = _wiki_res(ctx)
-                        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+                        _w, _l = _wiki_res(ctx)
+                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -14254,6 +14457,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     **(
                         {"malformed_merges": ctx.usage.malformed_merges}
                         if ctx.usage.malformed_merges
+                        else {}
+                    ),
+                    # athenaeum#4227: merge escalations queued without both quotes.
+                    **(
+                        {"unverified_escalations": ctx.usage.unverified_escalations}
+                        if ctx.usage.unverified_escalations
                         else {}
                     ),
                     # athenaeum#1196: NEW entity writes the write-boundary type guard
@@ -16433,11 +16642,12 @@ def run(
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
 
-    A *raw_store* folder inside ``<knowledge root>/raw`` limits the run to the files
-    under it; their refs and ledger keys are those of a run over all of the intake.
-    *raw_folder* names that folder relative to the intake when *raw_store* is the
-    store itself. Raw screening and the stuck-ledger reap still cover all of it
-    (athenaeum#3919).
+    A *raw_store* folder inside ``<knowledge root>/raw`` limits entity intake, shape
+    rules, the intake audit, corrections and the retention check to the files under
+    it (auto-memory, ``raw/_stores`` and rule proposals cover all of it); their refs
+    and ledger keys are those of a run over all of the intake. *raw_folder* names that
+    folder relative to the intake when *raw_store* is the store itself. Raw screening
+    and the stuck-ledger reap still cover all of it (athenaeum#3919).
     """
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
@@ -16780,6 +16990,10 @@ def _run_pipeline(
     if not narrow:
         _timed_phase(ctx, "store_intake", _run_store_intake_phase)
 
+    # Phase: athenaeum#4229 -- a record's do-not-email mark onto the entity's page.
+    if not narrow:
+        _timed_phase(ctx, "do_not_email_copy", _run_do_not_email_copy_phase)
+
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
     # phase below (`_run_entity_tier_phase`), not as its own standalone
     # phase — its install/removal timing relative to deadline arming (just
@@ -16847,8 +17061,8 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _cleared = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
-            _clear_stale_deferred_manifest(_cleared.store, location=_cleared.location)
+            _w, _l = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+            _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).

@@ -118,15 +118,21 @@ def test_the_deadline_leaves_the_rest_untouched_and_fires_again(
     root, wiki = _root(home)
     _pending(wiki, [_block(1, {"uid": "p1"}), _block(2, {"uid": "p2"})])
     (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
-    from athenaeum import _cmd_index
+    from athenaeum import _cmd_index, _cmd_pending
 
-    # The clock as `_cmd_index` alone reads it: the start, then late. The first
-    # block is always dealt with.
-    readings = iter([0.0])
-    clock = SimpleNamespace(monotonic=lambda: next(readings, 1e9))
-    monkeypatch.setattr(_cmd_index, "time", clock)
+    # Time runs out as the pass begins. The first block is still dealt with.
+    now = [0.0]
+    monkeypatch.setattr(_cmd_index, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    real = _cmd_pending.run_answer_pass
+
+    def late(*args: object, **kwargs: object) -> object:
+        now[0] = 1e9
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_cmd_pending, "run_answer_pass", late)
     first = _ingest(root, capsys, "--if-triggered")
     monkeypatch.setattr(_cmd_index, "time", time)
+    monkeypatch.setattr(_cmd_pending, "run_answer_pass", real)
     second = _ingest(root, capsys, "--if-triggered")
 
     assert first["answers"]["stopped_at_deadline"] is True

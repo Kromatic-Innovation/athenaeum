@@ -284,8 +284,13 @@ def needs_processing(meta: Mapping[str, Any], whole: frozenset[str]) -> bool:
     return not declared or declared in whole
 
 
+#: File names auto-memory discovery never reads.
+AUTO_MEMORY_SKIP_NAMES: frozenset[str] = frozenset({"MEMORY.md"})
+
+
 def out_of_scope_sources(config: dict[str, Any] | None) -> frozenset[str]:
-    """Raw source directories that are neither screened nor held."""
+    """Raw source directories that are neither screened nor held: the ones raw
+    discovery skips whole, and so the ones a queued question never acts in."""
     return frozenset({ANSWERS_SOURCE, STORE_RAW_DIRNAME, *resolve_non_intake_sources(config)})
 
 
