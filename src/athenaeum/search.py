@@ -143,6 +143,7 @@ class SearchBackend(Protocol):
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
+        only_files: Sequence[Path] | None = None,
     ) -> int:
         """Build or rebuild the search index.
 
@@ -796,12 +797,25 @@ def _extra_page_kept(
     return _passes_globs(f"{root_name}/{rel}", include, exclude)
 
 
+def _named_only(
+    stored: Any, prior: Mapping[str, Any] | None, only_files: Sequence[Path] | None
+) -> Sequence[Path] | None:
+    """*only_files*, when *prior* records every indexed page, else ``None`` (list all).
+
+    A page with a hash and no stat would be taken for a removed one.
+    """
+    if prior is None or len(prior) != len(_manifest_hashes(stored)):
+        return None
+    return only_files
+
+
 def _scan_surface(
     store: FilesystemStore,
     surface: str,
     *,
     keep: Callable[[str], bool],
     prior_versions: Mapping[str, str] | None = None,
+    names: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], Mapping[StoreKey, bytes]]:
     """List *surface* once and batch-read only the changed/added subset.
 
@@ -821,11 +835,18 @@ def _scan_surface(
     ``read_many``'s result for the changed/added subset (``{}`` — no ``read_many`` call at
     all — when
     nothing changed, the common no-op-rebuild case).
+
+    With *names*, nothing is listed: only those objects of *surface* are looked at.
     """
     current: dict[str, Any] = {}
     to_read: list[StoreKey] = []
     versions = prior_versions or {}
-    for meta in store.iter_meta(surface):
+    listed = (
+        store.iter_meta(surface)
+        if names is None
+        else filter(None, (store.meta_of(StoreKey(surface, name)) for name in names))
+    )
+    for meta in listed:
         rel = meta.key.key
         if not keep(rel):
             continue
@@ -846,8 +867,13 @@ def _scan_indexed_records(
     as_of: date | None = None,
     prior: dict[str, tuple[str, str, str]] | None = None,
     config: dict[str, Any] | None = None,
+    only_files: Sequence[Path] | None = None,
 ) -> Iterator[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]]:
     """Yield ``(indexed_name, path, hash, text, meta, statrec)`` per active page.
+
+    With *only_files* and a *prior*, no folder is listed: every page of *prior* is
+    yielded as it was recorded, and only those files are read. That is for a writer
+    that knows what it wrote; a change anyone else made waits for the next listing.
 
     Issue athenaeum#977 (S2 of the whole-store adapter design, athenaeum#911): this scan
     is built on the ``Store`` bulk primitives (design note §6.2) via
@@ -966,6 +992,25 @@ def _scan_indexed_records(
         vu = validity_bound_str(meta, "valid_until")
         return indexed_name, _path_in_surface(key), content_hash, text, meta, (meta_obj.version, vu)
 
+    one_by_one = only_files is not None and bool(prior_map)
+
+    def _named(surface: str) -> list[str] | None:
+        """The *only_files* inside *surface*, by their names there; ``None`` to list it."""
+        if not one_by_one:
+            return None
+        root = local.probe(roots[surface]).resolved
+        found = []
+        for path in only_files or ():
+            at = local.probe(path).resolved
+            if root in at.parents:
+                found.append(at.relative_to(root).as_posix())
+        return found
+
+    if one_by_one:
+        for name, (version, until, content_hash) in prior_map.items():
+            if not (until and valid_until_expired({"valid_until": until}, as_of)):
+                yield name, wiki_dir / name, content_hash, "", {}, (version, until)
+
     # -- wiki: flat surface, .md only, no underscore/skip-listed names ------
     def _wiki_keep(rel: str) -> bool:
         return _wiki_page_kept(rel, include, exclude)
@@ -974,7 +1019,11 @@ def _scan_indexed_records(
         name: rec[0] for name, rec in prior_map.items() if "/" not in name
     }
     wiki_current, wiki_contents = _scan_surface(
-        store, "wiki", keep=_wiki_keep, prior_versions=wiki_prior_versions
+        store,
+        "wiki",
+        keep=_wiki_keep,
+        prior_versions=wiki_prior_versions,
+        names=_named("wiki"),
     )
     for rel in sorted(wiki_current):
         record = _decode(rel, wiki_current[rel].key, wiki_current[rel], wiki_contents)
@@ -1007,7 +1056,11 @@ def _scan_indexed_records(
             if name.startswith(name_prefix)
         }
         extra_current, extra_contents = _scan_surface(
-            store, surface, keep=_extra_keep, prior_versions=surface_prior_versions
+            store,
+            surface,
+            keep=_extra_keep,
+            prior_versions=surface_prior_versions,
+            names=_named(surface),
         )
         for rel in sorted(extra_current):
             indexed_name = f"{root_name}/{rel}"
@@ -1607,6 +1660,7 @@ class FTS5Backend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
+        only_files: Sequence[Path] | None = None,
     ) -> int:
         """Scan wiki + extra intake roots and build an FTS5 index.
 
@@ -1716,6 +1770,7 @@ class FTS5Backend:
                 as_of=as_of,
                 prior=prior,
                 config=config,
+                only_files=_named_only(stored, prior, only_files),
             )
         )
         current_hashes = {name: h for name, _p, h, _t, _m, _s in current}
@@ -3132,6 +3187,7 @@ class VectorBackend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
+        only_files: Sequence[Path] | None = None,
     ) -> int:
         """Build a chromadb collection from wiki + extra intake roots.
 
@@ -3163,6 +3219,7 @@ class VectorBackend:
                     as_of=as_of,
                     full_rehash_max_age_days=full_rehash_max_age_days,
                     config=config,
+                    only_files=only_files,
                 )
         except Exception as exc:
             _record_vector_failure(cache_dir, "vector_refresh_failed", exc)
@@ -3181,6 +3238,7 @@ class VectorBackend:
         as_of: date | None,
         full_rehash_max_age_days: float,
         config: dict[str, Any] | None,
+        only_files: Sequence[Path] | None = None,
     ) -> int:
         wiki_res = _wiki_at(store, location)
         chromadb = self._get_chromadb()
@@ -3247,6 +3305,7 @@ class VectorBackend:
                     as_of=as_of,
                     prior=with_prior,
                     config=config,
+                    only_files=_named_only(stored, with_prior, only_files),
                 )
             )
             return (
@@ -3737,6 +3796,7 @@ class KeywordBackend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
+        only_files: Sequence[Path] | None = None,
     ) -> int:
         """No-op: the keyword backend rescans on every query.
 

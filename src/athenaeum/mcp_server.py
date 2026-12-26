@@ -3173,6 +3173,7 @@ def _refresh_extra_root_index(
     location: str | None = None,
     cache_dir: Path,
     config: dict[str, object] | None,
+    written: Path | None = None,
 ) -> None:
     """Incrementally refresh *search_backend*'s persisted index after a
     ``remember`` write (issue athenaeum#2313, AC2).
@@ -3184,7 +3185,8 @@ def _refresh_extra_root_index(
     compile, which is exactly the confusion this issue exists to fix for a
     brand-new install. The refresh is incremental (one new file, diffed
     against the stored manifest), so it costs one file read/hash, not a
-    corpus rescan.
+    corpus rescan. That holds with *written*, the note just saved: no folder is
+    listed, and only it is looked at. Without it every indexed folder is listed.
 
     **`full_rehash_max_age_days=math.inf` (athenaeum#2321 review finding 2).**
     ``build_index(incremental=True)`` is not UNCONDITIONALLY one-file-cheap:
@@ -3282,6 +3284,7 @@ def _refresh_extra_root_index(
                 incremental=True,
                 full_rehash_max_age_days=math.inf,
                 config=config,
+                only_files=None if written is None else [written],
             )
     except Exception:  # a refresh failure must not fail `remember`
         log.debug("remember: post-write index refresh failed", exc_info=True)
@@ -5918,6 +5921,7 @@ def create_server(
                 location=_wiki_location,
                 cache_dir=cache_dir,
                 config=config,
+                written=Path(result.partition("\n")[0].removeprefix("Saved to ")),
             )
         if transport == "http" and result.startswith("Saved to "):
             # athenaeum#2781: an absolute server path is egress to the host

@@ -205,6 +205,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `remember` no longer lists every indexed folder to refresh the search index: it indexes the note it wrote. Its time grew with the number of pages and notes. A change made by anyone else is picked up by the next run or `reindex` (the vector index takes the same path).
 - The remote audit log now records the page a `read_entity` returned in `page_uids`; a successful read wrote an empty list. A read that was refused, failed or found nothing names the uid asked for in `requested_uid`.
 - The owner's local work (command line, hooks, scheduled runs, a local MCP server) is no longer refused when an access ledger cannot be opened or written; the lost rows are counted, warned about once and shown by `doctor`. A remote caller is still refused (athenaeum#4160).
 - A linked folder under `raw/` that `storage.intake_roots` does not declare no longer ends `ingest`; it is read and named in a warning.
