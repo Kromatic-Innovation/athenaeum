@@ -162,6 +162,10 @@ def _score_case(
         if substr.lower() not in haystack:
             reasons.append(f"missing expected substring {substr!r}")
 
+    any_of = expected.get("any_of_substrings", [])
+    if any_of and not any(substr.lower() in haystack for substr in any_of):
+        reasons.append(f"missing any of {any_of!r}")
+
     for substr, max_count in (expected.get("max_occurrences") or {}).items():
         count = haystack.count(substr.lower())
         if count > max_count:

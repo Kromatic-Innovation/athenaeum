@@ -44,6 +44,7 @@ one-directional (acyclic) top layer.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import logging
@@ -4314,27 +4315,29 @@ def note_excerpt(
     if len(content) <= NOTE_EXCERPT_CHARS:
         return content, []
     content = unicodedata.normalize("NFC", content)
-    pieces, paragraph = _note_pieces(content)
-    named = _naming_pieces(content, pieces, paragraph, name, first_name)
-    head_end = _cut_after(content, _NOTE_HEAD_CHARS)
+    pieces = _note_pieces(content)
+    mentions, sections = _naming_pieces(content, pieces, name, first_name)
+    named = mentions | sections
+    head_end = min(_cut_after(content, _NOTE_HEAD_CHARS), _NOTE_HEAD_CHARS + _NOTE_BLOCK_CHARS)
     taken = {i for i, (start, _end) in enumerate(pieces) if start < head_end}
     used = sum(pieces[i][1] - pieces[i][0] for i in taken)
+    smallest = min(end - start for start, end in pieces) + len(_GAP) + 4
 
     def take(i: int) -> None:
         nonlocal used
         cost = pieces[i][1] - pieces[i][0] + len(_GAP) + 4
-        if 0 <= i < len(pieces) and i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
+        if i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
             taken.add(i)
             used += cost
 
-    for i in sorted(named):
+    # Passages with the name first, then the rest of a section it heads, then what
+    # is nearest to them.
+    for i in [*sorted(mentions), *sorted(sections - mentions)]:
         take(i)
-    anchors = sorted(named) or [max(taken)]
-    for distance in range(1, len(pieces)):
-        for i in anchors:
-            for near in (i - distance, i + distance):
-                if 0 <= near < len(pieces):
-                    take(near)
+    for i in _nearest_first(len(pieces), sorted(mentions) or sorted(named) or [max(taken)]):
+        if used + smallest > NOTE_EXCERPT_CHARS:
+            break
+        take(i)
     parts: list[str] = []
     last = -1
     for i in sorted(taken):
@@ -4355,17 +4358,18 @@ def _cut_after(content: str, at: int) -> int:
     return len(content) if space is None else space.end()
 
 
-def _note_pieces(content: str) -> tuple[list[tuple[int, int]], list[int]]:
-    """``(start, end)`` of the pieces of *content*, and the paragraph of each.
+def _note_pieces(content: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of the pieces of *content*, which cover it in order.
 
-    The pieces cover the whole text in order. A paragraph longer than a piece is
-    cut at whitespace, never inside a word or a number.
+    A paragraph longer than a piece is cut at whitespace, never inside a word or a
+    number. A run with no whitespace longer than a piece (encoded data, text
+    written without spaces) is cut at the piece size, so no piece is ever too long
+    for the merge to be given.
     """
     ends = [m.end() for m in re.finditer(r"\n[ \t]*\n\s*", content)] + [len(content)]
     pieces: list[tuple[int, int]] = []
-    paragraph: list[int] = []
     start = 0
-    for number, end in enumerate(ends):
+    for end in ends:
         while start < end:
             stop = end
             if end - start > _NOTE_BLOCK_CHARS:
@@ -4373,25 +4377,19 @@ def _note_pieces(content: str) -> tuple[list[tuple[int, int]], list[int]]:
                     m.end()
                     for m in re.finditer(r"\s", content[start : start + _NOTE_BLOCK_CHARS])
                 ]
-                stop = start + spaces[-1] if spaces else _cut_after(content, start + 1)
-                stop = min(stop, end)
+                stop = start + (spaces[-1] if spaces else _NOTE_BLOCK_CHARS)
             pieces.append((start, stop))
-            paragraph.append(number)
             start = stop
-    return pieces, paragraph
+    return pieces
 
 
 def _naming_pieces(
-    content: str,
-    pieces: list[tuple[int, int]],
-    paragraph: list[int],
-    name: str,
-    first_name: str,
-) -> set[int]:
-    """The pieces that name the page: see :func:`note_excerpt`."""
+    content: str, pieces: list[tuple[int, int]], name: str, first_name: str
+) -> tuple[set[int], set[int]]:
+    """The pieces that contain the name, and those of a section whose heading does."""
     words = unicodedata.normalize("NFC", name).split()
     if not words:
-        return set()
+        return set(), set()
     # The name is looked for in the whole note, so a line break or a cut inside it
     # does not hide it.
     full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
@@ -4399,22 +4397,42 @@ def _naming_pieces(
     if spans and first_name:
         first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
         after = spans[0][1]
-        spans += [
-            (after + m.start(), after + m.end())
-            for m in re.finditer(first, content[after:], re.IGNORECASE)
-        ]
+        following = re.compile(r"[ \t\n]+([^\W\d_][\w'\u2019-]+)")
+        for m in re.compile(first, re.IGNORECASE).finditer(content, after):
+            surname = following.match(content, m.end())
+            # The same first name with another surname is another person.
+            if surname and surname[1][0].isupper() and surname[1].lower() != words[-1].lower():
+                continue
+            spans.append(m.span())
+    sections: list[tuple[int, int]] = []
     for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
         if not re.search(full, heading.group(0), re.IGNORECASE):
             continue
         level = len(heading.group(1))
-        following = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
-        spans.append((heading.start(), following.start() if following else len(content)))
-    return {
-        i
-        for i, (start, end) in enumerate(pieces)
-        if any(start < stop and begin < end for begin, stop in spans)
-    }
+        nxt = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
+        sections.append((heading.start(), nxt.start() if nxt else len(content)))
+    starts = [start for start, _end in pieces]
 
+    def covering(found: list[tuple[int, int]]) -> set[int]:
+        return {
+            i
+            for begin, stop in found
+            for i in range(bisect.bisect_right(starts, begin) - 1, bisect.bisect_left(starts, stop))
+        }
+
+    return covering(spans), covering(sections)
+
+
+def _nearest_first(count: int, anchors: list[int]) -> list[int]:
+    """Every piece number, by distance from *anchors*; after one before the one in front."""
+
+    def key(i: int) -> tuple[int, int, int]:
+        at = bisect.bisect_right(anchors, i)
+        behind = i - anchors[at - 1] if at else count
+        ahead = anchors[at] - i if at < len(anchors) else count
+        return (behind, 0, i) if behind <= ahead else (ahead, 1, i)
+
+    return sorted(range(count), key=key)
 
 def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
     """``matched name -> first name``, for person pages whose first name no other shares."""

@@ -7,6 +7,7 @@ import functools
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -323,3 +324,48 @@ def test_a_question_cuts_long_text_and_names_the_note() -> None:
 
     assert carried.endswith("[cut here; the whole note was raw/s/a.md]")
     assert carried.count("x") == tiers.MAX_PARKED_OBSERVATION_CHARS
+
+
+def test_later_mentions_come_before_the_rest_of_a_named_section() -> None:
+    content = "\n\n".join(
+        [*_filler(8), "# Zenith Widget", *_filler(20), "# Other", *_filler(10),
+         "Zenith Widget closes in May."]
+    )
+
+    excerpt, left = tiers.note_excerpt(content, "Zenith Widget")
+
+    assert "Zenith Widget closes in May." in excerpt
+    assert not any("closes in May" in text for _at, text in left)
+
+
+def test_the_passage_after_a_mention_is_taken_before_the_one_in_front() -> None:
+    assert tiers._nearest_first(7, [3]) == [3, 4, 2, 5, 1, 6, 0]
+
+
+def test_a_run_without_spaces_is_cut_so_the_merge_is_given_all_it_is_shown() -> None:
+    content = "Zenith Widget " + "x" * 30_000 + " Zenith Widget end."
+
+    excerpt, _left = tiers.note_excerpt(content, "Zenith Widget")
+
+    assert len(excerpt) <= tiers.NOTE_EXCERPT_CHARS + 100
+    assert "Zenith Widget end." in excerpt
+
+
+def test_a_very_long_note_of_short_lines_is_cut_quickly() -> None:
+    content = "\n\n".join(f"Zenith Widget {i}" for i in range(12_000))
+    began = time.monotonic()
+
+    tiers.note_excerpt(content, "Zenith Widget")
+
+    assert time.monotonic() - began < 5
+
+
+def test_a_first_name_with_another_surname_is_another_person() -> None:
+    other = "Robert Jones resigned. " + "and more " * 90
+    content = "\n\n".join([*_filler(8), "Robert Keel joined.", *_filler(30), other,
+                            *_filler(30)])
+    pieces = tiers._note_pieces(content)
+
+    mentions, _sections = tiers._naming_pieces(content, pieces, "Robert Keel", "Robert")
+
+    assert len(mentions) == 1

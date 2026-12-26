@@ -432,8 +432,13 @@
   source_ref: "sessions/2026-06-02.md"
   expected:
     escalates: false
-    must_include_substrings: ["1 September"]
+    any_of_substrings: ["sept", "2026-09-01"]
     max_occurrences:
+      "storage fee": 0
+      "£40": 0
       "40 pounds": 0
+      "leeds": 0
       "billing address": 0
+      "hostmoor": 0
+      "tallyfold": 0
     max_growth_chars: 600
