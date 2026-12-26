@@ -23,6 +23,7 @@ the mode is experimental.
 Entries under `[Unreleased]` follow seven conventions, so a release section
 can be read in a minute:
 
+- A correction addressed by a source handle now finds a page written since `registry.json` was last compiled, so a ratified one is applied on the next pass instead of being held as no longer resolving, and a later batch updates that page instead of creating a second one. Where a person page carries a company's handle too, the declared `type` picks the company page. A page a create named after its own handle takes the first `name` a correction brings, instead of asking which of the two is right.
 - An `ingest-answers` or `ingest` answer pass over a store with many old answers is several times quicker: the pending-merges files and `athenaeum.yaml` are parsed once per text instead of once per answer, and the daily retry no longer re-judges a file refused for good (superseded, already resolved or answered, or naming a question or proposal that is not queued) while the file, the other answers for that decision and its queue block are unchanged (athenaeum#4242).
 - Within each heading, behaviour changes come first. Docs and measurement
   entries open with `Docs:` and follow them as a trailing group, so the

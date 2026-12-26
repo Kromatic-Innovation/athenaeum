@@ -148,7 +148,7 @@ from athenaeum.models import (
 )
 from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
-from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS
+from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS, build_registry
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
@@ -566,12 +566,12 @@ def load_registry(
     try:
         data = dir_view(store.directory()).files.read("registry.json")
         if data is None:
-            return {}
+            return _Registry({}, store)
         raw = json.loads(data.decode("utf-8"))
     except (*_READ_ERRORS, ValueError):
-        return {}
+        return _Registry({}, store)
     entities = raw.get("entities") if isinstance(raw, dict) else None
-    return entities if isinstance(entities, dict) else {}
+    return _Registry(entities if isinstance(entities, dict) else {}, store)
 
 
 #: The handle key resolved through the PII/contacts surface rather than
@@ -1091,7 +1091,8 @@ def _resolve_live_page(
             return landed
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
-        matches = _handle_matches(registry_entities, key, value)
+        declared = etype.strip() if isinstance(etype, str) else ""
+        matches = _handle_matches(registry_entities, key, value, declared)
         landed_all: list[_LivePage] = []
         for match in matches:
             path = index.get_by_uid(match)
@@ -1195,13 +1196,43 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
         return True  # joins through the contacts surface to a uid
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
         return False
-    return bool(_handle_matches(registry_entities, key, value))
+    declared = target.get("type")
+    return bool(
+        _handle_matches(
+            registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
+        )
+    )
 
 
-def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
+def _handle_matches(
+    registry_entities: dict[str, Any], key: str, value: str, declared_type: str = ""
+) -> list[str]:
     """The registry uids whose ``handles.<key>`` carries *value* — shared by
     :func:`resolve_target` and :func:`resolve_target_for_apply` so the two
-    can never drift on what "matches" means (issue athenaeum#865)."""
+    can never drift on what "matches" means (issue athenaeum#865).
+
+    Where several types carry one handle (a person page naming the company it
+    works at), *declared_type* picks the pages of that type. ``registry.json``
+    is compiled separately, so a page written since is not in it: when it has
+    no match, or none of the declared type, the live pages are read.
+    """
+    matches = _carrying(registry_entities, key, value)
+    typed = [uid for uid in matches if _is_of(registry_entities[uid], declared_type)]
+    if not typed and isinstance(registry_entities, _Registry):
+        live = registry_entities.live()
+        found = [u for u in _carrying(live, key, value) if _is_of(live[u], declared_type)]
+        if found:
+            registry_entities.update({uid: live[uid] for uid in found})
+            return found
+    return typed or matches
+
+
+def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
+    """Whether a registry entry may be what a target of *declared_type* names."""
+    return not declared_type or str(entity.get("type", "")) == declared_type
+
+
+def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
     matches: list[str] = []
     for candidate_uid, entity in registry_entities.items():
         if not isinstance(entity, dict):
@@ -1215,6 +1246,21 @@ def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> 
         elif isinstance(hv, str) and hv == value:
             matches.append(candidate_uid)
     return matches
+
+
+class _Registry(dict[str, Any]):
+    """``registry.json``'s entities, able to read the live pages of its store."""
+
+    def __init__(self, entries: dict[str, Any], store: StorageFacade) -> None:
+        super().__init__(entries)
+        self._store = store
+        self._live: dict[str, Any] | None = None
+
+    def live(self) -> dict[str, Any]:
+        """The same entities compiled from the pages as they are, read once."""
+        if self._live is None:
+            self._live = build_registry(self._store)["entities"]
+        return self._live
 
 
 @dataclass(frozen=True)
@@ -1336,7 +1382,10 @@ def resolve_target_for_apply(
         return TargetResolution(kind="unresolvable")
     value = value.strip()
 
-    matches = _handle_matches(registry_entities, key, value)
+    declared = target.get("type")
+    matches = _handle_matches(
+        registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
+    )
     if matches:
         # resolve_target already returned None, so this is >1 (ambiguous —
         # §3.3, raise) or a single match whose page is stale/missing/wrong
@@ -1840,6 +1889,24 @@ def _record_as_prose(
     merged_meta["updated"] = today
     validate_wiki_meta(merged_meta)
     _write_if_unchanged(entity_path, render_frontmatter(merged_meta) + "\n" + new_body, version)
+
+
+def _is_placeholder_name(meta: dict[str, Any]) -> bool:
+    """Whether ``name`` is still the handle a tier-0 create seeded it with.
+
+    No one gave that name: the field has no source of its own, and a handle
+    field, which the create attributed, carries the same text.
+    """
+    sources = meta.get("field_sources")
+    if not isinstance(sources, dict) or "name" in sources:
+        return False
+    name = str(meta.get("name") or "")
+    for key in SOURCE_HANDLE_KEYS:
+        held = meta.get(key)
+        values = held if isinstance(held, list) else [held]
+        if key in sources and name and name in [str(v) for v in values if v is not None]:
+            return True
+    return False
 
 
 def _build_created_entity_meta(
@@ -2653,6 +2720,8 @@ def _process_correction_record(
             # human-stated value, and §6.3's `writers` allowlist still bounds
             # which attributes a given submitter may touch at all.
             verdict, reason = "apply", "no incumbent value for this field; not a conflict (§4)"
+        elif write_field == "name" and existing_value != value and _is_placeholder_name(read_meta):
+            verdict, reason = "apply", "the name was the page's own handle, not a name (§4)"
         elif ratified_source is not None:
             # athenaeum#1850 (c): the operator has already settled the §6.2
             # precedence question that decide_verdict exists to answer — the
