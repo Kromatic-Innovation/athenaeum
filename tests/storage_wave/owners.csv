@@ -175,6 +175,7 @@ wb27-cli-ledgers,tests/test_4238_count_and_tier_report.py
 wb04-pending-merges,tests/test_4239_merge_question_names.py
 wb06-answers,tests/test_4242_answers_get_applied.py
 wb06-answers,tests/test_4242_answers_in_words.py
+wb06-answers,tests/test_4242_follow_ups.py
 wb06-answers,tests/test_4242_gone_needs_proof.py
 wb07-decisions-verdicts,tests/test_4242_ingest_applies_answers.py
 wb06-answers,tests/test_4242_pass_cost.py

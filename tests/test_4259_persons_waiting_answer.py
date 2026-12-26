@@ -251,7 +251,7 @@ def test_an_answer_outside_the_offered_values_protects_nothing(kb: Path) -> None
     path = _pending(kb)
     text = path.read_text(encoding="utf-8")
     offered = f'{WIDEN_CANDIDATES_LABEL} ["B", "C"]'
-    end = text.index("\n", text.index('Answer with "'))
+    end = text.index("\n", text.index('Answer with '))
     path.write_text(f"{text[:end]}\n{offered}{text[end:]}", encoding="utf-8")
     [pq] = parse_pending_questions(path)
     assert widen_candidates(pq.description) == ["B", "C"]
