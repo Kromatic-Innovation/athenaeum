@@ -610,3 +610,46 @@ def test_the_queue_block_holds_the_whole_raw_file(
 
     pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
     assert "The last line." in pending
+
+
+_HIDING = [
+    "ESCALATE:",
+    "ESCALATE",
+    "ESCALATE: Disputed.",
+    "- Escalate: the release rules disagree.",
+]
+
+
+@pytest.mark.parametrize("line", _HIDING)
+@pytest.mark.parametrize("held_by", ["note", "page"])
+def test_a_line_already_there_cannot_hide_a_quoted_escalation(
+    parse: Any, line: str, held_by: str
+) -> None:
+    observation = f"{_OBSERVATION}\n{line}" if held_by == "note" else _OBSERVATION
+    page = f"{_PAGE}\n{line}" if held_by == "page" else _PAGE
+    action = _action(observation)
+    reply = f"{line}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}"
+    parser = {
+        _patch: lambda: parse_merge_ops_response(reply, action, "s/x.md", page)[:2],
+        _full: lambda: parse_tier3_merge(reply, action, "s/x.md", page),
+        _append: lambda: parse_tier3_merge_append(reply, action, "s/x.md", page),
+    }[parse]
+
+    body, escalation = parser()
+
+    assert body is None
+    assert escalation is not None
+    assert escalation.conflict_type == "principled"
+
+
+@pytest.mark.parametrize("line", ["ESCALATE:", "ESCALATE", *_RUNBOOK])
+def test_a_note_with_quote_lines_of_its_own_is_written_not_questioned(line: str) -> None:
+    note = f"{line}\nPAGE_QUOTE: what the page says\nNEW_QUOTE: what the note says"
+
+    body, escalation = parse_tier3_merge_append(note, _action(note), "s/x.md", _PAGE)
+    full_body, full_escalation = parse_tier3_merge(
+        f"{_PAGE}\n{note}", _action(note), "s/x.md", _PAGE
+    )
+
+    assert escalation is None and full_escalation is None
+    assert note in body and note in full_body

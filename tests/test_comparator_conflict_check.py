@@ -710,3 +710,17 @@ def test_a_joined_quote_the_page_does_not_say_is_not_located(page: str, quote: s
 )
 def test_a_joined_quote_needs_one_place_and_real_markers(page: str, quote: str) -> None:
     assert not passages_located([quote, "Other page."], page, "Other page.")
+
+
+@pytest.mark.parametrize(
+    "page, quote",
+    [
+        ("- Build.\n  1. Compile.\n  2. Link.\n- Ship.", "Build. Compile. Link. Ship."),
+        ("- Build.\n- Ship.\n\n1. Tag.\n2. Publish.", "Tag. Publish."),
+        ("1. Tag.\n2. Publish.\n\n- Build.\n- Ship.", "Build. Ship."),
+        ("- Build.\n- Ship.\n\n1. Tag.\n2. Publish.", "Build. Ship. Tag. Publish."),
+    ],
+    ids=["numbered-sub-items", "numbers-after-bullets", "bullets-after-numbers", "across-both"],
+)
+def test_a_joined_quote_over_mixed_lists_is_located(page: str, quote: str) -> None:
+    assert passages_located([quote, "Other page."], page, "Other page.")

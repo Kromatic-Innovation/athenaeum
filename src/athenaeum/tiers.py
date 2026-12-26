@@ -5621,18 +5621,29 @@ def _find_escalation(
     """``(text before, escalation)`` when a line of *reply* starts ``ESCALATE:``.
 
     A line the page or the new observation already has is text being written,
-    not an escalation. A
+    not an escalation -- unless a quote line of the reply's own follows it, which
+    is one neither side holds. So a reply that only repeats the note's line, or
+    the note's line with the note's own quote lines, is read as page text. A
     leading ``ADDS_NEW_CLAIM:`` line is not counted as text before.
     """
     # A short heading such as ``## ESCALATE`` counts only as a whole line.
     known = {line.strip() for line in f"{existing_body}\n{observations}".splitlines()}
     for match in _ESCALATE_LINE_RE.finditer(reply):
         line = reply[match.start() :].partition("\n")[0].strip()
-        if line in known:
+        # Quote lines after it make it the model's own escalation, whatever it repeats.
+        quoted = any(
+            _QUOTE_LABEL_RE.match(after) and after.strip() not in known
+            for after in reply[match.end() :].splitlines()
+        )
+        if line in known and not quoted:
             continue
         # A line whose words the new observation holds is its text being merged.
         said = _comparable(_BULLET_RE.sub("", line).lstrip("#> "))
-        if len(said) >= _MIN_PART_QUOTE_CHARS and _contains_words(_comparable(observations), said):
+        if (
+            not quoted
+            and len(said) >= _MIN_PART_QUOTE_CHARS
+            and _contains_words(_comparable(observations), said)
+        ):
             continue
         before = reply[: match.start()].strip()
         first_line, _sep, rest = before.partition("\n")

@@ -892,10 +892,12 @@ def _joined_lines(body: str) -> list[str]:
             fenced = not fenced
         marker = None if fenced else _LIST_MARKER_RE.match(line)
         kind = marker is not None and marker.group().strip()[0].isdigit()
-        if marker and in_list and kind != numbered and not line[0].isspace():
+        if marker and in_list and before.strip() and kind != numbered and not line[0].isspace():
             marker = None  # a wrapped sentence: "10. Above" inside a bullet
         if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
-            line, in_list, numbered = line[marker.end() :], True, kind
+            if not line[0].isspace():
+                numbered = kind
+            line, in_list = line[marker.end() :], True
         elif line.strip() and not line.startswith((" ", "\t")):
             in_list = False
         out.append(_normalize_quote(line))
