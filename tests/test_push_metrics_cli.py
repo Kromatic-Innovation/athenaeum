@@ -693,6 +693,13 @@ def test_liveness_inconclusive_on_empty_ledger(tmp_path: Path) -> None:
     assert payload["outcome"] == "inconclusive"
 
 
+def test_an_empty_running_version_counts_as_not_given(tmp_path: Path) -> None:
+    argv = ["push-metrics", "liveness", "--cache-dir", str(tmp_path / "cache"), "--json"]
+    rc, out = _run([*argv, "--running-version", ""])
+    unset = json.loads(_run(argv)[1])["running_version"]
+    assert rc == 0 and unset and json.loads(out)["running_version"] == unset
+
+
 def test_liveness_fail_exits_nonzero(tmp_path: Path) -> None:
     cache_dir = tmp_path / "cache"
     for i in range(20):

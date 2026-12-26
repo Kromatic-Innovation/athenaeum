@@ -7,6 +7,11 @@ from pathlib import Path
 import pytest
 
 from athenaeum import answers, resolutions, storage, tiers
+from athenaeum.fingerprint import (
+    find_resolved_record,
+    fingerprint_from_description,
+    record_resolution,
+)
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from tests import test_reresolve_open_questions as reresolve
@@ -77,7 +82,6 @@ def test_an_escalation_on_a_surface_leaves_the_default_wiki_alone(tmp_path: Path
     assert default.read_text(encoding="utf-8") == "# Pending Questions\n"
 
 
-
 _RECEIPTS = {"librarian": {"transcript_receipts_enabled": True}}
 
 
@@ -132,3 +136,74 @@ def test_the_reresolve_gates_read_the_surface(
 
     assert seen[gate] and set(seen[gate]) == {"shared"}, seen
     assert not made.exists()
+
+
+_CONFLICT = "They differ.\nPassage 1: Acme is in Oslo.\nPassage 2: Acme is in Rome."
+
+
+def test_an_answer_settled_at_the_store_root_is_not_asked_again_on_a_surface(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    pending = root / "shared" / "_pending_questions.md"
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT)
+
+    with scratch_store(root):
+        record_resolution(
+            store,
+            fingerprint=fingerprint_from_description(_CONFLICT, "factual"),
+            verdict="not_a_conflict",
+            resolved_by="human",
+        )
+        suppressed = tiers.tier4_escalate([item], pending, store=store)
+
+    assert suppressed == 1
+    assert not pending.exists()
+
+
+def test_an_answer_applied_on_a_surface_is_recorded_at_the_store_root(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    proposal = ResolutionProposal("a", "keep_a", "why", 0.99)
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT, proposal=proposal)
+
+    with scratch_store(root):
+        tiers.tier4_escalate(
+            [item],
+            root / "shared" / "_pending_questions.md",
+            store=store,
+            config={"resolve": {"auto_apply": True}},
+        )
+        record = find_resolved_record(
+            store,
+            fingerprint=fingerprint_from_description(_CONFLICT, "factual"),
+            member_key=None,
+            pair_text=None,
+            threshold=0.9,
+        )
+
+    assert record is not None and record["resolved_by"] == "auto", record
+    assert not [p for p in (root / "shared").iterdir() if "resolved" in p.name]
+
+
+@pytest.mark.parametrize(
+    "action, config",
+    [("keep_a", {"resolve": {"auto_apply": True}}), ("correct_a", None)],
+)
+def test_a_proposal_in_a_folder_of_no_location_is_held_for_a_person(
+    action: str, config: dict | None, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    pending = root / "elsewhere" / "_pending_questions.md"
+    pending.parent.mkdir()
+    proposal = ResolutionProposal("a", action, "why", 0.99)
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT, proposal=proposal)
+    config = config or {**_RECEIPTS, "resolve": {"auto_apply": True}}
+
+    with scratch_store(root):
+        tiers.tier4_escalate([item], pending, store=store, config=config)
+
+    text = pending.read_text(encoding="utf-8")
+    assert "- [ ]" in text and "- [x]" not in text, text

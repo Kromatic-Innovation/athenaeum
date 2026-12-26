@@ -778,6 +778,16 @@ def _field_group_entries(
                 )
                 continue
             field_tuple = _structured_upsert_str_list(fields)
+            if field_tuple and isinstance(fields, list):
+                unused = [f for f in fields if not (isinstance(f, str) and f.strip())]
+                if unused:
+                    logger.warning(
+                        "librarian.field_groups.%s.%s: ignoring entries that are not "
+                        "field names, so they are NOT protected: %r",
+                        page_type.strip(),
+                        group_name.strip(),
+                        unused,
+                    )
             if not field_tuple:
                 logger.warning(
                     "librarian.field_groups.%s.%s: ignoring group with no "

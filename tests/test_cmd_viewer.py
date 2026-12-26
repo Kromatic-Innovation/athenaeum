@@ -961,3 +961,41 @@ def test_viewer_json_cli_subprocess_end_to_end(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["schema_version"] == 1
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4046: the version compared is the running viewer's own
+# ---------------------------------------------------------------------------
+
+
+def _served_server_state(tmp_path: Path, monkeypatch, *, started_on: str) -> dict:
+    """``server_state`` from a viewer started on *started_on*, with a real liveness subprocess."""
+    import athenaeum
+
+    installed, _mtime = push_metrics._installed_version_info()
+    assert installed is not None
+    monkeypatch.setitem(athenaeum.__dict__, "__version__", started_on)
+    server = _cmd_viewer.make_server(
+        session_id="s1", path=tmp_path / "knowledge", cache_dir=tmp_path / "cache", port=0
+    )
+    # An upgrade after the start must not change what the viewer says it is running.
+    monkeypatch.setitem(athenaeum.__dict__, "__version__", installed)
+    with _RunningServer(server) as running:
+        url = f"http://127.0.0.1:{running.server_address[1]}/data.json"
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return json.loads(resp.read())["server_state"]
+
+
+def test_a_viewer_started_on_an_older_version_reports_itself_stale(
+    tmp_path: Path, monkeypatch
+) -> None:
+    state = _served_server_state(tmp_path, monkeypatch, started_on="0.0.1")
+    assert state["state"] == "stale-server"
+    assert state["running_version"] == "0.0.1"
+
+
+def test_a_viewer_on_the_installed_version_is_not_stale(tmp_path: Path, monkeypatch) -> None:
+    installed, _mtime = push_metrics._installed_version_info()
+    state = _served_server_state(tmp_path, monkeypatch, started_on=installed)
+    assert state["state"] == "current"
+    assert state["running_version"] == installed

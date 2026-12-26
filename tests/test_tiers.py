@@ -70,7 +70,7 @@ from athenaeum.tiers import (
     tier4_escalate,
 )
 from tests.conftest import as_stored_plain
-from tests.store_support import queue_store, wiki_index
+from tests.store_support import queue_store, wiki_index, wiki_store
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -4745,7 +4745,7 @@ class TestTier3Write:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            store=wiki_dir,
+            store=wiki_store(wiki_dir),
             index=index,
             config=None,
         )
@@ -4876,7 +4876,7 @@ class TestTier3Write:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            store=wiki_dir,
+            store=wiki_store(wiki_dir),
             index=index,
             config=None,
         )
@@ -5434,7 +5434,7 @@ class TestTier3Provenance:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            store=wiki_dir,
+            store=wiki_store(wiki_dir),
             index=index,
             config=None,
         )

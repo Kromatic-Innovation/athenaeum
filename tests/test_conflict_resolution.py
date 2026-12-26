@@ -72,7 +72,7 @@ from athenaeum.resolutions import (
     propose_resolution,
 )
 from athenaeum.tiers import tier3_create, tier3_derive_actions, tier3_merge
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -412,7 +412,7 @@ class TestTier3WriteAtomicity:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            store=wiki,
+            store=wiki_store(wiki),
             index=index,
             config=None,
         )

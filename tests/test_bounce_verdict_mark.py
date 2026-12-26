@@ -45,7 +45,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -594,7 +594,7 @@ class TestDispatchOrder:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -664,7 +664,7 @@ class TestProcessOneShortCircuits:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             client,
             valid_types=["person", "company"],
             valid_tags=[],
