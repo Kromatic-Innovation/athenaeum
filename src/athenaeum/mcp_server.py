@@ -904,16 +904,50 @@ def _failure_detail(exc: BaseException) -> str:
 _CONTENT_TOOLS = frozenset({"recall", "read_entity", "enumerate_entities"})
 
 
-def _without_server_paths(value: Any, roots: Sequence[tuple[str, str]]) -> Any:
-    """*value* with each root of *roots* replaced, in every string it holds."""
+def _root_pattern(root: str) -> re.Pattern[str]:
+    """*root* where it stands as a path of its own, as itself or as a ``file://`` link.
+
+    No path or word character stands before it (a line break written as a JSON
+    escape does not count), and only ``/``, white space, a quote or the end follows.
+    A longer name that merely contains it is some other place.
+    """
+    before = r"(?:(?<![\w])file://|(?<![\w./\\~-])|(?<=\\[ntr]))"
+    after = r"""(?:(?P<slash>/)|(?=[\s"'`\\]|$))"""
+    return re.compile(before + re.escape(root) + after)
+
+
+def _sent_lines(value: Any) -> set[str]:
+    """Every line of every string in *value*, a call's arguments."""
     if isinstance(value, str):
+        return {line.strip() for line in value.splitlines() if line.strip()}
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return {line for item in value for line in _sent_lines(item)}
+    return set()
+
+
+def _without_server_paths(
+    value: Any, roots: Sequence[tuple[str, str]], sent: Sequence[str] = ()
+) -> Any:
+    """*value* with each root of *roots* replaced, in every string it holds.
+
+    A line of *sent*, what the caller put in this very call, comes back as it was.
+    """
+    if isinstance(value, str):
+        for number, line in enumerate(sent):
+            value = value.replace(line, f"\x00{number}\x00")
         for root, shown in roots:
-            value = value.replace(root + "/", shown).replace(root, shown or ".")
+            value = _root_pattern(root).sub(
+                lambda m: shown if m["slash"] else shown.rstrip("/") or ".", value
+            )
+        for number, line in enumerate(sent):
+            value = value.replace(f"\x00{number}\x00", line)
         return value
     if isinstance(value, dict):
-        return {k: _without_server_paths(v, roots) for k, v in value.items()}
+        return {k: _without_server_paths(v, roots, sent) for k, v in value.items()}
     if isinstance(value, list):
-        return [_without_server_paths(v, roots) for v in value]
+        return [_without_server_paths(v, roots, sent) for v in value]
     return value
 
 
@@ -1298,6 +1332,11 @@ def entity_read(
     _vault_page = pii.vault_page_holder(knowledge_store, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
+        wiki_folder = knowledge_path / "wiki"
+        if not local.probe(wiki_folder).is_dir:
+            where = "" if _REMOTE_CALL.get() else f" at {wiki_folder}"
+            error = f"Wiki directory not found{where}."
+            return json.dumps({"ok": False, "error": error}, indent=2)
         return json.dumps(
             {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
         )
@@ -2357,7 +2396,7 @@ def _recall_via_backend(
         # athenaeum#489: a degraded/unavailable index must surface as an explicit,
         # actionable error — never as silently-wrong flat-scored hits.
         return (
-            f"recall index unavailable{_failure_detail(exc)} "
+            f"recall index unavailable{_failure_detail(exc) or '.'} "
             "Rebuild it with `athenaeum reindex` and retry."
         )
 
@@ -4861,16 +4900,26 @@ def create_server(
         if not _over_http() or getattr(context.message, "name", None) in _CONTENT_TOOLS:
             return result
         roots: list[tuple[str, str]] = []
-        for root, shown in ((_knowledge_root, ""), (cache_dir, "<cache>/")):
-            if root is not None:
-                found = {str(Path(root)), str(local.probe(root).resolved)}
-                roots.extend((text, shown) for text in found if text not in (".", "/"))
+        # athenaeum#4229: the cache folder in use, the default one when none was given.
+        for root, shown in ((_knowledge_root, ""), (_enumerate_cache_dir, "<cache>/")):
+            found = {str(Path(root)), str(local.probe(root).resolved)}
+            roots.extend((text, shown) for text in found if text not in (".", "/"))
         roots.sort(key=lambda item: len(item[0]), reverse=True)
+        # What the caller sent comes back unchanged, also as JSON writes it.
+        sent = {
+            form
+            for line in _sent_lines(getattr(context.message, "arguments", None))
+            if any(root in line for root, _shown in roots)
+            for form in (line, json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1])
+        }
+        kept = sorted(sent, key=len, reverse=True)
         for block in result.content:
             if isinstance(getattr(block, "text", None), str):
-                block.text = _without_server_paths(block.text, roots)
+                block.text = _without_server_paths(block.text, roots, kept)
         if result.structured_content is not None:
-            result.structured_content = _without_server_paths(result.structured_content, roots)
+            result.structured_content = _without_server_paths(
+                result.structured_content, roots, kept
+            )
         return result
 
     def _is_refusal(exc: BaseException | None) -> bool:

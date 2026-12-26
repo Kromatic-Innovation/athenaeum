@@ -1001,7 +1001,7 @@ def test_no_answer_of_a_tool_holds_a_path_of_the_server(
     calls += [
         ("remember", {"content": "A note."}),
         ("recall", {"query": "Person"}),
-        ("raise_decision", {"question": "Which?", "source": "test", "entity": "p001"}),
+        ("raise_decision", {"question": "Which?", "context": "Two pages.", "entity": "p001"}),
         ("resolve_question", {"id": "nope", "answer": "yes"}),
         ("resolve_merge", {"id": "nope", "decision": "approve"}),
     ]
@@ -1094,3 +1094,72 @@ def test_a_token_without_the_scope_is_told_so(
 
     assert result.is_error
     assert "the call failed" not in text
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("/data/raw/a.md", "raw/a.md"),
+        ("saved to '/data/raw/a.md'", "saved to 'raw/a.md'"),
+        ('in "/data"', 'in "."'),
+        ("under /data", "under ."),
+        ("file:///data/raw/a.md", "raw/a.md"),
+        ('{"text": "one\\n/data/raw/a.md"}', '{"text": "one\\nraw/a.md"}'),
+        ("https://example.com/data/report", "https://example.com/data/report"),
+        ("/database/a.md", "/database/a.md"),
+        ("/data-backup/x.md", "/data-backup/x.md"),
+        ("/srv/data/x.md", "/srv/data/x.md"),
+        ("../data/x.md", "../data/x.md"),
+        ("metadata/data/x", "metadata/data/x"),
+    ],
+)
+def test_only_the_root_itself_is_taken_out_of_an_answer(text: str, shown: str) -> None:
+    from athenaeum.mcp_server import _without_server_paths
+
+    assert _without_server_paths({"a": [text]}, [("/data", "")]) == {"a": [shown]}
+
+
+def test_text_the_caller_sent_comes_back_unchanged(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _wide_server(tmp_path, knowledge, issuer, monkeypatch)
+    sent = f"see {knowledge}/wiki/p001.md"
+
+    error, text = _call(
+        app, issuer, "raise_decision", question=sent, context=sent, entity="p001"
+    )
+
+    assert error is False, text
+    assert sent in text
+
+
+def test_a_root_reached_by_a_link_is_taken_out_under_either_name(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "linked").symlink_to(tmp_path / "real")
+    app = _wide_server(tmp_path, _people(tmp_path / "linked", FEW), issuer, monkeypatch)
+
+    error, text = _call(app, issuer, "remember", content="A note.")
+
+    assert error is False, text
+    assert text.startswith("Saved to raw/")
+
+
+def test_a_read_with_no_wiki_folder_says_so(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    (knowledge / "wiki").rename(tmp_path / "moved")
+
+    error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+
+    assert json.loads(text) == {"ok": False, "error": "Wiki directory not found."}
