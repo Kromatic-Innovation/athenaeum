@@ -21,9 +21,20 @@ from athenaeum.models import EntityIndex
 from athenaeum.request_context import acting_as
 from athenaeum.storage import local
 from athenaeum.storage.authz import AccessDenied
-from tests.test_access_scan_rows import _people, _person_config, _store
+from athenaeum.vault_grant import caller_vault_read_check
+from tests import test_access_scan_rows as scan_rows
+from tests.test_access_own_reads_policy_4171 import EXCLUDED, _call
+from tests.test_access_scan_rows import _people, _permitted_server, _rows_of, _store
+from tests.test_mcp_oauth_resource_server import _FakeIssuer
+
+_no_ambient_serve_auth_env = scan_rows._no_ambient_serve_auth_env
+issuer = scan_rows.issuer
 
 COUNT = 12
+
+
+def _person_config() -> dict[str, Any]:
+    return scan_rows._person_config()
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +118,33 @@ def test_a_second_sensitive_recall_reads_only_the_records_it_returns(
 
     assert _emails(again) == _emails(first) and len(_emails(again)) == 3
     assert len(parsed) == 3, parsed
+
+
+def test_each_record_a_recall_returns_from_a_warm_cache_has_its_own_row(tmp_path: Path) -> None:
+    store, _knowledge, _records = _corpus(tmp_path)
+    cache = tmp_path / "cache"
+    _recall(store, "Person Notes", cache)
+
+    def rows(top_k: int) -> int:
+        with acting_as(access.context.cli(request_id=f"r{top_k}")):
+            _, audit, text = _rows_of(
+                tmp_path,
+                lambda: recall_search(
+                    store,
+                    "Person Notes",
+                    top_k,
+                    search_backend="keyword",
+                    config=_person_config(),
+                    with_pii=True,
+                    cache_dir=cache,
+                ),
+            )
+        assert text.count("**emails:**") == top_k, text
+        return len([r for r in audit if r["location"] == EXCLUDED])
+
+    one, five = rows(1), rows(5)
+
+    assert five - one == 4
 
 
 def _add(records: Path) -> None:
@@ -302,6 +340,42 @@ def _command_root(tmp_path: Path) -> Path:
     config["search_backend"] = "fts5"
     (knowledge / "athenaeum.yaml").write_text(json.dumps(config), "utf-8")
     return knowledge
+
+
+def test_the_server_warm_up_is_permitted_under_an_access_policy(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _permitted_server(tmp_path, COUNT, issuer, monkeypatch)
+    knowledge, cache = tmp_path / "knowledge", tmp_path / "cache"
+    config = _person_config()
+    with acting_as(access.context.serve()), access.authorizing():
+        # The store as `athenaeum serve` opens it, with its per-caller vault check.
+        held = storage.open_facade(
+            config,
+            knowledge,
+            cache_dir=cache,
+            vault_read_allowed=caller_vault_read_check(
+                enforce=True, config=config, store=lambda: held
+            ),
+        )
+        identity_resolution.start_warming_record_indexes(
+            held,
+            config,
+            surfaces=[],
+            reader=storage.content_reader_for(knowledge, config),
+            cache_dir=cache,
+        ).join(30)
+    for kind in ("contact-index", "entity-index"):
+        assert list((cache / kind).glob("*.json")), kind
+    parsed = _parsed_records(monkeypatch)
+
+    error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+
+    assert error is False, text
+    assert set(parsed) == {"p001-contact.md"}
 
 
 def test_reindex_builds_the_record_indexes(
