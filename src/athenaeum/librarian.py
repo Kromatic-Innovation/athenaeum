@@ -218,6 +218,7 @@ from athenaeum.erasure import key_source_from_config
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
+    Tier0Outcome,
     check_raw_retention,
     discover_auto_memory_files,
     discover_raw_files,
@@ -431,12 +432,14 @@ from athenaeum.tiers import (
     first_names,
     gate_create_name_classifications,
     hint_claim_cap,
+    hold_past_cap,
     join_claims,
     late_person_claims,
     left_out_escalations,
     note_excerpt,
     parked,
     partition_code_artifact_classifications,
+    past_cap_updates,
     person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
@@ -3711,6 +3714,95 @@ def _apply_tier3_results(
         )
 
 
+def tier0_marks(
+    raw: RawFile,
+    index: EntityIndex,
+    store: _storage.StorageFacade,
+    valid_types: list[str],
+    *,
+    config: dict[str, Any] | None,
+    dry_run: bool = False,
+    person_registry: "PersonRegistry | None" = None,
+    excluded_index: ExcludedRecordIndex | None = None,
+    location: str | None = None,
+) -> Tier0Outcome | None:
+    """The Tier 0 steps after the structured upsert, for both transports.
+
+    In order: source-handle upsert (athenaeum#486), hard-bounce mark
+    (athenaeum#765), bounce verdict (athenaeum#1341), do-not-email mark
+    (athenaeum#1121). The first step that takes the file answers; ``None`` means
+    none did, and the file goes on to the other tiers unchanged. No step calls a
+    model.
+    """
+    try:
+        upsert = tier0_handle_upsert(
+            raw,
+            index,
+            store,
+            valid_types,
+            dry_run=dry_run,
+            person_registry=person_registry,
+            config=config,
+            location=location,
+        )
+        if upsert is not None:
+            entity, changed = upsert
+            log.info(
+                "  T0 handle-upsert: %s → %s (%s)",
+                entity.name,
+                entity.filename,
+                "source handles merged" if changed else "no handle delta, no-op",
+            )
+            return Tier0Outcome(uid=entity.uid if changed else "")
+
+        # Anything that does not conform (ambiguous identifier, a 4.x code,
+        # missing observed_at/source) falls through; see the step's docstring.
+        bounce_fact = tier0_bounce_mark(
+            raw,
+            store,
+            config=config,
+            dry_run=dry_run,
+            excluded_index=excluded_index,
+            location=location,
+        )
+        if bounce_fact is not None:
+            log.info(
+                "  T0 bounce-mark: %s marked non-deliverable on the contacts surface",
+                bounce_fact.identifier,
+            )
+            return Tier0Outcome()
+
+        # A note with an RFC 5.x.x code was claimed by the bounce mark above.
+        verdict = tier0_bounce_verdict_mark(
+            raw, index, store, dry_run=dry_run, config=config, location=location
+        )
+        if verdict is not None:
+            entity, changed = verdict
+            log.info(
+                "  T0 bounce-verdict: %s → %s (%s)",
+                entity.name,
+                entity.filename,
+                "bounced: stamped" if changed else "already carries a bounced: value, no-op",
+            )
+            return Tier0Outcome(uid=entity.uid if changed else "")
+
+        opt_out = tier0_do_not_email_mark(
+            raw, index, store, dry_run=dry_run, config=config, location=location
+        )
+        if opt_out is not None:
+            entity, changed = opt_out
+            log.info(
+                "  T0 do-not-email: %s → %s (%s)",
+                entity.name,
+                entity.filename,
+                "do_not_email stamped" if changed else "already marked, no-op",
+            )
+            return Tier0Outcome(uid=entity.uid if changed else "")
+    except ReadOnlySurfaceError as exc:
+        return Tier0Outcome(refusal=exc)
+    return None
+
+
 @_under_call_config
 def process_one(
     raw: RawFile,
@@ -3995,141 +4087,28 @@ def process_one(
             result.updated.append(su_outcome.uid)
         return result
 
-    # --- Tier 0 (upsert): deterministic source-handle seed onto an existing
-    # entity (issue athenaeum#486). A pre-structured raw carrying athenaeum#453's source-handle
-    # keys for a uid already in the wiki merges those keys onto the page's
-    # frontmatter directly, instead of falling through to the LLM tiers (which
-    # would flatten the handle block into prose and lose the structured schema).
-    try:
-        upsert = tier0_handle_upsert(
-            raw,
-            index,
-            _wres.store,
-            valid_types,
-            dry_run=dry_run,
-            person_registry=person_registry,
-            config=config,
-            location=_wres.location,
-        )
-    except ReadOnlySurfaceError as exc:
-        return _retain_raw_on_read_only(result, exc)
-    if upsert is not None:
-        entity, changed = upsert
-        if changed:
-            log.info(
-                "  T0 handle-upsert: %s → %s (source handles merged)",
-                entity.name,
-                entity.filename,
-            )
-            result.updated.append(entity.uid)
-        else:
-            log.info(
-                "  T0 handle-upsert: %s → %s (no handle delta, no-op)",
-                entity.name,
-                entity.filename,
-            )
-            # Issue athenaeum#2609 (Seer review, PR athenaeum#2639): the raw's
-            # source handles are ALREADY reflected on `entity`'s page -- this
-            # is a confirmed duplicate, not data loss. See
-            # ``ProcessingResult.handled_no_op``'s docstring.
-            result.handled_no_op = True
-        return result
-
-    # --- Tier 0 (bounce mark): deterministic hard-bounce recognition onto
-    # the PII/contacts surface (issue athenaeum#765). See tier0_bounce_mark's
-    # docstring — anything that does not conform (ambiguous identifier, a
-    # 4.x code, missing observed_at/source) falls through to Tier 1/2/3
-    # completely unchanged.
-    bounce_fact = tier0_bounce_mark(
+    # --- Tier 0 marks: handle upsert, bounce mark, bounce verdict, do-not-email.
+    # One function, shared with the batch transport (athenaeum#4298).
+    marked = tier0_marks(
         raw,
+        index,
         _wres.store,
+        valid_types,
         config=config,
         dry_run=dry_run,
+        person_registry=person_registry,
         excluded_index=excluded_index,
         location=_wres.location,
     )
-    if bounce_fact is not None:
-        log.info(
-            "  T0 bounce-mark: %s marked non-deliverable on the contacts surface",
-            bounce_fact.identifier,
-        )
-        # Issue athenaeum#2609 (Seer review, PR athenaeum#2639): this file's
-        # content WAS captured -- onto the PII/contacts excluded surface,
-        # never onto `created`/`updated`. See
-        # ``ProcessingResult.handled_no_op``'s docstring.
-        result.handled_no_op = True
-        return result
-
-    # --- Tier 0 (bounce verdict mark): deterministic recognition of a
-    # verified-undeliverable, non-RFC bounce verdict (a bare SMTP 550-559
-    # reply, or an allowlisted verified list-verification verdict token) onto
-    # an EXISTING wiki page's `bounced:` frontmatter field (issue
-    # athenaeum#1341 — a narrow reversal of athenaeum#852's read-only stance
-    # on that field). See tier0_bounce_verdict_mark's docstring for why the
-    # reversal is scoped the way it is, and why it never touches the
-    # PII/contacts surface. A note already carrying an RFC 5.x.x code was
-    # already claimed by tier0_bounce_mark above and never reaches here;
-    # anything else that does not conform (ambiguous identifier, no verdict
-    # signal, no matching existing page) falls through to Tier 1/2/3
-    # completely unchanged.
-    try:
-        verdict_upsert = tier0_bounce_verdict_mark(
-            raw, index, _wres.store, dry_run=dry_run, config=config, location=_wres.location
-        )
-    except ReadOnlySurfaceError as exc:
-        return _retain_raw_on_read_only(result, exc)
-    if verdict_upsert is not None:
-        verdict_entity, verdict_changed = verdict_upsert
-        if verdict_changed:
-            log.info(
-                "  T0 bounce-verdict: %s → %s (bounced: stamped)",
-                verdict_entity.name,
-                verdict_entity.filename,
-            )
-            result.updated.append(verdict_entity.uid)
+    if marked is not None:
+        if marked.refusal is not None:
+            return _retain_raw_on_read_only(result, marked.refusal)
+        if marked.uid:
+            result.updated.append(marked.uid)
         else:
-            log.info(
-                "  T0 bounce-verdict: %s → %s (already carries a bounced: value, no-op)",
-                verdict_entity.name,
-                verdict_entity.filename,
-            )
-            # Issue athenaeum#2609 (Seer review, PR athenaeum#2639): the
-            # verdict is ALREADY reflected on `verdict_entity`'s page. See
-            # ``ProcessingResult.handled_no_op``'s docstring.
-            result.handled_no_op = True
-        return result
-
-    # --- Tier 0 (do-not-email mark): deterministic opt-out recognition onto
-    # an EXISTING wiki page's frontmatter (issue athenaeum#1121). Frontmatter
-    # is schema-driven and never LLM-authored, so without this step a
-    # do-not-email statement compiles to body prose only — see
-    # tier0_do_not_email_mark's docstring. Anything that does not conform
-    # (zero/multiple addresses, no recognized phrase, a hard-bounce report,
-    # no matching existing page) falls through to Tier 1/2/3 unchanged.
-    try:
-        dne_upsert = tier0_do_not_email_mark(
-            raw, index, _wres.store, dry_run=dry_run, config=config, location=_wres.location
-        )
-    except ReadOnlySurfaceError as exc:
-        return _retain_raw_on_read_only(result, exc)
-    if dne_upsert is not None:
-        dne_entity, dne_changed = dne_upsert
-        if dne_changed:
-            log.info(
-                "  T0 do-not-email: %s → %s (do_not_email stamped)",
-                dne_entity.name,
-                dne_entity.filename,
-            )
-            result.updated.append(dne_entity.uid)
-        else:
-            log.info(
-                "  T0 do-not-email: %s → %s (already marked, no-op)",
-                dne_entity.name,
-                dne_entity.filename,
-            )
-            # Issue athenaeum#2609 (Seer review, PR athenaeum#2639): the
-            # opt-out is ALREADY reflected on `dne_entity`'s page. See
-            # ``ProcessingResult.handled_no_op``'s docstring.
+            # Issue athenaeum#2609 (Seer review, PR athenaeum#2639): the note is
+            # already on a page or on the contacts surface, so this is not data
+            # loss. See ``ProcessingResult.handled_no_op``'s docstring.
             result.handled_no_op = True
         return result
 
@@ -4608,6 +4587,9 @@ def process_one(
                 )
             )
 
+        if not _owner_only:
+            actions.extend(past_cap_updates(actions, hint_set.past_cap))
+
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by
         # that page's own type/tags/uid -- the Tier-3 relevance gate, shared
         # with ``batch.process_batch_run`` and run before any Tier-3 call.
@@ -4626,7 +4608,19 @@ def process_one(
                 if _rd.existing_uid in hint_decisions:
                     hint_decisions[_rd.existing_uid] = ("classify", "dropped")
 
-        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref, late_left))
+        # athenaeum#4307: after the relevance gate, so what it drops is not asked about.
+        actions, unchecked = hold_past_cap(
+            actions,
+            raw.content,
+            hint_set.past_cap,
+            person_aliases(
+                person_registry, [*hint_set.uids, *(uid for uid, _name in hint_set.past_cap)]
+            ),
+            [c["name"] for c in hint_set.candidates],
+        )
+        address_escalations.extend(
+            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked)
+        )
 
         if not actions:
             log.info("  No actions needed for %s", raw.ref)
@@ -12917,12 +12911,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     _batch_wiki = _wiki_res(ctx)
                     _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
                     _base_skipped = ctx.total_skipped
-                    # athenaeum#765: the same mark, over one index for the run
+                    # athenaeum#4298: the same marks, over one index for the run
                     # (athenaeum#883), as the synchronous loop below builds it.
-                    _bounce_mark = functools.partial(
-                        tier0_bounce_mark,
+                    _tier0_marks = functools.partial(
+                        tier0_marks,
+                        index=index,
                         store=_batch_wiki.store,
+                        valid_types=valid_types,
                         config=ctx.config,
+                        person_registry=person_registry,
                         excluded_index=ExcludedRecordIndex(
                             _storage.record_destination(
                                 ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
@@ -12986,7 +12983,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             knowledge_store=_batch_knowledge,
                             excluded_indexes=_batch_excluded_indexes(ctx),
                             on_file_done=ctx.batch_file_counter(),
-                            bounce_mark=_bounce_mark,
+                            tier0_marks=_tier0_marks,
                         )
                     # athenaeum#4159: added to what the collect phase applied.
                     ctx.total_created = _base[0] + outcome.created

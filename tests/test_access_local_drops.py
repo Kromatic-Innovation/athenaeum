@@ -8,6 +8,7 @@ mapping in place a local run leaves the store as it does with no policy at all.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import json
 import logging
@@ -27,7 +28,7 @@ from athenaeum.cli import main
 from athenaeum.init import init_knowledge_dir
 from athenaeum.models import asserter_identity_key
 from athenaeum.request_context import AccessDenied, acting_as
-from athenaeum.storage import load_config, open_facade
+from athenaeum.storage import extra_intake_name, load_config, open_facade
 from tests.test_access_scan_rows import _call
 from tests.test_batch_mode import _clean_env, _FakeClient, _patch_uids, _scripted_responder
 from tests.test_mcp_oauth_resource_server import (  # noqa: F401  (fixtures)
@@ -833,3 +834,165 @@ def test_an_undeclared_link_is_judged_like_its_folder(
 
     assert bool(list((root / "wiki").glob("auto-*tabs*.md"))) is compiled
     assert ("it is behind a link, so its files get no label" in caplog.text) is not compiled
+
+
+# -- what is behind a link is never labelled (athenaeum#4305) -----------------
+
+_NOTE = "20240410T120000Z-aabbccd0.md"
+_FACT = "Standalone fact about WidgetA gadget.\n"
+
+
+def _linked_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drops: Any, at: str
+) -> tuple[Path, Path]:
+    """A store whose ``raw/`` folder *at* is a declared link into the projects folder."""
+    root = _store(tmp_path, None if drops is None else _policy(drops))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "assistant"))
+    outside = tmp_path / "assistant" / "projects" / "notes"
+    original = _put(outside, _NOTE, _FACT)
+    link = root / at
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    config["storage"]["intake_roots"] = [{"link": at, "target": str(outside.resolve())}]
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    gc.collect()  # a store opened before the link was declared would not read it
+    return root, original
+
+
+def _compiled(root: Path, word: str) -> bool:
+    return any(word in p.read_text(encoding="utf-8") for p in (root / "wiki").glob("[!_]*.md"))
+
+
+@pytest.mark.parametrize("at", ["raw/notes", "raw/notes/sub"], ids=["folder", "subfolder"])
+@pytest.mark.parametrize(
+    "drops",
+    [{"default": "owner", "notes": "service:partner"}, {"default": "service:partner"}],
+    ids=["partners-folder", "partners-by-default"],
+)
+def test_a_partners_linked_notes_are_neither_compiled_nor_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    drops: Any,
+    at: str,
+) -> None:
+    root, original = _linked_notes(tmp_path, monkeypatch, drops, at)
+    _fake(monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+    for command in ("ingest", "run", "run", "session-end"):
+        assert main([command, "--path", str(root)]) == 0
+
+    assert original.read_text(encoding="utf-8") == _FACT
+    assert not _compiled(root, "WidgetA")
+    assert "it is behind a link, so its files get no label" in caplog.text
+
+
+@pytest.mark.parametrize("drops", [None, "owner"], ids=["no-policy", "owner"])
+def test_the_owners_linked_notes_are_removed_only_with_an_undo_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drops: Any
+) -> None:
+    root, original = _linked_notes(tmp_path, monkeypatch, drops, "raw/notes")
+    _fake(monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+    for command in ("ingest", "run", "session-end"):
+        assert main([command, "--path", str(root)]) == 0
+
+    assert _compiled(root, "WidgetA")
+    copies = [p.read_bytes() for p in (tmp_path / "cache" / "undo").glob("*.undo")]
+    assert original.exists() is False
+    assert [c for c in copies if _FACT.encode() in c]
+
+
+def test_an_underscore_file_does_not_answer_for_a_linked_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _store(tmp_path, _policy())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "assistant"))
+    memory = tmp_path / "assistant" / "projects" / "proj" / "memory"
+    _put(memory, "_a.md", "---\nname: a\nmetadata:\n  type: feedback\n---\n\nAn index.\n")
+    _put(memory, "feedback_tabs.md", "---\nname: tabs\ntype: feedback\n---\n\nUse tabs.\n")
+    (root / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "auto-memory" / "proj").symlink_to(memory)
+    _fake(monkeypatch)
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+
+    assert not list((root / "wiki").glob("auto-*.md"))
+    assert (memory / "feedback_tabs.md").is_file()
+
+
+@pytest.mark.parametrize("kind", ["linked", "absolute"])
+@pytest.mark.parametrize("partners", [True, False], ids=["given-away", "owners"])
+def test_a_second_intake_root_is_judged_by_its_own_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, partners: bool
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "assistant"))
+    outside = tmp_path / "assistant" / "projects" / "second"
+    memory = _put(
+        outside,
+        "proj/feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nUse tabs.\n",
+    )
+    name = "second" if kind == "linked" else extra_intake_name(str(outside))[len("raw/") :]
+    drops = {"default": "owner", name: "service:partner"} if partners else "owner"
+    root = _store(tmp_path, _policy(drops))
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    entry = "raw/second" if kind == "linked" else str(outside)
+    config["recall"] = {"extra_intake_roots": ["raw/auto-memory", entry]}
+    if kind == "linked":
+        (root / "raw" / "second").symlink_to(outside)
+        config["storage"]["intake_roots"] = [
+            {"link": "raw/second", "target": str(outside.resolve())}
+        ]
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    gc.collect()
+    _fake(monkeypatch)
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+
+    assert bool(list((root / "wiki").glob("auto-*tabs*.md"))) is not partners
+    assert memory.exists() is partners
+
+
+@pytest.mark.parametrize(
+    "entries, mine",
+    [
+        (["raw/auto-memory/../second"], "auto-memory"),
+        (["raw/second", "raw/alias"], "alias"),
+        (["raw/alias", "raw/second"], "second"),
+    ],
+    ids=["dotted-name", "owners-name-last", "owners-name-first"],
+)
+def test_a_root_is_left_if_any_name_of_it_is_not_the_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[str], mine: str
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "assistant"))
+    outside = tmp_path / "assistant" / "projects" / "second"
+    memory = _put(
+        outside,
+        "proj/feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nUse tabs.\n",
+    )
+    root = _store(tmp_path, _policy({"default": "service:partner", mine: "owner"}))
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    config["recall"] = {"extra_intake_roots": entries}
+    (root / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "second").symlink_to(outside)
+    declared = [{"link": "raw/second", "target": str(outside.resolve())}]
+    if "raw/alias" in entries:
+        (root / "raw" / "alias").symlink_to(outside)
+        declared.append({"link": "raw/alias", "target": str(outside.resolve())})
+    config["storage"]["intake_roots"] = declared
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    gc.collect()
+    _fake(monkeypatch)
+
+    # one folder under two names ends the index refresh of session-end with 1,
+    # before and after this: the index refuses two roots with one prefix
+    assert _local_work(root, tmp_path / "cache", monkeypatch)[:3] == [0, 0, 0]
+
+    assert not list((root / "wiki").glob("auto-*tabs*.md"))
+    assert memory.is_file()
