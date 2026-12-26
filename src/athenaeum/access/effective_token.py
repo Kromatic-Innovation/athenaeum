@@ -21,7 +21,7 @@ Rules, by store kind and item:
     The same token at ``local-account`` (the command line, a hook, a hand edit or a
     scheduled routine, as the stamper labels them) is unchanged;
   * an unlabelled legacy item whose token is ``user`` or ``witnessed`` ranks as
-    ``claude``;
+    ``claude``, unless the policy's ``drops:`` gives unmapped files to the owner;
   * every other labelled item (a token other than ``user`` or ``witnessed`` whose
     asserter is not ``self`` at ``declared``, or any token at ``local-account``) is
     unchanged.
@@ -77,6 +77,15 @@ def _is_single(store: Policy | Mapping[str, Any] | None) -> bool:
         return False
 
 
+def _owner_drops(store: Policy | Mapping[str, Any] | None) -> bool:
+    """Whether *store*'s policy gives unmapped dropped files to the owner."""
+    try:
+        policy = store if isinstance(store, Policy) else load_policy(store)
+    except PolicyError:
+        return False
+    return policy.drops_are_the_owners
+
+
 def _token(source: Any) -> str | None:
     try:
         ref = parse_source(source)
@@ -114,6 +123,10 @@ def effective_source_token(
     if token is None or _is_single(store):
         return token
     label = record.get(_LABEL_KEY)
+    if label is None and _owner_drops(store):
+        # The policy says an unattributed local file is the owner's, so an item from
+        # before there were labels keeps the rank it had.
+        return token
     if isinstance(label, Mapping):
         if _self_declared(label) or (token in _TIER_ONE and _declared(label)):
             # Only ever a demotion: a token already below `claude` keeps its rank.

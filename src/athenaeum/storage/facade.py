@@ -1869,6 +1869,99 @@ class RawSpace(Space):
         facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
         return [key.name for key in facade._unadopted_raw(DEFAULT_ADAPTER_NAME)]
 
+    def held(self, config: dict[str, Any] | None = None, *, read: bool = True) -> list[str]:
+        """The dropped files nobody can be named for, which stay as they are, sorted.
+
+        *config* is the caller's, for a store that was opened without it. Only an
+        ``access:`` policy can hold a file, so with none nothing more is opened or read.
+        With *read* false no file is opened: one never taken in counts, one that was is
+        taken to be unchanged.
+        """
+        under = self._under(config)
+        return [] if under is None else under._held(read)
+
+    def names(self) -> list[str]:
+        """The name of every raw file, taken in or not, sorted."""
+        facade = self._facade
+        facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
+        backend = facade._locations[DEFAULT_ADAPTER_NAME].backend
+        return sorted(m.key.name for m in _backend.list_all(backend, "raw", ""))
+
+    def would_hold(self, name: str, config: dict[str, Any] | None = None) -> bool:
+        """Whether to leave *name*, a file behind a link, which nothing can label.
+
+        That is one nobody is named for, and one given to somebody else: taken as it is,
+        it would be compiled without their label.
+        """
+        under = self._under(config)
+        if under is None or getattr(under._facade._stamper, "holds_drop", None) is None:
+            return False
+        facade = under._facade
+        ref = Ref("raw", name, None, DEFAULT_ADAPTER_NAME)
+        apart = getattr(facade._stamper, "labels_drop_apart", None)
+        theirs = apart is not None and apart(name)
+        return facade._screening.active and (theirs or facade._holds_drop(facade._caller(), ref))
+
+    def settle_drops(self, config: dict[str, Any] | None = None) -> list[str]:
+        """Label the dropped files given to somebody else, and return the held ones.
+
+        A drop of the owner is left as it is, as on an install with one principal. For
+        a caller about to mark raw files screened, which would take a held one in.
+        """
+        under = self._under(config)
+        if under is None:
+            return []
+        apart = getattr(under._facade._stamper, "labels_drop_apart", None)
+        if apart is not None and under._facade._screening.active:
+            for name in under.unadopted():
+                if apart(name):
+                    under._facade._adopt_raw(name)
+        return under._held()
+
+    def _under(self, config: dict[str, Any] | None) -> RawSpace | None:
+        """The raw helper of this store as *config* opens it; ``None`` with no policy."""
+        facade = self._facade
+        if config is None:
+            config = facade._config
+        if config is None:
+            from athenaeum.storage.loading import load_config
+
+            config = load_config(facade._knowledge_root)
+        from athenaeum.config import resolve_access_drops
+
+        policy, drops = resolve_access_drops(config)
+        if not policy:
+            return None
+        if isinstance(drops, Mapping) and "default" in drops:
+            owners = set(map(str, drops.values()))
+        else:
+            owners = {drops} if isinstance(drops, str) else set()
+        if owners == {"owner"}:
+            return None  # every drop is the owner's: none is held, none is labelled apart
+        opened = open_store(config, facade._knowledge_root, cache_dir=facade._cache_dir)
+        return RawSpace(opened, self.namespace)
+
+    def _held(self, read: bool = True) -> list[str]:
+        facade = self._facade
+        if not facade._screening.active or getattr(facade._stamper, "holds_drop", None) is None:
+            return []  # nothing is ever unadopted, or nothing is ever held
+        caller = facade._caller()
+        facade._gate(caller, "list", [DEFAULT_ADAPTER_NAME])
+        ledger = facade._screening.load()
+        backend = facade._locations[DEFAULT_ADAPTER_NAME].backend
+        found = []
+        # The name is asked first, and only a file nobody is named for is looked at.
+        for meta in _backend.list_all(backend, "raw", ""):
+            key = meta.key
+            ref = Ref("raw", key.name, None, DEFAULT_ADAPTER_NAME)
+            if not facade._holds_drop(caller, ref):
+                continue
+            if not read and f"raw/{key.name}" in ledger:
+                continue
+            if facade._is_unadopted(key, ledger):
+                found.append(key.name)
+        return sorted(found)
+
 
 class VaultSpace:
     """The one place a pointer becomes a value again (athenaeum#3524).
@@ -2266,6 +2359,24 @@ class StorageFacade:
         return self._locations[location].adapter.sensitive
 
     def _audit(self, caller: RequestContext, op: str, location: str, decision: Decision) -> None:
+        """Record *op* in the access audit ledger.
+
+        A row that cannot be written refuses everyone but the owner working on this
+        machine: a policy written to let someone else in must not make the ledger a
+        condition of local work. The authorizer says who that is, and counts the loss.
+        """
+        try:
+            self._audit_row(caller, op, location, decision)
+        except (OSError, local.LocalRefusal) as exc:  # the row could not be written
+            local_owner = getattr(self._authorizer, "is_local_owner", None)
+            if local_owner is None or not local_owner(caller):
+                raise
+            lost = getattr(self._authorizer, "lost_row")
+            lost("access audit ledger", self._audit_cache_dir, exc)
+
+    def _audit_row(
+        self, caller: RequestContext, op: str, location: str, decision: Decision
+    ) -> None:
         # Called through the module so a test can make it fail; never a key or value.
         bounds, counts = self._ledger_settings()
         row: dict[str, Any] = {
@@ -2780,7 +2891,7 @@ class StorageFacade:
             return self._stamper.stamp(caller, ref, data)
         if self._raw_unadopted(ref.name, location or ref.location, existing):
             if self._holds_drop(caller, ref):
-                raise ScreeningError(
+                raise _screen.HeldFileError(
                     f"raw:{ref.name} is held in quarantine: no principal is mapped to it"
                 )
             return self._stamper.stamp(_dropped(caller), ref, data)
@@ -3344,7 +3455,7 @@ class StorageFacade:
     def _require_adoptable(self, name: str, data: bytes) -> None:
         """Raise :class:`ScreeningError` for a raw file adoption would leave unadopted."""
         if self._holds_drop(self._caller(), Ref("raw", name, None, DEFAULT_ADAPTER_NAME)):
-            raise ScreeningError(
+            raise _screen.HeldFileError(
                 f"raw:{name} is held in quarantine: no principal is mapped to it"
             )
         from athenaeum.models import parse_frontmatter

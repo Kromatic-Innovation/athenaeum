@@ -517,6 +517,9 @@ def screen_raw_intake(
     report.active = True
     report.hold_on = hold_requested(config)
     knowledge_dir = Path(knowledge_dir)
+    # athenaeum#3293: a dropped file nobody is named for is not taken in by being
+    # screened. Opened with this call's config: the caller's store may hold none.
+    held = {f"raw/{name}" for name in store.raw.settle_drops(config)}
     ledger = _load_ledger(store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
@@ -596,6 +599,8 @@ def screen_raw_intake(
 
     for rel in _iter_raw_files(store, excluded, prefixes):
         present.add(rel)
+        if rel in held:
+            continue
         report.scanned += 1
         for _attempt in range(_MAX_RETRIES):
             if not screen_one(rel):

@@ -77,6 +77,7 @@ DegradationEvent = Literal[
     "credential_fetch_failed",
     "vector_refresh_failed",
     "vector_query_failed",
+    "access_row_lost",
 ]
 
 #: The two vector-index failures. They are read by kind, not as "the last row":
@@ -155,6 +156,11 @@ _NOTICE_TEXT: dict[str, str] = {
         "only. Run `athenaeum doctor` for details."
     ),
 }
+
+_NOTICE_TEXT["access_row_lost"] = (
+    "[athenaeum] Access records could not be written; local work went on. Run "
+    "`athenaeum doctor` for details."
+)
 
 _DEFAULT_NOTICE_TEXT = (
     "[athenaeum] A recall hook degraded this session. Run `athenaeum status` "
@@ -278,6 +284,23 @@ def unresolved_vector_failures(cache_dir: Path) -> list[dict[str, object]]:
             if now - ts > QUERY_FAILURE_WINDOW:
                 continue
         found.append({**row, "event": event})
+    return found
+
+
+def read_recent_events(cache_dir: Path, event: str) -> list[dict[str, object]]:
+    """The *event* rows of the last day, newest first; empty when they cannot be read."""
+    now = datetime.now(timezone.utc)
+    found: list[dict[str, object]] = []
+    try:
+        rows = local.ledger("hook_degradation", cache_dir=cache_dir).iter_reversed(
+            block_size=4096
+        )
+        for row in islice(rows, _LEDGER_SCAN_ROWS):
+            ts = _timestamp(row)
+            if row.get("event") == event and ts is not None and now - ts <= QUERY_FAILURE_WINDOW:
+                found.append(row)
+    except _NEVER_FAIL:
+        return found
     return found
 
 

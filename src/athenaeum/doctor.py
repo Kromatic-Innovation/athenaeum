@@ -1753,6 +1753,69 @@ def check_service_unit_flags(
     )
 
 
+def _drop_doubts(store: StorageFacade, config: dict, drops: object) -> list[str]:
+    """What in ``drops:`` names a folder or a principal that is not there."""
+    from collections.abc import Mapping
+
+    from athenaeum import access
+
+    if not isinstance(drops, Mapping):
+        drops = {"default": drops}
+    doubts = []
+    names = store.raw.names()
+    folders = {"/".join(n.split("/")[:end]) for n in names for end in range(1, n.count("/") + 1)}
+    empty = sorted(f for f in drops if f != "default" and f not in folders)
+    if empty:
+        doubts.append(
+            f"no file is under raw/ in: {', '.join(empty)} (the name must match exactly)"
+        )
+    named = sorted({str(who) for who in drops.values() if str(who) != "owner"})
+    if named:
+        registry = access.load_configured_principals(store, config)
+        unknown = [
+            who
+            for who in named
+            if not any(access.names_operator(p.grant_id, who) for p in registry.principals)
+        ]
+        if unknown:
+            doubts.append(f"the principals registry lists no {', '.join(unknown)}")
+    return doubts
+
+
+def check_local_drops(
+    store: StorageFacade, config: dict, *, scan: bool = True
+) -> CheckResult:
+    """Whether files that local programs drop under ``raw/`` are taken in (athenaeum#3293)."""
+    from athenaeum import access
+
+    name = "local_drops"
+    try:
+        policy = access.load_policy(config)
+    except access.PolicyError as exc:
+        return CheckResult(name, "warn", f"the access: policy is invalid ({exc})")
+    if policy.is_single_owner:
+        return CheckResult(name, "ok", "no access: policy; every dropped file is the owner's")
+    drops = policy.data.get("drops")
+    try:
+        held = store.raw.held(config, read=scan)
+        doubts = [] if drops is None else _drop_doubts(store, config, drops)
+    except Exception as exc:  # noqa: BLE001 - a store that cannot be opened is a row, not a crash
+        return CheckResult(name, "warn", f"held files were not counted ({type(exc).__name__})")
+    if doubts:
+        said = f"{len(held)} dropped file(s) held; in access: drops:, "
+        return CheckResult(name, "warn", said + "; ".join(doubts))
+    if not held and drops is not None:
+        return CheckResult(name, "ok", "access: drops: covers every dropped file")
+    shown = ", ".join(held[:5]) + (f" and {len(held) - 5} more" if len(held) > 5 else "")
+    return CheckResult(
+        name,
+        "warn",
+        f"{len(held)} dropped file(s) held, and every new one nobody is named for will be"
+        + (f": {shown}" if held else "")
+        + ". Say whose they are with access: drops: (for yourself, `drops: owner`)",
+    )
+
+
 def check_access_operator(store: StorageFacade, config: dict) -> CheckResult:
     """Say who the ``access:`` policy's operator is, and whether a remote sign-in is the owner.
 
@@ -2530,6 +2593,23 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_access_rows_lost(cache_dir: Path) -> CheckResult:
+    """Rows the owner's local work went on without, in the last day (athenaeum#4160)."""
+    from athenaeum.hook_status import read_recent_events
+
+    name = "access_rows_lost"
+    rows = read_recent_events(cache_dir, "access_row_lost")
+    if not rows:
+        return CheckResult(name, "ok", "no access record was lost in the last day")
+    said = "; ".join(dict.fromkeys(str(row.get("detail")) for row in rows))
+    return CheckResult(
+        name,
+        "warn",
+        f"access records could not be written and local work went on: {said}",
+        fix="check that the cache folder is writable and has room; see `access_log` above",
+    )
+
+
 def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> CheckResult:
     """Each access ledger's live and archived size, and the bound in force (athenaeum#4171).
 
@@ -2628,6 +2708,7 @@ def _checks_without_store(
         check_page_dedup(),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),
+        check_access_rows_lost(resolved_cache_dir),
     ] + (
         []
         if config is None
@@ -2871,6 +2952,7 @@ def run_checks(
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
         _refusable("access_operator", lambda: check_access_operator(store, config)),
+        _refusable("local_drops", lambda: check_local_drops(store, config, scan=scan)),
         _refusable(
             "page_relations",
             lambda: _page_check("page_relations", store, wiki_view, check_page_relations, scan),
@@ -2901,6 +2983,7 @@ def run_checks(
         _refusable("storage_layout", lambda: check_storage_layout(store, resolved_cache_dir)),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),
+        check_access_rows_lost(resolved_cache_dir),
     ]
 
 
