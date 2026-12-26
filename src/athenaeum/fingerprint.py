@@ -365,6 +365,9 @@ def find_resolved_record(
        record and the new item carry a ``member_key`` referencing the same
        sorted set of member file paths.  This collapses the live drift cases
        (same pair, drifting passages) even when chromadb is absent.
+       Unused today: the caller takes the key from
+       :attr:`~athenaeum.models.EscalationItem.members`, which nothing in the
+       package fills, and never from the description's text.
     3. **Embedding cosine similarity** — general fuzzy fix.  Uses ``embedder``
        (defaults to :func:`athenaeum.search.embed_texts`) to embed the new
        item's ``pair_text`` and every stored record's ``pair_text``.  Picks the
