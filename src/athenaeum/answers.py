@@ -1535,7 +1535,12 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
-        key = local.probe(resolved).resolved
+        found = local.probe(resolved)
+        key = found.resolved
+        # A link is followed: writing to its own path would replace the link
+        # with a file and leave the one it leads to as it was.
+        if found.is_symlink:
+            resolved = key
         if key in seen:
             continue
         seen.add(key)

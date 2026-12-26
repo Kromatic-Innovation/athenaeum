@@ -858,3 +858,73 @@ def test_a_source_that_names_a_folder_holds_the_question(tmp_path: Path) -> None
     left = _answer(root, "sessions/adir.md/", "deprecate: old")
 
     assert "**Write-back**: held" in left
+
+
+@pytest.mark.parametrize("where", [0, 1, 2])
+def test_a_reject_with_one_unusable_source_is_recorded_on_the_two_good_pages(
+    where: int, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    good = [_page(root / "wiki" / "one.md"), _page(root / "wiki" / "two.md")]
+    for page in good:
+        page.write_text(f"---\nname: {page.stem}\n---\nbody\n", encoding="utf-8")
+    sources = [str(p) for p in good]
+    sources.insert(where, "a\\b.md")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="one",
+            sources=sources,
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+
+    assert resolve_merge(merges, pm.id, "reject", store=_open(root))["ok"]
+
+    assert "merge_rejected_with:\n- two\n" in good[0].read_text(encoding="utf-8")
+    assert "merge_rejected_with:\n- one\n" in good[1].read_text(encoding="utf-8")
+
+
+def test_a_source_too_long_as_a_whole_path_can_still_be_rejected(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "wiki" / "note.md")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="note",
+            sources=[str(own), "/".join(["abcdefgh"] * 700) + ".md"],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+
+    approved = resolve_merge(merges, pm.id, "approve", store=_open(root))
+    rejected = resolve_merge(merges, pm.id, "reject", store=_open(root))
+
+    assert (approved["ok"], approved["error_code"]) == (False, "source_unusable")
+    assert rejected["ok"]
+
+
+def test_an_answer_to_a_linked_source_changes_the_file_the_link_leads_to(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    real = _page(root / "raw" / "sessions" / "real.md")
+    link = root / "raw" / "sessions" / "link.md"
+    link.symlink_to(real)
+
+    _answer(root, "sessions/link.md", "deprecate: old")
+
+    assert link.is_symlink()
+    assert "deprecated" in real.read_text(encoding="utf-8")
