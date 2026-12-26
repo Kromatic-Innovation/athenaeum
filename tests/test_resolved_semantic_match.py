@@ -32,6 +32,7 @@ from athenaeum.fingerprint import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -390,7 +391,7 @@ class TestTier4MemberKeyDriftSuppression:
             members=[member_a_path, member_b_path],
         )
 
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 1
         assert not pending.exists() or "KrobarFounding" not in pending.read_text()
@@ -424,7 +425,7 @@ class TestTier4MemberKeyDriftSuppression:
             description=_desc("Claim X.", "Claim Y.", (other_a, other_b)),
             members=[other_a, other_b],
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         assert pending.exists()
@@ -492,7 +493,7 @@ class TestTier4MemberKeyHumanVerdictAutoApply:
             members=[str(member_a), str(member_b)],
         )
 
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         # The not_a_conflict verdict (most recent human record for this member
         # key) is non-enacting → suppressed with no block.
@@ -562,7 +563,7 @@ class TestResolvedSimilarityThresholdConfigRemoved:
         )
 
         cfg = {"contradiction": {"resolved_similarity_threshold": cosine + 0.01}}
-        suppressed = tier4_escalate([item], pending, config=cfg)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         assert suppressed == 1, (
             "contradiction.resolved_similarity_threshold must no longer "

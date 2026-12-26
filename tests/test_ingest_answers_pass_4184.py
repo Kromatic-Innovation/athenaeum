@@ -372,22 +372,19 @@ _FREE_TEXT = (
 )
 
 
-@pytest.mark.parametrize("detached", [False, True], ids=["store_wiki", "loose_pending_folder"])
 def test_a_write_back_that_fails_part_way_drops_the_shared_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``_writeback_source`` returns 0 when it raises after writing."""
     root = tmp_path / "kb"
     wiki = _seed(root)
-    folder = tmp_path / "loose" if detached else wiki
-    folder.mkdir(exist_ok=True)
     page = wiki / "p5-person-5.md"
     by_alias = {"type": "person", "name": "Written Then Raised"}
     pending = _pending(
-        folder,
+        wiki,
         [
             _block(0, {"uid": "p0"}),
-            _FREE_TEXT.format(ref=page if detached else page.name),
+            _FREE_TEXT.format(ref=page.name),
             _block(1, by_alias, value="CTO"),
         ],
     )
@@ -404,6 +401,27 @@ def test_a_write_back_that_fails_part_way_drops_the_shared_index(
     ingest_answers(pending, facade_for(root, CONFIG), config=CONFIG)
 
     assert _title(wiki, 5) == "CTO"
+
+
+def test_a_correction_in_a_pending_file_outside_the_store_is_held(tmp_path: Path) -> None:
+    """An answer never lands in a wiki its question file is no part of (athenaeum#3919)."""
+    root = tmp_path / "kb"
+    wiki = _seed(root, pages=3)
+    folder = tmp_path / "loose"
+    folder.mkdir()
+    pending = _pending(folder, [_block(1, {"uid": "p1"})])
+    before = {path.name: path.read_bytes() for path in wiki.rglob("*") if path.is_file()}
+
+    report = IngestAnswersReport()
+    ingest_answers(pending, facade_for(root, CONFIG), config=CONFIG, report=report)
+
+    assert (report.held, report.corrections_applied, report.files_written) == (1, 0, 0)
+    after = {path.name: path.read_bytes() for path in wiki.rglob("*") if path.is_file()}
+    assert after == before
+    text = pending.read_text(encoding="utf-8")
+    for kept in ('## [2026-04-20] Entity: "Entity 1"', "- [x] Apply correction 1?", "ratify"):
+        assert kept in text
+    assert str(folder) in text  # the recorded reason names the folder
 
 
 _TARGET_TABLE: list[Any] = [
