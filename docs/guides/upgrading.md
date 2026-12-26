@@ -85,9 +85,9 @@ need a surface to sit directly under the knowledge directory.
 
 ## I call `athenaeum.run` from my own code
 
-From 0.37.0 `run` takes the open store of the knowledge directory, not three folders
-(athenaeum#3919). It has no default root, everything after the store is
-keyword-only, and a folder raises `TypeError`.
+From 0.37.0 `run` takes the open store of the knowledge directory, not three folders.
+It has no default root, everything after the store is keyword-only, and a folder
+raises `TypeError`.
 
 Before:
 
