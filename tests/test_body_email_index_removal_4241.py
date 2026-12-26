@@ -6,10 +6,11 @@ from __future__ import annotations
 import argparse
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from athenaeum import erasure, registry
+from athenaeum import decay_sweep, erasure, registry
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.cli import main
 from athenaeum.decay_sweep import archive_via_two_commit_git_rm
@@ -23,6 +24,7 @@ from athenaeum.registry import (
 )
 from athenaeum.retire_targets import RetirePlan, apply_plan
 from athenaeum.storage import facade_for, local
+from athenaeum.tombstone_repair import repair_tombstone_pairs
 from tests import test_storage_move_type as move_type
 from tests.test_storage_migrate_pii import _DECLARED_YAML, _write_name_email_page
 
@@ -231,3 +233,109 @@ def test_registry_with_a_refused_page_over_a_damaged_index(
     assert said in capsys.readouterr().err
     old = local.state("body_email_index_unkeyed").path.read_text(encoding="utf-8")
     assert NAME not in old
+
+
+@pytest.mark.parametrize("name", ["a\x00b.md", "n" * 5000 + ".md"], ids=["nul", "too-long"])
+def test_a_file_name_that_cannot_be_checked_is_dropped(root: Path, name: str) -> None:
+    index = _planted(root, name, f"{KEPT}-other.md")
+    assert prune_body_email_index(root / "wiki") == 1
+    assert f"{KEPT}-other.md" in index.read_text(encoding="utf-8")
+
+
+def test_the_error_line_names_the_type_and_never_the_text(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(state: object) -> None:
+        raise RuntimeError(f"could not rewrite {NAME}")
+
+    monkeypatch.setattr(registry, "_stored_addresses", broken)
+    prune_body_email_index(root / "wiki")
+    (said,) = [m for m in caplog.messages if "body-address index" in m]
+    assert "RuntimeError" in said and NAME not in said
+
+
+def test_a_failing_old_shared_file_does_not_stop_a_removal(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = local.State.put
+    old = local.state("body_email_index_unkeyed").path
+
+    def refusing(self: local.State, value: object, **kwargs: object) -> object:
+        if self.path == old:
+            raise RuntimeError("no")
+        return real(self, value, **kwargs)
+
+    monkeypatch.setattr(local.State, "put", refusing)
+    erase_pages_and_commit(root, [(root / "wiki" / NAME, GONE)])
+    assert not (root / "wiki" / NAME).exists()
+
+
+def test_emptying_a_damaged_index_clears_the_retry_wait(root: Path) -> None:
+    retry = registry.body_email_retry_state(root / "wiki")
+    retry.put({"at": registry.now_epoch()}, expect=local.ANY)
+    body_email_index_state(root / "wiki").path.write_text("not json", encoding="utf-8")
+    prune_body_email_index(root / "wiki")
+    assert not retry.path.exists()
+
+
+def test_a_failed_archive_still_prunes_what_it_removed(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = decay_sweep.dir_view
+
+    def second_delete_fails(path: Path) -> SimpleNamespace:
+        door = real(path).files
+
+        def delete(name: str, **kwargs: object) -> object:
+            if name.endswith("other.md"):
+                raise OSError("no")
+            return door.delete(name, **kwargs)
+
+        return SimpleNamespace(files=SimpleNamespace(delete=delete))
+
+    monkeypatch.setattr(decay_sweep, "dir_view", second_delete_fails)
+    result = archive_via_two_commit_git_rm(
+        facade_for(root),
+        [f"wiki/{NAME}", f"wiki/{KEPT}-other.md"],
+        snapshot_message="s",
+        archive_message="a",
+    )
+    assert result.errors
+    text = body_email_index_state(root / "wiki").path.read_text(encoding="utf-8")
+    assert NAME not in text
+
+
+@pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
+def test_the_tombstone_pair_repair_prunes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    calls: list[Path] = []
+    monkeypatch.setattr(registry, "prune_body_email_index", calls.append)
+    wiki = tmp_path / "kb" / "wiki"
+    wiki.mkdir(parents=True)
+    for uid in ("aaaa0001", "cccc0003"):
+        for name in (f"{uid}-x.md", f"x-{uid}.md"):
+            (wiki / name).write_text(
+                f"---\nuid: {uid}\nname: x\ntype: person\nstatus: tombstoned\n"
+                "folded_into: elsewhere\n---\n\nbody\n",
+                encoding="utf-8",
+            )
+    report = repair_tombstone_pairs(facade_for(tmp_path / "kb"), apply=apply)
+    assert len(calls) == (1 if apply and report.removed else 0)
+
+
+def test_a_batch_rename_prunes_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  mapping:\n    pii: excluded\n" + _DECLARED_YAML, encoding="utf-8"
+    )
+    for name, uid in (("jane.doe", "c1"), ("john.roe", "c2")):
+        _write_name_email_page(
+            root / "wiki", f"{name}-at-acme.md", uid=uid, email=f"{name}@acme.example"
+        )
+    calls: list[Path] = []
+    monkeypatch.setattr(registry, "prune_body_email_index", calls.append)
+    args = ["storage", "migrate-pii", "--path", str(root), "--all", "--apply"]
+    assert main([*args, "--rename-name-email"]) == 0
+    assert len(calls) == 1

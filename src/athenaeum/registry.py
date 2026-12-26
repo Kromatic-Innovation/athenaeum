@@ -396,7 +396,10 @@ def _names_a_page(wiki: Path, entry: object) -> bool:
     """Whether an index entry is ``[uid, file name]`` and that page is still there."""
     if not (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], str)):
         return False
-    return local.probe(wiki / entry[1]).is_file
+    try:
+        return local.probe(wiki / entry[1]).is_file
+    except Exception:  # noqa: BLE001 - a name that cannot be checked names no page
+        return False
 
 
 def prune_body_email_index(wiki: Path) -> int | None:

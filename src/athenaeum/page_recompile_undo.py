@@ -1165,6 +1165,11 @@ def _write_undo_pages(
         except OSError:
             pass
         deleted.append(deletion)
+    if deleted:
+        from athenaeum.registry import prune_body_email_index
+
+        for wiki in {deletion.path.parent for deletion in deleted}:  # athenaeum#4241
+            prune_body_email_index(wiki)
     return tuple(deleted)
 
 
