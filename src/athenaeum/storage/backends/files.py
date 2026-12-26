@@ -1268,6 +1268,8 @@ class FilesBackend:
                 os.close(tfd)
 
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        """Replace the file. ``append`` does not take the lock this holds, so the two
+        are not safe against each other: callers that mix them hold the run lock."""
         check_put_expect(expect)
         payload = check_data(data)
         with self._target(key, create=True, stored_name=True, write=True) as t:
@@ -1574,6 +1576,8 @@ class FilesBackend:
     appends_whole_lines = True
 
     def append(self, key: Key, data: bytes, *, whole_lines: bool = False) -> None:
+        """Add to the file in place. Not safe against a ``put`` that replaces it:
+        callers that mix the two hold the run lock."""
         payload = check_data(data)
         with self._target(key, create=True, write=True) as t:
             assert t.parent_fd is not None

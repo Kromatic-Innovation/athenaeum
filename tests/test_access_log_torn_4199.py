@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import access, claude_code_lifecycle
 from athenaeum.access import (
     AccessContext,
     AuditUnsealed,
@@ -242,10 +243,11 @@ def test_a_complete_row_that_does_not_chain_is_not_removed(cache: Path) -> None:
     assert _file(cache).read_bytes() == before and not _removed(cache)
 
 
-def test_a_complete_object_that_is_no_row_is_not_removed(cache: Path) -> None:
-    before = _tear(cache, b'{"a":1}' + FRAGMENT)
-    assert not reseal_chain(cache_dir=cache, apply=True).ok
-    assert _file(cache).read_bytes() == before
+def test_an_object_with_no_seq_is_removed_with_the_fragment(cache: Path) -> None:
+    _tear(cache, b'{"a":1}' + FRAGMENT)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _removed(cache) == [b'{"a":1}' + FRAGMENT]
+    assert [r["seq"] for r in _rows(cache)] == [1, 2, 3, 4] and verify_chain(cache_dir=cache).ok
 
 
 @pytest.mark.parametrize("joined", [False, True], ids=["own-line", "joined"])
@@ -624,20 +626,40 @@ def test_a_reseal_never_takes_a_row_out_of_the_sealed_part(cache: Path, damage: 
     _assert_reseal_refused(cache, before)
 
 
-@pytest.mark.parametrize(
-    "tail", [b"garbage", b"garbage\n", b"123", b"{}", b'{"act_authorship":null}\n']
-)
-def test_a_line_that_is_neither_a_row_nor_a_fragment_stops_appends(
-    cache: Path, tail: bytes
-) -> None:
+STRAY = {
+    "garbage": b"garbage",
+    "number": b"123\n",
+    "object": b"{}",
+    "space": b" ",
+    "crlf": b"\r\n",
+    "nuls-then-a-row-end": b'\x00\x00\x00ed"}',
+}
+
+
+@pytest.mark.parametrize("tail", STRAY.values(), ids=STRAY)
+def test_a_stray_line_stops_no_append_and_is_never_sealed_past(cache: Path, tail: bytes) -> None:
     before = _tear(cache, tail)
+    for seq in (3, 4, 5):
+        assert _record_past(cache)["seq"] == seq
+        assert log_status(cache_dir=cache).state == "unsealed"
+    assert log_status(cache_dir=cache, use_cursor=False).state == "unsealed"
+    assert _file(cache).read_bytes().startswith(before) and _head_seq(cache) == 2
+    remote = _record_past(cache, channel="http", principal="person:bob")
+    assert (remote["outcome"], remote["reason"]) == ("denied", "audit-unwritable")
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 3 and "neither a row nor" in str(result.problem)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+    assert "not a row" in check_access_log(cache).detail
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _removed(cache) and _row(cache)["seq"] == 9  # two rows record the repair
+    assert verify_chain(cache_dir=cache).ok and not verify_chain(cache_dir=cache).torn
+
+
+def test_a_row_with_a_stray_carriage_return_is_not_sealed_past(cache: Path) -> None:
     for _ in range(2):
-        with pytest.raises(AuditUnwritable, match="neither a row nor") as info:
-            _row(cache)
-        assert not isinstance(info.value, AuditUnsealed)
-    assert _file(cache).read_bytes() == before
-    _assert_broken(cache)
-    _assert_reseal_refused(cache, before)
+        _row(cache)
+    _file(cache).write_bytes(_file(cache).read_bytes()[:-1] + b"\r\n")
+    assert _record_past(cache)["seq"] == 3 and _head_seq(cache) == 2
 
 
 @pytest.mark.parametrize("tail", [b'{"act_a\x00\x00', b"\x00\x00\x00", b'{"a\x00'])
@@ -974,3 +996,269 @@ def test_a_blank_line_is_no_damage_to_any_reader(cache: Path) -> None:
     _row(cache)
     result = verify_chain(cache_dir=cache)
     assert (result.ok, result.torn, result.sealed) == (True, False, 3)
+
+
+def test_the_pair_log_reader_counts_the_cut_off_rows(
+    cache: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _tear(cache)
+    _record_past(cache)
+    with caplog.at_level(logging.WARNING):
+        assert [r["seq"] for r in audit_mod.read_rows("main", cache_dir=cache)] == [1, 2, 3]
+    assert "1 cut-off row(s)" in caplog.text
+
+
+def test_a_stray_line_behind_sealed_rows_stays_broken(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    first, rest = _file(cache).read_bytes().split(b"\n", 1)
+    _file(cache).write_bytes(first + b"\ngarbage\n" + rest)
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_a_stray_last_line_of_a_closed_segment_is_refused(cache: Path) -> None:
+    _row(cache)
+    line = _lines(cache)[0].rstrip(b"\n")
+    row = json.loads(line)
+    entry = {"last_seq": 1, "last_hash": audit_mod._hash(row)}
+    assert audit_mod._segment_rows([line], 0, audit_mod.GENESIS, entry) == (1, None)
+    assert audit_mod._segment_rows([line, b"garbage"], 0, audit_mod.GENESIS, entry)[1] == 2
+
+
+def test_the_run_summary_calls_damage_that_still_records_damaged(cache: Path) -> None:
+    _older_writer(cache)
+    access.run_log_report(cache_dir=cache)
+    _row(cache)
+    report = access.run_log_report(cache_dir=cache)
+    assert report is not None and report["state"] == "damaged"
+    assert report["unlogged"] == 0
+
+
+@pytest.mark.parametrize(
+    ("lost", "advice", "repaired"),
+    [(False, "access log reseal", True), (True, "a re-seal cannot repair it", False)],
+    ids=["repairable", "a-row-gone"],
+)
+def test_the_rotation_warning_recommends_only_a_re_seal_that_works(
+    cache: Path,
+    caplog: pytest.LogCaptureFixture,
+    lost: bool,
+    advice: str,
+    repaired: bool,
+) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    _older_writer(cache)
+    if lost:  # the fragment took a sealed row with it
+        lines = _lines(cache)
+        _put(cache, [lines[0], *lines[2:]])
+    for _ in range(2):
+        _row(cache, bounds=bounds)
+    assert Segments(cache, "main").closed() == []
+    said = [m for m in caplog.messages if "not rotated" in m]
+    assert said and all(advice in m for m in said)
+    resealed = reseal_chain(cache_dir=cache, apply=True)
+    assert (resealed.ok, resealed.applied) == (repaired, repaired)
+    assert verify_chain(cache_dir=cache).ok is repaired
+
+
+
+# -- the head record's note alone, and a stray line in a closed segment ----------
+
+
+def _noted_torn(cache: Path) -> str:
+    """Sealed rows, the head record's torn note, and no fragment in the file."""
+    for _ in range(3):
+        _row(cache)
+    record = audit_mod._record("main", cache)
+    assert record is not None
+    audit_mod._mark_torn("main", cache, record)
+    return record[1]
+
+
+def test_export_head_keeps_to_the_sealed_head_while_the_log_is_noted_torn(cache: Path) -> None:
+    sealed = _noted_torn(cache)
+    _record_past(cache)
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.torn and result.unsealed == 1
+    assert access.export_head(cache_dir=cache) == sealed != result.head
+
+
+def test_a_re_seal_clears_the_note_when_there_is_no_row_to_seal(cache: Path) -> None:
+    _noted_torn(cache)
+    assert verify_chain(cache_dir=cache).torn
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert not audit_mod._head_torn("main", cache)
+    assert not verify_chain(cache_dir=cache).torn
+
+
+def test_a_stray_line_in_a_closed_segment_is_not_read_as_one_in_the_active_file(
+    cache: Path,
+) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, _ = _close(cache)
+    _, segment = log.closed()[0]
+    segment.path.write_bytes(segment.path.read_bytes() + b"garbage\n")
+    _row(cache)
+    status = log_status(cache_dir=cache)
+    assert not status.torn and not status.refuses
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and not result.torn
+
+
+def test_the_status_scans_the_active_file_outside_the_append_lock(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _older_writer(cache)
+    real = audit_mod._damage_among
+    held: list[bool] = []
+
+    def watched(*args: Any) -> int | None:
+        held.append(audit_mod.holds_lock("access_decision_lock", cache_dir=cache))
+        return real(*args)
+
+    monkeypatch.setattr(audit_mod, "_damage_among", watched)
+    assert log_status(cache_dir=cache).state == "broken"
+    assert not verify_chain(cache_dir=cache).ok
+    assert held == [False, False]
+
+
+# -- a whole value is not a cut-off write (athenaeum#4199 review) ------------------
+
+
+def _edit_last(cache: Path, **change: Any) -> None:
+    lines = _lines(cache)
+    row = {**json.loads(lines[-1]), **change}
+    _put(cache, [*lines[:-1], audit_mod._canonical(row).encode("ascii")])
+
+
+@pytest.mark.parametrize("seq", [None, "3"], ids=["null", "string"])
+def test_an_edited_row_is_not_removed_and_fails_verify(cache: Path, seq: object) -> None:
+    for _ in range(3):
+        _row(cache)
+    _edit_last(cache, seq=seq)
+    before = _file(cache).read_bytes()
+    assert not verify_chain(cache_dir=cache).ok
+    result = reseal_chain(cache_dir=cache, apply=True)
+    assert (result.ok, result.applied) == (False, False)
+    assert _file(cache).read_bytes() == before
+
+
+def test_an_edited_row_ending_a_closed_segment_fails_verify(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, rows = _close(cache)
+    segment = log.closed()[0][1]
+    extra = audit_mod._canonical({**rows[-1], "seq": None})
+    segment.path.write_bytes(segment.path.read_bytes() + extra.encode("ascii") + b"\n")
+    assert not verify_chain(cache_dir=cache).ok
+
+
+@pytest.mark.parametrize("line", [b'{"seq":5}', b'{"act_authorship":null}'], ids=["seq", "object"])
+def test_a_whole_value_that_is_no_row_stops_no_append_and_can_be_removed(
+    cache: Path, capsys: pytest.CaptureFixture[str], line: bytes
+) -> None:
+    for _ in range(3):
+        _row(cache)
+    _put(cache, [*_lines(cache), line])
+    _record_past(cache)
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and "shows the repair" in str(result.problem)
+    assert _verbs(cache, "reseal", "--apply") == 0
+    assert "complete JSON" in capsys.readouterr().out
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_an_edit_that_moves_the_saved_offset_into_a_line_is_refused(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _row(cache)
+
+    def no_head(*args: object) -> None:
+        raise OSError("no room")
+
+    monkeypatch.setattr(audit_mod, "_save_head", no_head)
+    for _ in range(4):
+        with pytest.raises(AuditUnsealed):
+            _row(cache)
+    lines = _lines(cache)
+    row = {**json.loads(lines[2]), "resource": "a-much-longer-resource-name-than-before"}
+    _put(cache, [*lines[:2], audit_mod._canonical(row).encode("ascii"), *lines[3:]])
+    assert log_status(cache_dir=cache).state == "broken"
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
+
+
+def test_damage_no_re_seal_repairs_is_not_told_to_re_seal(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, _ = _close(cache)
+    segment = log.closed()[0][1]
+    segment.path.write_bytes(segment.path.read_bytes() + b"garbage\n")
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and "cannot repair" in str(result.problem)
+    checked = check_access_log(cache)
+    assert checked.status == "warn" and "closed segment" in checked.detail
+
+
+def test_status_says_whether_appends_are_refused(cache: Path) -> None:
+    _older_writer(cache)
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.refuses) == ("broken", False)
+    _file(cache).write_bytes(b"")
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.refuses) == ("broken", True)
+
+
+def test_a_log_that_cannot_be_read_refuses(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _row(cache)
+
+    def unreadable(*args: object, **kwargs: object) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(audit_mod, "_check_tail", unreadable)
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.refuses) == ("broken", True)
+
+
+def test_the_summary_says_unwritable_when_appends_are_refused(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    access.run_log_report(cache_dir=cache)
+    _file(cache).write_bytes(b"")
+    report = access.run_log_report(cache_dir=cache)
+    assert report is not None
+    assert (report["state"], report["unlogged"]) == ("unwritable", 0)
+
+
+def test_the_summary_says_unwritable_for_damage_with_a_decision_unlogged(cache: Path) -> None:
+    _older_writer(cache)
+    access.run_log_report(cache_dir=cache)
+    audit_mod.note_unlogged(1)
+    report = access.run_log_report(cache_dir=cache)
+    assert report is not None and report["state"] == "unwritable"
+
+
+def test_the_pair_log_reader_refuses_a_row_that_is_not_canonical(cache: Path) -> None:
+    _row(cache)
+    row = json.loads(_lines(cache)[0])
+    _put(cache, [json.dumps(row).encode("ascii")])
+    with pytest.raises(ValueError, match="is not a row"):
+        audit_mod.read_rows("main", cache_dir=cache)
+
+
+@pytest.mark.parametrize(
+    ("damage", "said"),
+    [(True, "is damaged but still recording"), (False, "is not recording")],
+    ids=["damaged", "refusing"],
+)
+def test_the_session_notice_tells_damaged_from_not_recording(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, damage: bool, said: str
+) -> None:
+    _older_writer(cache)
+    if not damage:
+        _file(cache).write_bytes(b"")
+    monkeypatch.setattr(claude_code_lifecycle, "_cache_dir", lambda: cache)
+    assert said in claude_code_lifecycle.access_log_warning()
