@@ -601,6 +601,10 @@ def load_target_registry(store: StorageFacade) -> dict[str, Any]:
 #: its registry entry evaporates. The address lives on the PII surface by
 #: design (athenaeum#427/#437), which is why the resolution has to read it there.
 EMAIL_HANDLE_KEY = "email"
+#: Handle keys whose value is an address. A target using one is looked up as an
+#: ``email`` target is, and never creates a page. ``alt_emails`` is also a page
+#: handle, but an address moved off its page stands on the contact record only.
+ADDRESS_HANDLE_KEYS = frozenset({EMAIL_HANDLE_KEY, "alt_emails"})
 #: Page handle keys holding an address, which may stand on the excluded record
 #: only: a page without one says nothing about ``registry.json`` being wrong.
 _OFF_PAGE_HANDLE_KEYS = frozenset({"alt_emails"})
@@ -630,9 +634,9 @@ class EmailHandleResolution:
 
 
 def _is_email_handle_target(target: Any) -> bool:
-    """Whether *target* names its entity by an ``email`` handle (athenaeum#884)."""
+    """Whether *target* names its entity by an address (athenaeum#884)."""
     handle = target.get("handle") if isinstance(target, dict) else None
-    return isinstance(handle, dict) and EMAIL_HANDLE_KEY in handle
+    return isinstance(handle, dict) and not ADDRESS_HANDLE_KEYS.isdisjoint(handle)
 
 
 def _resolve_email_handle(
@@ -1083,7 +1087,7 @@ def _resolve_live_page(
         if len(handle) != 1:
             return _LivePage()  # ambiguous handle shape
         (key, value), = handle.items()
-        if key == EMAIL_HANDLE_KEY:
+        if key in ADDRESS_HANDLE_KEYS:
             # Issue athenaeum#884: an email handle resolves through the PII
             # surface, NOT through registry.json — see EMAIL_HANDLE_KEY for
             # why it cannot be a registry handle key. Checked BEFORE the
@@ -1099,14 +1103,22 @@ def _resolve_live_page(
                 config=config,
                 excluded_index=excluded_index,
             )
-            if found.path is None:
-                return _LivePage(reason=found.reason)
-            landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
             declared = etype.strip() if isinstance(etype, str) and etype.strip() else None
-            if landed.path is not None and declared:
-                if _cross_type_guard(landed.path, declared) is None:
-                    return _LivePage(reason="email-handle-cross-type", named=landed.named)
-            return landed
+            if found.path is not None:
+                landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
+                if landed.path is not None and declared:
+                    if _cross_type_guard(landed.path, declared) is None:
+                        return _LivePage(reason="email-handle-cross-type", named=landed.named)
+                return landed
+            # An ``alt_emails`` address a page still lists resolves as any handle
+            # does, unless the contact records say whose it is and cannot settle
+            # it: several people, or one whose page is missing.
+            if (
+                key == EMAIL_HANDLE_KEY
+                or found.reason in ("email-handle-ambiguous", "email-handle-orphan-uid")
+                or not _handle_matches(registry_entities, key, value.strip(), declared or "")
+            ):
+                return _LivePage(reason=found.reason)
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
         declared = etype.strip() if isinstance(etype, str) else ""
@@ -1210,7 +1222,7 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     if not isinstance(handle, dict) or len(handle) != 1:
         return False
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         return True  # joins through the contacts surface to a uid
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
         return False
@@ -1238,9 +1250,16 @@ def _handle_matches(
     if not isinstance(registry_entities, _Registry):
         matches = _carrying(registry_entities, key, value)
         return _typed(registry_entities, matches, declared_type) or matches
-    value = value.strip()
+    from athenaeum import pii
+
+    # Spaces around a handle are not part of it, and an address matches
+    # whatever its case, as on the contact records.
+    said: Callable[[str], str] = str.strip
+    if key in ADDRESS_HANDLE_KEYS:
+        said = pii.normalize_identifier
+    value = said(value)
     live = registry_entities.current()
-    found = _carrying(live, key, value, said=str.strip)
+    found = _carrying(live, key, value, said=said)
     if typed := _typed(live, found, declared_type):
         return typed
     # Listed only in the compiled file. A page that was read says itself which
@@ -1254,7 +1273,7 @@ def _handle_matches(
             or (uid not in live and uid not in registry_entities.read)
         )
     }
-    more = _carrying(listed, key, value, said=str.strip)
+    more = _carrying(listed, key, value, said=said)
     return _typed(listed, more, declared_type) or found + more
 
 
@@ -1440,7 +1459,7 @@ def resolve_target_for_apply(
     if not isinstance(handle, dict) or len(handle) != 1:
         return TargetResolution(kind="unresolvable")
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         # THE CARVE-OUT (issue athenaeum#884). Never creatable, notwithstanding
         # athenaeum#865 — see this function's docstring for why. A non-resolving
         # email handle's reason is returned above.
@@ -1466,12 +1485,23 @@ def resolve_target_for_apply(
     if not isinstance(etype, str) or not etype.strip():
         return TargetResolution(kind="unresolvable")
 
+    if _holds_an_address(value):
+        # The new page would be named after it, under whatever key it came.
+        return TargetResolution(kind="unresolvable", reason="handle-value-is-an-address")
+
     return TargetResolution(
         kind="creatable",
         entity_type=etype.strip(),
         handle_key=key,
         handle_value=value,
     )
+
+
+def _holds_an_address(value: str) -> bool:
+    """Whether *value* carries an e-mail address, behind ``mailto:`` or not."""
+    from athenaeum import pii
+
+    return re.search(pii.EMAIL_PATTERN, value) is not None
 
 
 def _cross_type_guard(
