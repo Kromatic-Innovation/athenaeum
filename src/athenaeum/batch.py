@@ -3473,6 +3473,8 @@ def process_batch_run(
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
                 log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
+            elif st.retain_raw:
+                log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
                 remove_file(st.raw.path)
                 log.info("  Deleted: %s", st.raw.path)
@@ -3750,17 +3752,22 @@ def _states_for_write_handle(
             st.sync_merges = [
                 a for a in (_action_from_json(x) for x in sync_merges) if a is not None
             ]
+            if len(st.sync_merges) != len(sync_merges):
+                st.retain_raw = True  # what was lost cannot be said: keep the note
         creates = entry.get("creates")
         if isinstance(creates, dict):
             for cid in sorted(creates):
                 action = _action_from_json(creates[cid])
-                if action is not None:
-                    st.create_ids.append((cid, action))
+                if action is None:
+                    st.retain_raw = True
+                    continue
+                st.create_ids.append((cid, action))
         merges = entry.get("merges")
         if isinstance(merges, dict):
             for cid in sorted(merges):
                 spec = merges[cid]
                 if not isinstance(spec, dict):
+                    st.retain_raw = True
                     continue
                 action = _action_from_json(spec.get("action"))
                 page_path = spec.get("page_path")

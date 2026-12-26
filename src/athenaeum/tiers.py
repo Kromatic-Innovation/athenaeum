@@ -143,6 +143,7 @@ from athenaeum.json_utils import (
     scan_json_objects,
 )
 from athenaeum.models import (
+    GENERATED_PAGE_TYPES,
     SURFACE_TIER2_TRUNCATION_RETRY,
     SURFACE_TIER3_FULL_ECHO_FALLBACK,
     AutoMemoryFile,
@@ -742,6 +743,11 @@ def tier1_programmatic_match(
         uid_or_name = entry[0]
         fpath = entry[1]
         entry_type = getattr(entry, "type", None)
+        # athenaeum#4282: a generated page is rebuilt from its sources, so it
+        # takes no notes. Left out here, before the classifier is told to skip
+        # the names that matched.
+        if entry_type in GENERATED_PAGE_TYPES:
+            continue
         if name_key in content_lower:
             # Verify it's a word boundary match (not a substring)
             pattern = re.compile(r"\b" + re.escape(name_key) + r"\b", re.IGNORECASE)
@@ -4555,7 +4561,8 @@ def unwritten_update_escalation(
         description=(
             f"The page this note updates ({action.existing_uid or 'no id'}) could not be "
             "found or read, or more than one page carries that name, so nothing was "
-            "written. The note follows in full so nothing is lost:\n\n"
+            "written. Answering this question writes nothing to a page: a person must add "
+            "the note to the right page by hand. The note follows in full:\n\n"
             f"{note.strip()}"
         ),
     )

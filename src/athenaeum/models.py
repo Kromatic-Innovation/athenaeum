@@ -790,7 +790,7 @@ def identity_of(path: Path, meta: dict) -> tuple[str, list[str]]:
 
 
 def blank_identity_pages() -> int:
-    """Pages skipped by :func:`has_blank_identity` since the last reset."""
+    """Pages :func:`identity_of` found unusably identified since the last reset."""
     return len(_BLANK_IDENTITY_PAGES)
 
 
@@ -3789,6 +3789,11 @@ class EntityIndexLocator(Protocol):
     def check_uid_unique(self, uid: str, existing: Path | None, new: Path) -> None: ...
 
 
+#: Page types that are rebuilt whole from their sources and carry no uid: a note
+#: written into one would be gone at the next build (athenaeum#4282).
+GENERATED_PAGE_TYPES = frozenset({"auto-memory"})
+
+
 class EntityIndex:
     """In-memory index of all wiki entities for name/alias lookup.
 
@@ -3835,7 +3840,9 @@ class EntityIndex:
         #: whoever owns the run sets it, else the gate makes a memory-only one.
         self.name_vectors: Any = None
         self._by_uid: dict[str, Path] = {}
+        # Who carries each name or alias, and the keys a page with no uid carries.
         self._pages_named: dict[str, set[Path]] = {}
+        self._uidless_keys: set[str] = set()
         self._entity_format_paths: set[Path] = set()
 
     def wiki_directory(self) -> Path:
@@ -3946,8 +3953,7 @@ class EntityIndex:
         entry_type = record.type if record.type else None
 
         entry = IndexEntry(uid or name, fpath, entry_type)
-        self._set_name_key(name.lower(), entry)
-        self._pages_named.setdefault(name.lower(), set()).add(fpath)
+        self._set_name_key(name.lower(), entry, uidless=not uid)
         if uid:
             self.locator.check_uid_unique(uid, self._by_uid.get(uid), fpath)
             self._entities[uid] = meta
@@ -3955,9 +3961,9 @@ class EntityIndex:
             self._entity_format_paths.add(fpath)
 
         for alias in record.aliases:
-            self._set_name_key(alias.lower(), entry)
+            self._set_name_key(alias.lower(), entry, uidless=not uid)
 
-    def _set_name_key(self, key: str, entry: "IndexEntry") -> None:
+    def _set_name_key(self, key: str, entry: "IndexEntry", *, uidless: bool) -> None:
         """Register a name/alias key, last write wins -- except across surfaces.
 
         athenaeum#2617: a page on an extra indexed surface never displaces a
@@ -3965,15 +3971,29 @@ class EntityIndex:
         surface cannot silently re-route an existing name lookup (or a
         structured upsert's target) away from the wiki. With no surfaces this
         is exactly the historical last-write-wins assignment.
+
+        athenaeum#4282: a generated page never displaces another page, and a key
+        that several pages carry, one of them with no uid, gets the key itself
+        as its id, which :meth:`get_by_uid` answers for no page: whichever was
+        read last would otherwise be a guess.
         """
-        if self.locator.surfaces:
-            existing = self._by_name.get(key)
-            if (
-                existing is not None
-                and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
-                and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
-            ):
-                return
+        existing = self._by_name.get(key)
+        if entry.type in GENERATED_PAGE_TYPES:
+            if existing is None or existing.type in GENERATED_PAGE_TYPES:
+                self._by_name[key] = entry
+            return
+        self._pages_named.setdefault(key, set()).add(entry.path)
+        if uidless:
+            self._uidless_keys.add(key)
+        if (
+            self.locator.surfaces
+            and existing is not None
+            and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
+            and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
+        ):
+            entry = existing
+        if key in self._uidless_keys and len(self._pages_named[key]) > 1:
+            entry = IndexEntry(key, entry.path, entry.type)
         self._by_name[key] = entry
 
     @classmethod
@@ -4019,6 +4039,7 @@ class EntityIndex:
             if (
                 entry is not None
                 and entry.uid == uid
+                and entry.type not in GENERATED_PAGE_TYPES
                 and len(self._pages_named.get(uid.lower(), ())) == 1
             ):
                 return entry.path
@@ -4050,7 +4071,9 @@ class EntityIndex:
             "name": entity.name,
         }
         self._by_uid[entity.uid] = path
-        self._pages_named.setdefault(entity.name.lower(), set()).add(path)
+        for carried in (entity.name, *entity.aliases):
+            if carried:
+                self._pages_named.setdefault(carried.lower(), set()).add(path)
         self._entity_format_paths.add(path)
         for alias in entity.aliases:
             if alias:
