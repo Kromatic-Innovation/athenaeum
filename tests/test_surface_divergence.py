@@ -348,7 +348,7 @@ class TestCli:
 
         assert rc == EXIT_SURFACE_UNREADABLE
         err = capsys.readouterr().err
-        assert "wiki surface is not a wiki root" in err
+        assert "is not the wiki/ folder of the store" in err
         assert "altwiki" in err
 
     def test_do_not_email_excluded_only_mark_exits_nonzero(self, tmp_path: Path, capsys) -> None:

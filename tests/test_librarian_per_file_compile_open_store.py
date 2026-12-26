@@ -572,8 +572,9 @@ def test_tier3_destination_reads_through_the_store_it_is_given(
     entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
     result = _apply(wiki, reader, new_entities=[entity])
     assert [e.name for e in result.created] == ["Acme Corp"]
-    assert given and held == []
-    assert all(store is named for store in given)
+    assert given and all(store is named for store in given)
+    # The store held for the call's own policy is never the one read through.
+    assert held and all(store is not named for store in held)
     assert rebuilt == []
 
 
@@ -594,8 +595,8 @@ def test_process_one_attribution_reads_through_the_store_it_is_given(
 
     monkeypatch.setattr(librarian_mod.pii_attribution, "build_attribution_context", _build)
     run_()
-    assert built and held == []
-    assert built[0] is named
+    assert built and built[0] is named
+    assert held and all(store is not named for store in held)
     assert rebuilt == []
 
 
