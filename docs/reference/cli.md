@@ -51,7 +51,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions answer`](#athenaeum-decisions-answer) (command) — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - [`athenaeum decisions budget`](#athenaeum-decisions-budget) (command) — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
 - [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
-- [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+- [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - [`athenaeum decisions digest`](#athenaeum-decisions-digest) (command) — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List pending decisions, oldest first; held ones last.
 - [`athenaeum decisions migrate`](#athenaeum-decisions-migrate) (command) — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
@@ -652,7 +652,7 @@ Subcommands:
 - `athenaeum decisions answer` — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - `athenaeum decisions budget` — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
 - `athenaeum decisions challenge-coordinate` — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
-- `athenaeum decisions count` — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+- `athenaeum decisions count` — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - `athenaeum decisions digest` — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - `athenaeum decisions list` — List pending decisions, oldest first; held ones last.
 - `athenaeum decisions migrate` — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
@@ -717,7 +717,7 @@ Challenge/revoke a previously answered coordinate decision: stale-marks every ve
 
 ## `athenaeum decisions count`
 
-Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -2163,7 +2163,7 @@ Start the MCP memory server
 | `--auth-scopes` | — | — | Rename the two OAuth scopes this server requires, as `read=<name>,write=<name>`. A read tool call must carry the read scope and a write tool call the write scope, where read/write is each tool's own readOnlyHint annotation. Both roles are required and must differ. Overrides ATHENAEUM_SERVE_AUTH_SCOPES and serve.auth.scopes in athenaeum.yaml. Unset = athenaeum:read / athenaeum:write. |
 | `--cache-dir` | — | — | Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). Point it at the directory the compiler writes to, so recall does not serve a stale or empty index. |
 | `--host` | — | — | Bind address for --transport http (default: 127.0.0.1). While no auth issuer is configured only a loopback address literal is accepted: any 127.0.0.0/8 address, the IPv6 loopback [::1] (brackets optional), or an IPv4-mapped IPv6 loopback. Every other address, and every hostname (names are never resolved), is refused with a non-zero exit before anything binds. Ignored under stdio. Overrides ATHENAEUM_SERVE_HOST and serve.host in athenaeum.yaml. |
-| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). KNOWLEDGE_RAW_PATH must be <path>/raw. |
 | `--path-prefix` | `/mcp` | — | URL path the streamable HTTP endpoint is mounted at (default: /mcp). Ignored under stdio. CLI-only: unlike --transport, --host and --port this knob has no environment variable and no athenaeum.yaml key. |
 | `--port` | — | — | TCP port for --transport http (default: 8000, FastMCP's own default). Ignored under stdio. Overrides ATHENAEUM_SERVE_PORT and serve.port in athenaeum.yaml. |
 | `--profile` | — | — | Apply a serve-time profile preset. 'remote' pins this server for exposure to a third-party host: the three owner-only decision-queue mutators (resolve_question, resolve_merge, review_audit_item) are not registered at all, while remember, raise_decision and set_capture_rule (which over HTTP only files a proposal into the decision queue) stay registered, and sensitive fields are withheld (see --sensitive-reads). Under an access: policy the caller also needs the right each tool uses: remember needs write, while raise_decision and set_capture_rule write into the wiki and need compile, so a caller without it is refused. Overrides ATHENAEUM_SERVE_PROFILE and serve.profile in athenaeum.yaml. Unset = no preset = unchanged behaviour. |

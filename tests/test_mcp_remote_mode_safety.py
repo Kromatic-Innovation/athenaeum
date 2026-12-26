@@ -54,6 +54,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import facade_for
 
 _OPENER = None
 
@@ -134,8 +135,7 @@ def _server(corpus_root: Path, **kwargs: object):
 
     kwargs.setdefault("config", {})
     return create_server(
-        store=corpus_root / "raw",
-        wiki_store=corpus_root / "wiki",
+        facade_for(corpus_root),
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )
@@ -252,7 +252,7 @@ class TestInferredSourceDefaultPerTransport:
         from athenaeum.mcp_server import remember_write
         from athenaeum.repair import _DEFAULTED_INFERRED_SOURCE
 
-        remember_write(corpus / "raw", "A fact.")
+        remember_write(facade_for(corpus), "A fact.")
         assert _only_write(corpus, "claude-session")["source"] == (
             _DEFAULTED_INFERRED_SOURCE
         )

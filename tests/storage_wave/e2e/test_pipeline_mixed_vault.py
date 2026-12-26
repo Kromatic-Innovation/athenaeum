@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.storage import facade_for
 from tests.storage_wave.support import Guard, owner_caller, run_entry
 
 pytestmark = pytest.mark.storage_wave
@@ -46,12 +47,10 @@ def test_routed_field_round_trips_through_remember_with_nothing_on_disk(tmp_path
     def go() -> None:
         with acting_as(owner_caller()):
             remember_write(
-                root / "raw",
+                facade_for(root, CONFIG),
                 "---\ntype: contact\nemail: riley@example.invalid\n---\nRiley.\n",
                 "e2e-session",
-                wiki_store=root / "wiki",
                 config=CONFIG,
-                knowledge_store=root,
             )
 
     with guard.active():

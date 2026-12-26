@@ -64,32 +64,27 @@ def test_sidecar_context_store_matches_path(store: Any, tmp_path: Path) -> None:
     assert sidecar_context("/projects/widgetworks", store) == from_path
 
 
-def test_remember_write_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_remember_write_files_under_the_stores_raw_folder(store: Any, tmp_path: Path) -> None:
     from athenaeum.mcp_server import remember_write
 
     raw = tmp_path / "raw"
-    raw.mkdir()
-    from_store = remember_write(store, "A fact about widgets.", "s", sources="user:x")
-    from_path = remember_write(raw, "A fact about widgets.", "t", sources="user:x")
-    assert from_store.startswith(f"Saved to {raw / 's'}")
-    assert from_path.startswith(f"Saved to {raw / 't'}")
-    (a,), (b,) = ((raw / d).glob("*.md") for d in "st")
-    assert a.read_text().split("---")[-1] == b.read_text().split("---")[-1]
-    assert "A fact about widgets." in a.read_text()
+    reply = remember_write(store, "A fact about widgets.", "s", sources="user:x")
+    assert reply.startswith(f"Saved to {raw / 's'}")
+    (note,) = (raw / "s").glob("*.md")
+    assert "A fact about widgets." in note.read_text()
 
 
-def test_remember_write_has_no_legacy_raw_keyword(tmp_path: Path) -> None:
-    """athenaeum#3919: the raw folder goes in the store slot; ``raw_root=`` is gone."""
-    from athenaeum.mcp_server import remember_write
+@pytest.mark.parametrize("function", ["remember_write", "create_server"])
+def test_the_server_entry_points_refuse_a_folder(tmp_path: Path, function: str) -> None:
+    """athenaeum#3919: they take the store; a folder or nothing raises."""
+    from athenaeum import mcp_server
 
     raw = tmp_path / "raw"
     raw.mkdir()
-    with pytest.raises(TypeError, match="a store is required"):
-        remember_write(None, "A fact about widgets.", "u", sources="user:x")
-    with pytest.raises(TypeError, match="raw_root"):
-        remember_write(  # type: ignore[call-arg]
-            None, "A fact about widgets.", "u", sources="user:x", raw_root=raw
-        )
+    args = () if function == "create_server" else ("A fact about widgets.",)
+    for value in (None, raw, str(raw)):
+        with pytest.raises(TypeError, match=f"{function}\\(\\) takes a StorageFacade"):
+            getattr(mcp_server, function)(value, *args)
     assert not any(raw.iterdir())
 
 

@@ -21,6 +21,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.mcp_server import recall_search, remember_write
+from athenaeum.storage import facade_for
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -53,7 +54,7 @@ def test_init_remember_rebuild_recall(
 
     # 2. remember — write an observation to raw/
     result = remember_write(
-        knowledge / "raw",
+        facade_for(knowledge),
         "Acme Corp is a fintech client; quarterly review scheduled.",
         source="claude-session",
     )

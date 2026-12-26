@@ -3854,14 +3854,19 @@ CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 _P = ParamSpec("_P")
 
 
-def _usable_name(source: str) -> bool:
-    """Whether *source* can name a file at all."""
+#: The longest whole path every supported system can hold (macOS; Linux allows more).
+_MAX_PATH_BYTES = 1023
+
+
+def _usable_name(source: str, wiki_path: Path) -> bool:
+    """Whether *source*, read under *wiki_path* when relative, can name a file at all."""
     name = Path(source).name
     return (
         name not in ("", "..")
         and "\\" not in name
         and "\x00" not in source
         and all(len(os.fsencode(part)) <= 255 for part in Path(source).parts)
+        and len(os.fsencode(wiki_path / source)) <= _MAX_PATH_BYTES
     )
 
 
@@ -4130,8 +4135,9 @@ def resolve_merge(
         }
 
     # A source no file system can name is never read. Refused, except that a
-    # rejection still closes the proposal, writing nothing to any source.
-    unusable = next((s for s in target_pm.sources if not _usable_name(s)), None)
+    # rejection still closes the proposal and is recorded between the others.
+    nameable = [s for s in target_pm.sources if _usable_name(s, wiki_path)]
+    unusable = next((s for s in target_pm.sources if s not in nameable), None)
     if unusable is not None and decision != "reject":
         return {
             "ok": False,
@@ -4145,13 +4151,18 @@ def resolve_merge(
 
     # A question acts only on files of its own store. Refused before any write.
     may_act = storage.own_files(store)
-    for src in [] if unusable is not None else target_pm.sources:
+    recordable: list[str] = []
+    for src in nameable:
         named = Path(src).expanduser()
         places = [named if named.is_absolute() else wiki_path / named, named]
         present = [p for p in places if _file_present(p)]
         for p in present:
             storage.pin_checked(p)
         if not all(may_act(p) for p in present):
+            # With an unusable source the rejection must still be able to close
+            # the proposal, so such a file is only left out of the record.
+            if unusable is not None:
+                continue
             return {
                 "ok": False,
                 "error_code": "source_outside_store",
@@ -4160,6 +4171,7 @@ def resolve_merge(
                 ),
                 "resolved_block": None,
             }
+        recordable.append(src)
 
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
@@ -4628,7 +4640,7 @@ def resolve_merge(
             source_paths=list(target_pm.sources),
             auto_applied=auto_applied,
         )
-    elif decision == "reject" and len(target_pm.sources) >= 2 and unusable is None:
+    elif decision == "reject" and len(recordable) >= 2:
         # Issue athenaeum#715 (restating athenaeum#658's D3): a rejection means "these
         # two are NOT the same claim" — a completely different assertion
         # from "A refines B", so it must never be recorded as a
@@ -4657,8 +4669,8 @@ def resolve_merge(
         # fabricated `refines:` edges from rejections recorded before this
         # change. This stops NEW ones; it does not rewrite any existing
         # store (out of scope here).
-        src_a = Path(target_pm.sources[0])
-        src_b = Path(target_pm.sources[1])
+        src_a = Path(recordable[0])
+        src_b = Path(recordable[1])
 
         def _frontmatter_name_or_stem(path: Path) -> str:
             """Prefer the page's own frontmatter ``name:`` so renames /

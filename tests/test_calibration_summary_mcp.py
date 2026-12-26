@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage import facade_for
+
 
 def test_the_tool_answers_with_the_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -26,7 +28,7 @@ def test_the_tool_answers_with_the_counts(
     )
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     server = create_server(
-        store=tmp_path / "raw", wiki_store=tmp_path / "wiki", cache_dir=tmp_path / "cache"
+        facade_for(tmp_path), cache_dir=tmp_path / "cache"
     )
 
     result = asyncio.run(server.call_tool("calibration_summary", {}))
