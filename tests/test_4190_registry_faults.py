@@ -98,7 +98,7 @@ def test_a_run_over_a_blank_identity_page_finishes(
     store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
     caplog.set_level(logging.INFO, logger="athenaeum")
 
-    code = run(raw_store=store, wiki_store=store, store=store, dry_run=True)
+    code = run(store, dry_run=True)
 
     assert code == 0
     assert "pages_with_unusable_identity=1" in caplog.text
