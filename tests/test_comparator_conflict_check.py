@@ -17,6 +17,7 @@ from athenaeum.comparator import (
     ComparatorPage,
     CompareOutcome,
     compare_pages,
+    passages_located,
     record_comparison,
 )
 from athenaeum.storage import RunLock
@@ -669,3 +670,30 @@ def test_a_quote_that_is_not_on_the_page_is_still_not_shown(quote_a: str) -> Non
     outcome, _calls = _compare_joined(quote_a, _ALLOWED, _FORBIDDEN, _FORBIDDEN_JOINED)
 
     assert outcome.dropped_conflict == "conflict-unsubstantiated"
+
+
+@pytest.mark.parametrize(
+    "page, quote",
+    [
+        ("The limit is\n10. Above that, stop.", "The limit is\n99. Above that, stop."),
+        ("7. Restart now", "1. Restart now"),
+        ("It shipped in\n2024. It was later pulled.", "It shipped in It was later pulled."),
+        ("Never do these:\n\n- Push.\n- Rebase.", "do these: Push. Rebase."),
+        ("```\n- the limit is 10\n+ the limit is 20\n```", "the limit is 10 the limit is 20"),
+        ("- Force-push.\n- Rebase.", "-"),
+        ("1. Release it.\n2. Refresh it.", "2."),
+        ("Keep the logs.\n\n***\n\nDelete them weekly.", "Keep the logs. Delete them weekly."),
+    ],
+    ids=[
+        "changed-number",
+        "changed-marker",
+        "number-lost-from-a-wrapped-sentence",
+        "negation-cut-off",
+        "both-sides-of-a-diff",
+        "only-a-bullet",
+        "only-a-number-marker",
+        "across-a-rule-line",
+    ],
+)
+def test_a_joined_quote_the_page_does_not_say_is_not_located(page: str, quote: str) -> None:
+    assert not passages_located([quote, "Other page."], page, "Other page.")

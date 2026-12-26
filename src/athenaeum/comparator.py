@@ -827,6 +827,12 @@ CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
 _MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:(?P<bullet>[-*+])|(?P<number>\d+)[.)])\s+(?P<item>.+)$")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.MULTILINE)
+#: A passage that is nothing but a list marker quotes nothing.
+_ONLY_MARKER_RE = re.compile(r"[-*+]|\d{1,9}[.)]")
+#: A thematic break: the text on its two sides is not one passage.
+_RULE_LINE_RE = re.compile(
+    r"^[ \t]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$", re.M
+)
 #: One emphasis marker pair around a whole list item.
 _WRAPPING_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})((?:(?!\1).)+)\1$")
 
@@ -873,19 +879,54 @@ def _normalize_quote(text: str) -> str:
     return " ".join(_MARKUP_RE.sub("", text).split()).lower()
 
 
-def _without_markers(text: str) -> str:
-    """:func:`_normalize_quote` with each line's list marker taken off, which is
-    how a model quotes several list lines in one passage."""
-    return _normalize_quote(_LIST_MARKER_RE.sub("", text))
+def _joined_lines(body: str) -> list[str]:
+    """Each line of a page as a quote compares it, its list marker taken off.
+
+    A marker is one only outside a code fence, at the start of a list or after
+    another item: a wrapped sentence may start a line with a number."""
+    out: list[str] = []
+    fenced = in_list = False
+    before = ""
+    for line in body.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        marker = None if fenced else _LIST_MARKER_RE.match(line)
+        if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
+            line, in_list = line[marker.end() :], True
+        elif line.strip() and not line.startswith((" ", "\t")):
+            in_list = False
+        out.append(_normalize_quote(line))
+        before = line
+    return out
 
 
 def _quote_in(passage: str, body: str) -> bool:
     """True when *passage* is on the page as written, or as its lines read with
     their list markers taken off. Lines must follow one another: a skipped,
-    moved or added one is not a quote."""
-    return _normalize_quote(passage) in _normalize_quote(body) or (
-        _without_markers(passage) in _without_markers(body)
+    moved or added one is not a quote, and nothing is read across a rule line."""
+    wanted = _normalize_quote(passage)
+    if not wanted or _ONLY_MARKER_RE.fullmatch(wanted):
+        return False
+    return any(
+        wanted in _normalize_quote(part)
+        or bool(_whole_lines_matching(_joined_lines(part), wanted))
+        for part in _RULE_LINE_RE.split(body)
     )
+
+
+def _whole_lines_matching(lines: list[str], wanted: str) -> set[int]:
+    """The run of whole *lines* that reads *wanted*; empty unless there is one."""
+    kept = [(number, line) for number, line in enumerate(lines) if line]
+    found: list[set[int]] = []
+    for first in range(len(kept)):
+        text = ""
+        for last in range(first, len(kept)):
+            text = f"{text} {kept[last][1]}".strip()
+            if text == wanted:
+                found.append({number for number, _ in kept[first : last + 1]})
+            if not wanted.startswith(text):
+                break
+    return found[0] if wanted and len(found) == 1 else set()
 
 
 def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
@@ -978,7 +1019,7 @@ def _lines_quoted(lines: list[str], quote: str) -> set[int]:
     it is not there exactly once."""
     covered = _lines_matching(lines, quote, _normalize_quote)
     if covered is None:
-        covered = _lines_matching(lines, quote, _without_markers)
+        covered = _whole_lines_matching(_joined_lines("\n".join(lines)), _normalize_quote(quote))
     return covered or set()
 
 
