@@ -35,6 +35,7 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wx-shared,tests/evals/test_live_eval_markers.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
 wb10-merge-dedupe,tests/evals/test_merge_eval.py
