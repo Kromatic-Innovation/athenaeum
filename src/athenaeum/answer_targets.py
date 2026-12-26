@@ -25,6 +25,7 @@ from athenaeum import storage
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify
 from athenaeum.storage import local
+from athenaeum.storage.routing import available_adapters
 from athenaeum.store_boundary import extra_surface_roots
 
 SIGHTING_HOURS = 24
@@ -60,32 +61,25 @@ class Places:
             roots[f"surface{number}"] = root
         for number, root in enumerate(resolve_extra_intake_roots(raw.parent, config)):
             roots[f"intake{number}"] = root
-        # A declared surface that is not indexed is still a place a page can be:
-        # its file names are looked at, its pages are not read.
-        adapters = ((config or {}).get("storage") or {}).get("adapters") or {}
-        for adapter_name, adapter in adapters.items():
-            declared = adapter.get("surface_root") if isinstance(adapter, dict) else None
-            if not isinstance(declared, str) or not declared.strip():
-                continue
-            root = Path(declared).expanduser()
-            root = root if root.is_absolute() else raw.parent / root
-            if root != wiki and wiki not in root.parents and root not in roots.values():
-                roots[f"surface-{adapter_name}"] = root
         self.intake = [root for name, root in roots.items() if name.startswith("intake")]
         self.page_roots = [r for n, r in roots.items() if n == "wiki" or n.startswith("surface")]
-        configured = (config or {}).get("recall", {}) or {}
-        wanted = configured.get("extra_intake_roots") or []
         # (the place it matters to, what to call it)
         self._away = [(name, name) for name, root in roots.items() if not _listable(root)]
-        for item in wanted if isinstance(wanted, list) else []:
+        for root in resolve_extra_intake_roots(raw.parent, config, include_missing=True):
             # A folder inside raw/ that is not there yet is normal; one outside it
             # that cannot be read may hold the note (a volume that is away).
-            if not isinstance(item, str) or not item.strip():
-                continue
-            root = Path(item).expanduser()
-            root = root if root.is_absolute() else raw.parent / root
             if raw not in root.parents and not _listable(root):
                 self._away.append(("raw", f"the intake folder {root.name}"))
+        # A declared surface that is not indexed is still a place a page can be:
+        # its file names are looked at, its pages are not read.
+        for adapter_name, adapter in available_adapters(config).items():
+            root = adapter.resolve_root(raw.parent)
+            if adapter.sensitive or root == wiki or wiki in root.parents:
+                continue
+            if root not in roots.values():
+                roots[f"surface-{adapter_name}"] = root
+                if not _listable(root):
+                    self._away.append((f"surface-{adapter_name}", f"surface-{adapter_name}"))
         self._roots = roots
         self._files: dict[str, list[str]] = {}
         self._pages: tuple[set[str], set[str], bool] | None = None

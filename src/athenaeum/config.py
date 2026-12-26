@@ -1240,6 +1240,8 @@ def write_default_config(knowledge_dir: Path, *, history: str = "git") -> Path:
 def resolve_extra_intake_roots(
     knowledge_dir: Path,
     config: dict[str, Any] | None = None,
+    *,
+    include_missing: bool = False,
 ) -> list[Path]:
     """Resolve configured extra intake roots to absolute :class:`Path` values.
 
@@ -1252,6 +1254,9 @@ def resolve_extra_intake_roots(
     because each one is declared as an intake root the store reads, read only
     (no step is needed for a configuration that already names one). Returns an
     empty list when no extras are configured.
+
+    With *include_missing* every declared folder is returned, there now or not,
+    which is what asking whether a file is really gone needs (athenaeum#4242).
     """
     if config is None:
         config = _load_config_from_disk(knowledge_dir)
@@ -1269,6 +1274,9 @@ def resolve_extra_intake_roots(
         if not candidate.is_absolute():
             candidate = knowledge_dir / candidate
         candidate = candidate.expanduser()
+        if include_missing:
+            resolved.append(candidate)
+            continue
         found = local.probe(candidate)
         if found.is_dir:
             resolved.append(found.resolved)
