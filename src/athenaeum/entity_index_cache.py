@@ -327,7 +327,7 @@ def _records_reusing(
                     )
             except AccessDenied:
                 raise
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 refused = isinstance(exc.__cause__, AccessDenied)
                 if skipped is None or refused:
                     raise

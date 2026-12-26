@@ -16,7 +16,8 @@ from typing import Any
 import pytest
 
 from athenaeum import access, identity_resolution, pii
-from athenaeum.request_context import acting_as
+from athenaeum.config import resolve_cache_dir as _cache_dir
+from athenaeum.request_context import AccessDenied, acting_as
 from tests.test_access_scan_rows import (
     EXCLUDED,
     FEW,
@@ -565,3 +566,193 @@ def test_a_mark_in_the_records_of_another_class_is_copied(tmp_path: Path) -> Non
     _copy_marks(tmp_path, knowledge, config=config)
 
     assert _is_marked(page)
+
+
+def _refused(*_a: Any, **_k: Any) -> Any:
+    raise AccessDenied("read", "vault", "not yours")
+
+
+@pytest.mark.parametrize("step", ["record-read", "page-index", "page-wrapped", "page-write"])
+def test_a_refusal_is_not_a_bad_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    from athenaeum import librarian, models
+
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+
+    def wrapped(path: Path, **_k: Any) -> Any:
+        try:
+            _refused()
+        except AccessDenied as exc:
+            raise models.PageReadRefusedError(path, "refused") from exc
+
+    target, name, fake = {
+        "record-read": (pii, "read_bounce_record", _refused),
+        "page-index": (models.EntityIndex, "read_page_record", _refused),
+        "page-wrapped": (models.EntityIndex, "read_page_record", wrapped),
+        "page-write": (librarian, "_write_page_text", _refused),
+    }[step]
+    monkeypatch.setattr(target, name, fake)
+
+    with pytest.raises(PermissionError):
+        _copy_marks(tmp_path, knowledge)
+
+
+@pytest.mark.parametrize("step", ["records", "pages", "writes"])
+def test_the_deadline_stops_each_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    from athenaeum import librarian, models
+
+    knowledge = _knowledge(tmp_path)
+    for uid in ("p000", "p001", "p002"):
+        _mark_record(knowledge, uid)
+    now = [0.0]
+    monkeypatch.setattr(librarian.time, "monotonic", lambda: now[0])
+    target, name = {
+        "records": (pii, "read_bounce_record"),
+        "pages": (models.EntityIndex, "read_page_record"),
+        "writes": (librarian, "_write_page_text"),
+    }[step]
+    real = getattr(target, name)
+    calls: list[int] = []
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        now[0] += 100.0
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, slow)
+    pages = [knowledge / "wiki" / f"p{i:03d}.md" for i in range(FEW)]
+
+    _copy_marks(tmp_path, knowledge, run_deadline=50.0)
+
+    assert len(calls) == 1
+    assert sum(map(_is_marked, pages)) == (1 if step == "writes" else 0)
+    _copy_marks(tmp_path, knowledge)
+    assert all(map(_is_marked, pages))
+
+
+def test_a_page_that_may_not_be_written_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import librarian
+
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+
+    def read_only(*_a: Any, **_k: Any) -> None:
+        raise librarian.ReadOnlySurfaceError("read-only")
+
+    monkeypatch.setattr(librarian, "require_writable_path", read_only)
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert not _is_marked(knowledge / "wiki" / "p001.md")
+    assert "was not copied to the page p001.md" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value", [b"do_not_email: >\n  false\n", b"do_not_email: |\n  false\n"]
+)
+def test_a_value_over_several_lines_is_left_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: bytes
+) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    page = knowledge / "wiki" / "p001.md"
+    before = b"---\nuid: p001\nname: Person 1\ntype: person\n" + value + b"---\n"
+    page.write_bytes(before)
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert page.read_bytes() == before
+    assert "was not copied to the page p001.md" in caplog.text
+
+
+def test_replacing_a_false_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    page = knowledge / "wiki" / "p001.md"
+    page.write_text(
+        "---\nuid: p001\nname: Person 1\ntype: person\ndo_not_email: false\n---\n",
+        encoding="utf-8",
+    )
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert _is_marked(page)
+    assert "p001.md of uid p001 said false; replaced" in caplog.text
+
+
+@pytest.mark.parametrize("where", ["record", "page"])
+def test_front_matter_nested_past_reading_is_passed_over(tmp_path: Path, where: str) -> None:
+    knowledge = _knowledge(tmp_path)
+    for uid in ("p000", "p001"):
+        _mark_record(knowledge, uid)
+    bad = (
+        _records(knowledge) / "p000-contact.md"
+        if where == "record"
+        else knowledge / "wiki" / "p000.md"
+    )
+    deep = "[" * 5_000 + "]" * 5_000
+    bad.write_text(f"---\nuid: p000\nname: {deep}\n---\n", encoding="utf-8")
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert _is_marked(knowledge / "wiki" / "p001.md")
+
+
+def test_an_unreadable_folder_of_records_does_not_stop_the_copy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    folder = _records(knowledge) / "shut"
+    folder.mkdir()
+    (folder / "x.md").write_text("---\nuid: x\n---\n", encoding="utf-8")
+    folder.chmod(0)
+    try:
+        _copy_marks(tmp_path, knowledge)
+    finally:
+        folder.chmod(0o700)
+
+    assert _is_marked(knowledge / "wiki" / "p001.md")
+    assert "shut could not be read" in caplog.text
+
+
+def test_a_page_mark_with_only_a_date_is_the_pages_own() -> None:
+    page = {"do_not_email": True, "do_not_email_date": "2026-01-02"}
+
+    state = pii.do_not_email_state({"do_not_email": "asked"}, page)
+
+    assert (state.surface, state.reason) == ("wiki", None)
+
+
+def test_the_record_cache_is_written_with_the_mark(tmp_path: Path) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+
+    _copy_marks(tmp_path, knowledge)
+
+    (path,) = sorted((_cache_dir() / "contact-index").glob("*.json"))
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["format"] == 3
+    assert sorted(entry[3] for entry in stored["records"].values()) == [False, False, True]
+
+
+def test_the_divergence_report_names_a_mark_that_is_on_a_page_only() -> None:
+    from athenaeum import do_not_email_divergence as divergence
+
+    read = divergence.SurfaceScan(status=divergence.SurfaceStatus.READ, count=1)
+    report = divergence.DoNotEmailDivergenceReport(
+        wiki=read,
+        excluded=read,
+        marked_on_wiki_not_excluded=[divergence.DivergenceEntry(handle="p001", kind="uid")],
+        marked_on_excluded_not_wiki=[],
+    )
+
+    assert "on a page only: p001." in divergence.render_report(report)

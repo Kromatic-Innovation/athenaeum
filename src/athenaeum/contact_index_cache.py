@@ -173,7 +173,7 @@ def _refreshed(
         return _build_record(fpath, key)
     except (AccessDenied, storage.NoCallerError):
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         if skipped is None:
             raise
         skipped(fpath, exc)
@@ -209,13 +209,21 @@ def _stamp(path: Path) -> _Stamp | None:
     return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
 
 
-def _examined(contacts_root: Path) -> Iterator[tuple[Path, str, _Stamp]]:
+def _examined(
+    contacts_root: Path, skipped: Callable[[Path, Exception], None] | None = None
+) -> Iterator[tuple[Path, str, _Stamp]]:
     """``(path, cache key, stamp)`` of each record, in the order the full scan reads them.
 
     One ``stat`` per file (:func:`athenaeum.pii.contact_record_stamps`). A surface a
     ``stat`` cannot answer for (a symlink in it) is listed and examined file by file.
     """
-    stamps = pii.contact_record_stamps(contacts_root)
+    unreadable = None
+    if skipped is not None:
+
+        def unreadable(folder: str, exc: OSError) -> None:
+            skipped(contacts_root / folder, exc)
+
+    stamps = pii.contact_record_stamps(contacts_root, unreadable)
     if stamps is not None:
         for fpath, name in sorted((contacts_root / name, name) for name in stamps):
             yield fpath, name, stamps[name]
@@ -482,7 +490,7 @@ def _load_for_uids(
     old = cached or {}
     present: list[tuple[Path, str, _Stamp]] = [
         (fpath, rel, stamp)
-        for fpath, rel, stamp in _examined(contacts_root)
+        for fpath, rel, stamp in _examined(contacts_root, skipped)
         if stamp is not None
     ]
     changed = [p for p in present if p[1] not in old or old[p[1]][0] != p[2]]
@@ -586,7 +594,7 @@ def load_with_stats(
     marked: list[tuple[str, Path]] = []
     reparsed = 0
     once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
-    for fpath, rel, stamp in _examined(contacts_root):
+    for fpath, rel, stamp in _examined(contacts_root, skipped):
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp:
             record = prior[1]

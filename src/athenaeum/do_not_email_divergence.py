@@ -337,6 +337,12 @@ def render_report(report: DoNotEmailDivergenceReport) -> str:
     lines.append(f"  marked on wiki, not on excluded: {len(report.marked_on_wiki_not_excluded)}")
     for entry in report.marked_on_wiki_not_excluded:
         lines.append(f"      {entry.kind}:{entry.handle}")
+    if report.complete and report.marked_on_wiki_not_excluded:
+        names = ", ".join(entry.handle for entry in report.marked_on_wiki_not_excluded)
+        lines.append(
+            f"  These marks are on a page only: {names}. Taking a mark off a record "
+            "does not take it off the page."
+        )
     lines.append(f"  marked on excluded, not on wiki: {len(report.marked_on_excluded_not_wiki)}")
     for entry in report.marked_on_excluded_not_wiki:
         lines.append(f"      {entry.kind}:{entry.handle}")

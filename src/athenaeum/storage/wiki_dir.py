@@ -1204,12 +1204,16 @@ class _Pages:
         rule = (_is_hidden_page, _everything) if hidden else (_is_page, _descend_page_dirs)
         return _rekeyed(self._view._listing(_checked_prefix(prefix), *rule), _PAGES)
 
-    def stamps(self) -> dict[str, tuple[int, int, int, int]] | None:
+    def stamps(
+        self, unreadable: Callable[[str, OSError], None] | None = None
+    ) -> dict[str, tuple[int, int, int, int]] | None:
         """``(mtime_ns, ctime_ns, size, inode)`` of every page ``list(hidden=True)`` names.
 
         One ``stat`` per file and nothing read, for a caller that only asks whether
         anything changed. Gated as the listing is. ``None`` when a ``stat`` alone cannot
         answer (a symlink, or a view that is not a directory): the caller lists instead.
+        With *unreadable*, a folder that cannot be opened is handed to it and the rest
+        is answered.
         """
         # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
         alive: list[Any] = []
@@ -1240,6 +1244,11 @@ class _Pages:
                             found[name] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
             except (FileNotFoundError, NotADirectoryError):
                 continue
+            except PermissionError as exc:
+                # errno: the file system's no. The store's own refusal carries none.
+                if unreadable is None or exc.errno is None:
+                    raise
+                unreadable(directory, exc)
         return found
 
     def read(self, name: str) -> bytes | None:

@@ -10747,7 +10747,8 @@ def _with_do_not_email_line(text: str) -> str | None:
         lines.insert(end, mark)
     marked = "".join(lines)
     meta, _ = parse_frontmatter(marked.replace("\r\n", "\n"))
-    return marked if meta and pii.do_not_email_state(None, meta).marked else None
+    # A block value can swallow the new line and read as some other text.
+    return marked if meta and meta.get(pii.DO_NOT_EMAIL_FIELD) is True else None
 
 
 def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
@@ -10766,9 +10767,16 @@ def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
             log.info("do-not-email: would mark the page of uid %s", uid)
             return
         _write_page_text(page, marked)
+        if pii.DO_NOT_EMAIL_FIELD in meta:  # not marked above, so it said no
+            log.warning(
+                "do-not-email: the page %s of uid %s said false; replaced, because the "
+                "record is marked",
+                page.name,
+                uid,
+            )
     except (_storage.AccessDenied, _storage.NoCallerError):
         raise
-    except (ReadOnlySurfaceError, OSError, ValueError) as exc:
+    except (ReadOnlySurfaceError, OSError, ValueError, RecursionError) as exc:
         log.warning(
             "do-not-email: the mark was not copied to the page %s of uid %s: %s",
             page.name,
@@ -10861,7 +10869,13 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
     if stopped:
         log.info("do-not-email: stopped at the deadline; a later run goes on")
         return
-    listed = wiki_at.store.list("pages", location=wiki_at.location)
+    try:
+        listed = wiki_at.store.list("pages", location=wiki_at.location)
+    except _storage.AccessDenied:
+        raise
+    except OSError as exc:  # a folder that cannot be opened: the marks are copied
+        log.warning("do-not-email: unindexed pages were not looked for: %s", type(exc).__name__)
+        return
     _report_unindexed_pages([str(item.meta.key.name) for item in listed], uids, pages)
 
 
