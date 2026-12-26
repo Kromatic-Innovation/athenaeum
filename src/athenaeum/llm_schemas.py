@@ -466,7 +466,8 @@ class Tier2Entity(BaseModel):
     def _hint_needs_no_name(cls, data: Any) -> Any:
         # a copy: the payload the site parses is never changed
         if isinstance(data, dict) and data.get("candidate_uid") is not None:
-            return {"name": "", **data}
+            if data.get("name") is None:  # absent, or an explicit null
+                return {**data, "name": ""}
         return data
 
 
