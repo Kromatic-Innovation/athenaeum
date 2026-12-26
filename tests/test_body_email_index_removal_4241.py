@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from athenaeum import decay_sweep, erasure, registry
+from athenaeum import decay_sweep, erasure, page_recompile_undo, pending_merges, registry
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.cli import main
 from athenaeum.decay_sweep import archive_via_two_commit_git_rm
@@ -427,3 +428,60 @@ def test_no_index_is_saved_from_a_wiki_that_shows_no_page(root: Path, how: str) 
         back()
     assert not saved
     assert lookup_body_email(facade_for(root), ADDRESS) == [GONE, KEPT]
+
+
+def test_named_removals_drop_only_those_names(root: Path) -> None:
+    index = _planted(root, NAME, "not-synced-yet.md")
+    assert prune_body_email_index(root / "wiki", [NAME]) == 1
+    assert "not-synced-yet.md" in index.read_text(encoding="utf-8")
+    assert prune_body_email_index(root / "wiki", []) == 1
+    assert "not-synced-yet.md" in index.read_text(encoding="utf-8")
+
+
+def test_a_batch_rename_that_fails_part_way_still_drops_the_erased_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  mapping:\n    pii: excluded\n" + _DECLARED_YAML, encoding="utf-8"
+    )
+    old = "jane.doe-at-acme.md"
+    _write_name_email_page(root / "wiki", old, uid="c1", email="jane.doe@acme.example")
+    index = _planted(root, old)
+
+    def broken(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("the link rewrite failed")
+
+    monkeypatch.setattr(pending_merges, "_rewrite_inbound_wikilinks", broken)
+    args = ["storage", "migrate-pii", "--path", str(root), "--all", "--apply"]
+    with contextlib.suppress(RuntimeError):
+        main([*args, "--rename-name-email"])
+    assert not (root / "wiki" / old).exists()
+    assert old not in index.read_text(encoding="utf-8")
+
+
+def test_an_undo_delete_that_fails_keeps_the_entry(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _planted(root, NAME)
+
+    def refuse(path: Path, *, expect: str) -> bool:
+        raise OSError("no")
+
+    monkeypatch.setattr(page_recompile_undo, "_delete_page", refuse)
+    computed = page_recompile_undo.ComputedUndo(
+        deletions=(page_recompile_undo.PageDeletion(uid=GONE, path=root / "wiki" / NAME),)
+    )
+    page_recompile_undo._write_undo_pages(computed, {})
+    assert NAME in index.read_text(encoding="utf-8")
+
+
+def test_registry_over_an_unreadable_wiki_says_earlier_entries_remain(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for page in (root / "wiki").glob("*.md"):
+        page.unlink()
+    capsys.readouterr()
+    assert cmd_registry(argparse.Namespace(path=root, out=None, stdout=False)) == 0
+    assert "entries from the earlier index remain" in capsys.readouterr().err

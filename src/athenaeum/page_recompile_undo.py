@@ -1154,9 +1154,11 @@ def _write_undo_pages(
             raise refusal
         raise
     deleted: list[PageDeletion] = []
+    removed: list[Path] = []
     for deletion in computed.deletions:
         try:
             _delete_page(deletion.path, expect=fresh_versions.get(deletion.uid, deletion.version))
+            removed.append(deletion.path)
         except ConflictError:
             log.warning("page-recompile undo: created page %s left in place", deletion.path)
             continue
@@ -1165,12 +1167,11 @@ def _write_undo_pages(
         except OSError:
             pass
         deleted.append(deletion)
-    if deleted:
+    if removed:
         from athenaeum.registry import prune_body_email_index
 
-        for wiki in {deletion.path.parent for deletion in deleted}:  # athenaeum#4241
-            gone = [d.path.name for d in deleted if d.path.parent == wiki]
-            prune_body_email_index(wiki, gone)
+        for wiki in {path.parent for path in removed}:  # athenaeum#4241
+            prune_body_email_index(wiki, [p.name for p in removed if p.parent == wiki])
     return tuple(deleted)
 
 

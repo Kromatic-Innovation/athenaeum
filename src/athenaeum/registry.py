@@ -404,18 +404,19 @@ def _page_name(entry: object) -> str | None:
     return None
 
 
-def prune_body_email_index(wiki: Path, removed: Collection[str] = ()) -> int | None:
+def prune_body_email_index(wiki: Path, removed: Collection[str] | None = None) -> int | None:
     """Take removed pages out of *wiki*'s body-address index (athenaeum#4241).
 
-    *removed* names the page files this caller removed or renamed; their entries go
-    whatever a listing says. Any other entry goes when the wiki folder, listed once,
-    does not show its name. A folder that is missing, cannot be listed or shows no
-    page may only be briefly away (an empty mount point), so it drops nothing: an
-    emptied index would count as complete. A malformed entry goes too. A damaged file
-    is emptied, and the next tick or lookup rebuilds it. The unkeyed file of an older
-    version is emptied: nothing reads its entries. A failure is logged, never raised.
-    Returns how many addresses the root's index still holds, ``None`` when it has no
-    usable file.
+    A caller that knows which page files it removed or renamed names them in
+    *removed*, and only their entries go: a folder that is half there for now costs
+    nothing. With ``None`` (``registry``, a record-only retire) the wiki folder is
+    listed once and an entry whose name it does not show goes. A folder that is
+    missing, cannot be listed or shows no page may only be briefly away (an empty
+    mount point), so then nothing goes: an emptied index would count as complete. A
+    malformed entry goes either way. A damaged file is emptied, and the next tick or
+    lookup rebuilds it. The unkeyed file of an older version is emptied: nothing
+    reads its entries. A failure is logged, never raised. Returns how many addresses
+    the root's index still holds, ``None`` when it has no usable file.
     """
     remaining = None
     try:
@@ -427,13 +428,13 @@ def prune_body_email_index(wiki: Path, removed: Collection[str] = ()) -> int | N
                 state.put({"version": REGISTRY_VERSION}, expect=local.ANY)
                 body_email_retry_state(wiki).delete()
             else:
-                listed = local.page_names(wiki)
-                if not listed:
+                listed = local.page_names(wiki) if removed is None else None
+                if removed is None and not listed:
                     log.warning(
-                        "body-address index: the wiki folder shows no page, so only "
-                        "removed pages are dropped"
+                        "body-address index: the wiki folder shows no page, so no "
+                        "entry is dropped"
                     )
-                gone = set(removed)
+                gone = set(removed or ())
                 kept = {
                     key: live
                     for key, entries in addresses.items()

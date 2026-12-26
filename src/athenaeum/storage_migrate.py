@@ -99,6 +99,7 @@ from athenaeum.sensitivity import classify
 from athenaeum.storage import (
     dir_view,
     erase_file,
+    local,
     read_file,
     record_destination,
     redact_file,
@@ -1111,6 +1112,7 @@ def bulk_rename_name_email_pages(
     """
     report = NameEmailRenameReport()
     renamed: list[Path] = []
+    attempted: list[Path] = []
     try:
         for page_path in iter_entity_pages(store) if pages is None else pages:
             report.scanned += 1
@@ -1132,14 +1134,22 @@ def bulk_rename_name_email_pages(
             report.renamed += 1
             report.renames.append((page_path.stem, plan.new_slug))
             if apply:
+                attempted.append(page_path)  # before: a step may fail after the erase
                 report.links_rewritten += apply_name_email_rename(plan, store, prune=False)
                 renamed.append(page_path)
     finally:
         from athenaeum.registry import prune_body_email_index
 
         # athenaeum#4241: once for the whole batch
-        for wiki in {path.parent for path in renamed}:
-            prune_body_email_index(wiki, [p.name for p in renamed if p.parent == wiki])
+        for wiki in {path.parent for path in attempted}:
+            listed = local.page_names(wiki)
+            gone = [
+                p.name
+                for p in attempted
+                if p.parent == wiki
+                and (p in renamed or (listed is not None and p.name not in listed))
+            ]
+            prune_body_email_index(wiki, gone)
     return report
 
 

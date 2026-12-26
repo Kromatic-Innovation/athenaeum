@@ -569,7 +569,8 @@ def cmd_registry(args: argparse.Namespace) -> int:
     built = build_body_email_index(store, refused, read)
     if not read and not refused:
         print(
-            "warning: no wiki page could be read; the body-address index was not rewritten",
+            "warning: no wiki page could be read; the body-address index was not "
+            "rewritten, so entries from the earlier index remain",
             file=sys.stderr,
         )
     elif refused:
