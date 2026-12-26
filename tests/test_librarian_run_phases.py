@@ -2020,7 +2020,7 @@ class TestRootRouting:
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _knowledge_arg, _one_store, _wiki_arg
+        from athenaeum.librarian import _knowledge_arg, _wiki_arg
 
         default = storage.DEFAULT_ADAPTER_NAME
         ctx = _roots_ctx(
@@ -2031,13 +2031,12 @@ class TestRootRouting:
         )
         assert _knowledge_arg(ctx) is store
         assert _wiki_arg(ctx) is store
-        assert _one_store(ctx) is store
 
     def test_a_surface_wiki_or_raw_falls_back_to_the_directory(
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _one_store, _wiki_arg
+        from athenaeum.librarian import _wiki_arg
 
         ctx = _roots_ctx(
             tmp_path,
@@ -2046,14 +2045,12 @@ class TestRootRouting:
             storage.Resolved(store, "a-surface"),
         )
         assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
-        assert _one_store(ctx) is None
-        assert _one_store(ctx, raw=False) is None
 
     def test_a_wiki_or_raw_of_another_store_falls_back_to_the_directory(
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _one_store, _wiki_arg
+        from athenaeum.librarian import _wiki_arg
 
         other = _other_store(tmp_path / "elsewhere")
         default = storage.DEFAULT_ADAPTER_NAME
@@ -2064,21 +2061,19 @@ class TestRootRouting:
             storage.Resolved(other, default),
         )
         assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
-        assert _one_store(ctx) is None
 
     def test_a_context_without_resolved_roots_passes_the_directories(
         self, tmp_path: Path
     ) -> None:
         from types import SimpleNamespace
 
-        from athenaeum.librarian import _knowledge_arg, _one_store, _wiki_arg
+        from athenaeum.librarian import _knowledge_arg, _wiki_arg
 
         ctx = SimpleNamespace(
             knowledge_root=tmp_path, wiki_root=tmp_path / "wiki", raw_root=tmp_path / "raw"
         )
         assert _knowledge_arg(ctx) == tmp_path
         assert _wiki_arg(ctx) == tmp_path / "wiki"
-        assert _one_store(ctx) is None
 
     def test_only_a_root_given_as_a_store_is_kept(self, tmp_path: Path, store) -> None:
         from athenaeum import storage

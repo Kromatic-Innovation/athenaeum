@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.models import (
@@ -76,6 +76,13 @@ class EntityClassInfo:
     fields: tuple[str, ...]
 
 
+class EntityTypesNotUtf8(UnicodeDecodeError):
+    """``_schema/types.md`` cannot be read as UTF-8; the message names the file."""
+
+    def __str__(self) -> str:
+        return "wiki/_schema/types.md is not UTF-8 text; save it as UTF-8"
+
+
 def declared_entity_classes(
     store: StorageFacade, *, location: str | None = None
 ) -> frozenset[str]:
@@ -98,7 +105,12 @@ def declared_entity_classes(
 
     root = store.directory("wiki", location=location)
     schema_dir = root / "_schema"
-    declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
+    try:
+        declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
+    except UnicodeDecodeError as exc:
+        raise EntityTypesNotUtf8(
+            exc.encoding, exc.object, exc.start, exc.end, exc.reason
+        ) from exc
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
 
 
@@ -139,19 +151,22 @@ def resolve_entity_classes(
 
     view = storage.wiki_view(root)
     # Top-level pages only (the shallow scan, athenaeum#1194); ``list`` is
-    # recursive, so nested pages are filtered out by name.
+    # recursive, so nested pages are filtered out by name. The scan names classes
+    # and fields and returns no page, so it is one decision, not one a page.
+    once: dict[Any, Any] = {}
     for item in view.pages.list():
         name = item.key.name
         if "/" in name:
             continue
-        try:
-            data = view.pages.read(name)
-            if data is None:
+        with storage.scan_checks(once):
+            try:
+                data = view.pages.read(name)
+                if data is None:
+                    continue
+                # ``Path.read_text`` semantics: UTF-8, universal newlines.
+                text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            except (OSError, UnicodeDecodeError):
                 continue
-            # ``Path.read_text`` semantics: UTF-8, universal newlines.
-            text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        except (OSError, UnicodeDecodeError):
-            continue
         meta, _ = parse_frontmatter(text)
         if not meta:
             continue
@@ -223,8 +238,12 @@ def resolve_entity_classes_cached(
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(store, include_split=include_split, location=location)
-        _RESOLVED_CACHE[key] = cached
+        with storage.noting_unlogged_refusals() as refused:
+            cached = resolve_entity_classes(
+                store, include_split=include_split, location=location
+            )
+        if not refused:  # pages were skipped: answer this call only (athenaeum#4229)
+            _RESOLVED_CACHE[key] = cached
     return cached
 
 

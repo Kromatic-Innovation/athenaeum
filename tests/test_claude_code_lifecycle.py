@@ -7,13 +7,16 @@ ports has a test here; the pull request maps them.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -671,6 +674,135 @@ def test_index_check_command(
     assert (cache / "config.env").exists() and (cache / "stopwords.txt").exists()
 
 
+def _decision_log(cache: Path) -> Path:
+    from athenaeum.access.audit import append_decision
+
+    for _ in range(3):
+        append_decision(right="read", outcome="granted", reason="granted", cache_dir=cache)
+    return cache / "access-decisions" / "main.jsonl"
+
+
+def _start(
+    source: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"source": source})))
+    rc, out, _err = _run(["index-check"], capsys)
+    assert rc == 0
+    return out
+
+
+def _unsealed(log: Path) -> None:
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    head = {"hash": rows[-2]["prev"], "seq": rows[-3]["seq"]}
+    log.with_name("main.head.json").write_text(json.dumps(head), encoding="utf-8")
+
+
+def _torn(log: Path) -> None:
+    from athenaeum.access.audit import AuditUnwritable, append_decision
+
+    with log.open("a", encoding="utf-8") as out:
+        out.write('{"seq": 999999, "prev": "ab')
+    # Not the start of any row the log writes, so the log stops there, whether the
+    # next append is refused or written onto the line.
+    with contextlib.suppress(AuditUnwritable):
+        append_decision(
+            right="read", outcome="granted", reason="granted", cache_dir=log.parent.parent
+        )
+
+
+def _cut_off(log: Path) -> None:
+    """A write cut off part way: half a row and no newline, nothing appended since."""
+    last = log.read_text(encoding="utf-8").splitlines()[-1]
+    with log.open("a", encoding="utf-8") as out:
+        out.write(last[: len(last) // 2])
+
+
+def _unwritable(log: Path) -> None:
+    log.chmod(0o400)
+
+
+@pytest.mark.parametrize("damage", [_unsealed, _torn, _unwritable])
+def test_session_start_says_the_decision_log_needs_attention(
+    damage: Callable[[Path], None],
+    kroot: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log = _decision_log(cache)
+    damage(log)
+    try:
+        notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
+        assert "the access decision log" in notice
+        assert "athenaeum access log verify" in notice
+        assert _start("resume", monkeypatch, capsys) == ""
+        assert _start("compact", monkeypatch, capsys) == ""
+        assert _start("clear", monkeypatch, capsys) == ""
+    finally:
+        log.chmod(0o600)
+
+
+def test_a_held_decision_log_lock_does_not_hold_the_session_up(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _decision_log(cache)
+    held = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, sys, time\n"
+            "f = open(sys.argv[1], 'a')\n"
+            "fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "time.sleep(30)\n",
+            str(cache / "access-decisions.lock"),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert held.stdout is not None and held.stdout.readline().strip() == b"held"
+        began = time.monotonic()
+        assert _start("startup", monkeypatch, capsys) == ""
+        assert time.monotonic() - began < 5
+    finally:
+        held.kill()
+        held.wait()
+
+
+def test_a_payload_that_never_ends_does_not_hold_the_session_up(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unsealed(_decision_log(cache))
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    read_end, write_end = os.pipe()  # the writer never closes
+    stdin = os.fdopen(read_end, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    # Should the hook not bound its read, the writer closes and the test fails on time.
+    closer = threading.Timer(8, os.close, (write_end,))
+    closer.start()
+    try:
+        began = time.monotonic()
+        rc, out, _err = _run(["index-check"], capsys)
+
+        assert rc == 0
+        assert time.monotonic() - began < 5
+        assert "the access decision log" in json.loads(out)["systemMessage"]
+    finally:
+        if closer.is_alive():
+            closer.cancel()
+            os.close(write_end)
+        closer.join()
+        stdin.close()
+
+
+def test_session_start_says_nothing_of_a_sound_decision_log(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _decision_log(cache)
+    assert _start("startup", monkeypatch, capsys) == ""
+
+
 def test_index_check_without_a_wiki_writes_nothing(
     tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1105,3 +1237,14 @@ def test_rebuild_with_a_store_that_cannot_be_opened_is_refused_in_the_log(
     assert "rebuild: REFUSED: knowledge store could not be opened: no repository here" in _log(
         cache
     )
+
+
+def test_session_start_says_a_write_to_the_decision_log_was_cut_off(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cut_off(_decision_log(cache))
+
+    notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
+
+    assert "holds a torn line" in notice
+    assert "athenaeum access log reseal" in notice

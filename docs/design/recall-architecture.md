@@ -472,7 +472,8 @@ the store holds no record for the address, the walk falls back to
 `registry.json` handle values, then to addresses in the bodies of
 `type: person` pages (athenaeum#2714). A company or meeting page that only
 mentions an address never resolves it.
-Body addresses come from `registry-body-emails.json`, a sidecar that
+Body addresses come from `registry-body-emails-<root hash>.json`, a sidecar (one per
+knowledge root, athenaeum#4046) that
 `athenaeum registry` writes in the same build, as a private (`0600`) file in the cache
 directory rather than beside `registry.json` (athenaeum#3477), so it is rebuilt on each
 machine: it maps

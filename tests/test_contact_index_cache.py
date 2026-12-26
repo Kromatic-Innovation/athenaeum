@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -574,3 +574,231 @@ class TestRefusalStopsTheBuild:
             cic.load_with_stats(contacts_root, cache_dir)
         with pytest.raises(local.LocalRefusal):
             cic.invalidate_cached_record(contacts_root, cache_dir, next(contacts_root.iterdir()))
+
+
+def test_a_cache_that_kept_a_valueless_uid_as_the_word_none_is_rebuilt(tmp_path: Path) -> None:
+    records, cache = tmp_path / "records", tmp_path / "cache"
+    records.mkdir()
+    cache.mkdir()
+    (records / "a.md").write_text(
+        "---\nuid:\nemails:\n  - a@example.org\n---\n", encoding="utf-8"
+    )
+    cic.load_with_stats(records, cache)
+    path = cic.cache_path(records, cache)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["format"] = 1
+    stored["records"]["a.md"][1] = "None"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    index, _ = cic.load_with_stats(records, cache)
+
+    assert index.by_uid("None") is None
+
+
+
+def _answers(index: pii.ExcludedRecordIndex) -> tuple[object, ...]:
+    addresses = ("ada@example.org", "bram@example.org", "new@example.org", "nest@example.org")
+    return (
+        index.uid_map(),
+        {uid: index.all_by_uid(uid) for uid in ("aaaa1111", "bbbb2222", "eeee5555", "ffff6666")},
+        {address: index.all_by_identifier(address) for address in addresses},
+    )
+
+
+def _edit_in_place(root: Path) -> None:
+    _record(root, "aaaa1111-ada.md", "eeee5555", ["new@example.org"])
+
+
+def _add(root: Path) -> None:
+    _record(root, "eeee5555-new.md", "eeee5555", ["new@example.org"])
+
+
+def _add_in_a_folder_that_was_empty(root: Path) -> None:
+    _record(root / "empty", "ffff6666-nest.md", "ffff6666", ["nest@example.org"])
+
+
+def _erase(root: Path) -> None:
+    (root / "aaaa1111-ada.md").unlink()
+
+
+def _move(root: Path) -> None:
+    (root / "aaaa1111-ada.md").rename(root / "empty" / "aaaa1111-ada.md")
+
+
+def _checked_out_with_the_old_times(root: Path) -> None:
+    """Another file renamed over the record, its modification time put back."""
+    target = root / "aaaa1111-ada.md"
+    before = target.stat()
+    other = _record(root.parent / "other", "x.md", "aaaa1111", ["new@example.org"])
+    os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(other, target)
+
+
+class TestAnUnchangedSurface:
+    """A load over a surface nobody touched examines each file once and lists nothing."""
+
+    @pytest.fixture
+    def surface(self, contacts_root: Path) -> Path:
+        (contacts_root / "empty").mkdir()
+        (contacts_root / ".git").mkdir()
+        (contacts_root / "_ledger.jsonl").write_text("{}\n", encoding="utf-8")
+        return contacts_root
+
+    def test_is_answered_without_listing_it(
+        self, surface: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cold, _ = cic.load_with_stats(surface, cache_dir)
+        expected = _answers(cold)
+
+        def listed(_root: Path) -> list[Path]:
+            raise AssertionError("the surface was listed")
+
+        monkeypatch.setattr(pii, "iter_contact_records", listed)
+        warm, stats = cic.load_with_stats(surface, cache_dir)
+
+        assert _answers(warm) == expected
+        assert (stats.reparsed, stats.removed, stats.wrote) == (0, 0, False)
+
+    def test_after_a_change_only_the_changed_record_is_read_again(
+        self, surface: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cic.load_with_stats(surface, cache_dir)
+        _add(surface)
+
+        def listed(_root: Path) -> list[Path]:
+            raise AssertionError("the surface was listed")
+
+        monkeypatch.setattr(pii, "iter_contact_records", listed)
+        _, stats = cic.load_with_stats(surface, cache_dir)
+
+        assert (stats.reparsed, stats.removed, stats.wrote) == (1, 0, True)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            _edit_in_place,
+            _add,
+            _add_in_a_folder_that_was_empty,
+            _erase,
+            _move,
+            _checked_out_with_the_old_times,
+        ],
+    )
+    def test_every_change_is_seen_by_the_next_load(
+        self, surface: Path, cache_dir: Path, change: Callable[[Path], None]
+    ) -> None:
+        cic.load_with_stats(surface, cache_dir)
+        before = _answers(pii.ExcludedRecordIndex(surface))
+        change(surface)
+
+        warm, _ = cic.load_with_stats(surface, cache_dir)
+
+        assert _answers(warm) == _answers(pii.ExcludedRecordIndex(surface))
+        assert _answers(warm) != before
+
+    def test_a_record_erased_during_the_check_drops_only_itself(
+        self, surface: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = os.scandir
+
+        class Gone:
+            def __init__(self, entry: os.DirEntry[str]) -> None:
+                self._entry = entry
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._entry, name)
+
+            def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                raise FileNotFoundError(self._entry.name)
+
+        @contextmanager
+        def racing(path: str) -> Iterator[list[object]]:
+            with real(path) as entries:
+                found = sorted(entries, key=lambda entry: entry.name)
+                yield [Gone(e) if e.name == "aaaa1111-ada.md" else e for e in found]
+
+        expected = pii.contact_record_stamps(surface)
+        assert expected is not None
+        del expected["aaaa1111-ada.md"]
+        monkeypatch.setattr(os, "scandir", racing)
+
+        assert pii.contact_record_stamps(surface) == expected
+
+    def test_a_linked_record_is_still_listed_and_judged(
+        self, surface: Path, cache_dir: Path
+    ) -> None:
+        (surface / "linked.md").symlink_to(surface / "bbbb2222-bram.md")
+        cic.load_with_stats(surface, cache_dir)
+
+        warm, _ = cic.load_with_stats(surface, cache_dir)
+
+        assert pii.contact_record_stamps(surface) is None
+        assert _answers(warm) == _answers(pii.ExcludedRecordIndex(surface))
+
+
+class TestAUidLookupWithNoKey:
+    """A read looks records up by uid and creates no key (athenaeum#4229)."""
+
+    def test_an_identifier_lookup_later_rebuilds_the_cache_it_wrote(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "a.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        index, _ = cic.load_with_stats(contacts_root, cache, uid_only=True)
+        assert index.by_uid("u1") == record
+
+        later, stats = cic.load_with_stats(contacts_root, cache)
+
+        assert stats.cache_was_valid is False
+        assert later.by_identifier("a@example.org") == record
+
+    def test_an_erasure_drops_its_entry_and_creates_no_key(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        cic.load_with_stats(contacts_root, cache, uid_only=True)
+
+        record.unlink()
+        dropped = cic.invalidate_cached_record(contacts_root, cache, record)
+
+        assert dropped is True
+        assert '"zed.md"' not in cic.cache_path(contacts_root, cache).read_text(encoding="utf-8")
+        assert not (cache / "_erasure_hmac_key").exists()
+
+    def test_a_key_that_fails_to_load_leaves_the_cache_as_it_was(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        cic.load_with_stats(contacts_root, cache)
+        stored = cic.cache_path(contacts_root, cache).read_bytes()
+        _record(contacts_root, "new.md", "u2", ["b@example.org"])
+        (cache / "_erasure_hmac_key").write_text("not a key", encoding="utf-8")
+
+        index, stats = cic.load_with_stats(contacts_root, cache, uid_only=True)
+
+        assert index.by_uid("u1") == record
+        assert (stats.key_unavailable, stats.wrote) == (True, False)
+        assert cic.cache_path(contacts_root, cache).read_bytes() == stored
+
+    def test_the_index_it_answers_with_refuses_an_identifier_lookup(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        index, _ = cic.load_with_stats(contacts_root, tmp_path / "cache", uid_only=True)
+
+        with pytest.raises(RuntimeError):
+            index.by_identifier("a@example.org")
+
+    def test_a_record_with_no_uid_does_not_make_the_cache_look_damaged(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        (contacts_root / "orphan.md").write_text(
+            "---\nemails:\n  - o@example.org\n---\n", encoding="utf-8"
+        )
+        cic.load_with_stats(contacts_root, tmp_path / "cache")
+
+        _, stats = cic.load_with_stats(contacts_root, tmp_path / "cache")
+
+        assert (stats.cache_was_valid, stats.reparsed) == (True, 0)

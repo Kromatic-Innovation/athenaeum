@@ -156,7 +156,7 @@ def proposal_item_id(dimension_name: str, key: ShapeKey) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_dimension_proposals_ledger(

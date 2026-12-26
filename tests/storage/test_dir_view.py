@@ -820,10 +820,11 @@ def test_no_public_write_signature_takes_a_privacy_parameter() -> None:
 
     assert params(wiki_dir._Pages.put) == ["name", "data", "expect"]
     assert params(wiki_dir._Files.put) == ["name", "data", "expect", "mode", "modified"]
-    assert params(wiki_dir._Files.append) == ["name", "data", "mode"]
+    # ``whole_lines`` (athenaeum#4219) says where the bytes start, not what is screened
+    assert params(wiki_dir._Files.append) == ["name", "data", "mode", "whole_lines"]
     assert params(wiki_dir._Files.move) == ["src", "dst", "overwrite"]
     assert params(storage.write_file) == ["path", "data", "expect", "mode"]
-    assert params(storage.append_file) == ["path", "data", "mode"]
+    assert params(storage.append_file) == ["path", "data", "mode", "whole_lines"]
     assert params(storage.dir_view) == ["root", "external_roots"]
     # and no other public callable of the view writes
     writers = {"put", "append", "move"}

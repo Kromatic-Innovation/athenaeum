@@ -29,7 +29,7 @@ from athenaeum.answers import ingest_answers
 from athenaeum.fingerprint import claim_pair_fingerprint, load_resolved_records, record_resolution
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate
-from tests.store_support import scratch_store
+from tests.store_support import queue_store, scratch_store
 
 CLAIM_A = "Acme is headquartered in Boston."
 CLAIM_B = "Acme is headquartered in Austin."
@@ -81,7 +81,7 @@ def _answer_through_ingest(root: Path, config: dict[str, Any] | None) -> None:
                     description=_desc(CLAIM_A, CLAIM_B),
                 )
             ],
-            pending,
+            pending, store=queue_store(pending),
         )
     text = pending.read_text().replace("- [ ]", "- [x]", 1) + "\nnot_a_conflict Both are fine.\n"
     pending.write_text(text, encoding="utf-8")
@@ -96,7 +96,11 @@ def _resurfaced(root: Path) -> int:
         conflict_type="factual",
         description=_desc(CLAIM_A, CLAIM_B, ("pageY/c.md", "pageY/d.md")),
     )
-    return tier4_escalate([item], root / "wiki" / "_pending_questions.md")
+    return tier4_escalate(
+        [item],
+        root / "wiki" / "_pending_questions.md",
+        store=queue_store(root / "wiki" / "_pending_questions.md"),
+    )
 
 
 def _ingest_records(root: Path) -> list[dict[str, Any]]:

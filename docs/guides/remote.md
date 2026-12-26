@@ -289,7 +289,7 @@ What each block buys you:
 | `serve.transport: http` | The only transport a remote host can reach. Binds a socket; `stdio` does not. |
 | `serve.host`, `serve.port` | Keep the bind on loopback and let the proxy be the only listener on a routable address. Configuring an issuer *permits* a routable bind — it does not make one a good idea. |
 | `--path-prefix` | The URL path the endpoint is mounted at, default `/mcp`. CLI-only: unlike the three above it has no environment variable and no yaml key. |
-| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an act, accepted only from a local channel; no process served over HTTP lists one, with or without this profile. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. A remote agent contributing memories is the point. |
+| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an act, accepted only from a local channel; no process served over HTTP lists one, with or without this profile. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. Under an `access:` policy, staying on is not the same as being allowed: `remember` needs `write`, while `raise_decision` and `set_capture_rule` write into the wiki and need `compile`, so a caller without `compile` is refused both. A remote agent contributing memories is the point. |
 | `serve.sensitive_reads: off` | Withholds every off-corpus excluded value. The `remote` profile already pins this; setting it explicitly documents the intent. |
 | `access:` | Required under `--transport http --profile remote` (a config with no `access:` policy is refused at startup). Decides which locations each allowlisted login may read; the caller cannot widen it. See [Moving to an access policy](access-migration.md). |
 | `serve.auth.issuer` | Whose signatures this server trusts. Setting it is also what lifts the non-loopback bind refusal — the same act that makes every request carry a verified token. |
@@ -816,6 +816,13 @@ What you get from startup lines, and what you do not:
   best-effort telemetry append — counts and hashes, on your own disk. Useful for
   "is this endpoint being used"; not a substitute for the audit log below.
 
+### A listing is at most 200 rows a call
+
+Over HTTP, `enumerate_entities` returns at most 200 entities in one call, whatever
+`limit` asks for, `0` ("unlimited") included. When that ceiling cuts a result the
+response carries `truncated: true` and `limit_applied: 200`, and `next_cursor`
+fetches the rest. A local (stdio) server and the command line have no ceiling.
+
 ### The per-call audit log
 
 Every scope-gated tool call — and every refusal, including one that never reaches a
@@ -830,7 +837,10 @@ Each line carries: a UTC timestamp; the caller's `sub`, client id (`azp` or
 `client_id`) and `jti` when the token carries one; the tool name (`null` for a
 refusal that never reached a tool); a SHA-256 digest of the call's canonicalised
 arguments; the outcome (`ok`, `refused` or `error`); the result count; and the page
-uids that came back. **No token, no argument text and no page body is ever written —
+uids that came back. `request_id` is the call's id, the same one its rows in the
+access decision log carry, so the two files join; it is `null` for a refusal that
+never reached a tool. A call the access policy refuses is `refused` with the reason
+`not_permitted`, whether it was refused before the tool ran or inside it. **No token, no argument text and no page body is ever written —
 only the digest and the uids.** What this buys you and what it does not:
 
 - **You can tell WHICH pages a caller read, never WHAT was in them.** A `recall` hit

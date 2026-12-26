@@ -3,15 +3,20 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from athenaeum.storage import local
+from athenaeum.storage import local, paths
+from athenaeum.storage.backend import Key
+from athenaeum.storage.backends.files import FilesBackend
+from athenaeum.storage.filestore import append_line_durable
 
 
 def _ledger(path: Path) -> local.Ledger:
@@ -99,3 +104,98 @@ def test_a_blank_line_already_in_a_ledger_costs_no_record(tmp_path: Path) -> Non
     assert list(led.iter_reversed()) == wanted[::-1]
     led.append({"n": 2})
     assert led.read() == [*wanted, {"n": 2}]
+
+
+@pytest.mark.parametrize("writer", ["append_line_durable", "files backend"])
+def test_the_store_writers_wait_their_turn_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b'{"n": 0}\n')
+    if writer == "append_line_durable":
+
+        def append(data: bytes) -> None:
+            append_line_durable(path, data)
+
+    else:
+        backend = FilesBackend(tmp_path / "root")
+        key = Key("ledgers", "_x.jsonl")
+        backend.append(key, b'{"n": 0}\n')
+        (path,) = (tmp_path / "root").rglob(key.name)
+
+        def append(data: bytes) -> None:
+            backend.append(key, data, whole_lines=True)
+
+    real = os.write
+    one_write_at_a_time = threading.Lock()
+    half_written, other_at_write = threading.Event(), threading.Event()
+    probe = os.open(path, os.O_RDONLY)
+
+    def write(fd: int, data: bytes) -> int:
+        if not os.path.sameopenfile(fd, probe):
+            return real(fd, data)
+        if threading.current_thread().name != "slow":
+            other_at_write.set()
+            with one_write_at_a_time:
+                return real(fd, data)
+        with one_write_at_a_time:
+            half = len(data) // 2
+            real(fd, data[:half])
+            half_written.set()
+            other_at_write.wait(0.5)
+            rest = data[half:]
+            while rest:
+                rest = rest[real(fd, rest) :]
+            return len(data)
+
+    monkeypatch.setattr(os, "write", write)
+    slow = threading.Thread(target=append, args=(b'{"n": 1}\n',), name="slow")
+    slow.start()
+    assert half_written.wait(5)
+    append(b'{"n": 2}\n')
+    slow.join(5)
+    monkeypatch.undo()
+    os.close(probe)
+
+    assert path.read_bytes() == b'{"n": 0}\n{"n": 1}\n{"n": 2}\n'
+
+
+def _timed_turn(fd: int, *wait: float) -> float:
+    started = time.monotonic()
+    with paths.append_turn(fd, *wait):
+        pass
+    return time.monotonic() - started
+
+
+def test_the_wait_is_bounded_and_is_not_paid_twice(held: Path) -> None:
+    fd = os.open(held, os.O_RDONLY)
+    try:
+        assert 1.9 < _timed_turn(fd) < 6  # the default, against a lock never let go
+        assert _timed_turn(fd) < 0.5
+        paths._append_stuck.clear()
+        assert 0.25 < _timed_turn(fd, 0.3) < 1.5
+    finally:
+        os.close(fd)
+
+
+def test_the_ledger_waits_two_seconds_at_most() -> None:
+    assert local._APPEND_LOCK_SECONDS == 2.0
+
+
+@pytest.mark.parametrize("fails", ["every call", "unlock only"])
+def test_a_failing_flock_never_fails_an_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    real = fcntl.flock
+
+    def flock(fd: int, operation: int) -> None:
+        if fails == "every call" or operation == fcntl.LOCK_UN:
+            raise OSError(errno.ENOTSUP, "no locks here")
+        real(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(b'{"n": 0}\n{"n"')
+    _ledger(path).append({"n": 1})
+    append_line_durable(path, b'{"n": 2}\n')
+    assert path.read_bytes() == b'{"n": 0}\n{"n"\n{"n": 1}\n{"n": 2}\n'
