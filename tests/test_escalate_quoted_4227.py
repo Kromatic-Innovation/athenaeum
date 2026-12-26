@@ -528,3 +528,16 @@ def test_the_quotes_stay_in_the_queued_description(tmp_path: Path) -> None:
     assert 'Page says: "Release branches are cut weekly."' in block.description
     assert 'Observation says: "Release branches are never cut."' in block.description
     assert "One last word." in block.description
+
+
+def test_the_same_two_lines_quoted_for_both_sides_are_not_two_sides() -> None:
+    """Lines that are apart on each side, so only the two quotes' equality can
+    reject them: neither side holds the joined text."""
+    page = "- Releases are cut weekly.\n- Commits are signed.\n- Releases are never cut."
+    observation = "Releases are cut weekly.\nTags are kept.\nReleases are never cut."
+    lines = "Releases are cut weekly.\nReleases are never cut."
+    text = f"ESCALATE: Disputed.\nPAGE_QUOTE: {lines}\nNEW_QUOTE: {lines}"
+
+    escalation = parse_tier3_merge_append(text, _action(observation), "s/x.md", page)[1]
+
+    assert escalation.conflict_type == "principled_unverified"
