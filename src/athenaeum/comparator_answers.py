@@ -640,12 +640,17 @@ def _apply(
     elif specific_named:
         accepted += ['"yes" (write the declaration)']
     accepted += ['"moot" (nothing to decide any more)']
+    bare = '"no conflict"' if is_contradiction else '"A", "B" or "no conflict"'
+    words = (
+        f"{' or '.join(accepted)}; {bare} or \"moot\" may be followed by "
+        '"because" and one plain sentence, and nothing else'
+    )
 
     if _NO_CONFLICT_RE.match(answer) and " supersedes " not in answer:
         if missing:
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
-            return "reword", f"{_ONE_LINE_REASON}; answer {' or '.join(accepted)}"
+            return "reword", f"{_ONE_LINE_REASON}; answer {words}"
         if reason := _guard(pq, sides, store, location, pending_path, pages):
             return _refused(reason, sides)
         _clear_contested(pq, sides, pending_path)
@@ -679,10 +684,10 @@ def _apply(
 
     if winner is None and specific is None:
         return "reword", (
-            f"the answer is not one this question accepts; answer {' or '.join(accepted)}"
+            f"the answer is not one this question accepts; answer {words}"
         )
     if not one_line:
-        return "reword", f"{_ONE_LINE_REASON}; answer {' or '.join(accepted)}"
+        return "reword", f"{_ONE_LINE_REASON}; answer {words}"
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
     if reason := _guard(pq, sides, store, location, pending_path, pages):

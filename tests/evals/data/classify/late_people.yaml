@@ -1,0 +1,148 @@
+# Issue athenaeum#4303: facts about two people past what the classifier first reads.
+# Every name is invented.
+- id: late_people_two_facts_side_by_side
+  people:
+    - uid: zq000001
+      name: Quillon Vastrade
+      expects_any: 
+        - ["treasurer", "treasurership"]
+        - ["1 may", "may 1", "may 1st", "1st", "05", "of may", "from may", "in may",
+           "starting may", "5/1", "1/5"]
+      forbids: ["lisbon", "june"]
+    - uid: zq000002
+      name: Mirela Okonvar
+      expects_any: [["lisbon"]]
+      forbids: ["treasurer", "treasurership", "1 may", "may 1", "may 1st", "1st", "05",
+                "of may", "from may", "in may"]
+  note: |
+    Transcript of the Thornhollow staff call, with Quillon Vastrade and Mirela Okonvar.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the intern rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the intern rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the style guide. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the style guide today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the review format. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the review format today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the office plants. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the office plants today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the expense tool. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the expense tool today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the holiday rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the holiday rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the intern rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the intern rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the style guide. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the style guide today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the review format. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the review format today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the office plants. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the office plants today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the expense tool. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the expense tool today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the holiday rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the holiday rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the intern rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the intern rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the style guide. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the style guide today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the review format. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the review format today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the office plants. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the office plants today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the expense tool. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the expense tool today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the holiday rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the holiday rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the intern rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the intern rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the style guide. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the style guide today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the review format. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the review format today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the office plants. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the office plants today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the expense tool. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the expense tool today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Quillon Vastrade takes over as treasurer from 1 May.
+
+    Speaker 2: And Mirela Okonvar is moving to the Lisbon office in June.
+
+    Speaker 1: Next, the holiday rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the holiday rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the intern rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the intern rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the style guide. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the style guide today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the review format. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the review format today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the office plants. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the office plants today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the expense tool. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the expense tool today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the holiday rota. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the holiday rota today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the offsite agenda. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the offsite agenda today; I would rather hear from the others first and bring a short list.
+
+    Speaker 1: Next, the travel budget. Nothing is settled on this yet and we should come back to it once everyone has read the notes.
+    Speaker 2: Agreed, let us not decide the travel budget today; I would rather hear from the others first and bring a short list.

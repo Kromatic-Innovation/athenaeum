@@ -132,6 +132,8 @@ def _format_block(decision: dict) -> str:
     else:
         if payload.get("description"):
             lines.append(f"  description: {payload['description']}")
+        if payload.get("previous_answer"):
+            lines.append(f"  your last answer: {printable(payload['previous_answer'])}")
         proposal = payload.get("proposal")
         if proposal:
             lines.append("  proposal:")

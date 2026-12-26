@@ -168,12 +168,17 @@ from athenaeum.tiers import (
     existing_body_needs_full_echo,
     first_names,
     gate_create_name_classifications,
+    hint_claim_cap,
+    join_claims,
+    late_person_claims,
+    late_person_passages,
     left_out_escalations,
     note_excerpt,
     parked,
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
+    person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     stamp_merge_provenance,
@@ -1053,6 +1058,19 @@ def is_about_the_request(error_type: str, message: str) -> bool:
     return error_type in _REQUEST_ERROR_TYPES and not (
         "credit balance" in text or "billing" in text
     )
+
+
+def _live_call_error(raw: RawFile, exc: Exception) -> tuple[RawFile, str, str, str]:
+    """A ``request_errors`` entry for a live classify call that raised.
+
+    The provider's error type where it gives one, so an error about the request
+    counts toward setting the file aside and an outage only makes it wait.
+    """
+    root = exc.__cause__ or exc
+    body = getattr(root, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    error_type = error.get("type") if isinstance(error, dict) else None
+    return raw, str(error_type or type(root).__name__), str(exc), ""
 
 
 _CUSTOM_ID = re.compile(r"^(t2|t3)-(\d+)(?:-([cm])\d+)?$")
@@ -2320,7 +2338,27 @@ def process_batch_run(
     # process_one: creates from tier-2, updates from tier-1 matches).
     parsed_any = False
     parse_tripped = False
+    def _defer_live_call(st: _FileState) -> bool:
+        """Defer *st*, with no call, when a limit is already reached (athenaeum#4303)."""
+        reason = (
+            f"API call budget {usage.api_calls}/{max_api_calls}"
+            if usage.api_calls >= max_api_calls
+            else spend.ceiling_tripped(
+                usage,
+                provider=provider,
+                config=config,
+                store=store,
+                cache_dir=effective_cache_dir,
+            )
+        )
+        if reason is None:
+            return False
+        log.warning("batch: %s before a live classify call — deferring %s", reason, st.raw.ref)
+        st.deferred = True
+        return True
+
     for st in [] if _t3_seeded else states:
+        late_left: dict[str, list[tuple[int, str]]] = {}
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
         if parsed_any and (parse_tripped or _expired()):
@@ -2399,22 +2437,34 @@ def process_batch_run(
             # truncation; one that still truncates leaves the file preserved
             # (never unlinked) for the next run.
             if t2_stats.truncated:
+                if _defer_live_call(st):
+                    continue
                 retry_names = [name for name, _, _ in st.matched]
-                retry_entities, retry_stats = tier2_reclassify_larger_budget(
-                    st.raw,
-                    retry_names,
-                    valid_types,
-                    valid_tags,
-                    valid_access,
-                    AnthropicBatchClientBackend(client),
-                    store=store,
-                    location=location,
-                    usage=usage,
-                    config=config,
-                    owner=owner,
-                    person_candidates=_hint_candidates,
-                    relevance_policy=relevance_policy,
-                )
+                try:
+                    retry_entities, retry_stats = tier2_reclassify_larger_budget(
+                        st.raw,
+                        retry_names,
+                        valid_types,
+                        valid_tags,
+                        valid_access,
+                        AnthropicBatchClientBackend(client),
+                        store=store,
+                        location=location,
+                        usage=usage,
+                        config=config,
+                        owner=owner,
+                        person_candidates=_hint_candidates,
+                        relevance_policy=relevance_policy,
+                    )
+                except Exception as exc:  # noqa: BLE001 - holds this file, not the run
+                    log.warning(
+                        "batch: larger-budget classify call failed for %s: %s",
+                        st.raw.ref,
+                        exc,
+                    )
+                    result.request_errors[st.raw.ref] = _live_call_error(st.raw, exc)
+                    st.failed = True
+                    continue
                 if not retry_stats.degraded and not retry_stats.truncated:
                     log.info(
                         "tier2-classify-truncation-retry-recovered ref=%s: batch "
@@ -2436,6 +2486,57 @@ def process_batch_run(
                 )
                 st.failed = True
                 continue
+            if st.hint_set.candidates:
+                # athenaeum#4303: as the sync transport, one live call, like the
+                # truncation retry above.
+                aliases = person_aliases(person_registry, st.hint_set.uids)
+                people = [
+                    (c["uid"], c["name"], aliases.get(c["uid"], ()))
+                    for c in st.hint_set.candidates
+                ]
+                # A call is made only for a person named past what was read.
+                if late_person_passages(st.raw.content, people)[1] and _defer_live_call(st):
+                    continue
+                late_stats = Tier2ParseStats()
+                try:
+                    late, late_left = late_person_claims(
+                        st.raw,
+                        st.hint_set.candidates,
+                        aliases,
+                        [matched for matched, _, _ in st.matched],
+                        valid_types,
+                        valid_tags,
+                        valid_access,
+                        AnthropicBatchClientBackend(client),
+                        store=store,
+                        location=location,
+                        usage=usage,
+                        config=config,
+                        stats=late_stats,
+                        relevance_policy=relevance_policy,
+                    )
+                except Exception as exc:  # noqa: BLE001 - holds this file, not the run
+                    log.warning(
+                        "batch: late-people classify call failed for %s: %s",
+                        st.raw.ref,
+                        exc,
+                    )
+                    result.request_errors[st.raw.ref] = _live_call_error(st.raw, exc)
+                    st.failed = True
+                    continue
+                classified = join_claims(classified, late)
+                result.degraded += late_stats.degraded
+                result.truncated += late_stats.truncated
+                if late_stats.degraded or late_stats.truncated:
+                    result.request_errors[st.raw.ref] = (
+                        st.raw,
+                        UNREADABLE_CLASSIFICATION,
+                        "the classifier's answer could not be read",
+                        "",
+                    )
+                    st.failed = True
+                    continue
+                t2_stats.unwritten.extend(late_stats.unwritten)
             st.address_escalations.extend(
                 unwritten_claim_escalation(
                     name, st.raw.ref, why, text.strip() or st.raw.content
@@ -2593,7 +2694,12 @@ def process_batch_run(
         # Issue athenaeum#2653: hint-derived claims are capped and built by the
         # same helpers the sync transport uses (the owner is exempt from the cap).
         _claimed = list(classified)
-        classified, _ = cap_hint_claims(classified, st.hint_set.owner_uid, st.raw.ref)
+        classified, _ = cap_hint_claims(
+            classified,
+            st.hint_set.owner_uid,
+            st.raw.ref,
+            cap=hint_claim_cap(st.raw.content),
+        )
         st.address_escalations.extend(
             capped_claim_escalations(_claimed, classified, st.raw.ref)
         )
@@ -2643,7 +2749,7 @@ def process_batch_run(
             )
             _rel_drops.extend(_rel_update_drops)
         st.address_escalations.extend(
-            left_out_escalations(st.actions, left_out, st.raw.ref)
+            left_out_escalations(st.actions, left_out, st.raw.ref, late_left)
         )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything

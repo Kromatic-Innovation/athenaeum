@@ -107,6 +107,8 @@ LAYER_DECOMPOSITION = "decomposition"
 # person, does that person's page gain a claim only when the file actually
 # ASSERTS something about them -- and is the rest of the file still compiled?
 LAYER_PERSON_HINT = "person_hint"
+#: Claims about people past what the classifier first reads (athenaeum#4303).
+LAYER_LATE_PEOPLE = "late_people"
 # Issue athenaeum#1869: the AUDIT-RETIREMENT layer. Grades
 # athenaeum.audit.AUDIT_SYSTEM's own retirement-candidacy judgment (section
 # 2) against a real model call via athenaeum.audit.audit_page -- not
@@ -673,6 +675,7 @@ class EvalSession:
                         LAYER_ATTRIBUTION,
                         LAYER_T1_MERGE_SCREEN,
                         LAYER_COMPARATOR_CONFLICT,
+                        LAYER_LATE_PEOPLE,
                     )
                 )
                 if total

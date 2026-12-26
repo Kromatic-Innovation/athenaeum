@@ -32,8 +32,9 @@ _SUPPLIED_TOKENS = 5_234 / 10
 _SCREEN_TOKENS = 46_553 / 55
 #: The module used 139,903 in run 51894083846, about 3,400 a call, taken high.
 _QUOTE_TOKENS = 3_500
-#: Every file on the shared session together, in run 51881029525.
-_SHARED_TOKENS = 197_596
+#: Every file on the shared session together, in run 51881029525, plus 12,000 for
+#: the two long-note cases added since (estimated from their request sizes, taken high).
+_SHARED_TOKENS = 197_596 + 12_000
 
 #: Files that count against ``EVAL_TOKEN_CEILING``.
 SHARED_FILES = {
@@ -42,6 +43,7 @@ SHARED_FILES = {
     "test_classify_eval.py",
     "test_decomposition_eval.py",
     "test_detector_eval.py",
+    "test_late_people_eval.py",
     "test_merge_eval.py",
     "test_person_hint_eval.py",
     "test_recall_eval.py",

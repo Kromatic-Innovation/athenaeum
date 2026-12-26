@@ -260,6 +260,7 @@ from athenaeum.decision_answers import (
     LiveQueue,
     _answer_order_key,
     _find_page_path_by_id,
+    _from_a_person,
     _load_decision_answer,
     _recorded_actor_refusal,
     check_pending_conflicts,
@@ -955,12 +956,18 @@ def _answer_waiting(
             decision_type=answerable_as(decision_type) or decision_type,
         )
         # Only the newest answer for a decision is ever applied.
+        # A person's newest is also waiting when another's later one is refused.
         newest: dict[str, Path] = {}
+        persons: dict[str, Path] = {}
         for record in sorted(
             records, key=lambda r: _answer_order_key(r.path, _load_decision_answer(r.path))
         ):
             newest[record.decision_id] = record.path
-        return any(not _answer_is_refused(store, p, config) for p in newest.values()), None
+            answer = _load_decision_answer(record.path)
+            if answer is not None and _from_a_person(answer):
+                persons[record.decision_id] = record.path
+        waiting = {*newest.values(), *persons.values()}
+        return any(not _answer_is_refused(store, p, config) for p in waiting), None
     except _PASS_FATAL:
         raise
     except Exception as exc:  # noqa: BLE001 - unknown means leave the item alone

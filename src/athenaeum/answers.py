@@ -456,6 +456,9 @@ class PendingQuestion:
     # Issue athenaeum#4194: the id of the AGENT that answered, off the
     # ``**Answered by**: agent:<id>`` line; "" for any other answer.
     answered_by_agent: str = ""
+    # athenaeum#4242: on a question asked again because its answer was not in the
+    # accepted words, that answer and the reason; "" otherwise.
+    previous_answer: str = ""
     # True when the answerer said it was neither a person nor an agent.
     answerer_unknown: bool = False
     # Issue athenaeum#4194: when a question was put again, and the answer files
@@ -952,6 +955,7 @@ def _parse_block_text(
     answered_at = ""
     answered_by: re.Match[str] | None = None
     reopened_at = ""
+    previous_answer = ""
     refused_answers: tuple[str, ...] = ()
     pages_as_asked = ""
     # Issue athenaeum#1290: confirmation-only metadata, keyed by
@@ -1080,6 +1084,8 @@ def _parse_block_text(
         if stripped.startswith(_SUPERSEDED_ANSWER_PREFIX):
             # athenaeum#4194: history only, never part of the answer.
             in_description = False
+            if _REWORD_MARK in stripped:
+                previous_answer = stripped.removeprefix(_SUPERSEDED_ANSWER_PREFIX).strip()
             continue
         if stripped.startswith(_PAGES_AS_ASKED_PREFIX):
             in_description = False
@@ -1197,6 +1203,7 @@ def _parse_block_text(
         reopened_at=reopened_at,
         refused_answers=refused_answers,
         pages_as_asked=pages_as_asked,
+        previous_answer=previous_answer,
         decision_kind=confirmation_fields.get("decision_kind", "question"),
         raiser=confirmation_fields.get("raiser", ""),
         repo=confirmation_fields.get("repo", ""),
@@ -4247,6 +4254,7 @@ def list_unanswered(
             # ``raise_decision``. Additive field — existing callers that
             # don't look at it are unaffected.
             "raised_by": pq.raised_by,
+            **({"previous_answer": pq.previous_answer} if pq.previous_answer else {}),
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered

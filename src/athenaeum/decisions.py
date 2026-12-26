@@ -779,6 +779,8 @@ def question_to_decision(
         "description": pq.description,
         "raised_by": pq.raised_by,
     }
+    if pq.previous_answer:
+        payload["previous_answer"] = pq.previous_answer
     if with_proposal:
         payload["proposal"] = _extract_proposal_block(pq.raw_block)
     subjects = _question_subjects(pq, resolver or SubjectResolver(None))

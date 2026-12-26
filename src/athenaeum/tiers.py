@@ -45,6 +45,7 @@ one-directional (acyclic) top layer.
 from __future__ import annotations
 
 import bisect
+import copy
 import hashlib
 import json
 import logging
@@ -52,6 +53,7 @@ import re
 import textwrap
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -59,6 +61,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Iterable,
     Mapping,
     NamedTuple,
     Protocol,
@@ -172,6 +175,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
@@ -2755,6 +2759,11 @@ Rules:
   with no entity-worthy content, return an empty array."""
 )
 
+#: How much of a note the classifier reads.
+CLASSIFY_CONTENT_CHARS = 4000
+#: The most of a note the second call for hinted people is given (athenaeum#4303).
+LATE_PEOPLE_CHARS = 8000
+
 CLASSIFY_USER_TEMPLATE = """## Raw observation
 {content}
 
@@ -3000,6 +3009,7 @@ def tier2_request_params(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for one Tier-2 classification call.
 
@@ -3023,7 +3033,7 @@ def tier2_request_params(
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
     user_msg = CLASSIFY_USER_TEMPLATE.format(
-        content=fence_untrusted(raw.content, tag="user_document", max_chars=4000),
+        content=fence_untrusted(raw.content, tag="user_document", max_chars=content_chars),
         matched_names=", ".join(matched_names) if matched_names else "(none)",
         valid_types=", ".join(valid_types),
         valid_tags=", ".join(valid_tags),
@@ -3085,6 +3095,7 @@ def tier2_classify(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> list[ClassifiedEntity]:
     """Use a fast LLM to classify entities in the raw text.
 
@@ -3130,6 +3141,7 @@ def tier2_classify(
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
+        content_chars=content_chars,
     )
 
     response = _timed_llm_call(
@@ -3198,6 +3210,7 @@ def tier2_classify(
             owner=owner,
             person_candidates=person_candidates,
             relevance_policy=relevance_policy,
+            content_chars=content_chars,
         )
         if not retry_stats.degraded and not retry_stats.truncated:
             # Recovered — clear the truncation recorded on the first attempt so
@@ -3672,6 +3685,7 @@ def tier2_reclassify_larger_budget(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> tuple[list[ClassifiedEntity], Tier2ParseStats]:
     """Re-run one Tier-2 classify with the LARGER retry budget (issue athenaeum#476).
 
@@ -3718,6 +3732,7 @@ def tier2_reclassify_larger_budget(
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
+        content_chars=content_chars,
     )
     params["max_tokens"] = resolve_max_tokens(
         "classify_retry",
@@ -4512,10 +4527,155 @@ class UnreadableClassificationError(RuntimeError):
         self.truncated = truncated
 
 
+def late_person_passages(
+    content: str, people: Sequence[tuple[str, str, Sequence[str]]]
+) -> tuple[str, list[str], dict[str, list[tuple[int, str]]]]:
+    """``(passages, uids they are about, passages left out by name)`` (athenaeum#4303).
+
+    *people* is ``(uid, name, aliases)`` of the hinted people. A passage counts
+    when it names one of them and reaches past what the classifier reads. People
+    take turns, one passage each with the one after it, so that one person named
+    everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
+    """
+    if len(content) <= CLASSIFY_CONTENT_CHARS:
+        return "", [], {}
+    content = unicodedata.normalize("NFC", content)
+    pieces = _note_pieces(content)
+    firsts = Counter(name.split()[0].lower() for _uid, name, _a in people if name.split())
+    wanted: dict[str, tuple[str, list[int]]] = {}
+    for uid, name, aliases in people:
+        words = name.split()
+        first = words[0] if len(words) > 1 and firsts[words[0].lower()] == 1 else ""
+        found: set[int] = set()
+        for called in (name, *(a for a in aliases if len(a) >= 3)):
+            mentions, sections = _naming_pieces(
+                content, pieces, called, first if called == name else ""
+            )
+            found |= mentions | sections
+        late = sorted(i for i in found if pieces[i][1] > CLASSIFY_CONTENT_CHARS)
+        if late:
+            wanted[uid] = (name, late)
+    taken: set[int] = set()
+    used = 0
+
+    def take(i: int) -> bool:
+        nonlocal used
+        if i in taken:
+            return True
+        cost = pieces[i][1] - pieces[i][0] + len(_GAP) + 4
+        if used + cost > LATE_PEOPLE_CHARS:
+            return False
+        taken.add(i)
+        used += cost
+        return True
+
+    for turn in range(max((len(late) for _n, late in wanted.values()), default=0)):
+        for _name, late in wanted.values():
+            if turn < len(late) and take(late[turn]) and late[turn] + 1 < len(pieces):
+                take(late[turn] + 1)
+    parts: list[str] = []
+    last = -1
+    for i in sorted(taken):
+        if parts and i != last + 1:
+            parts.append(f"\n\n{_GAP}\n\n")
+        parts.append(content[pieces[i][0] : pieces[i][1]])
+        last = i
+    left = {
+        name: [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in late if i not in taken]
+        for name, late in wanted.values()
+    }
+    return "".join(parts), list(wanted), {n: rest for n, rest in left.items() if rest}
+
+
+def person_aliases(registry: Any, uids: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """``uid -> aliases`` of the hinted people the registry knows."""
+    if registry is None:
+        return {}
+    entries = {uid: registry.get_by_uid(uid) for uid in uids}
+    return {uid: entry.aliases for uid, entry in entries.items() if entry is not None}
+
+
+def hint_claim_cap(content: str) -> int | None:
+    """The most claims about people one note writes; ``None`` for the usual cap.
+
+    athenaeum#4303: the usual cap was set for what the classifier reads at once. A
+    longer note is read in two calls, so it may write one claim for each person who
+    can be hinted.
+    """
+    if len(content) <= CLASSIFY_CONTENT_CHARS:
+        return None
+    return PERSON_HINT_MAX_CANDIDATES
+
+
+def late_person_claims(
+    raw: RawFile,
+    candidates: "list[dict[str, str]]",
+    aliases: Mapping[str, Sequence[str]],
+    matched_names: list[str],
+    valid_types: list[str],
+    valid_tags: list[str],
+    valid_access: list[str],
+    client: LLMBackend,
+    *,
+    store: storage.StorageFacade | None,
+    location: str | None,
+    usage: TokenUsage | None,
+    config: dict[str, Any] | None,
+    stats: "Tier2ParseStats",
+    relevance_policy: "RelevancePolicy | None",
+) -> tuple[list[ClassifiedEntity], dict[str, list[tuple[int, str]]]]:
+    """Claims about hinted people from past what the classifier reads (athenaeum#4303).
+
+    At most one more classify call for the note, made only when there are such
+    passages, with the same request as the first over those passages. Only claims
+    about the people asked about are returned: a new entity found here is not
+    created. Also returns the passages that did not fit, by name.
+    """
+    people = [(c["uid"], c["name"], aliases.get(c["uid"], ())) for c in candidates]
+    passages, uids, left = late_person_passages(raw.content, people)
+    if not uids:
+        return [], left
+    late = copy.copy(raw)
+    late._content = passages
+    found = tier2_classify(
+        late,
+        matched_names,
+        valid_types,
+        valid_tags,
+        valid_access,
+        client,
+        store=store,
+        location=location,
+        usage=usage,
+        config=config,
+        stats=stats,
+        person_candidates=[c for c in candidates if c["uid"] in uids],
+        relevance_policy=relevance_policy,
+        content_chars=LATE_PEOPLE_CHARS + 1000,
+    )
+    return [c for c in found if c.from_person_hint], left
+
+
+def join_claims(
+    first: list[ClassifiedEntity], late: Sequence[ClassifiedEntity]
+) -> list[ClassifiedEntity]:
+    """One claim per person: what the second call adds joins the first's."""
+    by_uid = {c.existing_uid: c for c in first if c.from_person_hint}
+    for claim in late:
+        said = by_uid.get(claim.existing_uid)
+        if said is None:
+            first.append(claim)
+            by_uid[claim.existing_uid] = claim
+        elif claim.observations not in said.observations:
+            said.observations = f"{said.observations}\n{claim.observations}"
+    return first
+
+
 def left_out_escalations(
     actions: Sequence[EntityAction],
     left_out: Mapping[str, list[tuple[int, str]]],
     source_ref: str,
+    people: Mapping[str, list[tuple[int, str]]] | None = None,
 ) -> list[EscalationItem]:
     """At most one question for a note, when passages naming its pages did not fit.
 
@@ -4528,6 +4688,10 @@ def left_out_escalations(
         if not rest:
             continue
         pages.append(action.name)
+        passages.update(rest)
+    for name, rest in (people or {}).items():
+        if name not in pages:
+            pages.append(name)
         passages.update(rest)
     if not pages:
         return []

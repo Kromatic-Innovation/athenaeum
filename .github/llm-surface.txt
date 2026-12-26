@@ -81,6 +81,11 @@ src/athenaeum/tiers.py::tier3_create
 src/athenaeum/tiers.py::tier3_merge
 src/athenaeum/tiers.py::tier3_merge_params
 src/athenaeum/tiers.py::note_excerpt
+src/athenaeum/tiers.py::late_person_passages
+src/athenaeum/tiers.py::late_person_claims
+src/athenaeum/tiers.py::join_claims
+src/athenaeum/tiers.py::hint_claim_cap
+src/athenaeum/tiers.py::tier2_request_params
 src/athenaeum/tiers.py::tier3_merge_full
 
 # --- machine-derived D2: every prompt constant registered in

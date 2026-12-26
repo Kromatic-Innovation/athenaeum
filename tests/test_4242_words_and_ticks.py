@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -255,7 +256,7 @@ def test_a_pass_that_starts_late_still_gets_further_each_time(
     root, wiki = _root(home)
     held = [_block(n, {"uid": "p0"}, answer="perhaps") for n in range(3)]
     _pending(wiki, [*held, _block(9, {"uid": "p1"}, answer="reject")])
-    clock = itertools.count(0, 10_000)
+    clock = itertools.count(int(time.monotonic()), 10_000)
     fake = SimpleNamespace(monotonic=lambda: float(next(clock)))
     monkeypatch.setattr(_cmd_index, "time", fake)
 
@@ -287,7 +288,7 @@ def test_a_slow_pass_reaches_a_new_file_after_the_used_ones(
     for n in range(5):
         _decision_file(answers_dir, f"2026010{n + 1}T000000Z", f"{n:012x}")
     _decision_file(answers_dir, "20261226T000000Z", pq.id)
-    clock = itertools.count(0, 10_000)
+    clock = itertools.count(int(time.monotonic()), 10_000)
     fake = SimpleNamespace(monotonic=lambda: float(next(clock)))
     monkeypatch.setattr(_cmd_index, "time", fake)
 
@@ -302,7 +303,7 @@ def test_a_slow_plain_ingest_reaches_the_last_question(
     root, wiki = _root(home)
     held = [_block(n, {"uid": "p0"}, answer="perhaps") for n in range(4)]
     _pending(wiki, [*held, _block(9, {"uid": "p1"}, answer="reject")])
-    clock = itertools.count(0, 10_000)
+    clock = itertools.count(int(time.monotonic()), 10_000)
     fake = SimpleNamespace(monotonic=lambda: float(next(clock)))
     monkeypatch.setattr(_cmd_index, "time", fake)
 
