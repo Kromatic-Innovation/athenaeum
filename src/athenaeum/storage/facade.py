@@ -1231,12 +1231,10 @@ def _revive(description: _Description) -> StorageFacade:
 
 
 def _audit_ledgers() -> list[Path]:
-    """The access-audit ledger of every live facade that has a cache directory of its own."""
+    """The access-audit ledger of every live facade."""
     relpath = local.kind("access_audit").relpath
-    caches = {
-        facade._cache_dir for facade in list(_OPEN_FACADES) if facade._cache_dir is not None
-    }
-    found = {local.cache_root(cache) / relpath for cache in caches}
+    caches = {facade._audit_cache_dir for facade in list(_OPEN_FACADES)}
+    found = {cache / relpath for cache in caches}
     for cache in caches:
         found.update(ledger_bounds.Segments(cache).paths())
     return sorted(found)

@@ -1955,8 +1955,11 @@ def _could_append(k: Kind, path: Path) -> bool:
     """
     _guard(k, path)
     try:
-        os.close(os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)))
-        return True
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            return os.fstat(fd).st_nlink == 1  # an append refuses a hard link
+        finally:
+            os.close(fd)
     except FileNotFoundError:
         pass
     except OSError:
@@ -1966,10 +1969,12 @@ def _could_append(k: Kind, path: Path) -> bool:
             if not stat.S_ISDIR(os.stat(folder).st_mode):
                 return False
         except FileNotFoundError:
+            if folder.is_symlink():
+                return False  # dangling: no folder can be made there
             continue
         except OSError:
             return False
-        return os.access(folder, os.W_OK | os.X_OK)
+        return os.access(folder, os.R_OK | os.W_OK | os.X_OK)
     return False
 
 

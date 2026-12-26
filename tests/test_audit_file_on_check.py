@@ -4,6 +4,7 @@ writes to the cache it was opened with (athenaeum#3181)."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,40 @@ def test_a_log_that_cannot_be_written_is_still_said_so(tmp_path: Path, how: str)
         assert not ledger.could_append()
     finally:
         cache.chmod(0o700)
+
+
+def test_a_hard_linked_log_and_a_dangling_cache_folder_are_said_so(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    _log(cache).write_text("")
+    os.link(_log(cache), tmp_path / "other-name")
+    assert not ledger_bounds.Segments(cache).active().could_append()
+    link = tmp_path / "gone"
+    link.symlink_to(tmp_path / "nowhere")
+    assert not ledger_bounds.Segments(link).active().could_append()
+
+
+def test_a_folder_that_cannot_be_read_is_said_so(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(0o300)
+    try:
+        assert not ledger_bounds.Segments(cache).active().could_append()
+    finally:
+        cache.chmod(0o700)
+
+
+def test_the_decision_log_follows_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine, later = tmp_path / "mine", tmp_path / "later"
+    mine.mkdir()
+    later.mkdir()
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(mine))
+    store = _open(tmp_path, _config(access=POLICY))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(later))  # a later test, or caller
+    store._gate(CLI, "read", ["vault"])
+    ledger_bounds.flush()
+    assert _log(mine).read_text(encoding="utf-8").strip()
+    assert any(path.is_file() for path in (mine / "access-decisions").rglob("*"))
+    assert list(later.iterdir()) == []
