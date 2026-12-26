@@ -300,6 +300,11 @@ def test_a_refused_request_keeps_the_providers_error_type() -> None:
 
     assert batch.is_about_the_request(error_type, message)
 
+    refused.args = ("Your credit balance is too low",)
+    _raw, error_type, message, _group = batch._live_call_error(None, refused)  # type: ignore[arg-type]
+
+    assert not batch.is_about_the_request(error_type, message)
+
 
 def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: Path) -> None:
     from tests.evals.test_late_people_eval import load_cases, run_case, score_case
@@ -319,7 +324,7 @@ def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: P
     for right in ("Named treasurer from May 1st.", "New treasurer as of 2026-05-01."):
         assert score_case(case, {**claims, "zq000001": right})[0]
     wrong = {
-        "zq000001": ("Treasurer from May; also moving to Lisbon.", "Maybe treasurer."),
+        "zq000001": ("Treasurer from May; also moving to Lisbon.", "Maybe treasurer.", "May become treasurer."),
         "zq000002": (
             "Moves to Lisbon in May.",
             "Moves to Lisbon on 1 May.",

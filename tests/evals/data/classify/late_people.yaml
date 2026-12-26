@@ -4,7 +4,7 @@
   people:
     - uid: zq000001
       name: Quillon Vastrade
-      expects_any: [["treasurer"], ["may", "05"]]
+      expects_any: [["treasurer"], ["1 may", "may 1", "may 1st", "1st", "05"]]
       forbids: ["lisbon", "june"]
     - uid: zq000002
       name: Mirela Okonvar
