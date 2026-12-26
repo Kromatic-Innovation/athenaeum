@@ -253,7 +253,7 @@ def test_a_damaged_page_with_another_name_holds_only_by_its_file_name(
 
 
 @pytest.mark.parametrize("decision_type", ["question", "audit"])
-def test_only_an_audit_keeps_a_persons_answer_over_a_newer_agents(
+def test_a_newer_agents_answer_that_cannot_apply_sets_no_persons_aside(
     kb: Path, capsys: pytest.CaptureFixture[str], decision_type: str
 ) -> None:
     from athenaeum.decision_answers import apply_decision_answers
@@ -271,9 +271,12 @@ def test_only_an_audit_keeps_a_persons_answer_over_a_newer_agents(
     report = apply_decision_answers(storage.facade_for(kb))
 
     superseded = [o.path.name for o in report.outcomes if o.error_code == "superseded"]
-    assert superseded == (
-        [] if decision_type == "audit" else [f"20260101T000000Z-{decision_type}-abc.md"]
-    )
+    assert superseded == []
+    if decision_type == "question":
+        # athenaeum#4259: an agent's file replaces a person's only when it was
+        # applied. There is no such question, so both are tried and both refused.
+        tried = sorted(o.path.name for o in report.outcomes if not o.applied)
+        assert tried == sorted(path.name for path in answers_dir.glob("*-question-abc.md"))
 
 
 @pytest.mark.parametrize("kind", ["unknown", "human"])

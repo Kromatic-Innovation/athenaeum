@@ -16,6 +16,7 @@ Layering: L3; imports storage, models, the settings and the store boundary.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -23,12 +24,18 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import resolve_cache_dir, resolve_extra_intake_roots
+from athenaeum.config import (
+    StorageConfigError,
+    resolve_cache_dir,
+    resolve_extra_intake_roots,
+)
 from athenaeum.contact_index_cache import load_with_stats
 from athenaeum.erasure import key_source_from_config
 from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify
 from athenaeum.storage import local
 from athenaeum.store_boundary import extra_surface_roots
+
+log = logging.getLogger(__name__)
 
 SIGHTING_HOURS = 24
 #: A first sighting older than this comes from a wrong clock, and is taken again.
@@ -223,12 +230,18 @@ class Places:
                 if not self.files(place):
                     continue
                 root = self._roots[place]
+                try:
+                    key_source = key_source_from_config(
+                        self._config, self._store, cache_dir=cache_dir
+                    )
+                except StorageConfigError as exc:
+                    log.warning("answers: sensitive records not looked up: %s", exc)
+                    why_not = f"the erasure key source is not usable ({exc})"
+                    break
                 index, _ = load_with_stats(
                     root,
                     cache_dir,
-                    key_source=key_source_from_config(
-                        self._config, self._store, cache_dir=cache_dir
-                    ),
+                    key_source=key_source,
                     uid_only=True,
                     skipped=lambda path, _exc: unread.append(path),
                 )
@@ -250,10 +263,12 @@ class Places:
                         text = None if raw is None else raw.decode("utf-8")
                     except _UNREADABLE:
                         text = None
-                    if text is None or has_unreadable_frontmatter(text):
+                    meta = {} if text is None else parse_frontmatter(text)[0]
+                    # An empty record, or one with no front matter, may be half synced.
+                    if not meta or has_unreadable_frontmatter(text or ""):
                         why_not = f"a record on {place} cannot be read, and it may be that one"
                         continue
-                    ids.update(_uids_in(text, parse_frontmatter(text)[0]))
+                    ids.update(_uids_in(text or "", meta))
             if unread:
                 why_not = "a sensitive record cannot be read, and it may be that one"
             self._records = ids, why_not
