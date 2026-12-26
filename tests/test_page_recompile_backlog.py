@@ -377,7 +377,7 @@ class TestStatusJson:
     ) -> None:
         root = _seed(tmp_path)
 
-        rc = main(["status", "--path", str(root), "--json"])
+        rc = main(["status", "--path", str(root), "--json", "--scan"])
 
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
@@ -395,7 +395,7 @@ class TestStatusJson:
         """"the SAME numbers": derived from one snapshot, not two
         independently-computed surfaces."""
         root = _seed(tmp_path)
-        main(["status", "--path", str(root), "--json"])
+        main(["status", "--path", str(root), "--json", "--scan"])
         payload = json.loads(capsys.readouterr().out)
 
         text = format_status(status(_OPENER(root)))

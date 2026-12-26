@@ -48,6 +48,12 @@ def add_doctor_subparser(subparsers: argparse._SubParsersAction) -> None:
         "will start. Exits non-zero on any failed check.",
     )
     doctor_parser.add_argument(
+        "--scan",
+        action="store_true",
+        help="Also run the checks that read every page. Without it they report "
+        "their last measurement, with its time.",
+    )
+    doctor_parser.add_argument(
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
@@ -122,6 +128,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 options["fix"] = f"repair the git repository at {knowledge_root}"
         results = doctor._checks_without_store(str(exc), config, **options)
     else:
-        results = doctor.run_checks(store, **options)
+        results = doctor.run_checks(store, scan=bool(getattr(args, "scan", False)), **options)
     print(doctor.format_report(results))
     return doctor.exit_code(results)
