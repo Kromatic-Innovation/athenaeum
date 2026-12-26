@@ -594,7 +594,8 @@ def _safe_load_frontmatter(block: str) -> Any:
     if _C_SAFE_LOADER is not None and not _too_deep_for_c(block):
         try:
             return yaml.load(block, Loader=_C_SAFE_LOADER)
-        except yaml.YAMLError:
+        # Some constructors recurse in Python, such as a long chain of merge keys.
+        except (yaml.YAMLError, RecursionError):
             pass
     return _pure_safe_load(block)
 
@@ -786,7 +787,7 @@ def parse_frontmatter_selective(
     else:
         try:
             meta = _construct_selective_mapping(block, wanted)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
             meta = _fallback_full_parse()
     if meta is None:
         return {}, text
