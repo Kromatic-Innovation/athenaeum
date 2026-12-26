@@ -166,7 +166,7 @@ wb23-spend-batch,tests/test_4191_batch_excluded_index.py
 wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
 wb10-merge-dedupe,tests/test_4193_merge_screen_config.py
-wb15-raw-recovery,tests/test_4222_batch_request_errors.py
+wb23-spend-batch,tests/test_4222_batch_request_errors.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
