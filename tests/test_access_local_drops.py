@@ -955,3 +955,44 @@ def test_a_second_intake_root_is_judged_by_its_own_name(
 
     assert bool(list((root / "wiki").glob("auto-*tabs*.md"))) is not partners
     assert memory.exists() is partners
+
+
+@pytest.mark.parametrize(
+    "entries, mine",
+    [
+        (["raw/auto-memory/../second"], "auto-memory"),
+        (["raw/second", "raw/alias"], "alias"),
+        (["raw/alias", "raw/second"], "second"),
+    ],
+    ids=["dotted-name", "owners-name-last", "owners-name-first"],
+)
+def test_a_root_is_left_if_any_name_of_it_is_not_the_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[str], mine: str
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "assistant"))
+    outside = tmp_path / "assistant" / "projects" / "second"
+    memory = _put(
+        outside,
+        "proj/feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nUse tabs.\n",
+    )
+    root = _store(tmp_path, _policy({"default": "service:partner", mine: "owner"}))
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    config["recall"] = {"extra_intake_roots": entries}
+    (root / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "second").symlink_to(outside)
+    declared = [{"link": "raw/second", "target": str(outside.resolve())}]
+    if "raw/alias" in entries:
+        (root / "raw" / "alias").symlink_to(outside)
+        declared.append({"link": "raw/alias", "target": str(outside.resolve())})
+    config["storage"]["intake_roots"] = declared
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    gc.collect()
+    _fake(monkeypatch)
+
+    # one folder under two names ends the index refresh of session-end with 1,
+    # before and after this: the index refuses two roots with one prefix
+    assert _local_work(root, tmp_path / "cache", monkeypatch)[:3] == [0, 0, 0]
+
+    assert not list((root / "wiki").glob("auto-*tabs*.md"))
+    assert memory.is_file()

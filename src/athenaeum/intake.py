@@ -770,21 +770,27 @@ def _leave_linked(
     folder: str,
     where: Path,
     asked: dict[Path, bool],
+    *others: str,
 ) -> bool:
     """Whether the files of *where*, a folder behind a link, are left alone.
 
     Such a file is never labelled, so it is taken only when ``access: drops:`` gives
-    *folder*, its name under ``raw/``, to the owner. Asked once a folder, with an
-    ordinary name: a ``_`` name is no drop, and would answer for the whole folder.
+    *folder*, its name under ``raw/``, to the owner, and every one of *others*, the
+    further names it is configured by. Asked once a folder, with an ordinary name:
+    a ``_`` name is no drop, and would answer for the whole folder.
     """
     if where not in asked:
-        asked[where] = store.raw.would_hold(f"{folder}/x.md", config)
+        held = next(
+            (n for n in (folder, *others) if store.raw.would_hold(f"{n}/x.md", config)),
+            None,
+        )
+        asked[where] = held is not None
         if asked[where]:
             log.warning(
                 "intake: %s is left: it is behind a link, so its files get no label, "
                 "and access: drops: does not give %s to the owner",
                 where,
-                folder,
+                held,
             )
     return asked[where]
 
@@ -797,28 +803,35 @@ def _behind_link(path: Path, top: Path) -> bool:
 
 def _intake_root_names(
     knowledge_dir: Path, config: dict[str, Any] | None
-) -> dict[Path, tuple[str, bool]]:
-    """Each extra intake root: its name under ``raw/``, and whether a link leads there.
+) -> dict[Path, tuple[tuple[str, ...], bool]]:
+    """Each extra intake root: its names under ``raw/``, and whether a link leads there.
 
     Keyed by the resolved folder, which is what discovery walks. A root outside the
     knowledge folder has the name the store gives it, and counts as linked: nothing
     there can be labelled.
     """
     raw_home = _resolved(knowledge_dir / "raw")
-    names: dict[Path, tuple[str, bool]] = {}
+    names: dict[Path, tuple[tuple[str, ...], bool]] = {}
     for entry in extra_intake_entries(config):
         place = Path(entry).expanduser()
         if not place.is_absolute():
             place = knowledge_dir / place
         at = _resolved(place)
+        # ``..`` is taken out before the name is read, unless that would name
+        # another folder than the one walked.
+        plain = Path(os.path.normpath(place))
+        if _resolved(plain) == at:
+            place = plain
         if knowledge_dir / "raw" in place.parents:
             name = place.relative_to(knowledge_dir / "raw").as_posix()
-            names[at] = name, _behind_link(place, knowledge_dir)
+            linked = _behind_link(place, knowledge_dir)
         elif raw_home in at.parents:
-            names[at] = at.relative_to(raw_home).as_posix(), False
+            name, linked = at.relative_to(raw_home).as_posix(), False
         else:
-            name = storage.extra_intake_name(os.path.abspath(place))
-            names[at] = name.removeprefix("raw/"), True
+            name = storage.extra_intake_name(os.path.abspath(place)).removeprefix("raw/")
+            linked = True
+        before, was_linked = names.get(at, ((), False))
+        names[at] = (*before, name), linked or was_linked
     return names
 
 
@@ -978,8 +991,8 @@ def discover_auto_memory_files(
         root_view = storage.dir_view(root, external_roots=external_roots)
         if not root_view.present():
             continue
-        # the root's name under raw/, which is what access: drops: names
-        folder, root_is_linked = root_names.get(_resolved(root), ("auto-memory", False))
+        # the root's names under raw/, which are what access: drops: goes by
+        folders, root_is_linked = root_names.get(_resolved(root), (("auto-memory",), False))
         # Directory-only iteration at the root level. This is how we
         # skip _migration-log.jsonl and any other non-scope sibling
         # files without relying on the .md glob alone.
@@ -1197,8 +1210,10 @@ def discover_auto_memory_files(
                 # A file behind a link is never labelled, and the listing of raw files
                 # may not show it, so it is asked by name, once a folder. That it can
                 # be read says nothing: a later run reads links an earlier one recorded.
-                if linked and _leave_linked(store, config, f"{folder}/{scope}", scope_dir, left):
-                    continue
+                if linked:
+                    named = [f"{folder}/{scope}" for folder in folders]
+                    if _leave_linked(store, config, named[0], scope_dir, left, *named[1:]):
+                        continue
                 refused = False
                 try:
                     if linked:
