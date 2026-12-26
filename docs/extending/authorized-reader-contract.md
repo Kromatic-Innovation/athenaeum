@@ -206,11 +206,11 @@ from athenaeum.pii import (
     read_identifier_facts,
 )
 
-def eligible_for_campaign(knowledge_root, config, addresses):
+def eligible_for_campaign(store, config, addresses):
     """Suppression-gate-shaped: which addresses may this campaign contact."""
     try:
         facts_by_address = dict(
-            read_identifier_facts(knowledge_root, config, addresses)
+            read_identifier_facts(store, config, addresses)
         )
     except ExcludedSurfaceUnavailable:
         # Fail closed at the CALLER too: an unreadable surface means "we do

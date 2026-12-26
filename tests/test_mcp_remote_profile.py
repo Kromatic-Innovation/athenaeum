@@ -50,6 +50,7 @@ from athenaeum.remote_policy import (
     build_remote_policy,
 )
 from athenaeum.storage import facade_for
+from tests.store_support import unopened_store
 
 #: `pii` routed off-corpus; the shape of the live `~/knowledge/athenaeum.yaml`
 #: and of `tests/test_recall_with_pii.py`'s own fixture config.
@@ -242,7 +243,7 @@ def corpus(tmp_path: Path) -> Path:
         "Alex Widget works on widget calibration.\n",
         encoding="utf-8",
     )
-    records = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    records = pii.contacts_surface_root(unopened_store(knowledge), EXCLUDED_CONFIG)
     records.mkdir(parents=True, exist_ok=True)
     (records / "alex-contact.md").write_text(
         "---\nuid: alex\npii: true\nemails:\n"

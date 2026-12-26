@@ -1272,9 +1272,6 @@ def compute_apply(
     # The knowledge root is the default wiki's parent whichever wiki is meant, so a surface
     # location and the default wiki read the same root (athenaeum#3919).
     knowledge_root = store.directory("wiki").parent
-    # A store over a bare wiki folder (a wiki path resolved while no store owned it) is
-    # its own wiki: it has no knowledge root to put a new page under (athenaeum#3919).
-    bare_wiki_store = store.directory("wiki") == store.directory()
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     issues: list[PlanIssue] = []
 
@@ -1283,17 +1280,6 @@ def compute_apply(
         a non-indexed surface is refused as a plan issue. Also applies the
         surface's ``opaque_filenames`` choice to *entity* (athenaeum#3077)."""
         # The destination resolves against *store* as the knowledge root (athenaeum#3919).
-        # A store over a bare wiki folder is not one: its pages would land in a folder
-        # under the wiki, so the new page is refused as a plan issue.
-        if bare_wiki_store:
-            issues.append(
-                PlanIssue(
-                    "bare-wiki-store",
-                    "the store is over a bare wiki folder, not a knowledge root; open the "
-                    "knowledge root's store with storage.facade_for",
-                )
-            )
-            return None
         try:
             dest = destination_for_new_entity(entity, config, store, entity_type=entity_type)
             # athenaeum#3174: a name the vault already holds is an update

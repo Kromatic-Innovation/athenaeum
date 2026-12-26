@@ -399,7 +399,7 @@ def run_drain(
             # store stands for its own wiki; any other wiki has no store to read in-flight
             # reservations from, so the note names the billed spend alone. The note is a
             # hint that must never break the drain, so a store that will not open falls
-            # back to the root's detached store.
+            # back to the store the drain was given.
             note_store: StorageFacade | None = None
             knowledge_dir = store.directory()
             if wiki_dir == knowledge_dir / "wiki":

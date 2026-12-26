@@ -46,11 +46,10 @@ from athenaeum.librarian import (
 from athenaeum.mcp_server import remember_write
 from athenaeum.merge import compile_as_of
 from athenaeum.models import TokenUsage
-from athenaeum.storage import as_store, facade_for, load_config, wiki_dir
 from athenaeum.storage import facade as facade_mod
+from athenaeum.storage import facade_for, load_config, wiki_dir
 from athenaeum.storage.runlock import RunLock
-from tests.reader_support import facade_over
-from tests.store_support import run_roots
+from tests.store_support import run_roots, unopened_store
 from tests.test_3178_raw_screen_hold import (  # noqa: F401  (the autouse fixture is imported)
     DISCARDED,
     ROUTED,
@@ -127,8 +126,7 @@ def _detach_readers(root: Path, mp: pytest.MonkeyPatch) -> None:
     """
     from athenaeum.librarian import RunContext
 
-    store = facade_over(root)
-    facade_mod._OPEN_FACADES.discard(store)
+    store = unopened_store(root)
     reader = store.content_reader()
     mp.setattr(RunContext, "content_reader", lambda self: reader)
     mp.setattr("athenaeum.merge.content_reader_for", lambda *a, **k: reader)
@@ -161,7 +159,11 @@ def _stamp_claim_kind_scenario(
 
     def run_() -> None:
         _stamp_unclassified_claim_kinds(  # claim_kind.stamp_claim_kind: put
-            [am], _client('{"claim_kind": "opinion"}'), None, TokenUsage(), store=as_store(root)
+            [am],
+            _client('{"claim_kind": "opinion"}'),
+            None,
+            TokenUsage(),
+            store=unopened_store(root),
         )
         assert am.claim_kind == "opinion"
         assert "claim_kind: opinion" in path.read_text(encoding="utf-8")
@@ -178,7 +180,7 @@ def _stamp_bucket_scenario(
 
     def run_() -> None:
         _stamp_unbucketed_auto_memory(  # decay_bucket.stamp_decay_bucket: put
-            [am], _client('{"bucket": "weekly"}'), None, TokenUsage(), store=as_store(root)
+            [am], _client('{"bucket": "weekly"}'), None, TokenUsage(), store=unopened_store(root)
         )
         assert am.bucket == "weekly"
         assert "bucket: weekly" in path.read_text(encoding="utf-8")
@@ -224,10 +226,9 @@ def _bridge_scenario(
 ) -> tuple[Path, Callable[[], None]]:
     env = request.getfixturevalue("make_env")()
     note = _write_memory(env.knowledge, "oat-milk", "I prefer oat milk in coffee.\n")
-    detached = facade_over(env.knowledge)
-    facade_mod._OPEN_FACADES.discard(detached)
+    detached = unopened_store(env.knowledge)
     reader = detached.content_reader()
-    files = discover_auto_memory_files(storage.as_store(env.knowledge), reader=reader)
+    files = discover_auto_memory_files(unopened_store(env.knowledge), reader=reader)
     ctx = SimpleNamespace(
         config=load_config(env.knowledge),
         raw_root=env.knowledge / "raw",
@@ -255,15 +256,14 @@ def _compile_auto_memory_scenario(
     tmp_path: Path, mp: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> tuple[Path, Callable[[], None]]:
     root = request.getfixturevalue("temporal_root")
-    detached = facade_over(root)
-    facade_mod._OPEN_FACADES.discard(detached)
-    files = discover_auto_memory_files(storage.as_store(root), reader=detached.content_reader())
+    detached = unopened_store(root)
+    files = discover_auto_memory_files(unopened_store(root), reader=detached.content_reader())
     _detach_readers(root, mp)
 
     def run_() -> None:
         entries = _compile_auto_memory(  # merge._route_merged_entry_write + mkdir
             files,
-            as_store(root),
+            unopened_store(root),
             config=None,
             dry_run=False,
             client=None,
@@ -301,7 +301,7 @@ def _compile_as_of_scenario(
 
     def run_() -> None:
         # compile_as_of: mkdir
-        entries = compile_as_of(as_store(root), date(2024, 6, 1), storage.dir_view(out))
+        entries = compile_as_of(unopened_store(root), date(2024, 6, 1), storage.dir_view(out))
         assert len(entries) == 1
         assert list(out.glob("auto-*.md"))
 
@@ -330,8 +330,7 @@ def _raw_screen_scenario(
     )
     # athenaeum#3919: run()'s caller hands it a store; a detached one, so the phase
     # still opens the first live store itself.
-    detached = facade_over(kb)
-    facade_mod._OPEN_FACADES.discard(detached)
+    detached = unopened_store(kb)
     run_roots(ctx, store=detached)
 
     def run_() -> None:
@@ -500,7 +499,7 @@ def test_a_dry_run_compile_opens_no_store(tmp_path: Path, monkeypatch: pytest.Mo
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
     _compile_auto_memory(
-        [], as_store(root), config=None, dry_run=True, client=None, changed_paths=None
+        [], unopened_store(root), config=None, dry_run=True, client=None, changed_paths=None
     )
     assert opened == []
 
@@ -528,8 +527,8 @@ def test_a_stamping_pass_that_cannot_open_its_store_stamps_nothing_and_does_not_
     before = path.read_text(encoding="utf-8")
     am = SimpleNamespace(claim_kind="", path=path, bucket="")
     client = _client('{"claim_kind": "fact", "bucket": "daily"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=as_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=as_store(root))
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     assert path.read_text(encoding="utf-8") == before
     assert am.claim_kind == "" and am.bucket == ""
     client.messages.create.assert_not_called()
@@ -543,7 +542,7 @@ def test_stamping_under_a_store_above_the_knowledge_root(tmp_path: Path) -> None
     held = facade_for(outer)
     am = SimpleNamespace(claim_kind="", path=path)
     _stamp_unclassified_claim_kinds(
-        [am], _client('{"claim_kind": "fact"}'), None, TokenUsage(), store=as_store(root)
+        [am], _client('{"claim_kind": "fact"}'), None, TokenUsage(), store=unopened_store(root)
     )
     del held
     assert am.claim_kind == "fact"
@@ -580,8 +579,8 @@ def test_the_stamps_reach_a_symlinked_memory_directory(tmp_path: Path) -> None:
     (scope / "linked").symlink_to(elsewhere, target_is_directory=True)
     am = SimpleNamespace(claim_kind="", bucket="", path=scope / "linked" / path.name)
     client = _client('{"claim_kind": "opinion", "bucket": "weekly"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=as_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=as_store(root))
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     text = path.read_text(encoding="utf-8")
     assert "claim_kind: opinion" in text and "bucket: weekly" in text
 
@@ -601,6 +600,6 @@ def test_a_store_refusal_on_a_stamp_leaves_the_file_unstamped_and_does_not_raise
     path = _memory_file(root)
     am = SimpleNamespace(claim_kind="", bucket="", path=path)
     client = _client("{}")
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=as_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=as_store(root))
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     assert am.claim_kind == "" and am.bucket == ""

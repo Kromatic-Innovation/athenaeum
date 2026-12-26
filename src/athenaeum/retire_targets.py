@@ -771,7 +771,7 @@ def _apply_contacts(
     kr = local.probe(kdir).resolved
     try:
         contacts_root = (
-            storage.record_destination(kdir, config, page_type=pii.PII_ENTITY_CLASS).root
+            storage.record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
             if pii.is_pii_class_excluded(config)
             else None
         )

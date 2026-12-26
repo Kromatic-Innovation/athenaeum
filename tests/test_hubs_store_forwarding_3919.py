@@ -2,12 +2,11 @@
 """The source originators of the hub refusals pass a store, not a path (athenaeum#3919).
 
 ``classify_write_kind``, ``build_index`` and the librarian entry points already take a
-store. What refused under the strict switch was a *caller in the package* turning a
+store. What refused was a *caller in the package* turning a
 folder it held back into the argument: ``write_pending_merge`` handed
 ``merges_path.parent`` to ``classify_write_kind``, and ``session_end`` handed
-``raw_root=`` / ``wiki_root=`` / ``knowledge_root=`` to ``ingest`` and ``reindex``.
-
-The strict switch is a monkeypatch of the one place a path becomes a store.
+``raw_root=`` / ``wiki_root=`` / ``knowledge_root=`` to ``ingest`` and ``reindex``. No
+function turns a path into a store any more, so a caller that did it again would raise.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ from typing import Any
 
 import pytest
 
-import athenaeum.storage.transition as transition
 from athenaeum import librarian
 from athenaeum.pending_merges import (
     classify_write_kind,
@@ -26,22 +24,6 @@ from athenaeum.pending_merges import (
 )
 from athenaeum.storage import StorageFacade, facade_for
 from tests.store_support import queue_store
-
-
-@pytest.fixture
-def strict(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Refuse any path where a store is expected; record each refusal."""
-    refused: list[Any] = []
-    real = transition.resolve_store_arg
-
-    def resolve(arg: Any, kind: Any, *args: Any, **kwargs: Any) -> Any:
-        if not isinstance(arg, StorageFacade):
-            refused.append((kind, arg))
-            raise TypeError("strict: a path where a store is expected")
-        return real(arg, kind, *args, **kwargs)
-
-    monkeypatch.setattr(transition, "resolve_store_arg", resolve)
-    return refused
 
 
 def _page(wiki: Path, slug: str) -> None:
@@ -63,9 +45,7 @@ def _propose(merges: Path, name: str, **extra: Any) -> str:
     )
 
 
-def test_write_pending_merge_with_a_store_classifies_without_a_path_seam(
-    tmp_path: Path, strict: list[Any]
-) -> None:
+def test_write_pending_merge_with_a_store_classifies(tmp_path: Path) -> None:
     store = facade_for(tmp_path)
     wiki = tmp_path / "wiki"
     _page(wiki, "taken")
@@ -75,7 +55,6 @@ def test_write_pending_merge_with_a_store_classifies_without_a_path_seam(
     kinds = {b.merge_target_name: b.write_kind for b in blocks}
     assert kinds == {"taken": "fold-into-existing", "free-slug": "create-merged"}
     assert classify_write_kind("taken", store) == "fold-into-existing"
-    assert strict == []
 
 
 def test_write_pending_merge_classifies_against_its_stores_wiki(
@@ -91,7 +70,7 @@ def test_write_pending_merge_classifies_against_its_stores_wiki(
 
 
 def test_session_end_forwards_the_stores_it_was_given(
-    tmp_path: Path, strict: list[Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = facade_for(tmp_path)
     seen: dict[str, dict[str, Any]] = {}
@@ -120,7 +99,6 @@ def test_session_end_forwards_the_stores_it_was_given(
     assert seen["reindex_args"] == (store,)
     assert seen["reindex"]["wiki_location"] is None
     assert not {"raw_store", "wiki_store", "raw_root", "wiki_root"} & set(seen["ingest"])
-    assert strict == []
 
 
 def test_session_end_refuses_a_path(tmp_path: Path) -> None:
@@ -137,7 +115,7 @@ class _Idle:
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_session_end_hands_the_staleness_preview_the_stores(
-    tmp_path: Path, strict: list[Any], monkeypatch: pytest.MonkeyPatch, dry_run: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     store = facade_for(tmp_path)
     previews: list[tuple[Any, ...]] = []
@@ -153,7 +131,6 @@ def test_session_end_hands_the_staleness_preview_the_stores(
         store, config={}, dry_run=dry_run
     )
     assert previews == [(store,)]
-    assert strict == []
 
 
 def _reindex_fixture(tmp_path: Path) -> tuple[Path, Path]:

@@ -73,7 +73,7 @@ from athenaeum.storage import (
     StorageFacade,
     dir_view,
     local,
-    location_destination,
+    location_root,
     repository,
 )
 
@@ -441,9 +441,9 @@ def store_root_at(store_id: str, config: Mapping[str, Any] | None, root: Path) -
     """
     location = store_location(store_id, config)
     try:
-        return location_destination(
+        return location_root(
             root, dict(config) if config is not None else None, location=str(location)
-        ).root
+        )
     except Exception as exc:
         raise WritersError(f"cannot find where store {store_id!r} is held: {exc}") from exc
 

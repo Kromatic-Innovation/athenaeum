@@ -26,12 +26,12 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
 )
 from athenaeum.intake import check_raw_retention
+from tests.store_support import root_store
 
 # ---------------------------------------------------------------------------
 # resolve_raw_retention_max_file_bytes
@@ -366,14 +366,13 @@ class TestCheckRawRetention:
     def test_wrong_root_raises(self, tmp_path: Path) -> None:
         """Mirrors the adjacent-wrong-root guard the other `discover_*`
         helpers in this module share (issue athenaeum#1134) -- passing
-        `knowledge_root` where `raw_root` is expected raises rather than
+        a store whose `raw/` is itself a knowledge root raises rather than
         silently reporting an empty/wrong result.
         """
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path / "raw"
         (knowledge_root / "wiki").mkdir(parents=True)
         (knowledge_root / "raw").mkdir(parents=True)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 1}}}
 
-        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
         with pytest.raises(ValueError, match="raw_root"):
-            check_raw_retention(wrong.store, config=cfg, location=wrong.location)
+            check_raw_retention(root_store(tmp_path), config=cfg)

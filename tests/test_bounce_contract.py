@@ -48,6 +48,7 @@ from athenaeum.bounce_contract import (
 from athenaeum.cli import main as cli_main
 from athenaeum.librarian import tier0_bounce_mark
 from athenaeum.models import RawFile
+from tests.store_support import unopened_store
 
 CONTRACT_DOC = (
     Path(__file__).resolve().parents[1]
@@ -283,7 +284,7 @@ class TestGateAgreement:
 
         assert fact is not None
         record = default_bounce_record_path(
-            contacts_surface_root(wiki.parent, config), "alex@example.org"
+            contacts_surface_root(unopened_store(wiki.parent), config), "alex@example.org"
         )
         assert record.exists()
 

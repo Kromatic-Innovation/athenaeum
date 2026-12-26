@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``StorageFacade.directory``: the folder of a location (athenaeum#3919).
 
-The method replaced the transitional ``storage.legacy_path`` for code that still needs a
-file path. ``legacy_path`` is deleted (athenaeum#3919); its body is kept below, frozen, as
-the oracle: for every kind of
-location a converted caller can hold (the knowledge root, the default wiki and raw, a
-surface on disk, a surface and a main store kept in memory, and both shapes of detached
-store), the two give the same path, so a caller moved from one to the other keeps its
-behaviour and never branches on what kind of store it holds.
+The method is how code that still needs a file path gets one. For every kind of location a
+caller can hold (the knowledge root, the default wiki and raw, a surface on disk, a surface
+and a main store kept in memory) it gives the path the oracle below spells out, so a caller
+never branches on what kind of store it holds.
 """
 
 from __future__ import annotations
@@ -22,7 +19,6 @@ import pytest
 from athenaeum import storage
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, Resolved
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT
 from tests.storage.facade_support import VAULT_CONFIG
 from tests.storage.facade_support import facade as open_test_facade
 
@@ -59,7 +55,7 @@ def _surface_on_disk(tmp_path: Path) -> tuple[storage.StorageFacade, str | None]
     (root / "excluded").mkdir()
     (root / "excluded" / "s.md").write_bytes(b"s")
     store = storage.open_facade(PLAIN, root)
-    location = storage.resolve_store_arg(root / "excluded", "wiki_root").location
+    location = storage.location_of(store, root / "excluded", "wiki")
     assert location not in (None, DEFAULT_ADAPTER_NAME)
     return store, location
 
@@ -77,36 +73,12 @@ def _main_store_in_memory(tmp_path: Path) -> tuple[storage.StorageFacade, str | 
     return store, None
 
 
-def _detached_over_a_directory(tmp_path: Path) -> tuple[storage.StorageFacade, str | None]:
-    (tmp_path / "x.md").write_bytes(b"x")
-    resolved = storage.resolve_store_arg(tmp_path, "wiki_root")
-    assert resolved.store._detached is not None
-    return resolved
-
-
-def _detached_over_a_raw_directory(tmp_path: Path) -> tuple[storage.StorageFacade, str | None]:
-    (tmp_path / "item.md").write_bytes(b"i")
-    return storage.resolve_store_arg(tmp_path, "raw_root")
-
-
-def _detached_over_a_knowledge_root(
-    tmp_path: Path,
-) -> tuple[storage.StorageFacade, str | None]:
-    resolved = storage.resolve_store_arg(_knowledge(tmp_path / "k"), "knowledge_root")
-    assert resolved.store._detached is not None
-    return resolved
-
-
-def _legacy_path(resolved: Resolved, kind: str) -> Path:
-    """The deleted ``storage.legacy_path``, frozen as it was, as the oracle below."""
+def _expected_path(resolved: Resolved, kind: str) -> Path:
+    """The folder each location kind keeps *kind* in, spelled out: the oracle below."""
     store, location = resolved
     root = store._knowledge_root
     subdir = {"wiki_root": "wiki", "raw_root": "raw"}
     if kind == "knowledge_root":
-        return Path(root)
-    if store._detached is not None:
-        if store._locations[DEFAULT_ADAPTER_NAME].layout is KNOWLEDGE_ROOT_LAYOUT:
-            return Path(root) / subdir[kind]
         return Path(root)
     if location is not None and location != DEFAULT_ADAPTER_NAME:
         loc = store._locations[location]
@@ -120,27 +92,24 @@ SHAPES: dict[str, Callable[[Path], tuple[storage.StorageFacade, str | None]]] = 
     "surface-on-disk": _surface_on_disk,
     "surface-in-memory": _surface_in_memory,
     "main-store-in-memory": _main_store_in_memory,
-    "detached-directory": _detached_over_a_directory,
-    "detached-raw-directory": _detached_over_a_raw_directory,
-    "detached-knowledge-root": _detached_over_a_knowledge_root,
 }
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 @pytest.mark.parametrize("kind,namespace", KINDS)
-def test_directory_is_the_path_legacy_path_gives(
+def test_directory_is_the_path_of_the_location(
     tmp_path: Path, shape: str, kind: Any, namespace: Any
 ) -> None:
-    """For every location kind, ``store.directory`` equals ``legacy_path`` exactly."""
+    """For every location kind, ``store.directory`` equals the oracle exactly."""
     store, location = SHAPES[shape](tmp_path)
-    oracle = _legacy_path(Resolved(store, location), kind)
-    # legacy_path ignores the location for the whole store; directory() takes none.
+    oracle = _expected_path(Resolved(store, location), kind)
+    # The whole store has no location; directory() takes none for it.
     got = store.directory(namespace, location=None if namespace is None else location)
     assert isinstance(got, Path)
     assert os.fspath(got) == os.fspath(oracle)
 
 
-def test_the_shapes_cover_every_answer_legacy_path_can_give(tmp_path: Path) -> None:
+def test_the_shapes_cover_every_answer_the_oracle_can_give(tmp_path: Path) -> None:
     """Negative control on the matrix: each branch of the oracle is reached by some row."""
     answers = set()
     for i, make in enumerate(SHAPES.values()):
@@ -148,13 +117,11 @@ def test_the_shapes_cover_every_answer_legacy_path_can_give(tmp_path: Path) -> N
         store, location = make(tmp_path / str(i))
         root = Path(store._knowledge_root)
         got = store.directory("wiki", location=location)
-        if location not in (None, DEFAULT_ADAPTER_NAME) and store._detached is None:
+        if location not in (None, DEFAULT_ADAPTER_NAME):
             answers.add("surface-token" if store._locations[location].root is None else "surface")
-        elif got == root:
-            answers.add("detached-root")
         elif got == root / "wiki":
             answers.add("root-subdir")
-    assert answers == {"surface", "surface-token", "detached-root", "root-subdir"}
+    assert answers == {"surface", "surface-token", "root-subdir"}
 
 
 def test_directory_refuses_what_it_cannot_answer(tmp_path: Path) -> None:

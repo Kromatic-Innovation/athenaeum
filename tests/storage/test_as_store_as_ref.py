@@ -15,9 +15,26 @@ def test_as_store_returns_a_facade_unchanged(store: StorageFacade) -> None:
     assert storage.as_store(store) is store
 
 
-def test_as_store_of_a_root_is_facade_for_that_root(store: StorageFacade, tmp_path: Path) -> None:
-    assert storage.as_store(tmp_path) is storage.facade_for(tmp_path)
-    assert storage.as_store(str(tmp_path)) is store
+@pytest.mark.parametrize("as_text", [False, True])
+def test_as_store_refuses_a_path_and_names_the_replacement(
+    store: StorageFacade, tmp_path: Path, as_text: bool
+) -> None:
+    """Even the root of an open store: a path is never looked up."""
+    with pytest.raises(TypeError, match="facade_for") as raised:
+        storage.as_store(str(tmp_path) if as_text else tmp_path)  # type: ignore[arg-type]
+    assert "location_of" in str(raised.value)
+    assert ("str" if as_text else type(tmp_path).__name__) in str(raised.value)
+
+
+def test_as_store_refuses_nothing_at_all() -> None:
+    with pytest.raises(TypeError, match="facade_for"):
+        storage.as_store(None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("name", ["StoreArg", "resolve_store_arg", "legacy_path"])
+def test_the_transitional_names_are_gone(name: str) -> None:
+    assert not hasattr(storage, name)
+    assert name not in storage.__all__
 
 
 def test_as_ref_returns_a_ref_unchanged(store: StorageFacade, tmp_path: Path) -> None:

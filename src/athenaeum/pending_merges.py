@@ -3360,22 +3360,12 @@ def _apply_fold_into_existing(
     # copy.
     fold_undo_ids: dict[str, str] = {}
     # The undo copies go to *store*'s undo area: the store is the knowledge root, for
-    # its default wiki and for a surface's wiki alike (athenaeum#3919). A store over a
-    # bare wiki folder (a wiki path resolved while no store owned it) has no knowledge
-    # root and so no undo area of its own: the fold is refused here, with nothing
-    # written, as when a copy cannot be written.
-    bare_wiki_store = store.directory("wiki") == store.directory()
+    # its default wiki and for a surface's wiki alike (athenaeum#3919).
     for src in folded_sources:
         src_file = Path(src)
         if _same_file(src_file, target_path) or not _is_file(src_file):
             continue
         try:
-            if bare_wiki_store:
-                raise FoldBodyUndoError(
-                    f"could not write the undo copy of {src_file.name} (the store is over "
-                    "a bare wiki folder, not a knowledge root; open the knowledge root's "
-                    "store with storage.facade_for)"
-                )
             fold_undo_ids[src] = _stash_fold_source(store, src_file, cache_dir)
         except FoldBodyUndoError as exc:
             return {
@@ -3391,7 +3381,7 @@ def _apply_fold_into_existing(
     # athenaeum#4151: file the surviving page's pre-image too, so unfolding the last
     # folded page can put it back exactly as it was.
     canonical_pre_fold_undo: str | None = None
-    if folded_sources and not bare_wiki_store and _is_file(target_path):
+    if folded_sources and _is_file(target_path):
         try:
             canonical_pre_fold_undo = _stash_fold_source(store, target_path, cache_dir)
         except FoldBodyUndoError as exc:
@@ -4550,9 +4540,6 @@ def resolve_merge(
             from athenaeum.contact_record_fold import fold_contact_records_after_merge
 
             # The records fold against *store* as the knowledge root (athenaeum#3919).
-            # Only a fold-into-existing collects pairs, and that fold is refused on a
-            # store over a bare wiki folder before anything is written, so a store
-            # that reaches here is a knowledge root's.
             contact_fold = fold_contact_records_after_merge(
                 store,
                 contact_fold_pairs,

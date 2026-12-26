@@ -38,6 +38,7 @@ from athenaeum.intake import (
     discover_shape_rule_extra_intake_files,
 )
 from athenaeum.request_context import RequestContext
+from tests.store_support import root_store
 
 # ---------------------------------------------------------------------------
 # AC1 + AC4: discover_auto_memory_files(raw_root passed as knowledge_root)
@@ -229,8 +230,8 @@ class TestConfigNoneVersusEmptyDict:
 # ---------------------------------------------------------------------------
 
 
-def _build_knowledge_root_with_wiki_and_raw(tmp_path: Path) -> Path:
-    knowledge_root = tmp_path / "knowledge"
+def _build_knowledge_root_with_wiki_and_raw(tmp_path: Path, name: str = "knowledge") -> Path:
+    knowledge_root = tmp_path / name
     (knowledge_root / "wiki").mkdir(parents=True)
     raw = knowledge_root / "raw"
     sessions = raw / "sessions"
@@ -243,18 +244,18 @@ def _build_knowledge_root_with_wiki_and_raw(tmp_path: Path) -> Path:
 
 class TestDiscoverRawFilesWrongRoot:
     def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
-        knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
+        _build_knowledge_root_with_wiki_and_raw(tmp_path, "raw")
 
-        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
+        wrong = root_store(tmp_path)  # its raw/ is itself a knowledge root
         with pytest.raises(ValueError, match="raw_root"):
-            discover_raw_files(wrong.store, reader=content_reader, location=wrong.location)
+            discover_raw_files(wrong, reader=content_reader)
 
     def test_error_names_the_offending_path(self, tmp_path: Path, content_reader) -> None:
-        knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
+        knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path, "raw")
 
-        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
+        wrong = root_store(tmp_path)  # its raw/ is itself a knowledge root
         with pytest.raises(ValueError) as exc_info:
-            discover_raw_files(wrong.store, reader=content_reader, location=wrong.location)
+            discover_raw_files(wrong, reader=content_reader)
         assert str(knowledge_root) in str(exc_info.value)
 
     def test_correct_call_still_finds_the_files(
@@ -281,12 +282,12 @@ class TestDiscoverRawFilesWrongRoot:
 
 class TestDiscoverShapeRuleExtraIntakeFilesWrongRoot:
     def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
-        knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
+        _build_knowledge_root_with_wiki_and_raw(tmp_path, "raw")
 
-        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
+        wrong = root_store(tmp_path)  # its raw/ is itself a knowledge root
         with pytest.raises(ValueError, match="raw_root"):
             discover_shape_rule_extra_intake_files(
-                wrong.store, reader=content_reader, location=wrong.location
+                wrong, reader=content_reader
             )
 
     def test_correctly_empty_raw_root_still_returns_empty(
@@ -304,11 +305,11 @@ class TestDiscoverRawBacklogBytesWrongRoot:
     that stops delegating gets caught by this test failing."""
 
     def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
-        knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
+        _build_knowledge_root_with_wiki_and_raw(tmp_path, "raw")
 
-        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
+        wrong = root_store(tmp_path)  # its raw/ is itself a knowledge root
         with pytest.raises(ValueError, match="raw_root"):
-            discover_raw_backlog_bytes(wrong.store, reader=content_reader, location=wrong.location)
+            discover_raw_backlog_bytes(wrong, reader=content_reader)
 
     def test_correctly_empty_raw_root_still_returns_zero(
         self, tmp_path: Path, content_reader,
@@ -319,11 +320,11 @@ class TestDiscoverRawBacklogBytesWrongRoot:
         assert discover_raw_backlog_bytes(store, reader=content_reader) == 0
 
 
-def test_raw_retention_phase_degrades_when_the_store_seam_refuses(
+def test_raw_retention_phase_degrades_when_the_context_has_no_store(
     tmp_path: Path, store_at
 ) -> None:
-    """The retention phase never raises: a raw root the store seam refuses (a path inside
-    a live store's raw location that is not its ``raw/``) reads as a missing raw tree."""
+    """The retention phase never raises: a run context that
+    carries only a raw folder, and so no store, reads as a missing raw tree."""
     from types import SimpleNamespace
 
     from athenaeum.librarian import _run_raw_retention_phase
@@ -333,8 +334,6 @@ def test_raw_retention_phase_degrades_when_the_store_seam_refuses(
     inside.mkdir(parents=True)
     cfg = {"librarian": {"raw_retention": {"max_file_bytes": 100, "max_source_bytes": 100}}}
     ctx = SimpleNamespace(config=cfg, raw_root=inside, raw_res=None, raw_retention_summary=None)
-    with pytest.raises(TypeError):
-        storage.resolve_store_arg(inside, "raw_root")
     _run_raw_retention_phase(ctx)  # type: ignore[arg-type]
     assert ctx.raw_retention_summary == {
         "raw-oversize-file": 0,

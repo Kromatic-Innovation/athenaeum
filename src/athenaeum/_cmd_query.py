@@ -903,7 +903,6 @@ def _excluded_suffix_for_hit(
     as ``field=[redacted:N]`` rather than vanishing, so withheld and absent
     stay distinguishable on the shell surface too.
     """
-    knowledge_dir = store.directory()
     from athenaeum import pii
     from athenaeum.storage import is_excluded
 
@@ -923,7 +922,7 @@ def _excluded_suffix_for_hit(
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
-            storage.records_root_for_read(knowledge_dir, config, surface_class=surface_class)
+            storage.records_root_for_read(store, config, surface_class=surface_class)
         )
         indexes[surface_class] = index
 

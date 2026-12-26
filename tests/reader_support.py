@@ -12,22 +12,26 @@ store with ``open_store`` instead.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from athenaeum.models import ContentReader
 from athenaeum.storage.authz import DefaultAuthorizer, NoStamper
-from athenaeum.storage.backends.files import SURFACE_LAYOUT
+from athenaeum.storage.backends.files import SURFACE_LAYOUT, NamespaceLayout
 from athenaeum.storage.facade import StorageFacade, _build_location
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, available_adapters
 
 
-def facade_over(root: Path) -> StorageFacade:
-    """A facade whose only location is *root*, every path of which is a readable page."""
+def facade_over(
+    root: Path, layout: Mapping[str, NamespaceLayout] = SURFACE_LAYOUT
+) -> StorageFacade:
+    """A facade whose only location is *root*, every path of which is a readable page
+    (in the default *layout*)."""
     config: dict[str, Any] = {"storage": {"history": "none"}}
     adapter = available_adapters(config)[DEFAULT_ADAPTER_NAME]
     location = _build_location(
-        DEFAULT_ADAPTER_NAME, adapter, Path(root), SURFACE_LAYOUT, "none", False
+        DEFAULT_ADAPTER_NAME, adapter, Path(root), layout, "none", False
     )
     return StorageFacade(
         config=config,

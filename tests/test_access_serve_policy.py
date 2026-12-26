@@ -23,6 +23,7 @@ from athenaeum.request_context import acting_as
 from athenaeum.storage import local
 from athenaeum.storage.facade import facade_for
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+from tests.store_support import root_store
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
     ISSUER,
@@ -813,13 +814,13 @@ def test_who_counts_as_the_local_owner() -> None:
 
 
 def test_doctor_says_who_the_operator_is(tmp_path: Path) -> None:
-    from athenaeum import doctor, storage
+    from athenaeum import doctor
 
     def row(operator: str | None, principals: Any, sub: str) -> Any:
         knowledge = make_knowledge(tmp_path / sub, principals)
         config = config_with(OWNER_ONLY, operator)
         with acting_as(access.context.cli()):
-            return doctor.check_access_operator(storage.as_store(knowledge), config)
+            return doctor.check_access_operator(root_store(knowledge), config)
 
     named = row("me", _ME, "a")
     assert named.name == "access_operator" and named.status == "ok"
@@ -830,7 +831,7 @@ def test_doctor_says_who_the_operator_is(tmp_path: Path) -> None:
     assert missing.status == "warn" and "names no person or service" in missing.detail
     with acting_as(access.context.cli()):
         none = doctor.check_access_operator(
-            storage.as_store(make_knowledge(tmp_path / "d", None)), config_with(None)
+            root_store(make_knowledge(tmp_path / "d", None)), config_with(None)
         )
     assert none.status == "ok" and "no access: policy" in none.detail
 

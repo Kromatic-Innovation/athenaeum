@@ -1465,18 +1465,17 @@ def test_storage_layout_ok_with_no_migrate_step(
     assert "no storage migrate step" in row.detail
 
 
-def test_storage_layout_skips_when_the_store_cannot_be_opened(healthy_install: dict) -> None:
-    """The fixture's bare ``.git`` directory is no repository: the row skips, never crashes.
+def test_storage_layout_skips_when_the_store_cannot_be_read(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store the plan cannot read makes the row skip; it never crashes the report."""
+    from athenaeum import layout_migrate, storage
 
-    Deliberately on the detached store ``athenaeum doctor`` itself builds
-    (``storage.as_store(knowledge_root)`` in ``_cmd_doctor``): a real store over this root
-    reads it without error, so only the path form reaches the failing read (athenaeum#3919).
-    """
-    from athenaeum import storage
+    def _unreadable(*_a: object, **_k: object) -> None:
+        raise storage.StorageError("not a repository (test)")
 
-    results = _run_healthy(
-        healthy_install, store=storage.as_store(healthy_install["knowledge_root"])
-    )
+    monkeypatch.setattr(layout_migrate, "open_context", _unreadable)
+    results = _run_healthy(healthy_install)
     row = _storage_layout(results)
     assert row.status == "skip", row
     assert doctor.exit_code(results) == 0

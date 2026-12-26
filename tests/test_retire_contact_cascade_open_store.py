@@ -41,6 +41,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
+from tests.store_support import unopened_store
 from tests.test_cmd_attribution import knowledge  # noqa: F401
 from tests.test_retire_targets import _fresh_rights, _git, _retire, kr  # noqa: F401
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
@@ -192,7 +193,7 @@ def _ack_scenario(root: Path) -> tuple[list[str], Callable[[], None]]:
     from athenaeum.storage import load_config
     from athenaeum.store_decisions import open_store_scope
 
-    contacts = contacts_surface_root(root, load_config(root))
+    contacts = contacts_surface_root(unopened_store(root), load_config(root))
     # Seeding the report is a store write of its own (athenaeum#3646).
     with open_store_scope(root):
         report = pii_attribution.append_attribution_observe_report(
