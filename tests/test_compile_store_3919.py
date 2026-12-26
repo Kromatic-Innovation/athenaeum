@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import _apply_tier3_results, _compile_store, process_one
+from athenaeum.librarian import _apply_tier3_results, _compile_store, process_one, run
 from athenaeum.models import EscalationItem, ProcessingResult, RawFile
 from athenaeum.storage import StorageFacade, location_of
 from tests.store_support import wiki_index
@@ -109,5 +109,61 @@ def test_tier3_escalations_go_to_the_named_surface_only(tmp_path: Path) -> None:
         )
         assert "Which one?" in (surface / "_pending_questions.md").read_text("utf-8")
         assert not (root / "wiki" / "_pending_questions.md").exists()
+    finally:
+        storage.close_facade(store)
+
+
+def test_run_fails_once_for_a_wiki_that_is_no_location(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    raw = root / "raw" / "sessions" / "20260101T000000Z-aaaaaaaa.md"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("A note.\n", encoding="utf-8")
+    (root / "other").mkdir()
+    code = run(
+        raw_store=root / "raw", wiki_store=root / "other", store=root, dry_run=True
+    )
+    assert code == 1
+    assert not list(root.rglob("*stuck*"))
+
+
+def test_tier3_results_read_config_at_the_knowledge_root_for_a_nested_surface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    surface = root / "kb" / "shared"
+    surface.mkdir(parents=True)
+    config: dict[str, Any] = {
+        "storage": {
+            "history": "none",
+            "adapters": {"shared": {"backing_store": "markdown", "surface_root": "kb/shared"}},
+        }
+    }
+    from athenaeum import librarian, storage
+    from athenaeum.request_context import RequestContext
+
+    loaded: list[Path] = []
+    original = librarian.load_config
+
+    def _load(folder: Path) -> dict[str, Any]:
+        loaded.append(Path(folder))
+        return original(folder)
+
+    monkeypatch.setattr(librarian, "load_config", _load)
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(config, root, create=True)
+    try:
+        _apply_tier3_results(
+            ProcessingResult(raw_file=_raw(root)),
+            new_entities=[],
+            pending_updates=[],
+            updated_uids=[],
+            escalations=[EscalationItem("sessions/a.md", "Acme", "ambiguous", "Which one?")],
+            store=store,
+            wiki_location=location_of(store, surface, "wiki"),
+            index=wiki_index(root / "wiki", reader=store.content_reader()),
+            config=None,
+        )
+        assert loaded and set(loaded) == {store.directory()}
+        assert "Which one?" in (surface / "_pending_questions.md").read_text("utf-8")
     finally:
         storage.close_facade(store)

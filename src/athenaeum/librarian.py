@@ -380,7 +380,6 @@ from athenaeum.storage import (
     content_reader_for,
     discard_counts,
     discarded_page_types,
-    facade_for,
     load_config,
     load_entity_index,
     load_schema_list,
@@ -2041,7 +2040,6 @@ def tier0_handle_upsert(
     ``updated`` stamped to today) and ``(entity, True)`` is returned.
     """
     _require("tier0_handle_upsert", valid_types=valid_types)
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, _ = parse_frontmatter(raw.content)
     if not meta:
         return None
@@ -2211,7 +2209,7 @@ def tier0_handle_upsert(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2276,7 +2274,6 @@ def tier0_bounce_mark(
             caller, and every test calling this directly) keeps today's
             unindexed per-call scan and today's behaviour exactly.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2295,7 +2292,7 @@ def tier0_bounce_mark(
     # A bounce names an address, not an owner: no uid, so no field rule applies. The
     # store says where the contact records of the ``pii`` class are kept.
     contacts_dest = _storage.record_destination(
-        wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+        _root_arg(store, "knowledge_root"), config, page_type=PII_ENTITY_CLASS
     )
     mark_bounced(
         contacts_dest,
@@ -2384,7 +2381,6 @@ def tier0_bounce_verdict_mark(
     Respects *dry_run* exactly like :func:`tier0_bounce_mark` /
     :func:`tier0_do_not_email_mark`: detect and report, never write.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_verdict_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2497,7 +2493,7 @@ def tier0_bounce_verdict_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2570,7 +2566,6 @@ def tier0_do_not_email_mark(
     ``observed_at``, when present) are merged onto the existing frontmatter
     and ``(entity, True)`` is returned.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, body_text = parse_frontmatter(raw.content)
     fact: DoNotEmailFact | None = detect_do_not_email_fact(body_text)
     if fact is None:
@@ -2677,7 +2672,7 @@ def tier0_do_not_email_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2923,10 +2918,10 @@ def _record_correspondent_contact(
         return
     identity_store = knowledge_store if knowledge_store is not None else store
     try:
-        wiki_root = _root_arg(store, "wiki_root", location=location)
+        knowledge_root = _root_arg(knowledge_store or store, "knowledge_root")
     except Exception:  # fail-open: a refused argument records nothing
         log.warning(
-            "  Could not resolve the wiki directory for %s; correspondent address "
+            "  Could not resolve the knowledge root for %s; correspondent address "
             "not recorded (athenaeum#3917)",
             raw.ref,
             exc_info=True,
@@ -3013,7 +3008,7 @@ def _record_correspondent_contact(
     # propagates, never read as "no rule" (athenaeum#3526).
     try:
         contacts_dest = _storage.field_destination(
-            wiki_root.parent, config, uid=entity.uid, field="emails", page_type=entity.type
+            knowledge_root, config, uid=entity.uid, field="emails", page_type=entity.type
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)
@@ -3022,7 +3017,7 @@ def _record_correspondent_contact(
         # No rule places the address: the contact record is kept where the
         # contact records of the `pii` class are kept, as it always was.
         contacts_dest = _storage.record_destination(
-            wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+            knowledge_root, config, page_type=PII_ENTITY_CLASS
         )
     try:
         # Issue athenaeum#2210: the attribution seam runs HERE, in the
@@ -3148,8 +3143,8 @@ def _record_correspondent_contact(
         )
 
 
-def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resolved, Path]:
-    """The wiki a per-file compile writes: its store and location, and its folder.
+def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resolved, Path, Path]:
+    """The wiki a per-file compile writes, its folder, and the knowledge root.
 
     *store* is the open store of the knowledge root and *wiki_location* one of its
     locations (``None``: the default one). A folder is refused (athenaeum#3919): the
@@ -3162,7 +3157,32 @@ def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resol
             "wiki_location (athenaeum#3919)"
         )
     wiki = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
-    return wiki, _root_arg(store, "wiki_root", location=wiki_location)
+    return (
+        wiki,
+        _root_arg(store, "wiki_root", location=wiki_location),
+        _root_arg(store, "knowledge_root"),
+    )
+
+
+def _compile_root(ctx: Any) -> Path:
+    """The folder of the store whose location is the run's wiki.
+
+    The knowledge root when the wiki is one of its locations, else the parent of a
+    ``wiki/`` folder. Any other folder raises :class:`TypeError`.
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    wiki_root = Path(ctx.wiki_root)
+    if wiki_root == Path(ctx.knowledge_root) / "wiki":
+        return Path(ctx.knowledge_root)
+    with open_store_scope(Path(ctx.knowledge_root), ctx.config) as store:
+        try:
+            _storage.location_of(store, wiki_root, "wiki")
+        except TypeError:
+            if wiki_root.name != "wiki":
+                raise
+            return wiki_root.parent
+    return Path(ctx.knowledge_root)
 
 
 @contextlib.contextmanager
@@ -3170,7 +3190,7 @@ def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | Non
     """The store and wiki location the entity loop compiles one raw file into.
 
     The run's store when it was given one whose default wiki is the run's; otherwise a
-    store opened for the file on the parent of the run's wiki folder.
+    store opened for the file on :func:`_compile_root`.
     """
     given = _wiki_arg(ctx)
     if isinstance(given, _storage.StorageFacade):
@@ -3178,7 +3198,7 @@ def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | Non
         return
     from athenaeum.store_decisions import open_store_scope
 
-    with open_store_scope(Path(ctx.wiki_root).parent, ctx.config) as opened:
+    with open_store_scope(_compile_root(ctx), ctx.config) as opened:
         yield opened, _storage.location_of(opened, ctx.wiki_root, "wiki")
 
 
@@ -3249,7 +3269,7 @@ def _apply_tier3_results(
     :func:`~athenaeum.pii.record_observed_contact_value` documents; it never
     disables the recording itself.
     """
-    _wres, wiki_root = _compile_wiki(store, wiki_location)
+    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
         for _, _pending_content in pending_updates:
@@ -3387,7 +3407,7 @@ def _apply_tier3_results(
             continue
         # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
         _ro_refusal = refuse_read_only_write(
-            _update_path, wiki_root.parent, config, op="compile update"
+            _update_path, knowledge_root, config, op="compile update"
         )
         if _ro_refusal is not None:
             log.warning("  Refused (read-only surface): %s", _ro_refusal)
@@ -3437,7 +3457,7 @@ def _apply_tier3_results(
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
-    _page_config = config if config is not None else load_config(wiki_root.parent)
+    _page_config = config if config is not None else load_config(knowledge_root)
     # A class mapped to a READ-ONLY surface (athenaeum#2621) is refused per
     # entity instead: nothing is written for it, the raw is retained and the
     # refusal counted; the other entities in the file are unaffected.
@@ -3451,7 +3471,7 @@ def _apply_tier3_results(
             # in that vault only; a name already held there is an update, not
             # a second page, so nothing is created and the raw is kept.
             if vault_page_exists(
-                _dest, _e.name, reader=content_reader_for(wiki_root.parent, _page_config)
+                _dest, _e.name, reader=content_reader_for(knowledge_root, _page_config)
             ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
@@ -3530,7 +3550,7 @@ def _apply_tier3_results(
             )
             continue
         _ro_refusal = refuse_read_only_write(
-            page_path, wiki_root.parent, config, op="compile create"
+            page_path, knowledge_root, config, op="compile create"
         )
         if _ro_refusal is not None:
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
@@ -3596,7 +3616,7 @@ def _apply_tier3_results(
     # (athenaeum#3662), opened only for a source that can have provenance.
     if raw is not None and _written_uids and raw.source in SOURCE_OBJECT_ID_KEYS:
         try:
-            _provenance_store = facade_for(wiki_root.parent, config)
+            _provenance_store = store
         except (StorageConfigError, BackendError) as exc:
             # Fail-open like the ledger write itself: an audit trail never breaks a compile.
             log.warning("adapter-provenance: store not opened, nothing recorded: %s", exc)
@@ -3637,7 +3657,7 @@ def _apply_tier3_results(
         tier4_escalate(
             escalations,
             wiki_root / "_pending_questions.md",
-            config=config if config is not None else load_config(wiki_root.parent),
+            config=config if config is not None else load_config(knowledge_root),
             store=store,
         )
 
@@ -3750,7 +3770,7 @@ def process_one(
         valid_tags=valid_tags,
         valid_access=valid_access,
     )
-    _wres, wiki_root = _compile_wiki(store, wiki_location)
+    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
 
@@ -3792,7 +3812,7 @@ def process_one(
         # file on disk is not touched, so a dropped file nobody adopted reaches the
         # tiers screened too (athenaeum#3523: the storage package's read screen).
         raw_meta, raw_body = _storage.screen_raw_for_read(
-            raw, config=config, knowledge_root=wiki_root.parent
+            raw, config=config, knowledge_root=knowledge_root
         )
         incoming_handles = collect_handles(raw_meta)
 
@@ -8492,6 +8512,15 @@ def _run_preconditions(ctx: RunContext) -> int | None:
     if not _path_exists(ctx.wiki_root) and not ctx.skip_entity_tiers:
         log.error("Wiki root does not exist: %s", ctx.wiki_root)
         return 1
+
+    # athenaeum#3919: a wiki folder no store location names fails the run here,
+    # once, not every raw file it would have compiled.
+    if not ctx.skip_entity_tiers:
+        try:
+            _compile_root(ctx)
+        except (TypeError, StorageConfigError) as exc:
+            log.error("%s", exc)
+            return 1
 
     if not ctx.dry_run and not ctx.skip_entity_tiers:
         # Issue athenaeum#3219: decide from the store's DECLARED history
