@@ -105,6 +105,7 @@ from athenaeum.queue_text import (
     mark_question_items,
 )
 from athenaeum.recall_overflow import (
+    matched_aliases,
     render_overflow_line,
     render_unmatched_names_line,
     unmatched_name_terms,
@@ -1280,6 +1281,11 @@ def entity_read(
 
     # athenaeum#2617: the page may live on any indexed surface, not only wiki/.
     # The same uid on two surfaces is refused by name rather than first-matched.
+    # A class whose records are the pages needs every page under the uid: a
+    # second one may carry the do-not-email mark.
+    records_are_pages = not is_excluded(
+        pii.surface_class_for_page_class(page_class, config), config
+    )
     try:
         entity_index = entity_index_for_uid(
             knowledge_store,
@@ -1287,6 +1293,7 @@ def entity_read(
             cache_dir=cache_dir,
             surfaces=resolve_locator_surfaces(knowledge_path, config),
             reader=content_reader_for(knowledge_path, store_config),
+            every_page=records_are_pages,
         )
     except AmbiguousPageUidError as exc:
         error = str(exc)
@@ -1466,6 +1473,23 @@ def _resolve_hit_path(
     # filename verbatim so callers still see what matched rather than a
     # silent empty render.
     return None, filename
+
+
+def _hit_frontmatter(
+    filename: str,
+    *,
+    store: storage.StorageFacade,
+    indexed_roots: Sequence[IndexedRoot],
+    location: str | None = None,
+) -> dict[str, object] | None:
+    """The frontmatter of one hit's page, or ``None`` when it cannot be read."""
+    path, _ = _resolve_hit_path(filename, store, indexed_roots, location=location)
+    if path is None:
+        return None
+    try:
+        return parse_frontmatter(_read_page_text(path))[0]
+    except _PAGE_READ_ERRORS:
+        return None
 
 
 def _drop_vanished_hits(
@@ -2349,7 +2373,9 @@ def _recall_via_backend(
     (issue athenaeum#1514).
     """
     wiki_path = store.directory("wiki", location=location)
+    from athenaeum import pii
     from athenaeum.dimensions import scope_relation
+    from athenaeum.models import parse_access
     from athenaeum.push_metrics import estimate_tokens
     from athenaeum.search import (
         DegradedIndexError,
@@ -2359,6 +2385,8 @@ def _recall_via_backend(
         get_backend,
         meets_relevance_floor,
         normalize_type_filter,
+        page_aliases,
+        promote_exact_name_hits,
         reciprocal_rank_fusion,
     )
 
@@ -2641,6 +2669,23 @@ def _recall_via_backend(
                 rescue_score = hits[0][2] if hits else 0.0
             hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
+    # A page the query names exactly (name, then alias) comes first, whatever
+    # the backends scored.
+    hits = promote_exact_name_hits(
+        hits,
+        query,
+        effective_cache,
+        functools.partial(
+            _hit_frontmatter,
+            store=store,
+            indexed_roots=indexed_roots,
+            location=location,
+        ),
+        limit=window,
+        types=normalized_types,
+        config=config,
+    )
+
     hits = _drop_vanished_hits(
         hits, store, indexed_roots, location=location, off_corpus_root=off_corpus_root
     )
@@ -2790,6 +2835,7 @@ def _recall_via_backend(
     link_names = _LinkNameIndex(
         store, resolve_locator_surfaces(wiki_path.parent, config), location=location
     )
+    found_aliases: list[str] = []
     for filename, name, score in hits:
         page_path, display_prefix = _resolve_hit_path(
             filename,
@@ -2963,6 +3009,24 @@ def _recall_via_backend(
         # session; metering only the snippet undercounts by the
         # header overhead (which this issue's own scope segment
         # adds to) and lets the budget be consistently overrun.
+        # A page found by an alias shows that alias, so the caller can see why
+        # it is here, and the no-page-mentions line below does not deny it.
+        # An ``access: confidential`` page, and an alias holding an address or a
+        # number, count as found but are not spelled out in a header line.
+        if not unprompted:
+            matched = matched_aliases(query, page_aliases(fm, config), block)
+            found_aliases.extend(matched)
+            matched = [
+                alias
+                for alias in matched
+                if parse_access(fm) != "confidential"
+                and not pii.find_inline_emails(alias)
+                and not pii.find_inline_phones(alias)
+            ]
+            if matched:
+                block = block.replace(
+                    "**Type:** ", f"**Matched alias:** {'; '.join(matched)}\n**Type:** ", 1
+                )
         block_tokens = estimate_tokens(block)
         _rows.append(
             _RecallRow(
@@ -3085,7 +3149,7 @@ def _recall_via_backend(
     # agent question to answer.
     if not unprompted:
         _unmatched_line = render_unmatched_names_line(
-            unmatched_name_terms(query, "\n".join(parts))
+            unmatched_name_terms(query, "\n".join([*parts, *found_aliases]))
         )
         if _unmatched_line:
             result = f"{result}\n\n{_unmatched_line}"
