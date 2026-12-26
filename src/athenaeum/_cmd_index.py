@@ -1087,7 +1087,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 )
         # athenaeum#4242: answered questions first, under this lock, and before
         # the unchanged-intake shortcut inside ``ingest``.
-        run_limit: dict[str, int] = {}
+        run_limit: dict[str, Any] = {}  # run() keywords (max_runtime)
         if lock is not None and not isinstance(lock, int) and raw_targets is None:
             from athenaeum.librarian import librarian_max_runtime
 
