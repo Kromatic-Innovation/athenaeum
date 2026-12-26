@@ -269,13 +269,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The default embedding model is loaded once per process and held to two threads, instead of being loaded again for every batch of names, and a batch is padded to its longest text instead of 256 tokens, which makes embedding page names many times faster; vectors differ only in float rounding (athenaeum#4190).
 - `recall` and `athenaeum recall` put a page first when the query of two or more words is exactly its `name` or one of its `aliases`, such as a former name. Pages marked `access: confidential` keep their ranked place. The hit shows the matched alias, and no line says that no page mentions a name that is a returned page's alias.
 - `athenaeum run --raw-root <knowledge-root>/raw/<folder>` no longer exits 1 with a `TypeError`
-  (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits a run or a drain to
-  the files under it: the intake stays `<knowledge-root>/raw`, so a file keeps the ref,
+  (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits entity intake, shape
+  rules, the intake audit, corrections, the retention check and the drain counts to
+  the files under it (auto-memory, `raw/_stores` and rule proposals still cover all of
+  `raw/`): the intake stays `<knowledge-root>/raw`, so a file keeps the ref,
   compiled-exempt manifest key and stuck-ledger key of a run over all of it. Before 0.36.0 the
   folder itself was read as the intake, so those keys were relative to the folder, and
   `raw/<source>` read only the subfolders of that source. Raw screening still covers all of
   `raw/`. `librarian.run` and `drain.run_drain` take `raw_folder` for a caller that passes the
-  store.
+  store. A sub-folder run leaves `wiki/_deferred_work.md` as it found it, and `run`
+  and `drain` refuse a `--raw-root` inside `raw/` that is not an existing folder,
+  before anything is compiled or retired.
 - Behaviour change: a model that stops answering during a run is treated the same way (the pages of the file in hand are recorded for the later comparison and the remaining files wait), the three runs are counted per file path, and the later comparison stops at the run deadline and queues each pair once. Where the embedding model is installed but does not answer, a raw file that needs a new-name check now waits before any model call, for up to three runs, instead of being compiled at once with no duplicate comparison. Pages created after that limit are compared once the model answers, and close names are queued as proposed merges. `doctor` and the run summary say how many files and pages are waiting. A waiting file does not use up a place in the run's file window. Installs without the model are unchanged (athenaeum#4190).
 - The MCP server starts when `_schema/types.md` is not UTF-8, names the file in a warning, and `entity_schema` reports the problem instead of failing. A typed `recall` or `--type` query keeps its results and says the type was not checked, and `enumerate` names the file in its error (athenaeum#4047).
 - A field-group entry that is not a field name is named in a warning (athenaeum#4049).
