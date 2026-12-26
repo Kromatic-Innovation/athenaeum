@@ -80,8 +80,11 @@ caller re-derives it.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
+import threading
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -797,6 +800,149 @@ def prepare_excluded_index(
         return load_with_stats(
             contacts_root, cache_dir, key_source=key_source, uid_only=uid_only
         )[0]
+
+
+def uid_record_index(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    cache_dir: Path | None,
+    surface_class: str,
+) -> ExcludedRecordIndex:
+    """The index a join looks one entity's record up in, by uid (athenaeum#4295).
+
+    With *cache_dir* it is the persisted one; without it, or with a refused erasure key
+    configuration, the plain index. Both are read as the ambient caller.
+    """
+    from athenaeum import pii
+
+    root = storage.records_root_for_read(store, config, surface_class=surface_class)
+    if cache_dir is None:
+        return pii.ExcludedRecordIndex(root)
+
+    from athenaeum.config import StorageConfigError
+    from athenaeum.contact_index_cache import PersistedUidIndex
+    from athenaeum.erasure import key_source_from_config
+
+    try:
+        key_source = key_source_from_config(config, store, cache_dir=cache_dir)
+    except StorageConfigError as exc:
+        log.warning("contact index cache: %s; answering uncached", exc)
+        return pii.ExcludedRecordIndex(root)
+    return PersistedUidIndex(root, cache_dir, key_source)
+
+
+#: The name of the thread a server builds the record indexes on.
+WARM_THREAD_NAME = "athenaeum-warm-indexes"
+
+
+def excluded_record_roots(
+    store: storage.StorageFacade, config: dict[str, Any] | None
+) -> list[Path]:
+    """Each excluded location that holds entity records, once.
+
+    Empty when the records are the pages themselves.
+    """
+    from athenaeum import pii
+
+    surfaces = [
+        pii.surface_class_for_page_class("person", config),
+        *storage.resolve_storage_mapping(config),
+        *storage.configured_excluded_read_mapping(config).values(),
+    ]
+    roots: dict[Path, None] = {}
+    for surface in surfaces:
+        if surface and storage.is_excluded(surface, config):
+            roots[storage.records_root_for_read(store, config, surface_class=surface)] = None
+    return list(roots)
+
+
+def warm_record_indexes(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    cache_dir: Path,
+    stop: Callable[[], bool] | None = None,
+    records: bool = True,
+) -> None:
+    """Build the persisted indexes uid look-ups read, before a caller waits on one.
+
+    For ``reindex`` and server start (athenaeum#4295). Only what changed is parsed, no
+    erasure key is created, and nothing new is read once *stop* answers true. A failure
+    is logged and leaves the look-up to read for itself, as it did before. *records*
+    false leaves the excluded locations closed, for a server that looks up no record.
+    """
+    from athenaeum import contact_index_cache, entity_index_cache
+    from athenaeum.erasure import key_source_from_config
+
+    def skipped(path: Path, exc: Exception) -> None:
+        log.warning("index warm-up: a file was passed over (%s)", type(exc).__name__)
+
+    def contacts() -> None:
+        for root in excluded_record_roots(store, config):
+            contact_index_cache.load_with_stats(
+                root,
+                cache_dir,
+                key_source=key_source_from_config(config, store, cache_dir=cache_dir),
+                uid_only=True,
+                stop=stop,
+                skipped=skipped,
+            )
+
+    def pages() -> None:
+        root = store.directory()
+        entity_index_cache.page_records(
+            store,
+            cache_dir,
+            storage.resolve_locator_surfaces(root, config),
+            reader=storage.content_reader_for(root, config),
+            stop=stop or (lambda: False),
+            skipped=skipped,
+        )
+
+    builds = [("record", contacts)] if records else []
+    for name, build in [*builds, ("page", pages)]:
+        try:
+            build()
+        except Exception as exc:  # noqa: BLE001 - an optimisation, never fails its caller
+            log.warning("index warm-up: the %s index was not built (%s)", name, type(exc).__name__)
+
+
+def start_warming_record_indexes(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    cache_dir: Path,
+    seconds: float = 120.0,
+    records: bool = True,
+) -> threading.Thread:
+    """:func:`warm_record_indexes` on a daemon thread that reads nothing new after *seconds*.
+
+    A server's start: it serves at once, and a look-up that arrives first reads for itself.
+    """
+    from athenaeum import access
+    from athenaeum.request_context import acting_as
+
+    deadline = time.monotonic() + seconds
+
+    def run() -> None:
+        with acting_as(access.context.scheduled()):
+            warm_record_indexes(
+                store,
+                config,
+                cache_dir=cache_dir,
+                stop=lambda: time.monotonic() >= deadline,
+                records=records,
+            )
+
+    thread = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(run,),
+        name=WARM_THREAD_NAME,
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 #: The engine's own callers on the machine that holds the store. Their look-ups do not

@@ -722,6 +722,11 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
     # unknown backend builds nothing, so neither is tracked.
     from athenaeum.librarian import full_rebuild_tracking
 
+    # athenaeum#4295: the indexes uid look-ups read, so no caller waits on a cold one.
+    if as_of is None:
+        from athenaeum.identity_resolution import warm_record_indexes
+
+        warm_record_indexes(store, cfg, cache_dir=cache_dir)
     tracking: contextlib.AbstractContextManager[bool | None] = (
         full_rebuild_tracking(cache_dir, config=cfg, backend=backend, incremental=incremental)
         if as_of is None and backend in ("vector", "fts5")

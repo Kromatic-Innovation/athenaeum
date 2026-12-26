@@ -641,6 +641,36 @@ def load_with_stats(
     )
 
 
+class PersistedUidIndex(pii.ExcludedRecordIndex):
+    """:meth:`~athenaeum.pii.ExcludedRecordIndex.by_uid` answered from the persisted cache.
+
+    For a join that only looks uids up (``recall``), so it parses the records that changed
+    rather than all of them (athenaeum#4295). Like the plain index it reads nothing until
+    the first lookup, which is made through the base class's ``by_uid``, so the surface is
+    opened at the same point and as the same caller. It answers uids only, and a load that
+    fails is tried again rather than read as an empty surface.
+    """
+
+    def __init__(
+        self, contacts_root: Path, cache_dir: Path, key_source: ErasureKeySource
+    ) -> None:
+        super().__init__(contacts_root)
+        self._cache_dir = cache_dir
+        self._key_source = key_source
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        found, _ = load_with_stats(
+            self.contacts_root, self._cache_dir, key_source=self._key_source, uid_only=True
+        )
+        self._by_uid = {uid: [path] for uid, path in found.uid_map().items()}
+        self._loaded = True
+
+    def all_by_identifier(self, identifier: str) -> list[Path]:
+        raise RuntimeError("an index loaded for uid lookups answers no identifier")
+
+
 def load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex:
     """:func:`load_with_stats` without the stats (local-file key)."""
     return load_with_stats(contacts_root, cache_dir)[0]

@@ -100,6 +100,7 @@ from athenaeum import (
     contact_index_cache,
     entity_index_cache,
     entity_resolution,
+    identity_resolution,
     pii,
     pii_attribution,
     push_state,
@@ -10943,18 +10944,7 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
         )
 
     # Every class of page whose records can carry the mark: each excluded location once.
-    surfaces = [
-        pii.surface_class_for_page_class("person", ctx.config),
-        *_storage.resolve_storage_mapping(ctx.config),
-        *_storage.configured_excluded_read_mapping(ctx.config).values(),
-    ]
-    roots: dict[Path, None] = {}
-    for surface in surfaces:
-        if surface and _storage.is_excluded(surface, ctx.config):
-            root = _storage.records_root_for_read(
-                wiki_at.store, ctx.config, surface_class=surface
-            )
-            roots[root] = None
+    roots = identity_resolution.excluded_record_roots(wiki_at.store, ctx.config)
     if not roots:
         return  # the records are the pages
     cache_dir = _resolve_cache_dir(None)

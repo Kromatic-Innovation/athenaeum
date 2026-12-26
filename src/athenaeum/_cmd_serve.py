@@ -784,6 +784,14 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     except BackendKeyError as exc:
         return _refuse_storage(target, linked_reason if linked_wiki else exc)
+    # athenaeum#4295: build the record indexes now, so no caller waits on a cold one.
+    from athenaeum.identity_resolution import start_warming_record_indexes
+
+    # A server that returns no sensitive value looks up no record, so it opens none.
+    pinned_off = (
+        transport == "http" and remote_policy is not None and not remote_policy.sensitive_reads
+    )
+    start_warming_record_indexes(store, cfg, cache_dir=cache_dir, records=not pinned_off)
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL
