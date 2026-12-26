@@ -633,7 +633,7 @@ def test_cli_max_runtime_threads_to_run(
 
     captured: dict[str, object] = {}
 
-    def _fake_run(**kwargs):
+    def _fake_run(*args: object, **kwargs):
         captured.update(kwargs)
         return 0
 
@@ -653,7 +653,7 @@ def test_cli_max_runtime_defaults_to_none(
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        "athenaeum.librarian.run", lambda **kwargs: captured.update(kwargs) or 0
+        "athenaeum.librarian.run", lambda *a, **kwargs: captured.update(kwargs) or 0
     )
 
     # Unset → None, so run() resolves env > yaml > default itself.

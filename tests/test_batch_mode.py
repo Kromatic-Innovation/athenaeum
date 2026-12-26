@@ -541,7 +541,7 @@ class TestBatchModeCLI:
 
         captured: dict[str, Any] = {}
 
-        def fake_run(**kwargs: Any) -> int:
+        def fake_run(*args: object, **kwargs: Any) -> int:
             captured.update(kwargs)
             return 0
 

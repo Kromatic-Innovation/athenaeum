@@ -109,7 +109,7 @@ class TestRecoveryYield:
 
         seen: dict[str, object] = {}
         monkeypatch.setattr(
-            "athenaeum.librarian.run", lambda **kw: seen.update(kw) or 0
+            "athenaeum.librarian.run", lambda *a, **kw: seen.update(kw) or 0
         )
         cmd._default_compile_batch(store, max_files=1, max_api_calls=1)
         assert seen["staged_import"] is True

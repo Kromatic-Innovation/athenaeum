@@ -197,7 +197,7 @@ def _capture_librarian_run(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]
 
     captured: dict[str, object] = {}
 
-    def fake_run(**kwargs: object) -> int:
+    def fake_run(*args: object, **kwargs: object) -> int:
         captured.update(kwargs)
         return 0
 

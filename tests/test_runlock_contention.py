@@ -263,7 +263,7 @@ class TestRunDefaultsAndExit:
     def test_cli_run_dry_run_takes_no_lock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(librarian, "run", lambda **kwargs: 0)
+        monkeypatch.setattr(librarian, "run", lambda *a, **kwargs: 0)
         argv = ["run", "--knowledge-root", str(tmp_path), "--dry-run"]
         rc, seen = self._spy_waits(monkeypatch, tmp_path, argv)
         assert rc == 0

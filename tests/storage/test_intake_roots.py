@@ -862,7 +862,7 @@ def test_unscreened_intake_under_a_read_only_root_is_held_not_ingested(
 def _run_command(monkeypatch: pytest.MonkeyPatch, knowledge_root: str) -> list[StorageFacade]:
     """``athenaeum run`` with the compile stubbed out; returns the store(s) reindexed."""
     reindexed: list[StorageFacade] = []
-    monkeypatch.setattr("athenaeum.librarian.run", lambda **kw: 0)
+    monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **kw: 0)
     monkeypatch.setattr(
         _cmd_run, "refresh_index_after_run", lambda store, *a, **kw: reindexed.append(store)
     )
