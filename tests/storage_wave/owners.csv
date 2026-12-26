@@ -174,7 +174,7 @@ wb23-spend-batch,tests/test_4222_batch_request_errors.py
 wb06-answers,tests/test_4242_answers_get_applied.py
 wb06-answers,tests/test_4242_answers_in_words.py
 wb06-answers,tests/test_4242_gone_needs_proof.py
-wb06-answers,tests/test_4242_ingest_applies_answers.py
+wb07-decisions-verdicts,tests/test_4242_ingest_applies_answers.py
 wb06-answers,tests/test_4242_pass_cost.py
 wb06-answers,tests/test_4242_words_and_ticks.py
 wb06-answers,tests/test_4259_persons_waiting_answer.py
