@@ -243,7 +243,10 @@ def test_a_page_is_checked_again_before_it_is_written(tmp_path: Path) -> None:
     page = _page(tmp_path, "Rewritten by hand since.")
     before = page.read_bytes()
 
-    assert apply_stale_descriptions(report) == (0, [])
+    assert apply_stale_descriptions(report) == (
+        0,
+        ["rowan-vale.md: changed since it was checked"],
+    )
     assert page.read_bytes() == before
 
 
@@ -567,7 +570,7 @@ def test_only_the_approved_list_is_written(
         encoding="utf-8",
     )
 
-    assert _run(tmp_path, "--apply", "--only", str(listed)) == 0
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 1
 
     out = capsys.readouterr().out
     assert _meta(pages["any"])["description"] == NEW
@@ -577,7 +580,10 @@ def test_only_the_approved_list_is_written(
     assert "applied: 2 file(s) written" in out
     assert "other.md (would now get " in out
     assert "unlisted.md (not in the list)" in out
-    assert "missing.md (listed, but" in out
+    assert "listed, not written: missing.md: no such page" in out
+    assert "listed, not written: other.md: would now get " in out
+    assert "listed, not written: any.md" not in out
+    assert "listed, not written: unlisted.md" not in out
 
 
 def test_a_list_that_cannot_be_read_writes_nothing(
@@ -597,5 +603,106 @@ def test_a_page_that_changed_since_the_list_is_not_written(tmp_path: Path) -> No
     page = _page(tmp_path, history=_job(ENDED) + _job("Vale Advisory", "true", "Director"))
     before = page.read_bytes()
 
-    assert apply_stale_descriptions(report) == (0, [])
+    assert apply_stale_descriptions(report) == (
+        0,
+        ["rowan-vale.md: changed since it was checked"],
+    )
     assert page.read_bytes() == before
+
+
+def _two_folders(root: Path) -> tuple[Path, Path]:
+    top = _page(root, "Lead at Northwind.", name="p.md")
+    (root / "wiki" / "people").mkdir()
+    below = _page(root, "Lead at Northwind.", name="people/p.md")
+    return top, below
+
+
+@pytest.mark.parametrize("name", ["p.md", "people/p.md"])
+def test_a_list_names_a_page_by_its_path_below_the_wiki(name: str, tmp_path: Path) -> None:
+    top, below = _two_folders(tmp_path)
+    before = {top: top.read_bytes(), below: below.read_bytes()}
+    listed = tmp_path / "approved.txt"
+    listed.write_text(f"{name}\n", encoding="utf-8")
+
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 0
+
+    written = [p for p in (top, below) if p.read_bytes() != before[p]]
+    assert written == [top if name == "p.md" else below]
+
+
+def test_both_lists_name_a_page_by_its_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _two_folders(tmp_path)
+    _page(tmp_path, "Met at Northwind.", name="people/q.md")
+
+    assert _run(tmp_path, "--needs-person") == 0
+
+    out = capsys.readouterr().out
+    assert "  people/p.md: " in out and "  people/q.md (" in out
+
+
+@pytest.mark.parametrize(
+    "text", ["rowan-vale.md\nrowan-vale.md\n", "rowan-vale.md\t\n", "rowan-vale.md\t  \n"]
+)
+def test_a_faulty_list_writes_nothing(
+    text: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = _page(tmp_path)
+    before = page.read_bytes()
+    listed = tmp_path / "approved.txt"
+    listed.write_text(text, encoding="utf-8")
+
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 2
+
+    assert page.read_bytes() == before
+    assert "nothing was written" in capsys.readouterr().err
+
+
+def test_a_list_saved_with_a_byte_order_mark_is_read(tmp_path: Path) -> None:
+    page = _page(tmp_path)
+    listed = tmp_path / "approved.txt"
+    listed.write_text("rowan-vale.md\n", encoding="utf-8-sig")
+
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 0
+
+    assert _meta(page)["description"] == NEW
+
+
+@pytest.mark.parametrize(
+    ("description", "extra", "why"),
+    [
+        ("Met at Northwind.", "", "not a known shape"),
+        ("Lead at Northwind.", "source: 'user:me'\n", "(source: user:me)"),
+    ],
+    ids=["for-a-person", "user-source"],
+)
+def test_a_listed_page_left_alone_is_named_with_the_reason(
+    description: str,
+    extra: str,
+    why: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    page = _page(tmp_path, description, extra=extra)
+    before = page.read_bytes()
+    listed = tmp_path / "approved.txt"
+    listed.write_text("rowan-vale.md\n", encoding="utf-8")
+
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 1
+
+    assert page.read_bytes() == before
+    line = next(
+        x for x in capsys.readouterr().out.splitlines() if "listed, not written:" in x
+    )
+    assert "rowan-vale.md" in line and why in line
+
+
+def test_a_folder_given_as_the_list_gets_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _page(tmp_path)
+
+    assert _run(tmp_path, "--apply", "--only", ".") == 1
+
+    assert "cannot read the list .: it is a folder" in capsys.readouterr().err

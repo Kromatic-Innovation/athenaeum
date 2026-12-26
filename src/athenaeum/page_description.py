@@ -270,6 +270,8 @@ class PageOutcome:
     why: str = ""
     held: str = ""
     source: str = ""
+    #: The page's path below the wiki, as the stale pass and its list name it.
+    page: str = ""
 
     @property
     def assigned(self) -> bool:
@@ -915,11 +917,13 @@ def build_stale_description_report(
 
     ``stale`` pages are the ones :func:`current_role_description` replaces;
     every other page that names one is recorded ``needs-a-person``. With *only*
-    (page file name to the approved new text, or ``None`` for any), a page not
+    (path below the wiki to the approved new text, or ``None`` for any), a page not
     in it, or that would now get another text, is not ``stale``. Writes nothing.
     """
     report = DescriptionReport()
+    wiki_path = store.directory("wiki")
     for path in discover_wiki_pages(store):
+        page = path.relative_to(wiki_path).as_posix()
         text = _read_exact(path)
         if text is None:
             continue
@@ -938,9 +942,9 @@ def build_stale_description_report(
                 if left == "restored-by-a-person"
                 else "written by a person or an unknown source"
             )
-        elif only is not None and path.name not in only:
+        elif only is not None and page not in only:
             reason, value, why = "not-listed", None, "not in the list"
-        elif only is not None and only[path.name] not in (None, value):
+        elif only is not None and only[page] not in (None, value):
             reason, value, why = (
                 "text-differs",
                 None,
@@ -967,6 +971,7 @@ def build_stale_description_report(
                 why=why,
                 held=held or "none",
                 source="none" if source in (None, "") else " ".join(str(source).split()),
+                page=page,
             )
         )
     return report
@@ -976,14 +981,15 @@ def apply_stale_descriptions(report: DescriptionReport) -> tuple[int, list[str]]
     """Write every replacement in *report*: ``(files changed, failures)``.
 
     Each page is checked again as it is now, so one that changed since the scan
-    and is no longer stale stays as it is. A page that cannot be written is
-    named in the failures and the rest are still done.
+    and no longer gets the reported text stays as it is. It, and a page that
+    cannot be written, is named in the failures and the rest are still done.
     """
     changed = 0
     failed: list[str] = []
     for outcome in report.assignments:
         text = _read_exact(outcome.path)
         if text is None:
+            failed.append(f"{outcome.page}: cannot be read")
             continue
         meta, _body = parse_frontmatter(text)
         value = current_role_description(meta) if meta and not _left_alone(meta) else None
@@ -992,11 +998,12 @@ def apply_stale_descriptions(report: DescriptionReport) -> tuple[int, list[str]]
             replace_description(text, value) if value and value == outcome.description else None
         )
         if updated is None:
+            failed.append(f"{outcome.page}: changed since it was checked")
             continue
         try:
             dir_view(outcome.path.parent).pages.put(outcome.path.name, updated.encode("utf-8"))
         except (OSError, local.LocalRefusal, BackendKeyError, ConflictError) as exc:
-            failed.append(f"{outcome.path.name}: {exc}")
+            failed.append(f"{outcome.page}: {exc}")
             continue
         changed += 1
     return changed, failed

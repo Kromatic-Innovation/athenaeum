@@ -161,23 +161,35 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
         apply_stale_descriptions,
         build_stale_description_report,
     )
-    from athenaeum.storage import facade_for, load_config, read_file
+    from athenaeum.storage import BackendKeyError, facade_for, load_config, local, read_file
 
     only: dict[str, str | None] | None = None
     if args.only is not None:
+        path = args.only.expanduser()
         try:
-            data = read_file(args.only.expanduser())
+            if local.probe(path).is_dir:
+                raise IsADirectoryError("it is a folder")
+            data = read_file(path)
             if data is None:
                 raise FileNotFoundError("no such file")
-            listed_text = data.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            listed_text = data.decode("utf-8-sig")
+        except (OSError, ValueError, local.LocalRefusal, BackendKeyError) as exc:
             print(f"error: cannot read the list {args.only}: {exc}", file=sys.stderr)
             return 1
         only = {}
-        for line in listed_text.splitlines():
-            name, _tab, new = line.partition("\t")
-            if name.strip() and not name.startswith("#"):
-                only[name.strip()] = new.strip() or None
+        for number, line in enumerate(listed_text.splitlines(), start=1):
+            name, tab, new = line.partition("\t")
+            name, new = name.strip(), new.strip()
+            if not name or name.startswith("#"):
+                continue
+            if name in only or (tab and not new):
+                fault = "is listed twice" if name in only else "has a tab and no text"
+                print(
+                    f"error: line {number} of the list: {name} {fault}; nothing was written",
+                    file=sys.stderr,
+                )
+                return 2
+            only[name] = new or None
 
     store = facade_for(knowledge_root, None)
     report = build_stale_description_report(
@@ -198,8 +210,21 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             for o in report.outcomes
             if o.reason in ("stale", "not-listed", "text-differs") or args.needs_person
         ]
-        found = {o.path.name for o in report.outcomes}
-        unknown = sorted(set(only or ()) - found)
+        # Each listed page that was not (or in a dry run would not be) written.
+        left: dict[str, str] = {}
+        if only is not None:
+            outcomes = {o.page: o for o in report.outcomes}
+            for name in only:
+                o = outcomes.get(name)
+                if o is None:
+                    left[name] = (
+                        "no such page, it is retired or folded, or its description names "
+                        "no ended employer"
+                    )
+                elif o.reason != "stale":
+                    left[name] = f"{o.why} (source: {o.source})"
+            left.update(f.split(": ", 1) for f in failed)
+        status = 1 if failed or left else 0
         if args.json:
             payload = report.to_dict()
             payload["applied"] = should_write
@@ -207,7 +232,7 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             payload["failed"] = failed
             payload["pages"] = [
                 {
-                    "page": o.path.name,
+                    "page": o.page,
                     "reason": o.reason,
                     "why": o.why,
                     "from": o.previous,
@@ -217,9 +242,9 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
                 }
                 for o in listed
             ]
-            payload["listed_without_a_change"] = unknown
+            payload["listed_not_written"] = [{"page": n, "why": w} for n, w in left.items()]
             sys.stdout.write(json.dumps(payload) + "\n")
-            return 1 if failed else 0
+            return status
         print(f"scanned: {report.scanned} page(s) under {knowledge_root / 'wiki'}")
         print(f"stale descriptions: {len(report.assignments)}")
         counts = report.counts_by_reason()
@@ -231,20 +256,18 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
         for o in listed:
             old = " ".join((o.previous or "").split())
             if o.description is not None:
-                print(f"  {o.path.name}: {old!r} -> {o.description!r} | source: {o.source}")
+                print(f"  {o.page}: {old!r} -> {o.description!r} | source: {o.source}")
             else:
                 held = " ".join(o.held.split())
-                print(
-                    f"  {o.path.name} ({o.why}): {old!r} | held: {held} | source: {o.source}"
-                )
-        for name in unknown:
-            print(f"  {name} (listed, but it has no description naming an ended employer)")
+                print(f"  {o.page} ({o.why}): {old!r} | held: {held} | source: {o.source}")
+        for name, why in left.items():
+            print(f"  listed, not written: {name}: {why}")
         print(
             f"applied: {changed} file(s) written"
             if should_write
             else "dry run: nothing written (pass --apply to write)"
         )
-        return 1 if failed else 0
+        return status
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
@@ -299,8 +322,8 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         metavar="FILE",
-        help="With --stale, change only the pages named in FILE, one file name per "
-        "line. A tab and a new text after the name allows that text only.",
+        help="With --stale, change only the pages named in FILE, one path below "
+        "wiki/ per line. A tab and a new text after it allows that text only.",
     )
     backfill.add_argument(
         "--needs-person",
