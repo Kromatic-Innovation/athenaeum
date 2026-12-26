@@ -22,6 +22,7 @@ from tests.evals.live_probe import TRIALS_PER_PAIR, ProbeClient, Trial
 from tests.evals.test_comparator_conflict_eval import (
     CONTRADICTION_PAIRS,
     PERMISSION_PAIRS,
+    assert_contradictions,
     assert_no_question,
     assert_question,
     run_comparator_group,
@@ -174,3 +175,29 @@ def test_the_supplied_first_answer_reaches_the_order_check(
 
     assert all(t.passed is passes for t in trials)
     assert all("order_check=" in t.detail for t in trials)
+
+
+def _judged(*missed: int, count: int = 195) -> list[Trial]:
+    """*count* trials, 15 to a pair, those numbered in *missed* failed."""
+    return [Trial(f"p{n // 15}", n not in missed, "o", "") for n in range(count)]
+
+
+@pytest.mark.parametrize("missed", [(), (0,), (0, 15)], ids=["none", "one", "two-pairs"])
+def test_the_contradiction_group_allows_two_misses_on_two_pairs(missed: tuple[int, ...]) -> None:
+    assert_contradictions(_judged(*missed))
+
+
+@pytest.mark.parametrize(
+    "trials",
+    [
+        _judged(0, 1),
+        _judged(0, 15, 30),
+        _judged(count=194),
+        _judged(count=180),
+        _judged(count=210),
+    ],
+    ids=["twice-on-one-pair", "three", "one-short", "a-pair-short", "a-pair-over"],
+)
+def test_the_contradiction_group_fails(trials: list[Trial]) -> None:
+    with pytest.raises(AssertionError):
+        assert_contradictions(trials)

@@ -372,6 +372,23 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   compared.
 - The wiki dedup pass and `recompare --apply` read the verdict ledger once and
   then only what was added to it, not once for every pair.
+- The comparator no longer drops a real contradiction because the model quoted
+  several list lines as one passage without their list markers. The lines must
+  still follow one another on the page (athenaeum#4158).
+- A merge `ESCALATE:` is queued as `principled` only when the model quotes a
+  passage of the page and one of the new observation and both are found there
+  (athenaeum#4227). Any other is queued as `principled_unverified` and counted
+  as `unverified_escalations` in the run summary; no call is retried. The merged
+  body after an escalation now starts only at a line that is just `---`. A quote
+  is a whole line or bullet, or at least 10 characters of whole words. An
+  `ESCALATE:` line further down a reply is now found, and text ahead of it is
+  queued instead of written. Where only the start of a raw file was compared,
+  the queued block now carries the whole file. The merge
+  prompts no longer ask for a merged body after an escalation. An escalation is now
+  recognised however it is dressed, a line the note or the page already holds is not one,
+  no reply that escalates writes to the page,
+  and the raw text in a queued block is cut at 20,000 characters. An edit list with a stray item no longer crashes the merge,
+  and quote lines in edits raise the question even with no new claim.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - After an upgrade, `athenaeum registry` empties the old shared body-address index, and a run that compiles builds the new per-root file, and a page with unusable front matter is skipped instead of failing the build, so a server does not rebuild it on every lookup (athenaeum#4046).

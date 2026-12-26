@@ -75,8 +75,15 @@ GitHub permalinks below all anchor on `b0ee25c`.
   - **Contextual difference** (opinions, preferences): "capture both with context"
     — both retained in body.
   - **Principled tension** (values, axioms): the LLM emits `ESCALATE: <description>`
-    optionally followed by `---\n<merged body>`. `tier3_merge` returns
+    the prompt asks for no page text with it. `tier3_merge` returns
     `(body_or_None, EscalationItem(conflict_type="principled"))`.
+    The reply must also carry `PAGE_QUOTE:` and `NEW_QUOTE:` lines, each found
+    on its side (athenaeum#4227): a whole line or bullet, or at least 10
+    characters of whole words. An `ESCALATE:` line further down the reply is
+    found too, and nothing of such a reply is written. Otherwise the item is queued with
+    `conflict_type="principled_unverified"`, counted as
+    `unverified_escalations`, and nothing is retried. Either way the raw file
+    is consumed, and the queued block carries a copy of the observation.
 - **Provenance behavior (post-athenaeum#90):** Stamps `meta["updated"]` with today's date
   via `stamp_merge_provenance`, called from `tiers.py:tier3_derive_actions`
   (the LLM-call phase; see §4) immediately after a successful merge — not
@@ -84,7 +91,7 @@ GitHub permalinks below all anchor on `b0ee25c`.
   touch `field_sources`. Existing body is passed in plain; the merged body
   is written verbatim from the LLM.
 - **Known edge cases:**
-  - When the LLM returns `ESCALATE:` without a `---` separator, `body=None` is
+  - When the LLM returns `ESCALATE:` without page text, `body=None` is
     returned and the caller does NOT update the existing page — the escalation
     is queued, the wiki is unchanged.
   - There is no deterministic "incoming-wins" or "existing-wins" rule. Behavior
