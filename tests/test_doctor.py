@@ -229,6 +229,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "index_rebuild",
         "last_compile",
         "ingest_set_aside",
+        "batch_request_errors",
         "schedule",
         "interval_schedule",
         "service_unit_flags",

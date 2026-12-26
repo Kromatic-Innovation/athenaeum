@@ -751,7 +751,8 @@ def resolve_batch_failure_report_after(config: dict[str, Any] | None) -> int:
 
     At that count the run summary names the batch. A batch with that many
     failures about itself, the first at least three days ago, is retired, so its
-    files are classified again::
+    files are classified again. Files whose whole batch errored that many times
+    in a row are reported as needing a person (athenaeum#4222)::
 
         librarian:
           batch_failure_report_after: 5

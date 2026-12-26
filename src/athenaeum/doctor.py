@@ -1345,6 +1345,26 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about files whose whole batch keeps erroring (athenaeum#4222)."""
+    from athenaeum.config import resolve_batch_failure_report_after
+    from athenaeum.stuck_ledger import load_stuck_ledger, request_errors_needing_a_person
+
+    ledger = load_stuck_ledger(store)
+    after = resolve_batch_failure_report_after(config)
+    stalled = request_errors_needing_a_person(ledger, after)
+    if not stalled:
+        return CheckResult("batch_request_errors", "ok", "no whole batch keeps erroring")
+    types = sorted({str(ledger[ref].get("last_error", "unknown")) for ref in stalled})
+    return CheckResult(
+        "batch_request_errors",
+        "warn",
+        f"{len(stalled)} raw file(s) need a person: every request of their batch "
+        f"errored {after} or more times in a row ({', '.join(types)}). They are "
+        "still retried; check the model and request settings",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Check 8: schedule state -- scheduled or not (issue athenaeum#2304 AC4).
 # ---------------------------------------------------------------------------
@@ -2623,6 +2643,7 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        check_batch_request_errors(store, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
