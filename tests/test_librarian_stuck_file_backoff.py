@@ -313,12 +313,20 @@ class TestBackoffEndToEnd:
             max_runtime=0,
         )
 
-        # Simulate ~40 runs/day (every 30 minutes) for 4 SIMULATED DAYS --
-        # the exact cadence and duration the issue's incident describes.
-        for _ in range(4 * 24 * 2):  # 4 days * 24h * 2 runs/hour
+        # Every 30 minutes, as in the incident, until the file is stuck; then
+        # days and a month later. A run costs seconds (it opens a real git
+        # store), and a run with nothing left to try proves nothing new.
+        start = t
+        seen = []
+        for _ in range(10):
             t += timedelta(minutes=30)
             run(**run_kwargs, now=t)  # type: ignore[arg-type]
+            seen.append(calls["n"])
+        # Attempt, backoff skip, attempt, three skips, the third attempt.
+        assert seen == [1, 1, 2, 2, 2, 2, 3, 3, 3, 3]
 
-        # DEFAULT_STUCK_FILE_THRESHOLD attempts total -- not one per each of
-        # the ~192 simulated runs above.
+        for days in (1, 2, 4, 30):
+            run(**run_kwargs, now=start + timedelta(days=days))  # type: ignore[arg-type]
+
+        # DEFAULT_STUCK_FILE_THRESHOLD attempts in total, however long it goes.
         assert calls["n"] == DEFAULT_STUCK_FILE_THRESHOLD

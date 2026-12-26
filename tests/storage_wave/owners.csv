@@ -212,6 +212,7 @@ wa2-models,tests/test_attribution_metrics.py
 wb26-ops-health,tests/test_audit.py
 wb26-ops-health,tests/test_audit_1667.py
 wb26-ops-health,tests/test_audit_1869.py
+wb26-ops-health,tests/test_audit_config_env_4046.py
 wb26-ops-health,tests/test_audit_on_touch.py
 wb26-ops-health,tests/test_audit_on_touch_run_summary.py
 wb26-ops-health,tests/test_audit_queue.py
@@ -233,6 +234,7 @@ wb24-metrics,tests/test_backlog_price_sheet.py
 wb23-spend-batch,tests/test_batch_deadline_4159.py
 wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
+wb03-pii-attribution,tests/test_body_email_index_roots_4046.py
 wb02-pii,tests/test_bounce_contract.py
 wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
@@ -271,6 +273,7 @@ wb27-cli-ledgers,tests/test_cli_external_wiki_root.py
 wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb27-cli-ledgers,tests/test_cli_store_forwarding_3919.py
+wb27-cli-ledgers,tests/test_cli_subparser_defaults_4046.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
 wx-shared,tests/test_clock.py
@@ -549,6 +552,7 @@ wb05-mcp-memory,tests/test_mcp_remote_mode_safety.py
 wb05-mcp-memory,tests/test_mcp_remote_profile.py
 wb05-mcp-memory,tests/test_mcp_server.py
 wb05-mcp-memory,tests/test_mcp_steered_recall.py
+wb05-mcp-memory,tests/test_mcp_types_not_utf8.py
 wb24-metrics,tests/test_measure_cli.py
 wb25-ops-host,tests/test_measure_contradiction_baseline.py
 wb22-subjects-owner,tests/test_measure_coordinate_coverage_cli.py

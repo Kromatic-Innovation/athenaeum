@@ -321,10 +321,10 @@ class TestIndexesLoadOncePerInvocation:
             def __getattr__(self, name: str) -> object:
                 return getattr(real_local, name)
 
-            def state(self, kind: str) -> object:
+            def state(self, kind: str, **kwargs: object) -> object:
                 if kind == "body_email_index":
                     sidecar_loads[0] += 1
-                return real_local.state(kind)
+                return real_local.state(kind, **kwargs)
 
         monkeypatch.setattr(registry, "local", _CountingLocal())
         handles = [f"stranger{n}@example.org" for n in range(10)]
@@ -350,10 +350,10 @@ class TestIndexesLoadOncePerInvocation:
             def __getattr__(self, name: str) -> object:
                 return getattr(real_local, name)
 
-            def state(self, kind: str) -> object:
+            def state(self, kind: str, **kwargs: object) -> object:
                 if kind == "body_email_index":
                     sidecar_loads[0] += 1
-                return real_local.state(kind)
+                return real_local.state(kind, **kwargs)
 
         monkeypatch.setattr(registry, "local", _CountingLocal())
         for n in range(3):
