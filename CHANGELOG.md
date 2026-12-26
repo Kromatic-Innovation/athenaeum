@@ -193,6 +193,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- Checking whether the access audit log can be written no longer creates it, and a store writes its audit rows to the cache it was opened with, so a store left open cannot put a file into another one (athenaeum#3181).
 - A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
 - A `## ` heading from page text left unfenced in an old pending question is no longer reported as a malformed header, once per heading: the file gets one warning with a count, and a rewrite keeps the text under its question instead of dividing it off (athenaeum#4248).
 - An older process that keeps writing after `access log archive` drops the head record's archive note. `verify` now names that case (exit 4), `status` and `doctor` no longer report it sealed, and `access log reseal --apply` restores the note (athenaeum#4253).
@@ -203,6 +204,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum repair --wiki-root <folder>` no longer creates a stray `wiki/athenaeum.yaml` (athenaeum#3919).
 - A triage answer to a question with a closed answer set (a widen option, or a short-name notice answered with a page uid) is submitted without the appended `decided_by` text, which made the applier refuse or misread it (athenaeum#4155).
 - The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
+- One bad file in `raw/answers/` (invalid UTF-8, or a value of the wrong type) no
+  longer stops the whole `ingest-answers` pass: it is reported as malformed and
+  every other answer applies (athenaeum#4044).
+- Overturning an attribution-tier audit, through `decisions answer` or
+  `calibration review`, now re-files the contact value. When it cannot (the verdict
+  needs an owner or a relation), the review is still recorded and you are told
+  which `athenaeum attribution place` command to run (athenaeum#4044). An agent's or unknown answerer's confirmation or overturn is recorded once as a recommendation: nothing moves, calibration does not count it, and the item stays open; on an audit, a later answer that is not a person's does not supersede a person's. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
+- A retire pass no longer retires the raw memory a question names between the
+  answer and `ingest-answers`. A checked block in `_pending_questions.md` with no
+  `**Write-back**:` stamp counts as not applied yet (athenaeum#4044).
+- With several notify commands, one that fails is sent the digest again on a later
+  run; a success by another no longer counts for it (athenaeum#4044).
+- A contradiction answer is no longer written to a dead page of a second wiki, and
+  a direction answer that would make two pages `refines` each other is held
+  (athenaeum#4044).
 - Folding a page with no body no longer makes the surviving page unreadable (athenaeum#4151). Frontmatter whose closing `---` ends the file now parses. A fold ends the draft with a line break, and refuses (`fold_unreadable_frontmatter`, nothing written) a draft that opens with `---` but does not read as one frontmatter block. `decisions unfold` takes the unfolded page off the surviving page's `aliases:`, and restores the surviving page from its pre-image once every folded page is unfolded, within the undo window and only when nothing else edited it (folds made from this release on). New `athenaeum repair --stacked-frontmatter` (dry run by default) repairs pages already left with a stacked block. Every module now shares one definition of where frontmatter ends, so the maintenance passes, `decisions propose-fold` and the source label handle a page that ends at its closing `---` instead of skipping it. A fold now carries each folded page's own `aliases:` onto the surviving page, and unfold takes them back. A source label an older release stacked on such a note still verifies. A single-string `aliases:` value is carried by a fold like a one-item list, and aliases in non-Latin scripts are no longer treated as equal to each other.
 - A record appended to a ledger inside a knowledge store after a cut-off write is no longer joined to the fragment and lost, such as a decision answer reported as applied that stayed pending. The writers of these ledgers now say they append whole lines (`whole_lines=True` on the storage append calls), and those start on a new line; the fragment's bytes are kept, and a plain append still adds exactly the bytes given. A third-party storage backend with its own `append` gets this only if it sets `appends_whole_lines` (athenaeum#4219).
 - A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
@@ -248,6 +264,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Over HTTP under an `access:` policy, every tool answers a caller who may not use it with exactly `athenaeum: not-permitted`: no location name, no path, and no difference between a caller the registry does not list and one with no grant. `read_entity` gives a remote caller paths relative to the store instead of absolute server paths.
 - A remote caller who holds `write` and not `compile` can no longer raise a note's standing: the `sources` it declares to `remember` are recorded as a declaration and the note ranks as any remote note, source keys in the note's own frontmatter are dropped, and `explicit_request` is ignored. A caller who holds `compile`, a local caller and an install with no policy are unchanged.
 - Copies of a structured page that differ only in the engine's own bookkeeping (`last_audited`, `audit_version`, `schema_version`, `audit_findings`) are classified `unambiguous`; a shared registered source-handle key is stated in the rationale; and a proposal archives the open proposals it covers, so one group has one open item (athenaeum#4153).
+- `athenaeum run --raw-root <knowledge-root>/raw/<folder>` no longer exits 1 with a `TypeError`
+  (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits a run or a drain to
+  the files under it: the intake stays `<knowledge-root>/raw`, so a file keeps the ref,
+  compiled-exempt manifest key and stuck-ledger key of a run over all of it. Before 0.36.0 the
+  folder itself was read as the intake, so those keys were relative to the folder, and
+  `raw/<source>` read only the subfolders of that source. Raw screening still covers all of
+  `raw/`. `librarian.run` and `drain.run_drain` take `raw_folder` for a caller that passes the
+  store.
 - Behaviour change: a model that stops answering during a run is treated the same way (the pages of the file in hand are recorded for the later comparison and the remaining files wait), the three runs are counted per file path, and the later comparison stops at the run deadline and queues each pair once. Where the embedding model is installed but does not answer, a raw file that needs a new-name check now waits before any model call, for up to three runs, instead of being compiled at once with no duplicate comparison. Pages created after that limit are compared once the model answers, and close names are queued as proposed merges. `doctor` and the run summary say how many files and pages are waiting. A waiting file does not use up a place in the run's file window. Installs without the model are unchanged (athenaeum#4190).
 - The MCP server starts when `_schema/types.md` is not UTF-8, names the file in a warning, and `entity_schema` reports the problem instead of failing. A typed `recall` or `--type` query keeps its results and says the type was not checked, and `enumerate` names the file in its error (athenaeum#4047).
 - A field-group entry that is not a field name is named in a warning (athenaeum#4049).
@@ -279,6 +303,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum repair --stacked-frontmatter` now merges a fold's stacked block when it holds more than names and the block below has no `uid`, `type` or `name`, keeps a single-value `aliases:` instead of dropping it, and reports every page it leaves alone with the reason. A block is merged only when it holds names and either nothing else or a key the block below also has, shared keys hold equal values or lists, and no value or repeated key would change in the rewrite. A page merged with a block still under its own is reported as partly merged; read the dry-run list before `--apply` (athenaeum#4198).
 - `athenaeum schedule remove` on the cron backend now exits non-zero and changes nothing when the crontab cannot be read, instead of reporting that no schedule was installed; `athenaeum doctor` reports both schedule checks as unknown. A crontab write that fails is no longer reported as a removal (athenaeum#4200).
 - The eval tests that passed a directory path where a store is expected now pass an opened store, and a check in the default test run fails if one under `tests/evals` does that again (athenaeum#4201).
+- When a "changes nothing" test fails, the run prints which call stack and thread opened an access ledger during it, and the two test modules that start a lease renewal thread fail if one is left running.
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
@@ -305,13 +330,41 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   alone, so two pages ordering the steps of one procedure differently now raise
   the question. A dropped pair is compared again once either page changes. A
   conflict the model does not show is asked about at most twice for the same
-  pages: a misquoted one is then queued, and one with no stated claims is set
-  aside until a page changes. A failed second call records nothing, automatic
-  supersession never acts on a dropped or unlocated conflict, and
+  pages: one that either try stated claims for is then queued, and one neither did
+  is left stale and not asked again until a page changes. A failed second call
+  records nothing, automatic supersession never acts on a dropped or unlocated
+  conflict, and
   `recompare --apply` records the drop instead of a contradiction.
+- The wiki-page dedup pass stops between pairs once a spend ceiling is reached
+  (athenaeum#4228). It reports `reason=spend-ceiling`, logs
+  `librarian-run-degraded reason=spend-ceiling phase=wiki-dedup`, and leaves the
+  remaining pairs for a later run.
+- An engine-made `distinct` verdict is compared again once a page body changes
+  (athenaeum#4226). The wiki dedup pass takes at most 50 such pairs, and 10
+  second tries of conflicts the model did not show, when it reaches them: a
+  quarter of each, and of the pass's call and time limits, goes to them before
+  other pairs, the rest after. Pairs whose bodies are known or dated to have
+  changed go first. A comparison that gives no verdict is recorded in the cache
+  (`failed-comparisons.json`), and such pairs go behind the rest, at most 5 to a
+  pass plus the room the other queues leave unused. Five provider failures in a
+  row end the pass with `reason=provider-errors`. The run summary reports the backlog as `pairs_waiting` and pairs
+  set aside for want of stated claims as `pairs_set_aside`. A row written by an
+  earlier version cannot always show that a body is unchanged, so on an existing
+  ledger the backlog can be large: at 50 a pass, 5,000 waiting pairs take 100
+  passes.
+- A pair the provider keeps refusing no longer stops the wiki dedup pass: failures
+  of undecided pairs are remembered and taken last. A pair whose paid answer
+  cannot be read three times on the same bodies is left alone until a body
+  changes, and counted as `pairs_given_up`. A fifth of the changed pairs taken in
+  a pass are ones that cannot tell whether a body changed, and each page is read
+  once a pass (athenaeum#4226). A folded page's stub is no longer
+  compared.
+- The wiki dedup pass and `recompare --apply` read the verdict ledger once and
+  then only what was added to it, not once for every pair.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - After an upgrade, `athenaeum registry` empties the old shared body-address index, and a run that compiles builds the new per-root file, and a page with unusable front matter is skipped instead of failing the build, so a server does not rebuild it on every lookup (athenaeum#4046).
+- Erasing, retiring, renaming or moving a person page (`retire`, the decay sweep, `repair --tombstone-pairs`, `storage migrate-pii --rename-name-email`, `entity rename --reslug`, `storage move-type`) takes its old entry out of the body-address index in the same run, instead of at the next `athenaeum registry` (athenaeum#4241).
 - `athenaeum audit` uses a model set only in `config.env` (athenaeum#4046). It picked the model before it loaded that file, so `ATHENAEUM_CLASSIFY_MODEL` there was ignored. `--model` still wins.
 - `athenaeum entity --path X rename` now renames in X (athenaeum#4046). The `rename` command's own `--path` default replaced the one given before it, so the default knowledge root was changed instead.
 - The viewer now reports itself as stale when it was started on an older version than the one installed (athenaeum#4046). The check compared the version of a freshly started helper process, which is always the installed one; `push-metrics liveness` takes a new `--running-version` for this.
@@ -358,13 +411,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A field correction addressed to a folded page is applied to the surviving page of the same
   type instead of the dead one. One addressed to a superseded or retired page, or whose fold
   names no single live page, is held (athenaeum#4196).
-- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, the same flat bulleted items reordered are not a conflict, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt half of this change is not measured against a live model (athenaeum#4158).
+- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt was measured against a live model with the change to reordered lists (athenaeum#4158).
 - An answered comparator question (`principled` or `ambiguous`) is now applied instead of being held as `no source ref resolved`: "no conflict" records a ruling that holds while both pages are unchanged, "A supersedes B" retires a side through the supersession path, and "A" or "B" writes `refines:`. An answer is applied only when it is one line, the quoted passages are still on their pages and neither page is pii-flagged; each applied ruling is listed in the run output. Answered coordinate blocks are archived, blocks already held are applied on the next `ingest-answers` run (or the run says why not), and a question with a source no applier knows is refused when raised (athenaeum#4158).
 - An answer to a comparator direction question applies only to what was asked about. The question records each page's meaningful frontmatter and body, with spacing normalised; timestamps, bookkeeping and added aliases do not count, and a link a fold has renamed reads as the same link. If either page says something else when the answer is applied, nothing is written: the answer is kept as superseded, the question is open again, and no answer given before that (including an answer file still on disk) is applied to it. A direction question queued before this change records no page state. One still open is given it on the next pass, so its answer is about the pages as they read from that pass on, including any change made since it was queued. One already answered is applied only if the verdict ledger shows both pages unchanged since it was asked, and is otherwise asked again. An answer from an answerer of kind `agent` is recorded as the agent's, never as a human ruling: in the verdict ledger (`decided_by: agent:<id>`, also for coordinate answers), the pending-question block and its answer note, the resolved-contradiction cache (`resolved_by: agent`, so it is never auto-applied to a later conflict) and a ratified field correction's source (`agent-observed:`). The block's record of the agent is bound to the answer text, so an answer someone rewrites is theirs. An answerer of kind `unknown` is cached as `unknown`, not `human` (athenaeum#4194). An answer may hold a divider, a heading or a line that looks like the engine's own; all of it is kept, and its author with it. A page with a number or a yes/no beside its text keys no longer stops the pass. Setting a page's `status` (other than the contradiction flag) asks the question again, and keys only the engine writes do not. An answer of unknown kind is ledgered as unknown, a corrected answer rewrites the note written when it was held, and a refused old answer is reported once.
 - An answer that was held, for example an approved fold whose page is missing, no longer disappears from the queue: `athenaeum decisions list` and the `list_pending_decisions` MCP tool show it with `state: held`, its reason and what to do next, and `queue_digest` counts it in `held_total`. It leaves the list once the answer is applied or rejected, or the hold is changed to `waived`. It is not offered or counted as pending work, held items are listed after every answerable one, the MCP page reports `pending` and `held` counts, the reason shown is the current one, and a fold held on dropped values is listed once, as its merge proposal, with `state: held` and the reason; it is counted as held and can still be rejected (athenaeum#4195).
 - `ingest-answers` no longer drops its shared entity index after a fold answer that wrote no page (held, refused or rejected without a change), and a rebuild within a pass reads again only the pages whose file changed, both for the index and for the attribution context built from it (athenaeum#4197).
 - An `ingest-answers` pass with nothing to write is much quicker and no longer reports a malformed block twice (athenaeum#4164). The fold and comparator questions of a pass share one wiki listing, the held corrections addressed to folded or superseded pages share one pointer lookup table, and which question classes are enforced is read once. A malformed block is reported in one line. The command's log lines carry timestamps, its help says it holds the run lock and how long to expect, and a test builds 1,000 blocks with 250 held answers and bounds the pass, and its growth with a tenfold raw tree.
 - A contradiction answer no longer writes to a page of the wiki holding the question that has been folded or superseded (athenaeum#4196). An edit or note follows a fold to the surviving page. A verdict that would delete or retire a side of a folded page, and any answer whose page is superseded or retired, is held with the reason.
+- A recommendation on an audit no longer counts as a decision: no resolution claim and no answered-decision budget record are written for it, so a person's later ruling is the one recorded. A claim from an agent or unknown answerer no longer says `human` (athenaeum#4044).
+- A merge decided by an answerer of unknown kind is recorded as `unknown:unattributed`, not as `human:unattributed`. A decision given on the command line without naming an answerer is still recorded as a person's (athenaeum#4044).
+- A ratified field correction or fold answered by an answerer of unknown kind is no longer sourced or described as the operator's (athenaeum#4044). Its source is `user:pending-question:<id>:answerer-unknown`: the value keeps a person's protection and every text says the answerer is unknown.
+- Held answers are no longer easy to miss: the queue digest headline and `athenaeum decisions next` say that they need a correction. The reply to a question answer says it was recorded rather than applied, and the "already answered" refusal names the file to edit (athenaeum#4044).
+- A link changed to a shared name is checked against one table of the wiki per pass rather than by reading the wiki for each answer, and a page that cannot be read holds the answer when its file name or recorded name could be the linked one, or its name cannot be read at all, and the reason names the file (athenaeum#4044).
+- A correction to an answer held by an earlier version is written to intake when no earlier note is left to update (athenaeum#4044).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
 - The access decision log keeps recording when its head record is two or more rows behind, instead of refusing every append for good. Allow and deny are unchanged: a multi-user install still denies until the log is re-sealed (athenaeum#4160).
 - `athenaeum decisions list`, the `list_pending_decisions` and `queue_digest` MCP tools and everything else that builds the decision queue list the wiki directory once per resolver instead of twice per pending question, so their cost no longer grows with pending questions times wiki size (athenaeum#4162).

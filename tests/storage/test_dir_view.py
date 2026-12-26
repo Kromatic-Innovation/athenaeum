@@ -1771,9 +1771,11 @@ def test_a_case_alias_gets_the_same_treatment_and_name(tmp_path: Path, monkeypat
 
 def test_an_open_stores_audit_ledger_is_never_reached_through_a_view(tmp_path: Path) -> None:
     store, root = _vault_store(tmp_path)  # its cache directory is not the default one
-    with acting_as(Caller.system("cli")):
-        storage.dir_view(root).files.read("excluded/contacts/ada.md")  # writes an audit row
     ledger = tmp_path / "cache" / "access-audit.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.touch()
+    with acting_as(Caller.system("cli")):
+        storage.dir_view(root).files.read("excluded/contacts/ada.md")  # an audit row, or a count
     assert ledger.is_file()
     before = ledger.read_bytes()
     view = storage.dir_view(tmp_path)

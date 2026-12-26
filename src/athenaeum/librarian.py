@@ -597,6 +597,15 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
     return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
 
 
+def _raw_folder(ctx: Any) -> str | None:
+    """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
+
+    athenaeum#3919: every phase that walks raw intake takes it beside :func:`_raw_res`,
+    so refs and ledger keys stay the ones a run over all of the intake gives.
+    """
+    return getattr(ctx, "raw_folder", None)
+
+
 def _wiki_res_or_none(ctx: Any) -> "_storage.Resolved | None":
     """:func:`_wiki_res`, or ``None`` when the run's wiki names no usable store.
 
@@ -7747,6 +7756,8 @@ class RunContext:
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
+    #: The folder under the raw intake a run is limited to (see :func:`_raw_folder`).
+    raw_folder: str | None = None
 
     def content_reader(self) -> ContentReader:
         """The reader of this run's store content, opened once (athenaeum#3486)."""
@@ -9484,6 +9495,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             reader=ctx.content_reader(),
             store=_shape_knowledge,
             raw_location=_unclaimed_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = _wiki_res(ctx)
@@ -9494,6 +9506,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
             raw_location=_shape_raw.location,
+            raw_folder=_raw_folder(ctx),
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -9566,6 +9579,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_audit_wiki.store,
             wiki_location=_audit_wiki.location,
             knowledge_store=_audit_knowledge,
@@ -9625,7 +9639,10 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
         }
     else:
         summary = check_raw_retention(
-            _retention_raw.store, ctx.config, location=_retention_raw.location
+            _retention_raw.store,
+            ctx.config,
+            location=_retention_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
@@ -10896,6 +10913,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_corr_wiki.store,
             wiki_location=_corr_wiki.location,
             knowledge_store=_knowledge_store(ctx),
@@ -11495,6 +11513,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
+            _provider = None
             try:
                 _provider = resolve_provider(
                     ctx.config, knob="classify", default=ctx.provider
@@ -11554,6 +11573,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                    provider=_provider,
                 )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -11584,9 +11604,19 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
+            for _key in (
+                "pairs_examined",
+                "pairs_remaining",
+                "conflicts_dropped",
+                "pairs_waiting",
+                "pairs_set_aside",
+                "pairs_given_up",
+            ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "spend-ceiling":
+                # athenaeum#4228: the marker other spend-ceiling refusals log.
+                log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 # athenaeum#4193: with a screen still owed, leave out the
                 # fingerprint, so the pass runs again after its interval.
@@ -11595,6 +11625,10 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     if _wiki_dedup_stop.get("t1_rescreen_pending")
                     else _dedup_inputs
                 )
+                if _fields.get("pairs_waiting"):
+                    # athenaeum#4226: pairs still waiting, so an unchanged wiki
+                    # must not skip the next pass.
+                    _fields.pop(SCAN_INPUTS_FIELD, None)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -12233,8 +12267,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = _raw_res(ctx)
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
         ctx.raw_files = discover_raw_files(
-            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, location=_rloc
+            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
@@ -14493,7 +14528,7 @@ def _bridge_owner_memories(
         return 0
     try:
         # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
-        if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
+        if _raw_folder(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = _knowledge_store(ctx)
         _bridge_wiki = _wiki_res(ctx)
@@ -15832,6 +15867,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         ctx.config,
                         reader=ctx.content_reader(),
                         location=_advisory_raw.location,
+                        raw_folder=_raw_folder(ctx),
                     )
                 ),
                 ledger_records=spend.read_ledger(
@@ -16175,6 +16211,7 @@ def run(
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -16346,12 +16383,29 @@ def run(
     per-window budget, so a stop it causes is worded that way. All three default
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
+
+    A *raw_store* folder inside ``<knowledge root>/raw`` limits the run to the files
+    under it; their refs and ledger keys are those of a run over all of the intake.
+    *raw_folder* names that folder relative to the intake when *raw_store* is the
+    store itself. Raw screening and the stuck-ledger reap still cover all of it
+    (athenaeum#3919).
     """
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    # athenaeum#3919: a folder inside raw/ limits the run to it; the intake itself
+    # stays <knowledge root>/raw, so its files keep their refs and ledger keys. It is
+    # split off before the folder is turned into a store, which would refuse it.
+    raw_base = knowledge_root / "raw"
+    if raw_folder is None:
+        if raw_store is not _MISSING and not isinstance(raw_store, _storage.StorageFacade):
+            raw_folder = _storage_local.subfolder_of(Path(raw_store).expanduser(), raw_base)
+            if raw_folder is not None:
+                raw_store = raw_base
+    elif _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
+        raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
+    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
+    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     # athenaeum#4159: the interrupt guard installed inside the pipeline is
     # removed here, on every exit path.
     saved_handlers = (
@@ -16399,6 +16453,7 @@ def run(
             poll_only=poll_only,
             started_monotonic=started_monotonic,
             startup_clock=startup_clock,
+            raw_folder=raw_folder,
         )
 
 
@@ -16462,6 +16517,7 @@ def _run_pipeline(
     poll_only: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
     if started_monotonic is None:
@@ -16545,6 +16601,7 @@ def _run_pipeline(
     ctx.knowledge_res = knowledge_res
     ctx.wiki_res = wiki_res
     ctx.raw_res = raw_res
+    ctx.raw_folder = raw_folder
     # Issue athenaeum#1135: same "set after construction" rationale as
     # ``entity_changed_paths`` above.
     ctx.allow_degraded = allow_degraded

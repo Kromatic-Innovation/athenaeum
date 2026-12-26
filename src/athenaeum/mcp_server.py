@@ -233,6 +233,7 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
         "deferred": result.deferred,
         "applied": result.status == "applied",
         "apply_status": result.status,
+        "pending_write": bool(result.outcome and result.outcome.pending_write),
         "answer_file": str(result.path),
         "decision_id": decision_id,
     }
@@ -278,7 +279,7 @@ def _answer_record_kwargs(
     version, host ``unknown``) under whatever the caller supplied. *actor* is
     the athenaeum#2523 placeholder. It is dropped only for a named human
     answerer, whose id becomes the actor; an answerer of kind ``unknown``
-    keeps it, so a merge it decides is still stamped as human-originated
+    keeps it, so a merge it decides is stamped ``unknown:unattributed``
     rather than as a pipeline decision (and an ``agent`` answerer is stamped
     ``agent:<id>`` regardless, see ``decision_answers._decided_by``).
     """
@@ -6584,7 +6585,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

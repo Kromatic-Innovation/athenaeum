@@ -507,6 +507,11 @@ class DecisionAnswer:
         return self.channel.get("host", "")
 
 
+def _from_a_person(answer: DecisionAnswer) -> bool:
+    """A recorded human, or no answerer at all (the operator's own answer)."""
+    return not answer.answerer or answer.answerer_kind == ANSWERER_HUMAN
+
+
 def _agent_of(answer: DecisionAnswer) -> str:
     """The id of the agent that answered, or ``""`` (athenaeum#4194)."""
     if answer.answerer_kind != ANSWERER_AGENT:
@@ -543,12 +548,16 @@ def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
 
     Issue athenaeum#2530 takes over the attribution athenaeum#2523 stubbed:
     an answer whose answerer is a recorded agent is stamped ``agent:<id>``;
-    a human answerer (or the older ``actor`` key) is ``human:<id>``; an
-    answer with neither keeps the caller's pipeline *fallback*.
+    one whose answerer is of unknown kind is ``unknown:unattributed``
+    (athenaeum#4044); a human answerer (or the older ``actor`` key) is
+    ``human:<id>``; an answer with neither keeps the caller's pipeline
+    *fallback*.
     """
     answerer_id = answer.answerer.get("id", "")
     if answer.answerer_kind == ANSWERER_AGENT and answerer_id:
         return f"agent:{answerer_id}"
+    if _unidentified(answer):
+        return "unknown:unattributed"
     if answer.actor:
         return f"human:{answer.actor}"
     return fallback
@@ -587,6 +596,12 @@ class DecisionAnswerOutcome:
     superseded_by: str = ""
     #: Already reported when the question was put again: not reported again.
     quiet: bool = False
+    #: The question is marked answered and nothing else is written yet: the
+    #: next ``ingest-answers`` pass writes it, or holds it.
+    pending_write: bool = False
+    #: athenaeum#4044: the answer changed nothing and decided nothing; the item
+    #: is still open for a person, so no record of a decision follows from it.
+    recommendation: bool = False
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -857,7 +872,12 @@ def preflight_question(pending_path: Path, decision_id: str) -> tuple[bool, str 
     if target is None:
         return False, "id_not_found", f"question id not found: {decision_id}"
     if target.answered:
-        return False, "already_answered", f"question {decision_id} already answered"
+        return (
+            False,
+            "already_answered",
+            f"question {decision_id} already answered; to change the answer, edit it "
+            f"under that question in {pending_path}",
+        )
     return True, None, "ok"
 
 
@@ -1237,6 +1257,7 @@ def scan_unapplied_answers(
     decision_id: str | None = None,
     page_id: str | None = None,
     location: str | None = None,
+    skipped: list[str] | None = None,
 ) -> list[UnappliedAnswerRecord]:
     """Every still-OPEN answer file under ``raw/answers/`` matching
     *decision_id* or *page_id* (exactly one must be given) — issue
@@ -1254,7 +1275,8 @@ def scan_unapplied_answers(
 
     A malformed answer file (:class:`MalformedDecisionAnswer`) or one with
     no ``decision_id`` is skipped, same posture as
-    :func:`apply_decision_answers`. Results are oldest-first (filename-sort
+    :func:`apply_decision_answers`, and why is appended to *skipped*.
+    Results are oldest-first (filename-sort
     order, same as that function).
 
     The answers are *store*'s ``raw/answers/``; the wiki is its wiki at *location*.
@@ -1320,7 +1342,9 @@ def scan_unapplied_answers(
     for path in _answer_md_files(store):
         try:
             answer = _load_decision_answer(path)
-        except MalformedDecisionAnswer:
+        except MalformedDecisionAnswer as exc:
+            if skipped is not None:
+                skipped.append(str(exc))
             continue
         if answer is None:
             continue
@@ -1409,6 +1433,7 @@ def check_pending_conflicts(
     decision_id: str,
     decision_type: str,
     location: str | None = None,
+    skipped: list[str] | None = None,
 ) -> list[UnappliedAnswerRecord]:
     """Everything the write path should know about BEFORE writing a NEW
     answer for *decision_id* (issue athenaeum#2544 AC3): every unapplied
@@ -1419,7 +1444,9 @@ def check_pending_conflicts(
     The answers are *store*'s ``raw/answers/``; the wiki is its wiki at *location*.
     """
     wiki_dir = store.directory("wiki", location=location)
-    conflicts = scan_unapplied_answers(store, decision_id=decision_id, location=location)
+    conflicts = scan_unapplied_answers(
+        store, decision_id=decision_id, location=location, skipped=skipped
+    )
     if decision_type == "merge":
         from athenaeum.pending_merges import parse_pending_merges
 
@@ -1445,6 +1472,21 @@ def check_pending_conflicts(
 
 
 def _load_decision_answer(path: Path) -> DecisionAnswer | None:
+    """:func:`_read_decision_answer`, with every fault in the file's own
+    content raised as :class:`MalformedDecisionAnswer` (athenaeum#4044): one bad
+    file is reported and the rest of the pass goes on.
+    """
+    try:
+        return _read_decision_answer(path)
+    except MalformedDecisionAnswer:
+        raise
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        raise MalformedDecisionAnswer(
+            f"{path}: unreadable ({type(exc).__name__}: {exc})"
+        ) from exc
+
+
+def _read_decision_answer(path: Path) -> DecisionAnswer | None:
     """Parse one ``raw/answers/*.md`` file as a decision-answer record.
 
     Returns ``None`` for a file with no ``decision_id`` key — a legacy
@@ -1658,10 +1700,11 @@ def _apply_question_answer(
             decision_id=answer.decision_id,
             decision_type=answer.decision_type,
             applied=True,
+            pending_write=True,
             error_code=None,
             message=(
-                "question marked answered; write-back to source + archival "
-                "completes on this same ingest-answers pass"
+                "question marked answered; `ingest-answers` writes it to pages, "
+                "or holds it for a correction"
             ),
         )
     return DecisionAnswerOutcome(
@@ -2006,16 +2049,34 @@ def _apply_audit_answer(
     answer: DecisionAnswer,
     *,
     location: str | None = None,
+    config: dict | None = None,
 ) -> DecisionAnswerOutcome:
-    from athenaeum.calibration import record_audit_review
+    from athenaeum.calibration import recommendation_recorded
+    from athenaeum.pii_attribution import review_sampled_audit
+
+    recommender = "" if _from_a_person(answer) else _decided_by(answer, "")
+    if recommender and recommendation_recorded(store, answer.path.name, location=location):
+        # athenaeum#4044: the file is done once its recommendation is recorded.
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="already_resolved",
+            message="this recommendation is already recorded",
+            quiet=True,
+        )
 
     try:
-        record_audit_review(
+        _review, follow_up = review_sampled_audit(
             store,
+            config,
             location=location,
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
             note=answer.note,
+            reviewed_by=recommender,
+            answer_file=answer.path.name,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -2028,13 +2089,20 @@ def _apply_audit_answer(
             error_code=error_code,
             message=msg,
         )
+    if follow_up:
+        log.warning("audit %s: %s", answer.decision_id, follow_up)
     return DecisionAnswerOutcome(
         path=answer.path,
         decision_id=answer.decision_id,
         decision_type=answer.decision_type,
         applied=True,
+        recommendation=bool(recommender),
         error_code=None,
-        message="audit item review recorded",
+        message=(
+            follow_up
+            if recommender
+            else "; ".join(filter(None, ["audit item review recorded", follow_up]))
+        ),
     )
 
 
@@ -3787,7 +3855,8 @@ def _apply_coordinate_answer(
             recompared.append(
                 f"{pair_key}: not yet decided "
                 f"({result.get('reason') or 'Gate 2 unavailable at tier 0'}); "
-                "coordinate written, awaiting the next LLM-backed comparator pass"
+                "coordinate written; an LLM-backed comparator pass that reaches the "
+                "pair decides it"
             )
 
     answer_summary = "; ".join(recompared)
@@ -4123,7 +4192,7 @@ def _apply_loaded_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location
         )
     elif answer.decision_type == "audit":
-        outcome = _apply_audit_answer(store, answer, location=location)
+        outcome = _apply_audit_answer(store, answer, location=location, config=config)
     elif answer.decision_type == "coordinate":
         outcome = _apply_coordinate_answer(
             store,
@@ -4177,7 +4246,7 @@ def _apply_loaded_answer(
         )
 
     outcome.evidence_strength = answer.evidence_strength
-    if outcome.applied:
+    if outcome.applied and not outcome.recommendation:
         # Best-effort: the budget ledger is instrumentation, never a
         # reason to fail an already-successful apply.
         try:
@@ -4255,6 +4324,8 @@ def _apply_loaded_answer(
                 dimension_name=outcome.dimension_name,
                 resolved_at=answer.resolved_at,
                 note=answer.note,
+                # athenaeum#4044: an agent or unknown answerer is not "human".
+                decided_by="human" if _from_a_person(answer) else _decided_by(answer, ""),
             )
         except Exception as exc:  # noqa: BLE001 - must never break apply
             log.debug(
@@ -4671,6 +4742,13 @@ def apply_decision_answers(
         if parsed is not None:
             # The walk is oldest-first, so the last writer wins.
             newest_answer_for[parsed.decision_id] = path
+    # athenaeum#4044: an answer that is not a person's only records a
+    # recommendation on an audit, so it supersedes no person's answer there.
+    newest_person_audit = {
+        parsed.decision_id: path
+        for path, parsed, _load_exc in loaded
+        if parsed is not None and parsed.decision_type == "audit" and _from_a_person(parsed)
+    }
 
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.
@@ -4695,6 +4773,8 @@ def apply_decision_answers(
             continue
 
         winner = newest_answer_for[answer.decision_id]
+        if answer.decision_type == "audit" and _from_a_person(answer):
+            winner = newest_person_audit[answer.decision_id]
         if winner != path:
             # Issue athenaeum#2514 (AC5): a newer file decides this same id.
             message = (
