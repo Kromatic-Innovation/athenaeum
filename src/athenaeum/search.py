@@ -64,6 +64,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
@@ -92,6 +93,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.pii import is_pii_flagged
+from athenaeum.recall_overflow import name_key
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
@@ -101,11 +103,14 @@ from athenaeum.storage import (
     StoreKey,
     as_indexed_surface,
     dir_view,
+    is_recallable,
     local,
     open_store,
     page_embedding_disabled,
     page_is_embedded,
+    route_for,
     scan_checks,
+    storage_policy_configured,
 )
 
 # ---------------------------------------------------------------------------
@@ -2224,6 +2229,113 @@ def find_personal_page_by_exact_name(
         name = str(name_raw) if name_raw else Path(filename).stem
         return filename, name, resolve_page_type(fm) or None
     return None
+
+
+def page_aliases(
+    frontmatter: Mapping[str, object], config: dict[str, object] | None = None
+) -> list[str]:
+    """The ``aliases:`` of a page that a reader of that page may be told.
+
+    ``[]`` when the install's storage rules place ``aliases`` of this page type
+    somewhere other than the page: such a field is not read from the page.
+    """
+    raw = frontmatter.get("aliases")
+    values = raw if isinstance(raw, list) else [raw]
+    aliases = [" ".join(v.split()) for v in values if isinstance(v, str) and v.strip()]
+    if aliases and route_for(
+        resolve_page_type(dict(frontmatter)) or None, "aliases", config=config
+    ).targets:
+        return []
+    return aliases
+
+
+def _exact_name_candidates(query: str, cache_dir: Path) -> list[str]:
+    """Indexed pages whose name is *query*, or whose name or aliases hold it as a phrase.
+
+    A candidate only: the index joins every alias into one string, so the caller
+    compares each one with the page's own frontmatter.
+    """
+    phrase = '{name aliases}: "' + query.replace('"', '""') + '"'
+    try:
+        conn = _index_conn(cache_dir)
+    except (sqlite3.Error, OSError):
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT filename FROM wiki WHERE name = ? COLLATE NOCASE", (query,)
+        ).fetchall()
+        rows += conn.execute(
+            "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT 50", (phrase,)
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+    return list(dict.fromkeys(row[0] for row in rows if isinstance(row[0], str)))
+
+
+def promote_exact_name_hits(
+    hits: list[tuple[str, str, float]],
+    query: str,
+    cache_dir: Path,
+    read_frontmatter: Callable[[str], Mapping[str, object] | None],
+    *,
+    limit: int,
+    types: Sequence[str] | None = None,
+    config: dict[str, object] | None = None,
+) -> list[tuple[str, str, float]]:
+    """*hits* with each page that *query* names exactly moved, or added, to the front.
+
+    Ranking scores words, so a page called exactly what was asked for, or known by
+    that alias, can sort below pages that share one word or none. Pages whose
+    ``name`` equals *query* come first, then pages with an alias equal to it, then
+    *hits* in their own order. A query of one word is left to ranking: a single
+    word is as often a topic or a first name shared by many as it is a name.
+
+    *read_frontmatter* reads one hit's page as the caller, ``None`` when it
+    cannot; the index row is never taken as proof. A tombstoned page, a page
+    outside *types* or of a class that is not recallable, and an ``access:
+    confidential`` page (athenaeum#1967: recall by name does not lift those) are
+    left where ranking put them. Within the name group and the alias group, pages
+    ranking returned keep their ranked order and the rest follow. No FTS5 index
+    means no change. The result
+    is no longer than the longer of *hits* and *limit*.
+    """
+    wanted = name_key(query)
+    if len(wanted.split()) < 2 or not _index_present(cache_dir):
+        return hits
+    by_name: list[tuple[str, str, float]] = []
+    by_alias: list[tuple[str, str, float]] = []
+    present = {hit[0]: hit for hit in hits}
+    top_score = hits[0][2] if hits else 0.0
+    ranked = {hit[0]: rank for rank, hit in enumerate(hits)}
+    gated = storage_policy_configured(config)
+    spelled = " ".join(unicodedata.normalize("NFC", query).split())
+    for filename in _exact_name_candidates(spelled, cache_dir):
+        fm = read_frontmatter(filename)
+        if not fm or page_embedding_disabled(dict(fm)):
+            continue
+        if parse_access(dict(fm)) == "confidential":
+            continue
+        if gated and not is_recallable(str(fm.get("type") or ""), config):
+            continue
+        if types is not None and resolve_page_type(dict(fm)) not in types:
+            continue
+        name = str(fm.get("name") or Path(filename).stem)
+        if name_key(name) == wanted:
+            bucket = by_name
+        elif wanted in {name_key(a) for a in page_aliases(fm, config)}:
+            bucket = by_alias
+        else:
+            continue
+        bucket.append(present.get(filename, (filename, name, top_score)))
+    for bucket in (by_name, by_alias):
+        bucket.sort(key=lambda hit: ranked.get(hit[0], len(ranked)))
+    first = by_name + by_alias
+    if not first:
+        return hits
+    taken = {hit[0] for hit in first}
+    return (first + [hit for hit in hits if hit[0] not in taken])[: max(len(hits), limit)]
 
 
 # ---------------------------------------------------------------------------

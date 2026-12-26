@@ -7011,8 +7011,20 @@ def read_entity(
         from athenaeum.storage import require_declared_for_sensitive_read
 
         require_declared_for_sensitive_read(config)
+    if entity_index is None:
+        from athenaeum.entity_index_cache import entity_index_for_uid
+        from athenaeum.storage import is_excluded
+
+        entity_index = entity_index_for_uid(
+            store,
+            uid,
+            cache_dir=cache_dir,
+            reader=reader,
+            every_page=not is_excluded(surface_class, config),
+        )
     record_path = None
     stale = False
+    others: list[Path] = []
     if excluded_index is not None:
         # athenaeum#4229: the index is a cache; the record it names is read again and
         # its uid compared, and a candidate that carries another uid sends the read
@@ -7029,17 +7041,29 @@ def read_entity(
         # surface. Same one-scan cost, but it warns only about a collision on
         # the uid actually asked for — the batch builder's corpus-wide
         # warning would be noise in a one-uid read.
-        record_path = resolve_contact_record_for_uid(contacts_root, uid)
-    contact_records = {} if record_path is None else {str(uid).strip(): record_path}
-    if entity_index is None:
-        from athenaeum.entity_index_cache import entity_index_for_uid
+        from athenaeum.storage import is_excluded
 
-        entity_index = entity_index_for_uid(
-            store,
-            uid,
-            cache_dir=cache_dir,
-            reader=reader,
-        )
+        if is_excluded(surface_class, config):
+            record_path = resolve_contact_record_for_uid(contacts_root, uid)
+        else:
+            # The records are the pages themselves, so the one that could be this
+            # uid's is the page already found: reading the rest of the wiki to
+            # find it again costs a parse of every page.
+            pages = [
+                p for p in entity_index.pages_by_uid(uid) if contacts_root in p.parents
+            ]
+            if pages:
+                record_path, others = pages[0], pages[1:]
+            if others:
+                log.warning(
+                    "uid %r resolves to %d contact records; annotating the first "
+                    "(%s). See resolve_contact_record's docstring for the same "
+                    "shared-value posture.",
+                    _normalize_frontmatter_uid(uid),
+                    len(pages),
+                    pages[0].name,
+                )
+    contact_records = {} if record_path is None else {str(uid).strip(): record_path}
     read = _entity_read_from_indexes(
         uid,
         entity_index=entity_index,
@@ -7062,6 +7086,14 @@ def read_entity(
             section_redactions=(),
             do_not_email=do_not_email_state(None, read.frontmatter),
         )
+    # A second page under the same uid may carry the do-not-email mark.
+    for other in others:
+        if read.do_not_email.marked:
+            break
+        with internal_listing():
+            mark = do_not_email_state(read_bounce_record(other))
+        if mark.marked:
+            read = replace(read, do_not_email=mark)
     return read
 
 
