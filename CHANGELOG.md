@@ -192,6 +192,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - `athenaeum repair --wiki-root <surface> --apply` writes to that surface; it used to rewrite the default `wiki/` (athenaeum#3919).
 - `athenaeum repair --wiki-root <folder>` no longer creates a stray `wiki/athenaeum.yaml` (athenaeum#3919).
