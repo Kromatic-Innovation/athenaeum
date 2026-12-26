@@ -104,6 +104,7 @@ def test_session_end_forwards_the_stores_it_was_given(
 
     def fake_ingest(*args: Any, **kwargs: Any) -> Any:
         seen["ingest"] = kwargs
+        seen["ingest_args"] = args
         return _Ingested()
 
     def fake_reindex(*args: Any, **kwargs: Any) -> tuple[str, int]:
@@ -114,12 +115,11 @@ def test_session_end_forwards_the_stores_it_was_given(
     monkeypatch.setattr(librarian, "ingest", fake_ingest)
     monkeypatch.setattr(librarian, "reindex", fake_reindex)
     librarian.session_end(store, config={})
-    assert seen["ingest"]["store"] is store
-    assert seen["ingest"]["raw_store"] is store
-    assert seen["ingest"]["wiki_store"] is store
+    assert seen["ingest_args"] == (store,)
+    assert seen["ingest"]["raw_location"] is seen["ingest"]["wiki_location"] is None
     assert seen["reindex_args"] == (store,)
     assert seen["reindex"]["wiki_location"] is None
-    assert not {"raw_root", "wiki_root", "knowledge_root"} & set(seen["ingest"])
+    assert not {"raw_store", "wiki_store", "raw_root", "wiki_root"} & set(seen["ingest"])
     assert strict == []
 
 

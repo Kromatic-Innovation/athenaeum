@@ -21,6 +21,7 @@ import yaml
 import athenaeum.librarian as librarian
 from athenaeum.cli import main
 from athenaeum.librarian import ingest
+from athenaeum.storage import facade_for
 from tests.test_ingest_reindex import _seed_knowledge_root
 from tests.test_raise_acceptance import _git_identity  # noqa: F401 - autouse fixture
 from tests.test_store_intake_dispatch import Kb
@@ -67,9 +68,7 @@ def _fake_run(
 
 def _ingest(root: Path, tmp_path: Path, **kwargs: Any) -> Any:
     return ingest(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=tmp_path / "cache",
         **kwargs,
     )

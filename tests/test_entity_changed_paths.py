@@ -230,9 +230,7 @@ class TestEntryPointsThreadTheDelta:
         monkeypatch.setattr("athenaeum.librarian.run", fake_run)
 
         ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             cache_dir=tmp_path / "cache",
         )
 

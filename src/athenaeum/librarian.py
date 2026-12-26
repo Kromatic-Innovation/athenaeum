@@ -17141,10 +17141,10 @@ def _run_roots(
 
 
 def _ingest_raw_targets(
-    raw_store: _storage.StoreArg,
-    wiki_store: _storage.StoreArg,
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     targets: Sequence[str],
     manifest_path: Path,
     dry_run: bool,
@@ -17164,10 +17164,8 @@ def _ingest_raw_targets(
     file stays on disk and stays unstamped. A dry run and a nonzero compile never
     stamp.
     """
-    raw_root = _root_arg(raw_store, "raw_root")
-    wiki_root = _root_arg(wiki_store, "wiki_root")
-    knowledge_root = _root_arg(store, "knowledge_root")
-    raw_at = _root_res(raw_store, "raw_root")
+    _wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    raw_at = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
     start = time.monotonic()
     files, unmatched = resolve_raw_targets(raw_at.store, targets, location=raw_at.location)
     outcomes: list[dict[str, Any]] = [
@@ -17193,9 +17191,7 @@ def _ingest_raw_targets(
                 continue
         run_stats: dict[str, Any] = {}
         exit_code = run(
-            raw_store=_fwd(raw_store, raw_root),
-            wiki_store=_fwd(wiki_store, wiki_root),
-            store=_fwd(store, knowledge_root),
+            **_run_roots(store, raw_location, wiki_location),
             dry_run=dry_run,
             entity_changed_paths=set(files),
             targeted=True,
@@ -17819,10 +17815,10 @@ def _merge_set_aside(
 
 
 def ingest(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
     *,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     incremental: bool = True,
     session: str | None = None,
     cache_dir: Path | None = None,
@@ -17868,27 +17864,31 @@ def ingest(
     therefore makes real, durable progress instead of leaving the stamp frozen
     behind a steady backlog.
 
+    *store* is the open store of the knowledge root; *raw_location* and
+    *wiki_location* name a location of it to read raw intake from and to compile
+    into, ``None`` for the default ones (athenaeum#3919). A path raises
+    :class:`TypeError`.
+
     Issue athenaeum#3223: ``raw_targets`` (paths or globs, resolved against
-    *raw_root*) switches to a targeted compile of exactly those files -- see
+    the raw directory) switches to a targeted compile of exactly those files -- see
     :func:`_ingest_raw_targets`. It bypasses the incremental no-op gate and the
     manifest-only dry-run preview, so ``dry_run=True`` runs the compile in
     no-write mode and returns a per-file outcome for each named file.
     ``incremental`` and ``session`` do not apply to it.
     """
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
+    _refuse_root_arguments("ingest", run_kwargs)
+    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    raw_at = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
+    raw_root = _root_arg(store, "raw_root", location=raw_location)
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
     manifest_path = _resolve_cache_dir(cache_dir) / INGEST_MANIFEST_NAME
     if raw_targets is not None:
         return _ingest_raw_targets(
-            _fwd(raw_store, raw_root),
-            _fwd(wiki_store, wiki_root),
-            _fwd(store, knowledge_root),
+            store,
+            raw_location=raw_location,
+            wiki_location=wiki_location,
             targets=raw_targets,
             manifest_path=manifest_path,
             dry_run=dry_run,
@@ -17917,11 +17917,9 @@ def ingest(
     # the operator's ``non_intake_sources`` are never compiled or drained, so
     # leaving them in made ``new_or_changed`` unable to reach zero.
     skip_sources = _RAW_SNAPSHOT_SKIP_SOURCES | frozenset(_resolve_non_intake_sources(config))
-    raw_at = _root_res(_fwd(raw_store, raw_root), "raw_root")
-    snapshot_store = _root_res(_fwd(store, knowledge_root), "knowledge_root").store
     before = _raw_hash_snapshot(
         raw_at.store,
-        snapshot_store,
+        store,
         raw_location=raw_at.location,
         session=session,
         prior_stats=raw_prior,
@@ -17933,7 +17931,7 @@ def ingest(
         if session is None
         else _raw_hash_snapshot(
             raw_at.store,
-            snapshot_store,
+            store,
             raw_location=raw_at.location,
             prior_stats=raw_prior,
             out_stats=before_all_stats,
@@ -17953,8 +17951,8 @@ def ingest(
         located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
     pending, found_aside, jsonl = _classify_ingest_backlog(
         raw_at,
-        snapshot_store,
-        wiki_at=_root_res(_fwd(wiki_store, wiki_root), "wiki_root"),
+        store,
+        wiki_at=wiki_at,
         config=config,
         reader=content_reader_for(knowledge_root, config),
         extra_roots=resolve_extra_intake_roots(knowledge_root, config=config),
@@ -17963,7 +17961,6 @@ def ingest(
     reported = _load_reported_set_aside(manifest_path)
     reported_excluded = _load_excluded(manifest_path)
     # A file the policy left out stays out until it or the policy changes.
-    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
     authority = resolve_authority_manifest_path(knowledge_root, config)
     policy = _policy_digest(
         config,
@@ -18090,9 +18087,7 @@ def ingest(
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
     exit_code = run(
-        raw_store=_fwd(raw_store, raw_root),
-        wiki_store=_fwd(wiki_store, wiki_root),
-        store=_fwd(store, knowledge_root),
+        **_run_roots(store, raw_location, wiki_location),
         dry_run=dry_run,
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,
@@ -18103,7 +18098,7 @@ def ingest(
     )
 
     after_all = _raw_hash_snapshot(
-        raw_at.store, snapshot_store, raw_location=raw_at.location, skip_sources=skip_sources
+        raw_at.store, store, raw_location=raw_at.location, skip_sources=skip_sources
     )
     # Issue athenaeum#895: the per-file drained set. A raw file that was present before
     # the compile and is gone after it is one this run actually PROCESSED — the
@@ -18932,7 +18927,9 @@ def session_end(
         config = load_config(knowledge_root)
 
     ingest_result = ingest(
-        **_run_roots(store, raw_location, wiki_location),
+        store,
+        raw_location=raw_location,
+        wiki_location=wiki_location,
         incremental=incremental,
         session=session,
         cache_dir=cache_dir,

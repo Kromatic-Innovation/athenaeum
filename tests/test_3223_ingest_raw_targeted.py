@@ -95,8 +95,6 @@ def _ingest(root: Path, tmp_path: Path, *targets: str, **kw: Any) -> lib.IngestR
     store = _store(root)
     return ingest(
         store,
-        store,
-        store,
         cache_dir=tmp_path / "cache",
         raw_targets=list(targets),
         **kw,
@@ -633,8 +631,6 @@ class TestPhaseGating:
         calls = _spy_phases(monkeypatch, _SKIPPED)
         store = _store(root)
         ingest(
-            store,
-            store,
             store,
             cache_dir=tmp_path / "cache",
             max_api_calls=50,

@@ -23,6 +23,7 @@ from athenaeum.cli import main
 from athenaeum.librarian import ingest
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.relevance_policy import POLICY_FILENAME
+from athenaeum.storage import facade_for
 from tests.test_ingest_reindex import _seed_knowledge_root
 
 _NOTE = "---\nname: {name}\ntype: feedback\noriginSessionId: s1\n{extra}---\n{body}\n"
@@ -59,9 +60,7 @@ def _model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 def _ingest(root: Path, tmp_path: Path, **kwargs: Any) -> Any:
     kwargs.setdefault("retire", False)
     return ingest(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=tmp_path / "cache",
         **kwargs,
     )

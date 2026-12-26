@@ -280,9 +280,7 @@ def test_a_waiting_jsonl_file_keeps_the_triggers_overdue(
     monkeypatch.setattr(librarian, "run", lambda **_kwargs: 0)
 
     result = librarian.ingest(
-        raw_store=facade_for(root, {}),
-        wiki_store=facade_for(root, {}),
-        store=facade_for(root, {}),
+        facade_for(root, {}),
     )
 
     assert result.takeable >= 1

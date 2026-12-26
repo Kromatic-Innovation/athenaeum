@@ -32,6 +32,7 @@ from athenaeum.clusters import (
     PairReuse,
     cluster_auto_memory_files,
 )
+from athenaeum.storage import facade_for
 from athenaeum.wiki_dedupe import (
     WIKI_EMBED_CACHE_NAME,
     _page_embed_key,
@@ -491,9 +492,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 def _ingest(root: Path, cache: Path) -> lib.IngestResult:
     return lib.ingest(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=cache,
     )
 
@@ -878,9 +877,7 @@ def _pair_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 def _pair_ingest(root: Path, cache: Path | None, **kw: Any) -> lib.IngestResult:
     return lib.ingest(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=cache,
         **kw,
     )
