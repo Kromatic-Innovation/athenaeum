@@ -80,7 +80,7 @@ def test_it_is_not_counted_or_offered_as_pending_work(
     assert main(["decisions", "count", "--json", "--path", str(kb)]) == 0
     assert json.loads(capsys.readouterr().out)["count"] == 0
     assert main(["decisions", "next", "--json", "--path", str(kb)]) == 0
-    assert capsys.readouterr().out.strip() == "null"
+    assert json.loads(capsys.readouterr().out) == {"id": None, "type": None, "held": 1}
 
 
 @pytest.mark.parametrize("way_out", ["applied", "rejected", "waived"])
