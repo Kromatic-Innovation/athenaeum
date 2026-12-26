@@ -2,7 +2,6 @@ module,function,item,count
 _cmd_drain,cmd_drain,resolve_store_arg,1
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1
-librarian,_apply_tier3_results,param:store,1
 librarian,_ingest_raw_targets,param:raw_store,1
 librarian,_ingest_raw_targets,param:store,1
 librarian,_ingest_raw_targets,param:wiki_store,1
@@ -20,7 +19,6 @@ librarian,_wiki_res,resolve_store_arg,1
 librarian,ingest,param:raw_store,1
 librarian,ingest,param:store,1
 librarian,ingest,param:wiki_store,1
-librarian,process_one,param:store,1
 librarian,reindex,as_store,2
 librarian,reindex,param:store,1
 librarian,reindex,param:wiki_store,1

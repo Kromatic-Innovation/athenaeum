@@ -84,7 +84,7 @@ from athenaeum.tiers import (
     tier3_derive_actions,
     tier4_escalate,
 )
-from tests.store_support import queue_store, wiki_index
+from tests.store_support import queue_store, wiki_index, wiki_store
 
 
 def _store(root: Path) -> Any:
@@ -776,7 +776,7 @@ class TestOversizeLogDemotedCounter:
             pending_updates=[],
             updated_uids=[],
             escalations=escalations,
-            store=wiki_root,
+            store=wiki_store(wiki_root),
             index=index,
             config=None,
         )
@@ -1339,7 +1339,7 @@ class TestDemotedNameFullPipelineReMint:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=["person", "company", "concept"],
             valid_tags=[],
@@ -1427,7 +1427,7 @@ class TestDemotedNameFullPipelineReMint:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=["person", "company", "concept"],
             valid_tags=[],

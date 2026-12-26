@@ -30,7 +30,7 @@ from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -246,7 +246,7 @@ class TestProcessOneShortCircuits:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -277,7 +277,7 @@ class TestProcessOneShortCircuits:
         process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             client,
             valid_types=["person", "company"],
             valid_tags=[],
