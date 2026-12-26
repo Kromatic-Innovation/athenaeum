@@ -1750,6 +1750,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="tier-movement-report",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="tier_movement_proposals.py TIER_MOVEMENT_REPORT_FILENAME",
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_tier_movement_report.json",
+        owners=(
+            "tier_movement_proposals.py:TIER_MOVEMENT_REPORT_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="type-rejected-ledger",
         persistence_class="operational",
         operational_scope="store-durable",

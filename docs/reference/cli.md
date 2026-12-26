@@ -51,7 +51,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions answer`](#athenaeum-decisions-answer) (command) — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - [`athenaeum decisions budget`](#athenaeum-decisions-budget) (command) — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
 - [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
-- [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+- [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - [`athenaeum decisions digest`](#athenaeum-decisions-digest) (command) — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List pending decisions, oldest first; held ones last.
 - [`athenaeum decisions migrate`](#athenaeum-decisions-migrate) (command) — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
@@ -652,7 +652,7 @@ Subcommands:
 - `athenaeum decisions answer` — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - `athenaeum decisions budget` — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
 - `athenaeum decisions challenge-coordinate` — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
-- `athenaeum decisions count` — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+- `athenaeum decisions count` — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - `athenaeum decisions digest` — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - `athenaeum decisions list` — List pending decisions, oldest first; held ones last.
 - `athenaeum decisions migrate` — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
@@ -717,7 +717,7 @@ Challenge/revoke a previously answered coordinate decision: stale-marks every ve
 
 ## `athenaeum decisions count`
 
-Print `N decisions pending (Q questions, M merges; oldest Xd)`.
+Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
