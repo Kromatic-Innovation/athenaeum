@@ -989,10 +989,10 @@ Write description: onto pages that lack it — batched LLM summaries through the
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | — | — | Decide at most N pages this pass (the rest are reported 'undecided'). Re-run to continue — already-described pages are skipped, so successive runs drain the backlog. |
 | `--mechanical` | off (flag absent) | — | Derive each description from the page's opening paragraph instead of an LLM call. Free and instant; lower quality on pages whose first paragraph is not a summary. |
-| `--needs-person` | off (flag absent) | — | With --stale, also list the pages that name an ended employer but are not changed. |
+| `--needs-person` | off (flag absent) | — | With --stale, also list each page that names an ended employer but is not changed, with the reason and the held jobs. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--sample` | `0` | — | Print the first N decided descriptions (dry-run review aid). |
-| `--stale` | off (flag absent) | — | Instead of filling empty descriptions, replace one that opens with a title at an ended employer with the jobs the history says are held, keeping the first old text in description_previous. No LLM call. |
+| `--stale` | off (flag absent) | — | Instead of filling empty descriptions, replace one that says no more than a job the history says has ended with the jobs it says are held, keeping the first old text in description_previous. No LLM call. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum dimensions`

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,7 @@ def _page(
         line = f'description: "{description}"'
     path.write_text(
         f"---\ntype: person\nname: Rowan Vale\n{line}\n{extra}"
-        f"current_title: Something else\ncurrent_company: Elsewhere Co\n"
+        f"current_title: Something else\ncurrent_company: Vale Advisory\n"
         f"apollo_employment_history:\n{history}---\nA person.\n",
         encoding="utf-8",
     )
@@ -117,7 +118,9 @@ def test_other_mentions_are_listed_for_a_person_and_not_changed(
     assert "needs a person: 1" in out and "rowan-vale.md" not in out
 
     assert _run(tmp_path, "--needs-person") == 0
-    assert "rowan-vale.md (needs a person)" in capsys.readouterr().out
+    listed = capsys.readouterr().out
+    assert "rowan-vale.md (not a known shape): " in listed
+    assert "| held: Independent advisor at Vale Advisory" in listed
 
 
 @pytest.mark.parametrize(
@@ -165,7 +168,7 @@ def test_the_new_text_names_two_held_jobs_newest_first(tmp_path: Path) -> None:
     [
         ("", _job(ENDED)),
         ("", _job(ENDED) + _job("A" * 200, "true")),
-        ('description_previous: "Program Coach at Northwind."\n', None),
+        ('description_previous: "Lead at Northwind."\n', None),
         ('field_sources:\n  description: "user:typed"\n', None),
         ('source: "user:typed"\n', None),
         ("retired: true\n", None),
@@ -176,7 +179,7 @@ def test_the_new_text_names_two_held_jobs_newest_first(tmp_path: Path) -> None:
 def test_pages_this_pass_leaves_alone(extra: str, history: str | None, tmp_path: Path) -> None:
     page = _page(
         tmp_path,
-        "Program Coach at Northwind.",
+        "Lead at Northwind.",
         history if history is not None else _job(ENDED) + HELD,
         extra,
     )
@@ -315,3 +318,190 @@ def test_the_next_index_refresh_serves_the_new_text(tmp_path: Path) -> None:
     assert [hit[0] for hit in query_fts5_index("independent advisor", cache)] == [
         "rowan-vale.md"
     ]
+
+
+def _case(
+    tmp_path: Path,
+    description: str,
+    history: str = "",
+    extra: str = "",
+    company: str = "",
+) -> str | None:
+    """The description after a run, or ``None`` when the page is untouched."""
+    (tmp_path / "wiki").mkdir(exist_ok=True)
+    page = tmp_path / "wiki" / "p.md"
+    page.write_text(
+        f"---\ntype: person\nname: R\ndescription: {json.dumps(description)}\n{extra}"
+        f"{company}apollo_employment_history:\n"
+        f"{history or _job('Northwind') + _job('Vale', 'true', 'Advisor')}---\nBody.\n",
+        encoding="utf-8",
+    )
+    before = page.read_bytes()
+    assert _run(tmp_path, "--apply") == 0
+    return None if page.read_bytes() == before else _meta(page)["description"]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Founder of Kestrel Forge, formerly at Northwind.",
+        "Met at a Northwind event in 2019; lives in Lisbon.",
+        "CEO of Brightwater since Nov 2026 after leaving Northwind.",
+        "Partner at Northwind Ventures.",
+        "Partner at Northwind-Smith.",
+        "Met at Northwind in 2019 and has two kids.",
+        "Met at Northwind.",
+        "Introduced by Ana at Northwind.",
+        "Worked at Northwind until 2019.",
+        "Friend of Ana's, spoke at Northwind twice.",
+        "Lead at Northwind and founder of Kestrel Forge.",
+        "Lead at Northwind, founder of Kestrel Forge.",
+        "Lead at Northwind, Founder of Kestrel Forge.",
+        "Lead at Northwind. Founder of Kestrel Forge.",
+        "Lead at Northwind & co-host of the Forge podcast.",
+        "Lead at Northwind | Angel investor",
+        "Lead at Northwind (also runs Kestrel Forge).",
+        "Lead at Northwind who also chairs Kestrel Forge.",
+        "Lead at Northwind, currently founder of Kestrel Forge.",
+        "Lead at Northwind then CEO at Brightwater.",
+        "Lead at Northwind until 2023, CEO at Brightwater.",
+        "Lead at Northwind before founding Kestrel Forge.",
+        "Lead at Northwind and at Kestrel Forge.",
+        "Lead at Northwind / Kestrel Forge",
+        "Lead at Northwind of Texas.",
+        "Lead at Northwind for Good.",
+        "Lead at Northwind for good.",
+        "Lead at Northwind bank.",
+        "Lead at Northwind Bank.",
+        "Lead at Northwind's rival, Eastwind.",
+        "Lead at Northwind\u2019s rival.",
+        "Not at Northwind.",
+        "No longer at Northwind.",
+        "Ex-Lead at Northwind, writes novels.",
+        "Husband of a lead at Northwind.",
+        "R is a friend at Northwind.",
+    ],
+)
+def test_anything_but_a_known_shape_stays(description: str, tmp_path: Path) -> None:
+    assert _case(tmp_path, description) is None
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Lead at Northwind.",
+        "Lead at Northwind",
+        "lead   at NORTHWIND!",
+        "R is a Lead at Northwind.",
+        "R is the lead at Northwind, Inc.",
+        "Program Manager at Northwind with 9 meetings in 24 months.",
+        "Coach at Northwind with 1 meeting and 3 emails exchanged in 2 months "
+        "prior to May 2026.",
+    ],
+)
+def test_a_known_shape_is_replaced(description: str, tmp_path: Path) -> None:
+    assert _case(tmp_path, description) == "Advisor at Vale."
+
+
+@pytest.mark.parametrize(
+    ("description", "ended", "held", "new"),
+    [
+        ("Analyst at Smith.", "Smith, Jones & Partners", "Vale", None),
+        ("Teacher at Washington state archive.", "Washington, DC Schools", "Vale", None),
+        ("Lead at Acme.", "Acme Inc.", "Vale", "Advisor at Vale."),
+        ("Lead at Acme, Inc.", "Acme", "Vale", "Advisor at Vale."),
+        ("Lead at Acme.", "Acme", "Acme Labs", "Advisor at Acme Labs."),
+        ("Lead at Acme Labs.", "Acme", "Acme Labs", None),
+        ("Lead at Acme.", "Acme Labs", "Acme, Inc.", None),
+        ("Speaker at target practice events.", "Target", "Vale", None),
+        ("Coach at self help groups.", "Self", "Vale", None),
+        ("Advisor at large, Lisbon.", "Large", "Vale", None),
+    ],
+)
+def test_which_organisation_is_named(
+    description: str, ended: str, held: str, new: str | None, tmp_path: Path
+) -> None:
+    history = _job(ended) + _job(held, "true", "Advisor")
+    assert _case(tmp_path, description, history) == new
+
+
+_VALE = _job("Vale", "true", "Coach")
+
+
+@pytest.mark.parametrize(
+    ("held", "company", "new"),
+    [
+        (
+            _job("Vale", "true", "Coach", "2024-01-01")
+            + _job("Vale", "true", "Board member", "2025-01-01"),
+            "",
+            "Board member at Vale; Coach at Vale.",
+        ),
+        (
+            _job("Vale", "true", "Coach", "2024-01-01")
+            + _job("VALE, Inc.", "true", "coach", "2025-01-01"),
+            "",
+            "coach at VALE, Inc..",
+        ),
+        (_job("Vale", "true", "Advisor at Large"), "", "Advisor at Large at Vale."),
+        (_job("Alumni Club", "true", "Member", "2009-01-01"), "Newco", None),
+        (_VALE + "    end_date: 2021-01-01\n", "", None),
+        (_job("Vale", "true", "Coach", "2099-01-01"), "", None),
+        (_job("Vale", "'true'", "Coach"), "", None),
+        (_job("", "true", "Coach"), "", None),
+        (_VALE, "Vale, Inc.", "Coach at Vale."),
+    ],
+    ids=[
+        "two-jobs",
+        "two-spellings",
+        "at-in-title",
+        "company-not-held",
+        "ended-date",
+        "not-started",
+        "string-true",
+        "no-organisation",
+        "company-held",
+    ],
+)
+def test_which_jobs_the_new_text_names(
+    held: str, company: str, new: str | None, tmp_path: Path
+) -> None:
+    line = f"current_company: {company}\n" if company else ""
+    got = _case(tmp_path, "Lead at Northwind.", _job("Northwind") + held, company=line)
+    assert got == (new.replace("..", ".") if new else None)
+
+
+@pytest.mark.parametrize(
+    ("extra", "rewritten"),
+    [
+        ("field_sources:\n  name: 'script:x'\n", True),
+        ("field_sources:\n  description: 'claude:tier3'\n", True),
+        ("source: 'user:x'\nfield_sources:\n  description: 'script:y'\n", True),
+        ("source: 'script:import'\n", True),
+        ("description_previous:\n", True),
+        ("field_sources: {description: 'user:typed'}\n", False),
+        ("field_sources:\n  - description\n", False),
+        ("field_sources:\n  description:\n    type: user\n    ref: x\n", False),
+        ("field_sources:\n  description:\n    type: script\n    ref: y\n", False),
+        ("field_sources:\n  description: 'User:typed'\n", False),
+        ("field_sources:\n  description: 'witnessed:abc'\n", False),
+        ("field_sources:\n  description: 'manual:me'\n", False),
+        ("source: ['user:typed']\n", False),
+        ("source:\n  type: user\n", False),
+    ],
+)
+def test_only_a_machines_text_is_rewritten(
+    extra: str, rewritten: bool, tmp_path: Path
+) -> None:
+    got = _case(tmp_path, "Lead at Northwind.", extra=extra)
+    assert got == ("Advisor at Vale." if rewritten else None)
+
+
+def test_front_matter_that_would_not_read_back_is_not_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A quoted key is not found by the textual edit, so the old value would win.
+    extra = "field_sources:\n  \"description\": 'script:z'\n"
+
+    assert _case(tmp_path, "Lead at Northwind.", extra=extra) is None
+    assert "unsafe edit: 1" in capsys.readouterr().out

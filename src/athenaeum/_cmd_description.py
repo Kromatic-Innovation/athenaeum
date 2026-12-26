@@ -185,7 +185,14 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             payload["files_changed"] = changed
             payload["failed"] = failed
             payload["pages"] = [
-                {"page": o.path.name, "reason": o.reason, "from": o.previous, "to": o.description}
+                {
+                    "page": o.path.name,
+                    "reason": o.reason,
+                    "why": o.why,
+                    "from": o.previous,
+                    "to": o.description,
+                    "held": o.held,
+                }
                 for o in listed
             ]
             sys.stdout.write(json.dumps(payload) + "\n")
@@ -203,7 +210,8 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             if o.description is not None:
                 print(f"  {o.path.name}: {old!r} -> {o.description!r}")
             else:
-                print(f"  {o.path.name} ({o.reason.replace('-', ' ')}): {old!r}")
+                held = " ".join(o.held.split())
+                print(f"  {o.path.name} ({o.why}): {old!r} | held: {held}")
         print(
             f"applied: {changed} file(s) written"
             if should_write
@@ -255,15 +263,15 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
     backfill.add_argument(
         "--stale",
         action="store_true",
-        help="Instead of filling empty descriptions, replace one that opens with a "
-        "title at an ended employer with the jobs the history says are held, "
+        help="Instead of filling empty descriptions, replace one that says no more "
+        "than a job the history says has ended with the jobs it says are held, "
         "keeping the first old text in description_previous. No LLM call.",
     )
     backfill.add_argument(
         "--needs-person",
         action="store_true",
-        help="With --stale, also list the pages that name an ended employer but "
-        "are not changed.",
+        help="With --stale, also list each page that names an ended employer but "
+        "is not changed, with the reason and the held jobs.",
     )
     backfill.add_argument(
         "--mechanical",
