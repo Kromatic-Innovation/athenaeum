@@ -427,8 +427,26 @@ _BAD = "invalid_request_error"
         ),
         ({"t3-0-m0": _BAD, "t3-1-m0": "", "t3-2-c0": _BAD}, set()),
         ({"t3-0-m0": _BAD, "t3-1-m0": "request_too_large"}, set()),
+        (
+            {"t3-0-c0": _BAD, "t3-1-m0": _BAD},
+            {"t3-0-c0", "t3-1-m0"},
+        ),
+        (
+            {"t3-0-c0": _BAD, "t3-1-c0": _BAD, "t3-2-c0": _BAD, "t3-3-m0": _BAD},
+            {"t3-0-c0", "t3-1-c0", "t3-2-c0", "t3-3-m0"},
+        ),
+        ({"t3-0-c0": _BAD, "t3-0-m0": _BAD}, set()),
     ],
-    ids=["one-file", "two-files", "only-merges", "a-merge-works", "two-types"],
+    ids=[
+        "one-file",
+        "two-files",
+        "only-merges",
+        "a-merge-works",
+        "two-types",
+        "a-creates-b-merges",
+        "three-create-one-merges",
+        "one-file-two-kinds",
+    ],
 )
 def test_a_fault_is_judged_over_files_and_for_each_kind_of_request(
     results: dict[str, str], faulted: set[str]
@@ -590,3 +608,44 @@ def test_a_backoff_base_of_zero_disables_the_wait(
     _run(root)
 
     assert len(client.batches.submitted) == 2
+
+
+def test_the_fault_groups_are_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    real = batch._kind_and_file
+    monkeypatch.setattr(batch, "_kind_and_file", lambda cid: calls.append(cid) or real(cid))
+    results = {f"t3-{i}-c0": _BAD for i in range(200)}
+
+    assert _faulted(results) == set(results)
+
+    assert len(calls) <= 4 * len(results)
+
+
+def test_an_outage_of_all_writes_sets_nothing_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4258: one merge among creates is the only one of its kind."""
+    from tests import test_batch_deadline_4159 as deadline
+
+    seed = deadline._seed_root
+
+    def with_a_merge(path: Path, name: str, contents: list[str]) -> Path:
+        # names a known company and no new entity: a merge and nothing else
+        acme = "Acme Corp moved its office.\n"
+        return seed(path, name, [*contents[:3], acme], with_acme=True)
+
+    monkeypatch.setattr(deadline, "_seed_root", with_a_merge)
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    real = client.batches.results
+    _erroring(client, monkeypatch, stage="t3-")
+
+    _attempts(root, 6)  # five days of waits, and more than the threshold
+
+    kinds = [r["custom_id"].split("-")[2][0] for r in client.batches.submitted[1]]
+    assert sorted(kinds) == ["c", "c", "c", "m"]
+    assert {(e["failures"], e["escalated"]) for e in _ledger(root).values()} == {
+        (0, False)
+    }
+    monkeypatch.setattr(client.batches, "results", real)
+    assert _run(root) == 0
+    assert _raws(root) == [] and _ledger(root) == {}

@@ -1042,6 +1042,8 @@ def is_about_the_request(error_type: str, message: str) -> bool:
 
 _CUSTOM_ID = re.compile(r"^(t2|t3)-(\d+)(?:-([cm])\d+)?$")
 _REQUEST_KINDS = {"t2": "classify", "c": "create", "m": "merge"}
+#: The fault group of a batch whose every request errored alike.
+_WHOLE_BATCH = "*"
 
 
 def _kind_and_file(custom_id: str) -> tuple[str, str]:
@@ -1062,22 +1064,41 @@ class BatchResults(dict[str, Any]):
         self.errors: dict[str, tuple[str, str]] = dict(
             getattr(results, "errors", {})
         )
+        self._groups: dict[str, str] | None = None
 
     def fault_of(self, custom_id: str) -> str:
         """The group *custom_id*'s error is part of when it looks like no file's fault.
 
-        That is when every request of its kind errored alike over two or more files,
-        which points at the configuration or the provider. ``""`` otherwise.
+        That is when every request of the batch errored alike over two or more
+        files, or else every request of its kind did: either points at the
+        configuration or the provider. ``""`` otherwise. The groups are worked out
+        at the first call, so ask only once the results are all in.
         """
-        if custom_id not in self.errors:
-            return ""
-        kind = _kind_and_file(custom_id)[0]
-        peers = [cid for cid in self if _kind_and_file(cid)[0] == kind]
-        if len({_kind_and_file(cid)[1] for cid in peers}) < 2:
-            return ""
-        if len({self.errors.get(cid, ("",))[0] for cid in peers}) != 1:
-            return ""
-        return f"{id(self)}:{kind}"
+        if self._groups is None:
+            self._groups = self._fault_groups()
+        return self._groups.get(custom_id, "")
+
+    def _fault_groups(self) -> dict[str, str]:
+        """``custom_id -> group`` for every request in a fault group (athenaeum#4258)."""
+
+        def alike(custom_ids: list[str]) -> bool:
+            return (
+                len({_kind_and_file(cid)[1] for cid in custom_ids}) >= 2
+                and all(cid in self.errors for cid in custom_ids)
+                and len({self.errors[cid][0] for cid in custom_ids}) == 1
+            )
+
+        if alike(list(self)):
+            return dict.fromkeys(self, f"{id(self)}:{_WHOLE_BATCH}")
+        kinds: dict[str, list[str]] = {}
+        for cid in self:
+            kinds.setdefault(_kind_and_file(cid)[0], []).append(cid)
+        return {
+            cid: f"{id(self)}:{kind}"
+            for kind, custom_ids in kinds.items()
+            if alike(custom_ids)
+            for cid in custom_ids
+        }
 
 
 def collect_batch_results(
@@ -1156,13 +1177,15 @@ def collect_batch_results(
         raise BatchExecutionError(
             f"batch results failed ({description}): {exc}"
         ) from exc
-    faulted = {
-        _kind_and_file(cid)[0]: results.errors[cid][0]
-        for cid in results
-        if results.fault_of(cid)
-    }
+    faulted: dict[str, str] = {}
+    for cid in results:
+        group = results.fault_of(cid)
+        if group:
+            faulted[group.partition(":")[2]] = results.errors[cid][0]
     for kind, error_type in sorted(faulted.items()):
-        every = all(_kind_and_file(cid)[0] == kind for cid in results)
+        every = kind == _WHOLE_BATCH or all(
+            _kind_and_file(cid)[0] == kind for cid in results
+        )
         log.warning(
             "every %srequest of batch %s errored with %s (%s, model %s): taken as a "
             "configuration or provider fault, so a file not already failing on its "
