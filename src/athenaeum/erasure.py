@@ -1412,14 +1412,22 @@ def erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> s
     paths = [Path(p) for p, _ in pages]
     from athenaeum.registry import prune_body_email_index
 
-    erased: list[Path] = []
+    erased: set[Path] = set()
     try:
         for path in paths:
             erase_file(path)  # no undo copy, and none filed earlier survives (athenaeum#3790)
-            erased.append(path)
-    finally:  # athenaeum#4241: what was erased leaves the index, whatever stopped the rest
+            erased.add(path)
+    finally:  # athenaeum#4241: what is gone leaves the index, whatever stopped the rest
         for wiki in {path.parent for path in paths}:
-            prune_body_email_index(wiki, [p.name for p in erased if p.parent == wiki])
+            # A file can be gone though its erase raised. An unlisted folder says nothing.
+            listed = local.page_names(wiki)
+            gone = [
+                p.name
+                for p in paths
+                if p.parent == wiki
+                and (p in erased or (listed is not None and p.name not in listed))
+            ]
+            prune_body_email_index(wiki, gone)
     message = "athenaeum: erasure\n\n" + "\n".join(lines) + "\n"
     repo = repository(root)
     return None if repo is None else repo.commit_paths(paths, message)

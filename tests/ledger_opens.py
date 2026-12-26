@@ -17,7 +17,7 @@ import os
 import threading
 import traceback
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 #: The files of the two access ledgers, their segments and locks included.
@@ -93,11 +93,22 @@ def report() -> str:
     return f"access ledger opens during {_current}:\n{opens}\nthreads alive:\n{threads}\n"
 
 
-def join_lease_threads(timeout: float = 5.0) -> list[str]:
-    """Join every lease renewal thread; the names of those still running after *timeout*."""
+def lease_threads() -> set[threading.Thread]:
+    """The lease renewal threads alive now."""
+    return {t for t in threading.enumerate() if t.name.startswith(_LEASE_THREAD_PREFIX)}
+
+
+def join_lease_threads(
+    timeout: float = 5.0, *, before: Collection[threading.Thread] = ()
+) -> list[str]:
+    """Join every lease renewal thread not in *before*; the names of those still running.
+
+    *before* is :func:`lease_threads` at the start of the test: a thread an earlier test
+    in the same process left behind is not this test's.
+    """
     running = []
     for thread in threading.enumerate():
-        if thread.name.startswith(_LEASE_THREAD_PREFIX):
+        if thread.name.startswith(_LEASE_THREAD_PREFIX) and thread not in before:
             thread.join(timeout)
             if thread.is_alive():
                 running.append(thread.name)
