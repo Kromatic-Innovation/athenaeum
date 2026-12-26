@@ -11,7 +11,12 @@ import pytest
 from athenaeum import answers, corrections, decisions, storage
 from athenaeum.answers import ingest_answers, parse_pending_questions
 from athenaeum.intake import discover_auto_memory_files, discover_raw_files
-from athenaeum.pending_merges import parse_pending_merges, render_block, resolve_merge
+from athenaeum.pending_merges import (
+    _holding_sources,
+    parse_pending_merges,
+    render_block,
+    resolve_merge,
+)
 from athenaeum.storage import facade as storage_facade
 from athenaeum.storage import load_config
 from athenaeum.tiers import reresolve_open_questions
@@ -83,7 +88,7 @@ def test_a_file_that_is_not_the_stores_holds_the_question(
 
     assert other.read_text(encoding="utf-8") == before
     assert "**Write-back**: held" in left
-    assert "is not a file of this store" in left
+    assert "is not a file a question may change" in left
 
 
 def _known_places(tmp_path: Path) -> dict[str, tuple[Path, str]]:
@@ -155,7 +160,7 @@ def test_a_deleted_source_is_not_reported_as_foreign(tmp_path: Path) -> None:
 
     left = _answer(root, "sessions/gone.md", "deprecate: old")
 
-    assert "is not a file of this store" not in left
+    assert "is not a file a question may change" not in left
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
@@ -230,7 +235,7 @@ def test_a_link_elsewhere_in_raw_is_not_the_stores_own(
 
     left = _answer(root, "linked/note.md")
 
-    assert "is not a file of this store" in left
+    assert "is not a file a question may change" in left
     assert page.exists()
 
 
@@ -286,7 +291,7 @@ def test_the_re_resolve_pass_leaves_such_a_question_open(
     after = pending.read_text(encoding="utf-8")
     assert before[0].split("\n\n", 1)[1].rstrip() in after and "**Write-back**: held" in after
     assert other.read_text(encoding="utf-8") == before[1]
-    assert f"{other} is not a file of this store" in caplog.text
+    assert f"{other} is not a file a question may change" in caplog.text
 
 
 def test_a_notice_to_re_submit_does_not_read_a_file_of_no_store(tmp_path: Path) -> None:
@@ -304,7 +309,7 @@ def test_a_notice_to_re_submit_does_not_read_a_file_of_no_store(tmp_path: Path) 
 
     ingest_answers(pending, _open(root))
 
-    assert "is not a file of this store" in pending.read_text(encoding="utf-8")
+    assert "is not a file a question may change" in pending.read_text(encoding="utf-8")
     assert not (root / "raw" / "question-answers").exists()
 
 
@@ -479,7 +484,7 @@ def test_a_line_typed_after_an_unclosed_fence_is_not_a_field(
     if "waived" in typed:
         assert "**Write-back**: held" in left
     else:
-        assert "is not a file of this store" not in left
+        assert "is not a file a question may change" not in left
 
 
 def test_a_refused_write_keeps_the_question_open(
@@ -556,7 +561,7 @@ def test_a_question_left_open_says_why_once(tmp_path: Path) -> None:
         reresolve_open_questions(pending, store=_open(root), client=object())
 
     text = pending.read_text(encoding="utf-8")
-    assert text.count("is not a file of this store") == 1 and "- [ ]" in text
+    assert text.count("is not a file a question may change") == 1 and "- [ ]" in text
 
 
 def test_a_merge_whose_source_moved_is_refused(
@@ -674,3 +679,140 @@ def test_a_dot_name_is_refused_even_where_intake_would_read_it(
     root, may_act = _refused(tmp_path)
 
     assert not may_act(_page(root / name))
+
+
+@pytest.mark.parametrize("root_name", ["raw/_stores/s1", "wiki/_schema", "raw/answers"])
+def test_an_intake_root_inside_the_store_opens_nothing_the_store_closes(
+    root_name: str, tmp_path: Path
+) -> None:
+    config = f"recall:\n  extra_intake_roots: ['{root_name}']\n"
+    (tmp_path / "knowledge" / root_name).mkdir(parents=True)
+    root, may_act = _refused(tmp_path, config)
+
+    assert not may_act(_page(root / root_name / "n.md"))
+
+
+@pytest.mark.parametrize("name", ["x" * 300 + ".md", "a\x00b.md"], ids=["long", "nul"])
+def test_a_source_name_the_system_cannot_hold_holds_that_question_only(
+    name: str, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "raw" / "sessions" / "own.md")
+    pending = _ask(root, f"sessions/{name}", "deprecate: old")
+    second = _ask(root, "sessions/own.md", "deprecate: old").read_text(encoding="utf-8")
+    pending.write_text(
+        "# Pending Questions\n\n"
+        f'## [2026-01-02] Entity: "Other" (from sessions/{name})\n'
+        "- [x] Which is right?\n\n**Conflict type**: factual\n"
+        "**Description**: Two notes disagree.\n\ndeprecate: old\n\n---\n\n"
+        + second.split("# Pending Questions\n\n", 1)[1],
+        encoding="utf-8",
+    )
+
+    ingest_answers(pending, _open(root))
+
+    left = pending.read_text(encoding="utf-8")
+    assert left.count("**Write-back**: held") == 1 and "Build time" not in left
+    assert "deprecated: true" in own.read_text(encoding="utf-8")
+
+
+def test_a_held_question_offers_the_way_out(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+
+    left = _answer(root, str(_page(root / "raw" / "sessions" / "notes.txt")))
+
+    assert "is not a file a question may change" in left
+    assert 'change "held" to "waived"' in left
+
+
+def test_a_file_named_through_a_link_leaves_the_reason_in_the_question(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    other = tmp_path / "elsewhere"
+    _page(other / "note.md")
+    (root / "raw" / "auto-memory" / "other").symlink_to(other)
+    pending = _open_question(root, "other/note.md, scope/feedback_a.md")
+
+    reresolve_open_questions(pending, store=_open(root), client=object())
+
+    assert "is not a file a question may change" in pending.read_text(encoding="utf-8")
+
+
+def test_a_second_folder_swapped_leaves_the_first_page_unmarked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    first = _page(root / "wiki" / "a.md")
+    folder = root / "wiki" / "sub"
+    second = _page(folder / "b.md")
+    other = _page(tmp_path / "elsewhere" / "b.md")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="note",
+            sources=[str(first), str(second)],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+    real = storage.refuse_if_any_moved
+
+    def swap_then_compare() -> None:
+        if not folder.is_symlink():
+            folder.rename(tmp_path / "moved")
+            folder.symlink_to(other.parent)
+        real()
+
+    monkeypatch.setattr(storage, "refuse_if_any_moved", swap_then_compare)
+    before = first.read_text(encoding="utf-8")
+
+    result = resolve_merge(merges, pm.id, "reject", store=_open(root))
+
+    assert result["error_code"] == "source_moved"
+    assert result["message"].endswith("nothing was applied")
+    assert first.read_text(encoding="utf-8") == before
+
+
+def test_a_move_between_two_writes_says_what_was_written(tmp_path: Path) -> None:
+    first = _page(tmp_path / "a.md")
+    folder = tmp_path / "sub"
+    second = _page(folder / "b.md")
+
+    @_holding_sources
+    def two_writes() -> dict:
+        for path in (first, second):
+            storage.pin_checked(path)
+        storage.refuse_if_moved(first)
+        folder.rename(tmp_path / "moved")
+        folder.symlink_to(tmp_path)
+        storage.refuse_if_moved(second)
+        return {"ok": True}
+
+    result = two_writes()
+
+    assert result["message"].endswith(f"already written: {first}")
+
+
+def test_a_merge_that_swallowed_the_refusal_is_not_reported_as_done(
+    tmp_path: Path,
+) -> None:
+    page = _page(tmp_path / "sub" / "a.md")
+
+    @_holding_sources
+    def swallows() -> dict:
+        storage.pin_checked(page)
+        (tmp_path / "sub").rename(tmp_path / "moved")
+        (tmp_path / "sub").symlink_to(tmp_path)
+        try:
+            storage.refuse_if_moved(page)
+        except storage.ConflictError:
+            pass
+        return {"ok": True}
+
+    assert swallows()["error_code"] == "source_moved"

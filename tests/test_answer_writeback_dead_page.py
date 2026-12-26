@@ -146,4 +146,4 @@ def test_a_dead_page_outside_the_stores_wiki_is_held_without_building_its_index(
     assert not built
     assert (old.read_bytes(), new.read_bytes()) == before
     # Such a folder is not the store's at all, so its pages are not its files.
-    assert "is not a file of this store" in pending.read_text(encoding="utf-8")
+    assert "is not a file a question may change" in pending.read_text(encoding="utf-8")

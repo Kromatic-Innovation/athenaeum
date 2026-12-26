@@ -3869,10 +3869,12 @@ def _holding_sources(fn: Callable[_P, dict]) -> Callable[_P, dict]:
             else:
                 if not seen.moved:
                     return result
+        done = ", ".join(dict.fromkeys(seen.written))
+        left = f"already written: {done}" if done else "nothing was applied"
         return {
             "ok": False,
             "error_code": "source_moved",
-            "message": f"{seen.moved[0]} moved since it was checked; nothing was applied",
+            "message": f"{seen.moved[0]} moved since it was checked; {left}",
             "resolved_block": None,
         }
 
@@ -4129,8 +4131,7 @@ def resolve_merge(
                 "ok": False,
                 "error_code": "source_outside_store",
                 "message": (
-                    f"{src} is not a file of this store, and a question acts only "
-                    "on files of its own store. Nothing was written."
+                    f"{src} is not a file a question may change. Nothing was written."
                 ),
                 "resolved_block": None,
             }
@@ -4180,6 +4181,8 @@ def resolve_merge(
     # Issue athenaeum#2184: (absorbed_uid, canonical_uid) pairs a fold absorbed.
     contact_fold_pairs: list[tuple[str, str]] = []
     contact_fold_types: dict[str, str] = {}
+
+    storage.refuse_if_any_moved()  # before the first write, so none is half done
 
     # Apply the side-effect tied to the decision BEFORE flushing the file.
     if decision == "approve":

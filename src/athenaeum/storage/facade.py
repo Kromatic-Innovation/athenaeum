@@ -1376,6 +1376,9 @@ class _OwnRoots:
     kinds: list[str]
     #: Answer records and sensitive locations, wherever they lie.
     barred: list[str]
+    #: How many of the first roots are the store's own ``wiki/`` and ``raw/``,
+    #: whose rules also hold for any other root inside them.
+    own: int
     #: Raw source folders discovery skips whole.
     skipped: frozenset[str]
 
@@ -1425,6 +1428,7 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> _OwnRoots
         [os.fspath(r) for r, _ in found],
         [kind for _, kind in found],
         [os.fspath(r) for r in barred],
+        2 if whole else 0,
         skipped,
     )
 
@@ -1488,6 +1492,13 @@ def own_files(
             return False
         # The deepest root holding the file says which rule reads it.
         names, kind = min(inside, key=lambda item: len(item[0]))
+        # An intake root configured inside wiki/ or raw/ opens nothing they close.
+        if kind == _INTAKE and not all(
+            _is_own_file(found[n], own.kinds[n], own.skipped)
+            for n in range(own.own)
+            if found[n] is not None
+        ):
+            return False
         return _is_own_file(names, kind, own.skipped)
 
     return may_act
@@ -1520,6 +1531,8 @@ class CheckedFiles:
     #: ``absolute path -> real path`` at the check.
     found: dict[str, str] = field(default_factory=dict)
     moved: list[str] = field(default_factory=list)
+    #: The paths a write or delete was let through to.
+    written: list[str] = field(default_factory=list)
 
 
 _CHECKED: ContextVar[CheckedFiles | None] = ContextVar("athenaeum_checked_files", default=None)
@@ -1548,18 +1561,36 @@ def checked_files(found: dict[str, str] | None = None) -> Iterator[CheckedFiles]
         _CHECKED.reset(token)
 
 
-def refuse_if_moved(path: str | os.PathLike[str]) -> None:
-    """Raise :class:`ConflictError` when *path* no longer is the file that was checked.
+def refuse_if_any_moved() -> None:
+    """Raise :class:`ConflictError` when any pinned file has moved since the check.
 
-    Called right before a write or a delete. A path nothing was checked for passes.
+    Called before the first write, so that nothing is left half done.
     """
     checked = _CHECKED.get()
     if checked is None:
         return
+    for path, pinned in checked.found.items():
+        if os.path.realpath(path) != pinned:
+            checked.moved.append(path)
+            raise ConflictError(f"{path} moved since it was checked")
+
+
+def refuse_if_moved(path: str | os.PathLike[str]) -> None:
+    """Raise :class:`ConflictError` when *path* no longer is the file that was checked.
+
+    Called right before a write or a delete. A path nothing was checked for passes.
+    Before the first write every pinned file is compared.
+    """
+    checked = _CHECKED.get()
+    if checked is None:
+        return
+    if not checked.written:
+        refuse_if_any_moved()
     pinned = checked.found.get(os.path.abspath(path))
     if pinned is not None and os.path.realpath(path) != pinned:
         checked.moved.append(os.fspath(path))
         raise ConflictError(f"{os.fspath(path)} moved since it was checked")
+    checked.written.append(os.fspath(path))
 
 
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:

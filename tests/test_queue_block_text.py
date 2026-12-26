@@ -23,11 +23,16 @@ from athenaeum.answers import (
     raise_pending_question,
 )
 from athenaeum.decisions import _extract_proposal_block
-from athenaeum.fingerprint import _member_key_str, record_resolution
+from athenaeum.fingerprint import (
+    _member_key_str,
+    fingerprint_from_description,
+    record_resolution,
+)
 from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.resolutions import ResolutionProposal, apply_auto_resolution
+from athenaeum.sidecar_blocks import outside_fences
 from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     _block_has_proposal,
@@ -35,6 +40,7 @@ from athenaeum.tiers import (
     close_moot_notices,
     tier4_escalate,
 )
+from tests.conftest import as_stored_plain
 from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _clean_env,
@@ -514,3 +520,78 @@ def test_a_conflict_whose_text_runs_past_a_blank_line_is_asked_once(tmp_path: Pa
         )
 
     assert len(parse_pending_questions(pending)) == 1
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        'Why.\nPassage 1: "ten\n\nminutes"\nPassage 2: "five"',
+        'Why.\nPassage 1: "ten"\n\nPassage 2: "five"',
+        'Why.\n\nPassage 1: "ten"\nPassage 2: "five"',
+    ],
+    ids=["inside-a-passage", "between", "after-the-reason"],
+)
+@pytest.mark.parametrize("recorded_by", ["older", "this"])
+def test_a_settled_pair_stays_settled_past_a_blank_line(
+    recorded_by: str, description: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "knowledge"
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    item = _escalation(description=description, conflict_type="factual")
+    if recorded_by == "older":
+        fingerprint = fingerprint_from_description(description, "factual")
+    else:
+        tier4_escalate([item], pending, store=queue_store(pending))
+        (block,) = parse_pending_questions(pending)
+        fingerprint = block.fingerprint
+        pending.write_text("# Pending Questions\n", encoding="utf-8")
+    assert fingerprint
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint=fingerprint,
+        verdict="not_a_conflict",
+        resolved_by="human",
+    )
+
+    tier4_escalate([item], pending, store=queue_store(pending))
+
+    assert parse_pending_questions(pending) == []
+
+
+def test_two_texts_that_differ_after_a_blank_line_are_two_questions(tmp_path: Path) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+
+    for tail in ("the first page", "the second page"):
+        tier4_escalate(
+            [_escalation(description=f"Why it was parked.\n\n{tail}")],
+            pending,
+            store=queue_store(pending),
+        )
+
+    assert len(parse_pending_questions(pending)) == 2
+
+
+def test_an_older_block_that_names_members_is_not_asked_again(tmp_path: Path) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+    description = "Passage 1: ten\nPassage 2: five\nMembers involved: a.md, b.md"
+    tier4_escalate(
+        [_escalation(description=description)], pending, store=queue_store(pending)
+    )
+    as_stored_plain(pending)
+
+    tier4_escalate(
+        [_escalation(description=description)], pending, store=queue_store(pending)
+    )
+
+    assert len(parse_pending_questions(pending)) == 1
+
+
+def test_a_write_back_line_without_its_note_does_not_count_after_an_open_fence() -> None:
+    text = "- [x] q\n```\nquoted\n**Write-back**: waived\nmore"
+    noted = "- [x] q\n```\nquoted\n**Write-back**: waived\n**Noted**: 1a2b"
+
+    assert "waived" not in outside_fences(text)
+    assert "waived" in outside_fences(noted)

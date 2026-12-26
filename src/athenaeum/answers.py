@@ -1460,14 +1460,17 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
             continue
         candidate = Path(ref)
         resolved: Path | None = None
-        if candidate.is_absolute() and _file_present(candidate):
-            resolved = candidate
-        else:
-            for root in roots:
-                trial = root / ref
-                if _file_present(trial):
-                    resolved = trial
-                    break
+        try:
+            if candidate.is_absolute() and _file_present(candidate):
+                resolved = candidate
+            else:
+                for root in roots:
+                    trial = root / ref
+                    if _file_present(trial):
+                        resolved = trial
+                        break
+        except (OSError, ValueError):
+            resolved = None  # a name the system cannot hold names no file
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
@@ -3129,8 +3132,8 @@ def ingest_answers(
                 storage.remember_checked(checked, path)
                 if not _may_act(path):
                     foreign = (
-                        f"{path} is not a file of this store, and a question acts "
-                        "only on files of its own store; that file was not changed"
+                        f"{path} is not a file a question may change; nothing was "
+                        "written to it"
                     )
                     break
         if writeback_class == "reingest" and existing_state != "waived" and not foreign:
@@ -3169,8 +3172,8 @@ def ingest_answers(
                     storage.remember_checked(checked, survivor)
                     if not _may_act(survivor):
                         dead_hold = (
-                            f"{survivor} is not a file of this store, and a question "
-                            "acts only on files of its own store; nothing was changed"
+                            f"{survivor} is not a file a question may change; nothing "
+                            "was written to it"
                         )
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
