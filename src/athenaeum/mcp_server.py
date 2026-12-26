@@ -862,6 +862,9 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
 
+#: What a call whose audit line cannot be written answers: no path, no detail.
+AUDIT_LOG_UNWRITABLE = "athenaeum: the call could not be recorded"
+
 #: The most entities one ``enumerate_entities`` call returns over HTTP (athenaeum#4229).
 #: Each one returned is a row in the access ledgers.
 REMOTE_ENUMERATE_CAP = 200
@@ -4371,8 +4374,12 @@ def create_server(
         ``error``-level line naming the path, the tool and the outcome,
         BEFORE the ``OSError`` reaches the caller as a failed call) — it
         changes nothing about the fail-closed decision above; the
-        ``raise`` is unconditional.
+        ``raise`` is unconditional. What is raised to the client says only that the
+        call could not be recorded: the error names a path on this disk
+        (athenaeum#4229), so it is logged and not sent.
         """
+        from fastmcp.exceptions import ToolError
+
         from athenaeum.audit_log import record_tool_call
 
         # Every call site below only calls this when `audit_log_path is
@@ -4385,7 +4392,7 @@ def create_server(
         kwargs["request_id"] = None if caller is None else caller.request_id
         try:
             record_tool_call(audit_log_path, **kwargs)
-        except OSError:
+        except (OSError, storage.local.LocalRefusal):
             log.error(
                 "Failed to append a remote-audit-log record to %s "
                 "(tool=%r, outcome=%r): the audit log is unwritable "
@@ -4397,7 +4404,7 @@ def create_server(
                 kwargs.get("outcome"),
                 exc_info=True,
             )
-            raise
+            raise ToolError(AUDIT_LOG_UNWRITABLE) from None
 
     def _refused_by_policy(exc: BaseException) -> bool:
         """Whether *exc* is the call being refused, not failing (athenaeum#4229)."""
@@ -4789,7 +4796,9 @@ def create_server(
             token = get_access_token()
             # The call is refused whether or not this line can be written, and the
             # caller is told so either way; the failure is logged where it happens.
-            with contextlib.suppress(OSError, storage.local.LocalRefusal):
+            from fastmcp.exceptions import ToolError
+
+            with contextlib.suppress(ToolError):
                 _record_or_raise(
                     tool_name=name,
                     outcome="refused",

@@ -15,7 +15,7 @@ from athenaeum.access import audit as audit_mod
 from athenaeum.access import log_status, reseal_chain, verify_chain
 from athenaeum.cli import main
 from athenaeum.doctor import check_access_log
-from athenaeum.storage import ledger_bounds, local
+from athenaeum.storage import holds_lock, ledger_bounds, local
 from tests.test_access_ledger_bounds_4171 import _rotating, _row, _segmented
 
 NOTE = "lost its archive note"
@@ -223,3 +223,173 @@ def test_doctor_never_advises_an_apply_that_would_do_nothing(cache: Path, harm: 
     harm(cache)
     checked = check_access_log(cache)
     assert checked.status == "fail" and "--apply" not in str(checked.fix)
+
+
+# -- each source the restore rests on (athenaeum#4253) -----------------------------------
+
+
+def _agreeing(cache: Path, **newest: Any) -> tuple[int, str]:
+    """A lost note built by hand, everything agreeing but what *newest* changes in the
+    newest archive entry; the removal row is made for the entries as they then are."""
+    for _ in range(6):
+        _row(cache)
+    log = audit_mod.Segments(cache, "main")
+    lines = log.active().path.read_bytes().splitlines(keepends=True)
+    third, last = json.loads(lines[2]), json.loads(lines[-1])
+    end = third["seq"], audit_mod._hash(third)
+    entry = {
+        "name": log.name(1),
+        "first_seq": 1,
+        "start_hash": audit_mod.GENESIS,
+        "last_seq": end[0],
+        "last_hash": end[1],
+        "newest": third["ts"],
+        "mode": "drop",
+        **newest,
+    }
+    manifest: dict[str, Any] = log.manifest()
+    manifest.update(start=list(end), archives=[entry])
+    log._state().put(manifest, expect=local.ANY)
+    removal = audit_mod._maintenance_row(
+        (last["seq"], audit_mod._hash(last)),
+        resource=f"access-log:archive/drop/{entry['name']}/-",
+        reason_ref=audit_mod._witness(*end),
+        store_id=audit_mod._list_digest([entry]),
+    )
+    log.active().path.write_bytes(
+        b"".join(lines[3:]) + audit_mod._canonical(removal).encode("ascii") + b"\n"
+    )
+    # the head record covers the removal row and names no start, as an older writer saves it
+    _head().put({"seq": removal["seq"], "hash": audit_mod._hash(removal)}, expect=local.ANY)
+    return end
+
+
+def _newest_entry_differs(cache: Path) -> None:
+    _agreeing(cache, last_seq=2)
+
+
+def _first_retained_row_differs(cache: Path) -> None:
+    _agreeing(cache)
+    path = audit_mod.Segments(cache, "main").active().path
+    path.write_bytes(path.read_bytes().split(b"\n", 1)[1])
+
+
+def _no_removal_row(cache: Path) -> None:
+    _agreeing(cache)
+    path = audit_mod.Segments(cache, "main").active().path
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+def _lost(cache: Path) -> tuple[int, str] | None:
+    return audit_mod._lost_start("main", cache)
+
+
+def test_the_sources_built_by_hand_agree(cache: Path) -> None:
+    end = _agreeing(cache)
+    assert _lost(cache) == end
+    assert verify_chain(cache_dir=cache).head_note_lost
+
+
+@pytest.mark.parametrize(
+    "disagree", [_newest_entry_differs, _first_retained_row_differs, _no_removal_row]
+)
+def test_each_source_is_needed(cache: Path, disagree: Any) -> None:
+    disagree(cache)
+    assert _lost(cache) is None
+
+
+def test_a_note_that_is_there_is_not_overwritten(cache: Path) -> None:
+    _agreeing(cache)
+    value = {**_head().get().value, "start": [1, "0" * 64]}
+    _head().put(value, expect=local.ANY)
+
+    assert _lost(cache) is None
+    reseal_chain(cache_dir=cache, apply=True)
+
+    assert _head().get().value["start"] == [1, "0" * 64]
+
+
+def test_no_note_is_restored_in_a_log_verify_finds_otherwise_wrong(cache: Path) -> None:
+    _agreeing(cache)
+    path = audit_mod.Segments(cache, "main").active().path
+    lines = path.read_bytes().splitlines(keepends=True)
+    lines[1] = lines[1].replace(b"person:alice", b"person:mallory")  # not a first row
+    path.write_bytes(b"".join(lines))
+    assert _lost(cache) is not None  # the sources the restore reads still agree
+    assert not verify_chain(cache_dir=cache).head_note_lost
+
+    reseal_chain(cache_dir=cache, apply=True)
+
+    assert "start" not in _head().get().value
+
+
+def test_a_log_that_moved_during_the_reseal_is_not_repaired(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _agreeing(cache)
+    real = audit_mod._lost_start
+    calls: list[str] = []
+
+    def move(chain: str, cache_dir: Any) -> Any:
+        found = real(chain, cache_dir)
+        calls.append(chain)
+        if len(calls) == 2:  # under the restore's own locks: a row the head does not cover
+            log = audit_mod.Segments(cache, "main").active()
+            last = json.loads(log.path.read_bytes().splitlines()[-1])
+            row = audit_mod._maintenance_row(
+                (last["seq"], audit_mod._hash(last)),
+                resource="access-log:reseal",
+                reason_ref="moved",
+            )
+            log.append_line(audit_mod._canonical(row) + "\n")
+        return found
+
+    monkeypatch.setattr(audit_mod, "_lost_start", move)
+
+    with pytest.raises(audit_mod.AuditUnwritable):
+        reseal_chain(cache_dir=cache, apply=True)
+
+    assert "start" not in _head().get().value
+
+
+@pytest.mark.parametrize("newline", [True, False], ids=["whole", "no-newline"])
+def test_a_complete_newest_unsealed_row_is_never_removed(
+    cache: Path, newline: bool
+) -> None:
+    """athenaeum#4199: unsealed is not damaged."""
+    for _ in range(3):
+        _row(cache)
+    before = dict(_head().get().value)
+    _row(cache)
+    _head().put(before, expect=local.ANY)  # the newest row is past the head record
+    path = audit_mod.Segments(cache, "main").active().path
+    newest = path.read_bytes().splitlines()[-1]
+    if not newline:
+        path.write_bytes(path.read_bytes().rstrip(b"\n"))
+
+    assert reseal_chain(cache_dir=cache, apply=True).ok
+
+    assert newest in path.read_bytes().splitlines()
+
+
+@pytest.mark.parametrize("step", ["verify", "reseal"])
+def test_archives_are_hashed_before_the_append_lock_is_taken(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    _archived(cache)
+    _old_append(cache)
+    held: list[bool] = []
+    real = local.Ledger.digest
+
+    def digest(self: local.Ledger) -> Any:
+        held.append(holds_lock("access_decision_lock", cache_dir=cache))
+        return real(self)
+
+    monkeypatch.setattr(local.Ledger, "digest", digest)
+
+    if step == "verify":
+        assert verify_chain(cache_dir=cache).head_note_lost
+    else:
+        assert reseal_chain(cache_dir=cache, apply=True).applied
+
+    assert held and not any(held)
