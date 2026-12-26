@@ -13,7 +13,7 @@ from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions, merge_to_decision
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges, render_block
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import facade_for, load_config, roots_more_private_than
 
 HEX_A = "0a1b2c3d4e5f6071"
 HEX_B = "9f8e7d6c5b4a3021"
@@ -293,3 +293,21 @@ def test_a_question_that_refers_to_a_merge_follows_the_merge_rule(
 
     shown = json.dumps(question)
     assert b in shown and "Secret plan" not in shown
+
+
+def test_a_sensitive_surfaces_own_queue_shows_its_own_pages(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    other = tmp_path / "vault"
+    (root / "wiki").mkdir(parents=True)
+    other.mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        "      sensitive: true\n      corpus_policy:\n        embedded: false\n"
+        "        recallable: false\n        merge_eligible: false\n"
+        f"      surface_root: {other}\n",
+        encoding="utf-8",
+    )
+    store = facade_for(root, load_config(root))
+
+    assert other.resolve() in roots_more_private_than(store)
+    assert other.resolve() not in roots_more_private_than(store, location="vault")

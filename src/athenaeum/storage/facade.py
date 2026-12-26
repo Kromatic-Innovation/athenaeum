@@ -1371,13 +1371,18 @@ def roots_more_private_than(store: StorageFacade, *, location: str | None = None
 
     home = Path(store._knowledge_root)
     adapters = available_adapters(load_config(home))
-    wiki = adapters[location or DEFAULT_ADAPTER_NAME]
+    own = location or DEFAULT_ADAPTER_NAME
+    wiki = adapters[own]
     return [
         local.probe(adapter.resolve_root(home)).resolved
-        for adapter in adapters.values()
-        if adapter.sensitive
-        or not adapter.corpus_policy.recallable
-        or adapter.store_id not in (None, wiki.store_id)
+        for name, adapter in adapters.items()
+        # A queue's own pages are never withheld from it.
+        if name != own
+        and (
+            adapter.sensitive
+            or not adapter.corpus_policy.recallable
+            or adapter.store_id not in (None, wiki.store_id)
+        )
     ]
 
 
