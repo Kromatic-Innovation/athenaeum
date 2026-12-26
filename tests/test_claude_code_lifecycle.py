@@ -722,9 +722,13 @@ def _unwritable(log: Path) -> None:
     log.chmod(0o400)
 
 
-@pytest.mark.parametrize("damage", [_unsealed, _torn, _unwritable])
+@pytest.mark.parametrize(
+    ("damage", "command"),
+    [(_unsealed, "verify"), (_torn, "reseal"), (_unwritable, "verify")],
+)
 def test_session_start_says_the_decision_log_needs_attention(
     damage: Callable[[Path], None],
+    command: str,
     kroot: Path,
     cache: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -735,7 +739,7 @@ def test_session_start_says_the_decision_log_needs_attention(
     try:
         notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
         assert "the access decision log" in notice
-        assert "athenaeum access log verify" in notice
+        assert f"athenaeum access log {command}" in notice
         assert _start("resume", monkeypatch, capsys) == ""
         assert _start("compact", monkeypatch, capsys) == ""
         assert _start("clear", monkeypatch, capsys) == ""
