@@ -159,7 +159,7 @@ def test_an_answer_settled_at_the_store_root_is_not_asked_again_on_a_surface(
         suppressed = tiers.tier4_escalate([item], pending, store=store)
 
     assert suppressed == 1
-    assert not pending.exists() or "Acme" not in pending.read_text(encoding="utf-8")
+    assert not pending.exists()
 
 
 def test_an_answer_applied_on_a_surface_is_recorded_at_the_store_root(tmp_path: Path) -> None:

@@ -38,6 +38,13 @@ raising. A wrong merge welds two real subjects together and is hard to
 detect; a duplicate page is recoverable. See each branch's ``log.warning``
 call, which is what makes a degradation VISIBLE rather than silent (the
 build-lane brief's explicit requirement).
+
+One case waits first (athenaeum#4190). Where the embedder's package is installed
+but does not answer, the librarian defers a file that would be classified, before
+any model call, for up to three runs that tried it, then compiles it with the
+no-match above. Pages created that way are listed and compared by the
+name-collision phase once the embedder answers. An install without the package
+is unchanged.
 """
 
 from __future__ import annotations

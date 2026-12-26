@@ -86,6 +86,7 @@ def _server(
     knowledge: Path,
     issuer: _FakeIssuer | None,
     backend: str = "keyword",
+    audit_log_path: Path | None = None,
 ) -> Any:
     from athenaeum.mcp_server import create_server
     from tests.test_mcp_oauth_resource_server import _serve_auth
@@ -96,6 +97,7 @@ def _server(
             "transport": "http",
             "serve_auth": _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT})),
             "jwks_http_client": issuer.http_client(),
+            "audit_log_path": audit_log_path,
         }
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
@@ -233,6 +235,86 @@ def test_a_refused_local_sensitive_read_is_recorded_and_does_not_grow_with_the_s
     assert "p1@example.org" not in text
     assert [r["outcome"] for r in many_audit if r["location"] == EXCLUDED].count("denied") == 1
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+def test_an_unchanged_surface_still_refuses_a_caller_who_may_not_list_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.contact_index_cache import load_with_stats
+
+    records = pii.contacts_surface_root(_people(tmp_path, FEW), _person_config())
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    load_with_stats(records, cache)
+    # As `athenaeum serve` does, a second store is open on the root, without the
+    # policy's authorizer: it refuses a local agent the excluded location.
+    other = storage.facade_for(tmp_path / "knowledge", {"storage": _person_config()["storage"]})
+    assert other is not None
+
+    with acting_as(access.context.serve()), pytest.raises(AccessDenied):
+        load_with_stats(records, cache)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("recall", {"query": "Person Notes"}),
+        ("enumerate_entities", {"entity_type": "person"}),
+        ("read_entity", {"uid": "p001", "entity_class": "person"}),
+        ("entity_schema", {}),
+    ],
+)
+def test_a_log_that_fails_part_way_through_a_read_is_never_a_shorter_answer(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    from athenaeum import search
+    from athenaeum.access import audit
+    from athenaeum.entity_schema import clear_entity_class_cache
+
+    config = {**_person_config(), "search_backend": "fts5"}
+    monkeypatch.setattr(f"{__name__}._person_config", lambda: config)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    knowledge = _people(tmp_path, FEW)
+    with acting_as(access.context.cli(request_id="index")):
+        search.build_fts5_index(_store(tmp_path, config), tmp_path / "cache")
+    app = _server(tmp_path, knowledge, issuer)
+
+    real = audit.append_decision
+    left = [1000]
+
+    def failing_later(**fields: Any) -> Any:
+        if left[0] <= 0:
+            raise audit.AuditUnwritable("cannot write the decision log")
+        left[0] -= 1
+        return real(**fields)
+
+    monkeypatch.setattr(audit, "append_decision", failing_later)
+
+    def call(rows: int) -> tuple[bool, str]:
+        clear_entity_class_cache()
+        left[0] = rows
+        return _call(app, issuer, tool, **args)
+
+    call(1000)  # the server's own first reads
+    whole = call(1000)
+    appended = 1000 - left[0]
+    assert whole[0] is False, whole[1]
+
+    for rows in range(appended):
+        error, text = call(rows)
+        if error:
+            assert "not-permitted" in text
+        else:
+            assert text == whole[1], f"after {rows} rows"
+        left[0] = 1000
+        after = _call(app, issuer, tool, **args)  # nothing short was kept for later
+        assert after == whole, f"the call following one that failed after {rows} rows"
+    assert call(1000) == whole
 
 
 # -- the scan's memory of a decision ----------------------------------------------------
@@ -568,3 +650,195 @@ def test_a_read_of_unchanged_records_loads_no_erasure_key(
     _call(app, issuer, "read_entity", **args)
 
     assert (first, len(loads)) == (1, 1)
+
+
+# -- what the memo must never stand in for (athenaeum#4229) -----------------------------
+
+
+def _remote_reader(subject: str) -> Any:
+    return access.context.http((_ISSUER, subject), "client", request_id="r1")
+
+
+def _excluded_store(tmp_path: Path) -> tuple[Any, Path]:
+    config = _config()
+    config["access"]["roles"]["remote"] = ["read"]
+    config["access"]["grants"].append(
+        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
+    )
+    return _store(tmp_path, config), _records(tmp_path)
+
+
+@pytest.mark.parametrize("face", ["view", "keyed"])
+def test_a_check_for_one_caller_does_not_answer_for_another_of_the_same_request(
+    tmp_path: Path, face: str
+) -> None:
+    store, records = _excluded_store(tmp_path)
+
+    def read(name: str) -> None:
+        if face == "view":
+            dir_view(records).pages.read(name)
+        else:
+            store.content_reader().read(records / name)
+
+    once: dict[Any, Any] = {}
+    with scan_checks(once):
+        with acting_as(_remote_reader(ALLOWED_SUBJECT)):
+            read("a.md")
+        with acting_as(_remote_reader("somebody-else")), pytest.raises(AccessDenied):
+            read("b.md")
+
+
+@pytest.mark.parametrize("op", ["put", "append", "delete"])
+def test_only_a_keyed_read_is_answered_from_the_scan(tmp_path: Path, op: str) -> None:
+    store, records = _excluded_store(tmp_path)
+    ref = store.content_reader()._ref(records / "a.md")
+
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.cli(request_id="r1")), scan_checks(once):
+        store._plan(op, ref, None)
+        store._plan(op, ref, None)
+
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted", "granted"]
+    assert once == {}
+
+
+def test_a_counted_keyed_read_is_counted_every_time(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.cli()), scan_checks(once):
+        for name in ("a.md", "b.md", "c.md"):
+            store.content_reader().read(records / name)
+    ledger_bounds.flush()
+
+    assert [r["count"] for r in _counted(_audit(tmp_path))] == [3]
+    assert once == {}
+
+
+def test_a_cache_entry_with_a_null_uid_is_rebuilt(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any
+) -> None:
+    server = _server(tmp_path, _people(tmp_path, FEW), None)
+    args = {"uid": "p001", "entity_class": "person", "include_sensitive": True}
+    _local_call(server, "read_entity", **args)
+    (cache,) = [
+        p
+        for p in (tmp_path / "cache").rglob("*.json")
+        if "key_fingerprint" in p.read_text("utf-8") and "p001-contact" in p.read_text("utf-8")
+    ]
+    stored = json.loads(cache.read_text(encoding="utf-8"))
+    stored["records"]["p001-contact.md"][1] = None
+    cache.write_text(json.dumps(stored), encoding="utf-8")
+
+    error, text = _local_call(server, "read_entity", **args)
+
+    assert error is False, text
+    assert "p1@example.org" in text
+
+
+@pytest.mark.parametrize("limit", [0, -1, 50])
+def test_a_remote_listing_is_cut_at_the_cap_and_says_so(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+) -> None:
+    from athenaeum import mcp_server
+
+    monkeypatch.setattr(mcp_server, "REMOTE_ENUMERATE_CAP", 2)
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+    args: dict[str, Any] = {"entity_type": "person", "limit": limit}
+
+    _, text = _call(app, issuer, "enumerate_entities", **args)
+    first = json.loads(text)
+    _, text = _call(app, issuer, "enumerate_entities", cursor=first["next_cursor"], **args)
+    rest = json.loads(text)
+
+    assert (len(first["hits"]), first["truncated"], first["limit_applied"]) == (2, True, 2)
+    assert len(rest["hits"]) == 1
+    assert "truncated" not in rest
+
+
+def test_a_local_listing_has_no_cap(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import mcp_server
+
+    monkeypatch.setattr(mcp_server, "REMOTE_ENUMERATE_CAP", 2)
+    server = _server(tmp_path, _people(tmp_path, FEW), None)
+
+    _, text = _local_call(server, "enumerate_entities", entity_type="person", limit=0)
+
+    assert len(json.loads(text)["hits"]) == FEW
+    assert "truncated" not in json.loads(text)
+
+
+# -- the per-call audit log (athenaeum#4229) --------------------------------------------
+
+
+def _audited(tmp_path: Path, issuer: _FakeIssuer, tool: str, **args: Any) -> Any:
+    log = tmp_path / "remote-audit.jsonl"
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer, audit_log_path=log)
+    decisions, _, _ = _rows_of(tmp_path, lambda: _call(app, issuer, tool, **args))
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return lines, decisions
+
+
+_READ = {"uid": "p001", "entity_class": "person"}
+
+
+def test_an_audit_line_carries_the_request_id_of_its_decision_rows(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    (line,), decisions = _audited(tmp_path, issuer, "read_entity", **_READ)
+
+    assert line["outcome"] == "ok"
+    assert line["request_id"]
+    assert line["request_id"] in {row["request_id"] for row in decisions}
+
+
+def test_a_call_refused_before_its_tool_runs_leaves_a_line(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    args = {"question": "Blue?", "context": "lab", "entity": "Lab"}
+
+    (line,), decisions = _audited(tmp_path, issuer, "raise_decision", **args)
+
+    assert (line["tool"], line["outcome"], line["reason"]) == (
+        "raise_decision",
+        "refused",
+        "not_permitted",
+    )
+    assert line["sub"] == ALLOWED_SUBJECT
+    assert line["request_id"] in {row["request_id"] for row in decisions}
+    assert "Blue?" not in json.dumps(line)
+
+
+@pytest.mark.parametrize(
+    "raised, outcome, reason",
+    [
+        (AccessDenied("read", "wiki", "no-grant"), "refused", "not_permitted"),
+        (ValueError("broken"), "error", "ValueError"),
+    ],
+)
+def test_a_refusal_inside_a_tool_is_told_from_a_failure(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    outcome: str,
+    reason: str,
+) -> None:
+    from athenaeum import mcp_server
+
+    def fail(*_a: Any, **_k: Any) -> str:
+        raise raised
+
+    monkeypatch.setattr(mcp_server, "entity_read", fail)
+
+    (line,), _ = _audited(tmp_path, issuer, "read_entity", **_READ)
+
+    assert (line["outcome"], line["reason"]) == (outcome, reason)

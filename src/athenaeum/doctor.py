@@ -1345,6 +1345,26 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about files whose whole batch keeps erroring (athenaeum#4222)."""
+    from athenaeum.config import resolve_batch_failure_report_after
+    from athenaeum.stuck_ledger import load_stuck_ledger, request_errors_needing_a_person
+
+    ledger = load_stuck_ledger(store)
+    after = resolve_batch_failure_report_after(config)
+    stalled = request_errors_needing_a_person(ledger, after)
+    if not stalled:
+        return CheckResult("batch_request_errors", "ok", "no whole batch keeps erroring")
+    types = sorted({str(ledger[ref].get("last_error", "unknown")) for ref in stalled})
+    return CheckResult(
+        "batch_request_errors",
+        "warn",
+        f"{len(stalled)} raw file(s) need a person: every request of their batch "
+        f"errored {after} or more times in a row ({', '.join(types)}). They are "
+        "still retried; check the model and request settings",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Check 8: schedule state -- scheduled or not (issue athenaeum#2304 AC4).
 # ---------------------------------------------------------------------------
@@ -1408,6 +1428,41 @@ def check_page_relations(store: StorageFacade) -> CheckResult:
         status="fail",
         detail=f"{count} one-sided parent/child pair(s)",
         fix="athenaeum relate --child <uid> --parent <uid> (or --detach) to repair each pair",
+    )
+
+
+def check_name_comparison(store: StorageFacade) -> CheckResult:
+    """Files and pages the duplicate-name comparison has not reached (athenaeum#4190)."""
+    from athenaeum.stuck_ledger import (
+        STUCK_MANIFEST_NAME,
+        UNCOMPARED_NAMES_MANIFEST_NAME,
+        check_manifest,
+        load_stuck_ledger,
+        load_uncompared_names,
+    )
+
+    # The loaders read a refused or damaged file as an empty list, so look first:
+    # a refusal raises here, and a file that is there but no list is reported.
+    for name in (STUCK_MANIFEST_NAME, UNCOMPARED_NAMES_MANIFEST_NAME):
+        try:
+            check_manifest(store, name)
+        except ValueError:
+            return CheckResult(
+                "name_comparison",
+                "warn",
+                f"wiki/{name} cannot be read as a list, so what is still to be "
+                "compared is unknown",
+            )
+    waiting = sum(1 for entry in load_stuck_ledger(store).values() if entry.get("model_waits"))
+    uncompared = len(load_uncompared_names(store))
+    if not waiting and not uncompared:
+        return CheckResult("name_comparison", "ok", "names are being compared")
+    return CheckResult(
+        "name_comparison",
+        "warn",
+        f"names were not compared: the embedding model did not answer. {waiting} "
+        f"file(s) waiting for it; {uncompared} page(s) created without the comparison, "
+        "to be compared once it answers",
     )
 
 
@@ -2623,12 +2678,14 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        check_batch_request_errors(store, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
         _refusable("access_operator", lambda: check_access_operator(store, config)),
         _refusable("page_relations", lambda: check_page_relations(store)),
         _refusable("merge_rejected_with_targets", lambda: check_merge_rejected_with_targets(store)),
+        _refusable("name_comparison", lambda: check_name_comparison(store)),
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
