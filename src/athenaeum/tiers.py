@@ -125,7 +125,11 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
-from athenaeum.footnote_markers import definition_end, relocate_trailing_prose
+from athenaeum.footnote_markers import (
+    definition_end,
+    merge_drops_most_of_page,
+    relocate_trailing_prose,
+)
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -196,6 +200,7 @@ from athenaeum.schema_text import (  # noqa: F401
     _load_schema_text,
 )
 from athenaeum.search import embed_texts
+from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -4619,12 +4624,69 @@ def attach_contradiction_writeback_copy(
     except ValueError:
         rel = str(existing_path)
     escalation.compiled_page = rel
+    unapplied = escalation.conflicting_claims
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
         f"{observations.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}\n\n"
         f"Existing compiled page body (before this merge attempt):\n"
         f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
     )
+    if unapplied:
+        escalation.conflicting_claims += f"\n\n{unapplied}"
+
+
+_UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
+
+
+def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
+    """Carry model text that was not written to the page in the queue block."""
+    if text.strip():
+        escalation.conflicting_claims = f"{_UNAPPLIED_TEXT_LABEL}\n{text.strip()}"
+
+
+def refuse_merge_that_drops_page(
+    current_page: str | None,
+    new_page: str,
+    *,
+    source_ref: str,
+    source_text: str,
+    page_name: str,
+) -> EscalationItem | None:
+    """The last guard before a merge overwrites a page (both transports).
+
+    Returns ``None`` when the write may go ahead. Otherwise returns the queue item to
+    raise instead: the raw file is consumed on the usual schedule, so the item carries
+    the whole raw text and the refused result.
+    """
+    if current_page is None:
+        return None
+    meta, current_body = parse_frontmatter(current_page)
+    _, new_body = parse_frontmatter(new_page)
+    if not merge_drops_most_of_page(current_body, new_body):
+        return None
+    log.warning(
+        "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
+        "characters against %d on the page; page left unchanged and queued",
+        page_name,
+        source_ref,
+        len(new_body.strip()),
+        len(current_body.strip()),
+    )
+    escalation = EscalationItem(
+        raw_ref=source_ref,
+        entity_name=str((meta or {}).get("name") or page_name),
+        conflict_type="principled",
+        description=(
+            f"A merge would have cut this page from {len(current_body.strip())} to "
+            f"{len(new_body.strip())} characters, so it was not written. The page "
+            "is unchanged."
+        ),
+    )
+    escalation.conflicting_claims = (
+        f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
+        f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
+    )
+    return escalation
 
 
 def _scrub_prose_compile_body(
@@ -6313,9 +6375,10 @@ def parse_merge_ops_response(
     needed" reply is NEVER silently no-op'd, so no merge is dropped.
 
     An ``ESCALATE:`` response is handled INLINE (no fallback call needed), so
-    escalation works identically on the sync and batch transports: the
-    description, and an optional full merged body after a ``---`` separator,
-    are parsed exactly as the full-echo parser does. On success returns
+    escalation works identically on the sync and batch transports. It never
+    yields a page body: a patch-mode request may have shown the model one
+    section only, so text after a ``---`` separator is not the page. That text
+    is kept in the queue block. On success returns
     ``(applied_body, None, False)`` — including the dedup no-op case (an
     empty ops list leaves the body unchanged).
     """
@@ -6339,16 +6402,17 @@ def parse_merge_ops_response(
             conflict_type="principled",
             description=parts[0].replace("ESCALATE:", "").strip(),
         )
-        body = parts[1].strip() if len(parts) > 1 else None
-        body = _scrub_prose_compile_body(
-            body,
-            subject_uid=action.existing_uid or "",
-            target_name=action.name,
-            target_type=target_type,
-            source_ref=source_ref,
-            attribution_context=attribution_context,
-        )
-        return body, escalation, False
+        if len(parts) > 1:
+            returned = _scrub_prose_compile_body(
+                parts[1].strip(),
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            _keep_unapplied_text(escalation, returned or "")
+        return None, escalation, False
 
     obj = extract_json_object(stripped)
 
@@ -6876,6 +6940,21 @@ def tier3_merge_full(
         stop_reason=full_stop_reason,
         usage=usage,
     )
+    if full_escalation is not None and full_escalation.conflicting_claims:
+        kept = full_escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
+        full_escalation.conflicting_claims = ""
+        _keep_unapplied_text(
+            full_escalation,
+            _scrub_prose_compile_body(
+                kept,
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            or "",
+        )
     full_body = _scrub_prose_compile_body(
         full_body,
         subject_uid=action.existing_uid or "",
@@ -7119,6 +7198,9 @@ def parse_tier3_merge(
             text = parts[1].strip()
         else:
             return None, escalation
+        if merge_drops_most_of_page(existing_body, text):
+            _keep_unapplied_text(escalation, text)
+            return None, escalation
 
     # Issue athenaeum#2739: no body left at all (e.g. a bare ``ADDS_NEW_CLAIM:
     # true`` line) and not an explicit false / NO_MERGE / ESCALATE-only reply.
@@ -7157,6 +7239,8 @@ def parse_tier3_merge(
             MERGE_FULL_RESP_PREFIX_CHARS,
             redacted_prefix,
         )
+        if escalation is not None:
+            _keep_unapplied_text(escalation, text)
         return None, escalation
 
     if usage is not None:
@@ -8002,6 +8086,7 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     answer body) verbatim.
     """
     # Extract primary entity from the header to avoid self-listing.
+    entity_name = one_line(entity_name)
     lines = block.splitlines()
     primary_entity = ""
     if lines and lines[0].startswith("## "):
@@ -8055,19 +8140,19 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     return "\n".join(lines) + ("\n" if block.endswith("\n") else "")
 
 
-def _pending_wiki(pending_path: Path) -> storage.Resolved:
-    """The wiki store and location behind *pending_path* (athenaeum#3919).
+def _pending_wiki(store: storage.StorageFacade, pending_path: Path) -> str:
+    """The location of *store* behind *pending_path* (athenaeum#3919).
 
     ``_pending_questions.md`` sits at the top of its wiki, so its folder IS that wiki
     (default or a surface); the resolver seam functions take the store and the location.
-    Called at each use, not up front: a folder inside a store's location is refused, and
-    a run that never reaches a resolver call must not trip it.
+    Called at each use, not up front: a folder that is no wiki of *store* is refused,
+    and a run that never reaches a resolver call must not trip it.
     """
-    return storage.resolve_store_arg(pending_path.parent, "wiki_root")
+    return storage.location_of(store, pending_path.parent, "wiki")
 
 
 def _correct_gate_wiki(
-    pending_path: Path, config: dict[str, Any] | None
+    store: storage.StorageFacade, pending_path: Path, config: dict[str, Any] | None
 ) -> tuple[storage.StorageFacade | None, str | None]:
     """The store and location the correct-gate reads receipts from, or ``(None, None)``.
 
@@ -8079,8 +8164,7 @@ def _correct_gate_wiki(
 
     if not resolve_transcript_receipts_enabled(config):
         return None, None
-    wiki = _pending_wiki(pending_path)
-    return wiki.store, wiki.location
+    return store, _pending_wiki(store, pending_path)
 
 
 def tier4_escalate(
@@ -8089,15 +8173,13 @@ def tier4_escalate(
     *,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    store: storage.StorageFacade | None = None,
+    store: storage.StorageFacade,
 ) -> int:
     """Append escalation items to ``_pending_questions.md``.
 
-    ``store`` (athenaeum#3919) is the store whose knowledge root the resolved-record
-    cache is read from and written to; a caller passes it only when *pending_path* is
-    that store's ``wiki/_pending_questions.md``. It is a store, never a path: a folder
-    raises :class:`TypeError`. Without it the knowledge root is derived from
-    *pending_path* as before.
+    ``store`` (athenaeum#3919) is the store *pending_path* belongs to: the
+    resolved-record cache is read from and written to it. It is a store, never a
+    path: anything else raises :class:`TypeError`.
 
     ``projects_root`` overrides the transcript home used by the
     ``correct_a``/``correct_b`` authorship gate (issue athenaeum#752); tests inject a
@@ -8134,22 +8216,19 @@ def tier4_escalate(
     Callers that pass ``config=None`` (test fixtures, legacy callers)
     get the pre-athenaeum#156 behavior: every block is written as ``- [ ]``.
     """
-    if store is not None and not isinstance(store, storage.StorageFacade):
+    if not isinstance(store, storage.StorageFacade):
         raise TypeError(
-            "tier4_escalate(store=) takes a StorageFacade, not "
-            f"{type(store).__name__}; to read the cache beside the pending file's own "
-            "knowledge root, leave store out (athenaeum#3919)"
+            f"tier4_escalate(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
         )
     if not items:
         return 0
 
-    # Issue athenaeum#198/#211: resolved-contradiction suppression. Derive the knowledge
-    # root from the pending-questions path (``<root>/wiki/_pending_questions.md``).
+    # Issue athenaeum#198/#211: resolved-contradiction suppression. Read through
+    # *store*.
     # Issue athenaeum#211 replaces the bare set-membership gate with find_resolved_record
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
-    knowledge_root = knowledge_root_from_pending(pending_path)
-    resolved_store = store if store is not None else storage.as_store(knowledge_root)
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
@@ -8232,7 +8311,7 @@ def tier4_escalate(
             _pair_text_from_passages(norms2[0], norms2[1]) if norms2 else None
         )
         record_resolution(
-            resolved_store,
+            store,
             fingerprint=fp,
             verdict=str(getattr(prop, "action", "") or "auto-applied"),
             resolved_by="auto",
@@ -8263,9 +8342,9 @@ def tier4_escalate(
         """
         if config is None:
             return None
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         return resolve_auto_apply_threshold_for(
-            config, action, store=wiki.store, location=wiki.location
+            config, action, store=store, location=wiki_location
         )
 
     def _should_auto_apply(
@@ -8303,7 +8382,7 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -8444,7 +8523,8 @@ def tier4_escalate(
             question = _question_from_description(
                 item.description, item.entity_name, item.conflict_type
             )
-        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
+        entity = one_line(item.entity_name)
+        escaped_entity = entity.replace("\\", "\\\\").replace('"', '\\"')
         # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
         # path (human ingest / auto-apply) can recover it and persist the
         # adjudication to the cache.
@@ -8463,7 +8543,7 @@ def tier4_escalate(
         # every pre-athenaeum#1993 block (and every other verdict's escalation)
         # renders byte-for-byte unchanged.
         decision_kind_line = (
-            f"**Decision kind**: {item.decision_kind}\n"
+            f"**Decision kind**: {one_line(item.decision_kind)}\n"
             if item.decision_kind and item.decision_kind != "question"
             else ""
         )
@@ -8483,7 +8563,9 @@ def tier4_escalate(
         # for every other item, so a pre-athenaeum#2519 block's rendering is
         # byte-for-byte unchanged.
         compiled_page_line = (
-            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
+            f"**Compiled page**: {one_line(item.compiled_page)}\n"
+            if item.compiled_page
+            else ""
         )
         pages_as_asked_line = (
             f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
@@ -8502,7 +8584,9 @@ def tier4_escalate(
         # different ids. `seen_ids` is primed from every id already on
         # disk and grown below so two items minted in THIS batch can't
         # collide with each other either.
-        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
+        header_line = (
+            f'## [{today}] Entity: "{escaped_entity}" (from {one_line(item.raw_ref)})'
+        )
         id_salt, _new_block_id = mint_unique_block_id(
             header_line, question, item.description, seen_ids
         )
@@ -8510,9 +8594,9 @@ def tier4_escalate(
         id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
         return (
             f"{header_line}\n"
-            f"- [ ] {question}\n\n"
-            f"**Conflict type**: {item.conflict_type}\n"
-            f"**Description**: {_desc_head}\n"
+            f"- [ ] {one_line(question)}\n\n"
+            f"**Conflict type**: {one_line(item.conflict_type)}\n"
+            f"**Description**: {escape_block_text(_desc_head)}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
             f"{pages_as_asked_line}"
@@ -8583,7 +8667,7 @@ def tier4_escalate(
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
         record = find_resolved_record(
-            resolved_store,
+            store,
             fingerprint=item_fingerprint,
             member_key=item_member_key,
             pair_text=item_pair_text,
@@ -9006,7 +9090,7 @@ def _member_refs_from_block(pq: Any) -> list[str]:
             seen.add(ref)
             refs.append(ref)
 
-    for m in _MEMBER_PATHS_LINE_RE.finditer(pq.raw_block):
+    for m in _MEMBER_PATHS_LINE_RE.finditer(outside_fences(pq.raw_block)):
         for part in m.group("payload").split(","):
             _add(part)
     # ``Members involved:`` lives inside the description text.
@@ -9083,7 +9167,7 @@ def archive_pending_blocks(
     del questions
     if not raw_blocks:
         return 0
-    from athenaeum.answers import _split_blocks
+    from athenaeum.answers import _split_blocks, join_question_blocks
 
     archived: list[str] = []
 
@@ -9099,7 +9183,7 @@ def archive_pending_blocks(
             parts.append(block)
         if not archived:
             return None
-        return "\n\n---\n\n".join(parts) + "\n"
+        return join_question_blocks(parts)
 
     if not _rewrite_text(pending_path, drop_blocks):
         return 0
@@ -9157,6 +9241,7 @@ def reresolve_open_questions(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve open proposal-less questions; first close moot notices.
 
@@ -9168,6 +9253,7 @@ def reresolve_open_questions(
     closed = close_moot_notices(pending_path)
     return closed + _reresolve_open_questions_impl(
         pending_path,
+        store=store,
         client=client,
         config=config,
         usage=usage,
@@ -9186,6 +9272,7 @@ def _reresolve_open_questions_impl(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve OPEN, PROPOSAL-LESS pending questions (issue athenaeum#188).
 
@@ -9234,7 +9321,12 @@ def _reresolve_open_questions_impl(
     if client is None and decision_backend is None:
         return 0
 
-    from athenaeum.answers import _parse_block, _split_blocks, parse_pending_questions
+    from athenaeum.answers import (
+        _parse_block,
+        _split_blocks,
+        join_question_blocks,
+        parse_pending_questions,
+    )
     from athenaeum.models import ContradictionResult
     from athenaeum.resolutions import (
         CORRECT_A_ACTION,
@@ -9288,7 +9380,7 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        storage.as_store(knowledge_root),
+        store,
         config=disk_config,
         reader=content_reader_for(knowledge_root, disk_config),
     )
@@ -9330,7 +9422,7 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, resolved_config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, resolved_config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -9354,12 +9446,12 @@ def _reresolve_open_questions_impl(
                     channel_ref,
                 )
             return authorized
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         thr = resolve_auto_apply_threshold_for(
             resolved_config,
             action,
-            store=wiki.store,
-            location=wiki.location,
+            store=store,
+            location=wiki_location,
             as_of=as_of,
         )
         if thr is None:
@@ -9515,7 +9607,7 @@ def _reresolve_open_questions_impl(
             primary_parts.append(
                 (replacement.rstrip("\n")) if replacement is not None else pq.raw_block
             )
-        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        primary_body = join_question_blocks(primary_parts)
         try:
             # Replaces only the file that was parsed above.
             _write_text(pending_path, primary_body, expect=version)
@@ -9586,7 +9678,7 @@ def _append_dropped_to_archive(
             rendered.append(
                 f"{raw_block.rstrip()}\n\n"
                 f"**Auto-dropped**: {today} "
-                f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
+                f"({one_line(reason or 're-resolved as not_a_conflict, issue athenaeum#188')})\n"
             )
         if not rendered:
             return None

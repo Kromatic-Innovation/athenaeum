@@ -145,6 +145,7 @@ from athenaeum.request_context import internal_listing
 from athenaeum.retraction_cascade import read_retraction_reviews
 from athenaeum.rule_proposals import list_pending_rule_proposals
 from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_proposals
+from athenaeum.sidecar_blocks import outside_fences
 from athenaeum.store_decisions import PERSONAL_STORE_ID, collect_store_decisions
 from athenaeum.tier_movement_proposals import (
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
@@ -216,10 +217,10 @@ def _extract_proposal_block(raw_block: str) -> str:
     Inherited verbatim from the removed ``athenaeum questions`` surface
     (issue athenaeum#2457), so the ``decisions`` view renders exactly the
     proposal text that view did. Returns ``""`` when the block carries no
-    proposal.
+    proposal. A line inside a quoted field is not part of it.
     """
     proposal_lines: list[str] = []
-    for line in raw_block.splitlines():
+    for line in outside_fences(raw_block).splitlines():
         stripped = line.strip()
         if any(stripped.startswith(key) for key in _PROPOSAL_KEYS):
             proposal_lines.append(stripped)

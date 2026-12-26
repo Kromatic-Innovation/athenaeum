@@ -256,7 +256,7 @@ def record_drop(
         excerpt=safe_excerpt(content),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
-    store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
+    store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"), whole_lines=True)
     return record
 
 

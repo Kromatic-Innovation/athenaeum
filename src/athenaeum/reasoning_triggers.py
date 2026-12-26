@@ -70,6 +70,8 @@ TriggerReason = Literal[
     "nightly-backstop",
     #: athenaeum#4192: no trigger fired, but a pending batch is due for a poll.
     "batch-poll",
+    #: athenaeum#4222: a file's wait after a batch request error has ended.
+    "retry-due",
     "quiesced",
     "none",
 ]

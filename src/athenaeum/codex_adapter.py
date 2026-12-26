@@ -35,6 +35,7 @@ adapters and every ``_cmd_*.py`` module.
 from __future__ import annotations
 
 import functools
+import logging
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -45,7 +46,7 @@ from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.context import build_context
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import parse_audience_index_string
-from athenaeum.storage import load_config, local
+from athenaeum.storage import AccessDenied, BackendKeyError, load_config, local
 
 RENDER_VERSION = "v1"
 SESSION_ID = "codex-context-refresh"
@@ -140,6 +141,42 @@ def _classify(envelope: dict[str, Any], cache_dir: Path) -> str:
     return STATUS_EMPTY
 
 
+class _QueryFailures(logging.Handler):
+    """The reasons ``build_context`` gave for dropping an index query.
+
+    It degrades a refused query to no candidates, so its warning is the only sign that an
+    empty result was not an answer (athenaeum#4046).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.reasons: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if message.startswith("FTS5 query failed"):
+            self.reasons.append(message.rpartition(": ")[2])
+
+
+def _missing_index(cache_dir: Path) -> str | None:
+    """Why there is nothing to search, or ``None`` when an index is there."""
+    if local.probe(cache_dir / "wiki-index.db").is_file:
+        return None
+    return f"no wiki-index.db in {cache_dir}"
+
+
+def _has_good_snapshot(target: Path) -> bool:
+    if str(target) == "-":
+        return False
+    try:
+        found = local.export(target.expanduser()).read_versioned()
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError:
+        return False
+    return found is not None and f"\n- status: {STATUS_OK}\n".encode() in found[0]
+
+
 def _as_hook(fn: Callable[..., int]) -> Callable[..., int]:
     """Run *fn* as the system caller ``hook`` (athenaeum#3237)."""
 
@@ -193,6 +230,10 @@ def refresh(
     target = output if output is not None else DEFAULT_OUTPUT
 
     code = 0
+    unavailable: str | None = None
+    failures = _QueryFailures()
+    context_log = logging.getLogger("athenaeum.context")
+    context_log.addHandler(failures)
     try:
         envelope = build_context(
             seed,
@@ -204,16 +245,27 @@ def refresh(
             use_llm=False,
         )
         status = _classify(envelope, cache_dir)
+        if status == STATUS_EMPTY:
+            unavailable = _missing_index(cache_dir) or next(iter(failures.reasons), None)
+        if unavailable is not None:
+            code = 1
+            status = STATUS_FAILED
         text = render_snapshot(
             status,
             render_text=str((envelope.get("render") or {}).get("text", "")),
             backend=str(envelope.get("backend", backend)),
             interval_seconds=interval_seconds,
             generated_at=generated_at,
-            stale_after=stale_after,
+            stale_after=generated_at if unavailable is not None else stale_after,
         )
     except Exception as exc:  # noqa: BLE001 — any failure becomes a stale tombstone
         print(f"codex-context: refresh failed: {type(exc).__name__}", file=sys.stderr)
+        # A database error is the index refusing to be read (athenaeum#4046); this
+        # module may not import sqlite3, so it goes by the exception's home.
+        # the system refusing the read, not the access layer (AccessDenied, a subclass)
+        unreadable = isinstance(exc, PermissionError) and not isinstance(exc, AccessDenied)
+        if type(exc).__module__.startswith("sqlite3") or unreadable:
+            unavailable = str(exc)
         code = 1
         text = render_snapshot(
             STATUS_FAILED,
@@ -223,6 +275,15 @@ def refresh(
             generated_at=generated_at,
             stale_after=generated_at,
         )
+    finally:
+        context_log.removeHandler(failures)
+
+    if unavailable is not None:
+        print(f"codex-context: the index is not available: {unavailable}", file=sys.stderr)
+        if _has_good_snapshot(Path(target)):
+            # Kept as it is: its own ``stale_after`` says when to stop trusting it.
+            print("codex-context: kept the last good snapshot", file=sys.stderr)
+            return code
 
     if str(target) == "-":
         sys.stdout.write(text)

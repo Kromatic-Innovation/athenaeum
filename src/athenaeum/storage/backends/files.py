@@ -164,6 +164,7 @@ from athenaeum.storage.backend import (
     check_limit,
     check_max_bytes,
     check_put_expect,
+    line_break,
     logical_name,
     page_names,
 )
@@ -1267,6 +1268,8 @@ class FilesBackend:
                 os.close(tfd)
 
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        """Replace the file. ``append`` does not take the lock this holds, so the two
+        are not safe against each other: callers that mix them hold the run lock."""
         check_put_expect(expect)
         payload = check_data(data)
         with self._target(key, create=True, stored_name=True, write=True) as t:
@@ -1569,7 +1572,12 @@ class FilesBackend:
 
         return chunks()
 
-    def append(self, key: Key, data: bytes) -> None:
+    #: :meth:`append` honours ``whole_lines`` (athenaeum#4219).
+    appends_whole_lines = True
+
+    def append(self, key: Key, data: bytes, *, whole_lines: bool = False) -> None:
+        """Add to the file in place. Not safe against a ``put`` that replaces it:
+        callers that mix the two hold the run lock."""
         payload = check_data(data)
         with self._target(key, create=True, write=True) as t:
             assert t.parent_fd is not None
@@ -1590,7 +1598,11 @@ class FilesBackend:
             try:
                 fd = paths.open_at(
                     name,
-                    os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | _CLOEXEC,
+                    os.O_APPEND
+                    | os.O_CREAT
+                    | (os.O_RDWR if whole_lines else os.O_WRONLY)  # to read the last byte
+                    | os.O_NOFOLLOW
+                    | _CLOEXEC,
                     0o600 if self._sensitive else t.layout.mode_for(t.key.name),
                     dfd,
                 )
@@ -1599,9 +1611,14 @@ class FilesBackend:
                     raise BackendKeyError(refusal) from exc
                 raise
             try:
-                view = memoryview(payload)
-                while view:
-                    view = view[os.write(fd, view) :]
+                # every append takes its turn, so a ``whole_lines`` one never reads
+                # another's half-written line as a cut-off one (athenaeum#4219)
+                with paths.append_turn(fd):
+                    if whole_lines and (size := os.fstat(fd).st_size):
+                        payload = line_break(os.pread(fd, 1, size - 1), payload) + payload
+                    view = memoryview(payload)
+                    while view:
+                        view = view[os.write(fd, view) :]
                 os.fsync(fd)
             finally:
                 os.close(fd)

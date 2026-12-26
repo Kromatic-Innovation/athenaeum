@@ -594,7 +594,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.storage.append_file` — one ``O_APPEND`` write and an fsync, a new
     file ``0644``, as the shared ``append_line_durable`` it replaces made it (design note
     §2.4 / §6.2)."""
-    append_file(path, line.encode("utf-8"))
+    append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def _is_refusal(exc: BaseException) -> bool:

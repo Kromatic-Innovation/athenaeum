@@ -40,6 +40,7 @@ from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from athenaeum.clock import now_epoch
+from athenaeum.storage import paths
 
 __all__ = [
     "ANY",
@@ -262,7 +263,11 @@ class Backend(Protocol):
         self, namespace: str, prefix: str = "", *, after: str | None = None, limit: int = 1000
     ) -> Page: ...
 
-    def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str: ...
+    def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        """Write the whole object. A whole-file rewrite and an :func:`append` of the
+        same object are not safe against each other: an append that had the old file
+        open writes into what was replaced. Callers that mix them hold the run lock."""
+        ...
 
     def delete(self, key: Key, *, expect: str | object = ANY) -> bool: ...
 
@@ -433,8 +438,22 @@ def _segment_prefix(key: Key) -> str:
     return key.name + "/"
 
 
-def append(backend: Backend, key: Key, data: bytes, *, page_size: int = 1000) -> None:
+line_break = paths.line_break  # part of this module's interface
+
+
+def append(
+    backend: Backend, key: Key, data: bytes, *, page_size: int = 1000, whole_lines: bool = False
+) -> None:
     """Append *data* to *key*.
+
+    An append is not safe against a whole-file rewrite (``put``) of the same object:
+    callers that mix them hold the run lock.
+
+    Plain appends add exactly *data*. With *whole_lines*, *data* is complete lines and
+    starts on a new line if the object ends part way through one (athenaeum#4219); what
+    was there is left as it is. A native backend does that only when it sets
+    ``appends_whole_lines``; one that does not appends *data* as given, so a record
+    after a cut-off write is joined to it. An emulated append creates each segment whole.
 
     Native when the backend declares ``append``. Emulated: each call creates one
     segment object ``<name>/<12-digit sequence>`` by exclusive create, retrying
@@ -444,7 +463,10 @@ def append(backend: Backend, key: Key, data: bytes, *, page_size: int = 1000) ->
     """
     data = check_data(data)
     if _has(backend, "append"):
-        backend.append(key, data)  # type: ignore[attr-defined]
+        if whole_lines and getattr(backend, "appends_whole_lines", False):
+            backend.append(key, data, whole_lines=True)  # type: ignore[attr-defined]
+        else:
+            backend.append(key, data)  # type: ignore[attr-defined]
         return
     prefix = _segment_prefix(key)
     seq = _last_segment(backend, key, page_size) + 1

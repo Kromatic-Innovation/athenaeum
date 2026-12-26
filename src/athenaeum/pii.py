@@ -2150,9 +2150,9 @@ def _append_jsonl_line(
         except ValueError:
             pass
         else:
-            view.files.append(relative.as_posix(), data)
+            view.files.append(relative.as_posix(), data, whole_lines=True)
             return
-    append_file(path, data)
+    append_file(path, data, whole_lines=True)
 
 
 def _placement_root(where: "storage.Destination | Path") -> Path:

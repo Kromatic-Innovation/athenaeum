@@ -95,6 +95,14 @@ required methods. A backend that declares nothing therefore works everywhere.
 | `size` | `size(key)` | `stat(key).size`, which may read the whole object |
 | `directories` | `ensure_dir`, `remove_empty_dir` | none: a backend without it has no addressable empty directory |
 
+A plain `append` adds exactly the bytes given. A caller appending complete lines
+passes `whole_lines=True`, and the lines then start on a new line when the object
+ends part way through one, as a cut-off write leaves it; the bytes already there
+are kept. A native backend provides this by setting `appends_whole_lines = True`
+and accepting `append(key, data, whole_lines=True)`. One that does not is given
+the plain append, so a record that follows a cut-off write is joined to it. An
+emulated append creates each segment whole.
+
 Declare a capability only when your native method is faster or stronger than the
 emulation. The conformance suite runs every helper against your backend twice,
 once with your fast paths and once through `RequiredOnly`, which hides them, so

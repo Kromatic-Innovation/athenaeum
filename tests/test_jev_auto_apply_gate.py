@@ -16,6 +16,7 @@ import pytest
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 
 def _jev_proposal(action: str, confidence: float) -> ResolutionProposal:
@@ -50,7 +51,8 @@ def test_jev_routed_never_auto_applies_at_confidence_1_0(action: str, tmp_path: 
     """At confidence 1.0 -- which would clear every per-action threshold,
     including the 0.95 destructive bar -- a jev_routed proposal still stays
     open for human review."""
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     member_a = tmp_path / "member_a.md"
     member_b = tmp_path / "member_b.md"
     member_a.write_text("a-claim", encoding="utf-8")
@@ -62,7 +64,7 @@ def test_jev_routed_never_auto_applies_at_confidence_1_0(action: str, tmp_path: 
         _jev_proposal(action, 1.0),
         members=[str(member_a), str(member_b)],
     )
-    tier4_escalate([item], pending, config=cfg)
+    tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
     text = pending.read_text(encoding="utf-8")
 
     assert "- [ ]" in text
@@ -76,7 +78,8 @@ def test_non_jev_proposal_at_same_confidence_does_auto_apply(tmp_path: Path) -> 
     """Sanity control: the SAME action/confidence WITHOUT jev_routed does
     auto-apply -- proves the gate added for athenaeum#1997 is what's blocking
     the jev_routed cases above, not some unrelated fixture problem."""
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     cfg = {"resolve": {"auto_apply": True}}
     proposal = ResolutionProposal(
         recommended_winner="a",
@@ -87,7 +90,7 @@ def test_non_jev_proposal_at_same_confidence_does_auto_apply(tmp_path: Path) -> 
         jev_routed=False,
     )
     item = _escalation("TextModelEntity", proposal)
-    tier4_escalate([item], pending, config=cfg)
+    tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
     text = pending.read_text(encoding="utf-8")
 
     assert "- [x]" in text

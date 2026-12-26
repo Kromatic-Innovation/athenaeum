@@ -94,6 +94,10 @@ from athenaeum.pagination import paginate
 from athenaeum.sidecar_blocks import (
     FENCE_CLOSE_RE,
     GENERIC_FENCE_OPEN_RE,
+    escape_block_headers,
+    escape_block_text,
+    one_line,
+    outside_fences,
     scan_fence_state,
     split_blocks,
 )
@@ -248,7 +252,8 @@ def _render_fenced_field(prefix: str, text: str) -> str:
     """
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
-    return f"{prefix}\n{fence}text\n{text.strip(chr(10))}\n{fence}"
+    body = escape_block_headers(text.strip(chr(10)))
+    return f"{prefix}\n{fence}text\n{body}\n{fence}"
 
 
 def render_observation_field(text: str) -> str:
@@ -319,7 +324,7 @@ _ANSWERED_BY_RE = re.compile(
 
 # A line of an answer that would end its block, or read as one of the block's own
 # lines, is stored with one more leading backslash and read back without it.
-_CUTS = r"\\*(?:---\s*$|##\s|\*\*|```)"
+_CUTS = r"\\*(?:---\s*$|##\s|\*\*|```|Members involved:)"
 _ESCAPE_RE = re.compile(rf"^(\s*)(?={_CUTS})")
 _UNESCAPE_RE = re.compile(rf"^(\s*)\\(?={_CUTS})")
 
@@ -622,6 +627,53 @@ def mint_unique_block_id(
     return salt, candidate
 
 
+def is_quoted_heading(block: str) -> bool:
+    """Whether *block* is page text under its own ``## `` heading, not a question.
+
+    Old writers put page text into a question unfenced, so a heading in it cuts the
+    block (athenaeum#4248). Only a piece that is clearly no question counts: not
+    ``## [...]``, no ``Entity:``, and no checkbox or ``**Description**:`` line.
+    """
+    lines = block.split("\n")
+    header = lines[0]
+    if not header.startswith("## ") or header[3:].lstrip().startswith("["):
+        return False
+    if "Entity:" in header:
+        return False
+    return not any(
+        _CHECKBOX_RE.match(line.strip()) or line.strip().startswith("**Description**:")
+        for line in lines[1:]
+    )
+
+
+def join_question_blocks(parts: list[str]) -> str:
+    """*parts* (the file's title, then its blocks) as the file's text.
+
+    Page text under its own heading is written back below the block it follows, with
+    no divider between, so the two are never separated.
+    """
+    text = parts[0]
+    for part in parts[1:]:
+        text += ("\n\n" if is_quoted_heading(part) else "\n\n---\n\n") + part
+    return text + "\n"
+
+
+def _report_quoted_headings(blocks: list[str]) -> None:
+    """One warning for a file's quoted headings, however many it holds."""
+    headings = [b.split("\n", 1)[0] for b in blocks if is_quoted_heading(b)]
+    if not headings:
+        return
+    key = hashlib.sha256("\n".join(headings).encode("utf-8")).hexdigest()[:12]
+    if key in _MALFORMED_BLOCK_WARNED:
+        return
+    _MALFORMED_BLOCK_WARNED.add(key)
+    log.warning(
+        "pending_questions: %d heading(s) inside question text are not question "
+        "headers; kept as written",
+        len(headings),
+    )
+
+
 def _split_blocks(text: str) -> list[str]:
     """Split ``_pending_questions.md`` text into per-question blocks.
 
@@ -643,13 +695,15 @@ def _split_blocks(text: str) -> list[str]:
     fence-opener (a human answer may fence with any language, not just
     ```markdown), so the two sidecar splitters cannot diverge again.
     """
-    return split_blocks(
+    blocks = split_blocks(
         text,
         block_header_re=_ANY_H2_RE,
         fence_open_re=GENERIC_FENCE_OPEN_RE,
         recovery_header_re=_HEADER_RE,
         context="pending_questions",
     )
+    _report_quoted_headings(blocks)
+    return blocks
 
 
 def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
@@ -725,6 +779,8 @@ def _parse_block(
 
     header_match = _HEADER_RE.match(lines[0])
     if not header_match:
+        if is_quoted_heading(block_text):
+            return None  # counted once per file by `_split_blocks`
         # Issue athenaeum#2516: the pending-questions file is parsed many
         # times over the life of one process (e.g. a long-lived MCP server
         # answering repeated `decisions count`/`decisions list` calls) — one
@@ -1134,10 +1190,10 @@ def held_reason(pq: PendingQuestion) -> str | None:
     Read from the ``**Write-back**: held`` line, which stays until the answer is
     applied or the line is edited to ``waived`` (athenaeum#4195).
     """
-    match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+    match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
     if not pq.answered or match is None or match.group("state").lower() != "held":
         return None
-    line = pq.raw_block[match.start("state") :].split("\n", 1)[0]
+    line = outside_fences(pq.raw_block)[match.start("state") :].split("\n", 1)[0]
     return line.partition("held")[2].strip(" \u2014-")
 
 
@@ -1412,7 +1468,7 @@ def _parse_verdict(answer_body: str) -> tuple[str | None, str]:
 def _extract_member_path_refs(raw_block: str) -> list[str]:
     """Return explicit ``**Member paths**:`` refs from a pending block."""
     refs: list[str] = []
-    for m in _MEMBER_PATHS_RE.finditer(raw_block):
+    for m in _MEMBER_PATHS_RE.finditer(outside_fences(raw_block)):
         for part in m.group("payload").split(","):
             part = part.strip()
             if part:
@@ -1430,7 +1486,7 @@ def _extract_members_involved_refs(raw_block: str) -> list[str]:
     and the source contradiction is never edited.
     """
     refs: list[str] = []
-    for m in _MEMBERS_INVOLVED_RE.finditer(raw_block):
+    for m in _MEMBERS_INVOLVED_RE.finditer(outside_fences(raw_block)):
         for part in m.group("payload").split(","):
             part = part.strip()
             if part:
@@ -2590,7 +2646,7 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
         pq = _parse_block(block_text, quiet=quiet, block_index=block_index)
         if pq is None or _writeback_class(pq) != "field-correction":
             continue
-        status_match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+        status_match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
         if status_match and status_match.group("state").lower() == "waived":
             continue
         if _parse_correction_answer(pq) == "ratify":
@@ -2784,7 +2840,7 @@ def _rewrite_primary_after_conflict(
             if original in archived:
                 continue
             kept.append(held_rewrites.get(original, block if pq is None else pq.raw_block))
-        body = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        body = join_question_blocks(["# Pending Questions", *kept])
         try:
             _write_text(pending_path, body, expect=version)
         except storage.ConflictError:
@@ -2913,10 +2969,6 @@ def ingest_answers(
     # auto-memory root and any configured extra intake roots so those refs
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
-    # The knowledge root above (the raw folder's parent) as a store, resolved as the path
-    # form did: a store over a bare raw folder would name the folder itself, so the
-    # access gate would read another config (athenaeum#3919).
-    root_store = storage.as_store(knowledge_root)
     cfg: dict | None = config
     if cfg is None:
         # athenaeum#3295: the approve gate below reads the config, so a config that
@@ -2924,7 +2976,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(root_store)
+            cfg = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -2948,7 +3000,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=root_store
+        "ingest-answers", edit, config=cfg, store=store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "
@@ -3085,7 +3137,7 @@ def ingest_answers(
         # function stamped on a PRIOR run, off the block's own raw text (the
         # only place that survives a checkbox-preserving rewrite).
         writeback_class = _writeback_class(pq)
-        status_match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+        status_match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
         existing_state = status_match.group("state").lower() if status_match else None
 
         will_hold = False
@@ -3150,21 +3202,16 @@ def ingest_answers(
                     pq, store, config=config, shared=shared
                 )
             else:
-                # The pending file's folder names the wiki: the store that holds it, and
-                # the location in it. A folder no store owns has no knowledge root of its
-                # own, so the run's knowledge root is used.
-                wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
-                if wiki_res.store._detached is None:
-                    field_correction_outcome = _apply_field_correction(
-                        pq,
-                        wiki_res.store,
-                        location=wiki_res.location,
-                        config=config,
-                        shared=shared,
-                    )
+                # The pending file's folder names the wiki location of this store. A
+                # folder that is none of its wikis is refused: the block stays pending
+                # rather than correcting a page of another wiki (athenaeum#3919).
+                try:
+                    found = storage.location_of(store, pending_path.parent, "wiki")
+                except TypeError as exc:
+                    field_correction_outcome = ("held", str(exc))
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, root_store, config=config, shared=shared
+                        pq, store, location=found, config=config, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -3229,13 +3276,13 @@ def ingest_answers(
             # that never could resolve is replaced once with the real reason.
             restamped = pq.raw_block
             if ruling_outcome is not None and _UNRESOLVED_HOLD_RE.search(pq.raw_block):
-                line = f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}"
+                line = one_line(f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}")
                 restamped = _UNRESOLVED_HOLD_RE.sub(lambda _: line, pq.raw_block)
             elif shown := ruling_outcome or fold_outcome:
                 # athenaeum#4195: the reason shown is the current one. The date
                 # alone moving rewrites nothing.
                 if f"held — {shown[1]} as of " not in pq.raw_block:
-                    line = _held_outcome_line(writeback_class, shown[1], iso_ts)
+                    line = one_line(_held_outcome_line(writeback_class, shown[1], iso_ts))
                     restamped = _HELD_LINE_RE.sub(lambda _: line, pq.raw_block)
             if refreshed:
                 restamped = _NOTED_LINE_RE.sub(
@@ -3343,7 +3390,7 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "applied":
                         report.corrections_applied += 1
@@ -3365,7 +3412,7 @@ def ingest_answers(
             elif not will_hold:
                 assert fold_outcome is not None
                 outcome, detail = fold_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "folded":
                         report.folds_applied += 1
@@ -3381,7 +3428,7 @@ def ingest_answers(
             elif not will_hold:
                 assert ruling_outcome is not None
                 outcome, detail = ruling_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if writeback_class == "comparator":
                         report.comparator_applied += 1
@@ -3399,7 +3446,7 @@ def ingest_answers(
             else:
                 assert reingest_outcome is not None
                 outcome, detail = reingest_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "reingested":
                         report.reingested += 1
@@ -3468,7 +3515,7 @@ def ingest_answers(
                     + f") as of {iso_ts}; restore the source or change \"held\" to "
                     '"waived" to archive without a write'
             )
-            held_line += f"\n{_NOTED_PREFIX} {_answer_digest(pq)}"
+            held_line = f"{one_line(held_line)}\n{_NOTED_PREFIX} {_answer_digest(pq)}"
             new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
             unanswered.append(replace(pq, raw_block=new_raw_block))
             held_rewrites[pq.raw_block] = new_raw_block
@@ -3558,7 +3605,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                root_store,
+                store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 # athenaeum#4194: an agent's answer is never a human verdict.
@@ -3639,7 +3686,7 @@ def ingest_answers(
     primary_parts = ["# Pending Questions"]
     for pq in unanswered:
         primary_parts.append(pq.raw_block)
-    primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+    primary_body = join_question_blocks(primary_parts)
     try:
         _write_text(pending_path, primary_body, expect=pending_version)
     except storage.ConflictError:
@@ -3863,6 +3910,7 @@ def raise_pending_question(
     entity: str = "",
     source: str = "",
     now: datetime | None = None,
+    fingerprint: str = "",
     kind: str = "question",
     raiser: str = "",
     repo: str = "",
@@ -4042,8 +4090,8 @@ def raise_pending_question(
     # Same escaping tier4_escalate applies to a header entity name, so an
     # entity containing a literal `"` or `\` round-trips through the header
     # grammar (`_HEADER_RE`) instead of corrupting it.
-    escaped_entity = ent.replace("\\", "\\\\").replace('"', '\\"')
-    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {ref})'
+    escaped_entity = one_line(ent).replace("\\", "\\\\").replace('"', '\\"')
+    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {one_line(ref)})'
 
     for _attempt in range(_RMW_ATTEMPTS):
         existing_text_raw, existing_version = _read_versioned(pending_path)
@@ -4062,19 +4110,26 @@ def raise_pending_question(
         # exactly that determinism.
         id_salt, decision_id = mint_unique_block_id(header, q, ctx, existing_ids)
 
-        lines = [header, f"- [ ] {q}", "", f"**Description**: {ctx}"]
+        lines = [
+            header,
+            f"- [ ] {one_line(q)}",
+            "",
+            f"**Description**: {escape_block_text(ctx)}",
+        ]
         if kind == "confirmation":
             raised_at_iso = now_iso(when)
             lines += [
                 f"{_DECISION_KIND_PREFIX} {_DECISION_KIND_CONFIRMATION}",
-                f"{_RAISER_PREFIX} {raiser.strip()}",
-                f"{_REPO_PREFIX} {repo.strip()}",
-                f"{_ISSUE_REF_PREFIX} {issue_ref.strip()}",
-                f"{_NARROWED_SCOPE_PREFIX} {narrowed_scope.strip()}",
-                f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {implemented_behavior.strip()}",
-                f"{_ALTERNATIVE_PREFIX} {alternative.strip()}",
+                f"{_RAISER_PREFIX} {one_line(raiser.strip())}",
+                f"{_REPO_PREFIX} {one_line(repo.strip())}",
+                f"{_ISSUE_REF_PREFIX} {one_line(issue_ref.strip())}",
+                f"{_NARROWED_SCOPE_PREFIX} {one_line(narrowed_scope.strip())}",
+                f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {one_line(implemented_behavior.strip())}",
+                f"{_ALTERNATIVE_PREFIX} {one_line(alternative.strip())}",
                 f"{_RAISED_AT_PREFIX} {raised_at_iso}",
             ]
+        if fingerprint:
+            lines += ["", f"**Fingerprint**: {one_line(fingerprint)}"]
         lines.append(f"{_ID_SALT_PREFIX} {id_salt}")
         lines.append(f"{_RAISED_BY_PREFIX} {_RAISED_BY_AGENT}")
         block = ("\n".join(lines)).rstrip() + "\n"
@@ -4202,7 +4257,7 @@ def resolve_by_id(
             }
 
         primary_parts = ["# Pending Questions", *rewritten_blocks]
-        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        primary_body = join_question_blocks(primary_parts)
         try:
             _write_text(pending_path, primary_body, expect=version)
         except storage.ConflictError:

@@ -20,6 +20,8 @@ from unittest.mock import MagicMock
 from athenaeum.answers import parse_pending_questions
 from athenaeum.models import EscalationItem, TokenUsage
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.conftest import as_stored_plain
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -81,8 +83,9 @@ def _escalate_proposalless(
                 description=description,
             )
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
+    as_stored_plain(pending)
     return pending
 
 
@@ -103,6 +106,30 @@ def _is_proposalless_open(pending: Path) -> bool:
     )
 
 
+def test_a_stored_block_with_a_plain_source_line_is_re_resolved(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(parents=True)
+    ref_a = _write_member(tmp_path, "scope-x", "feedback_a.md", "The door is open.")
+    ref_b = _write_member(tmp_path, "scope-x", "feedback_b.md", "The door is shut.")
+    pending = wiki / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-01] Entity: "Sample" (from wiki/auto-sample.md)\n'
+        "- [ ] Which holds?\n\n"
+        "**Conflict type**: factual\n"
+        "**Description**: Detector says these conflict.\n"
+        "Passage 1: The door is open.\n"
+        "Passage 2: The door is shut.\n"
+        f"Members involved: {ref_a}, {ref_b}\n",
+        encoding="utf-8",
+    )
+    client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
+
+    store = queue_store(pending)
+    assert reresolve_open_questions(pending, store=store, client=client, config={}) == 1
+    assert parse_pending_questions(pending) == []
+
+
 # ---------------------------------------------------------------------------
 # not_a_conflict → drop + archive
 # ---------------------------------------------------------------------------
@@ -118,7 +145,7 @@ def test_not_a_conflict_drops_and_archives(tmp_path: Path) -> None:
     assert len(parse_pending_questions(pending)) == 1
 
     client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
-    count = reresolve_open_questions(pending, client=client, config={})
+    count = reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
     assert count == 1
     assert parse_pending_questions(pending) == []  # dropped from primary
@@ -145,7 +172,7 @@ def test_real_verdict_annotates_and_stays_open(tmp_path: Path) -> None:
     pending = _escalate_proposalless(tmp_path)
     # keep_a auto-apply gate is 0.90; 0.80 → annotate-only, stays open.
     client = _fake_client(_payload("keep_a", winner="a", confidence=0.80))
-    count = reresolve_open_questions(pending, client=client, config={})
+    count = reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
     assert count == 1
     parsed = parse_pending_questions(pending)
@@ -165,7 +192,7 @@ def test_offline_leaves_blocks_untouched(tmp_path: Path) -> None:
     pending = _escalate_proposalless(tmp_path)
     before = pending.read_text(encoding="utf-8")
 
-    count = reresolve_open_questions(pending, client=None, config={})
+    count = reresolve_open_questions(pending, store=queue_store(pending), client=None, config={})
 
     assert count == 0
     assert pending.read_text(encoding="utf-8") == before
@@ -182,13 +209,13 @@ def test_block_with_proposal_never_reresolved(tmp_path: Path) -> None:
     pending = _escalate_proposalless(tmp_path)
     # First pass: annotate it (keep_a, below gate → stays open + annotated).
     client1 = _fake_client(_payload("keep_a", confidence=0.80))
-    reresolve_open_questions(pending, client=client1, config={})
+    reresolve_open_questions(pending, store=queue_store(pending), client=client1, config={})
     assert "**Proposed resolution**:" in pending.read_text(encoding="utf-8")
 
     # Second pass: a fresh client that would DROP it if called. It must NOT be
     # called — the block already has a proposal.
     client2 = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
-    count = reresolve_open_questions(pending, client=client2, config={})
+    count = reresolve_open_questions(pending, store=queue_store(pending), client=client2, config={})
 
     assert count == 0
     client2.messages.create.assert_not_called()
@@ -232,13 +259,19 @@ def test_budget_caps_reresolution_partial_progress(tmp_path: Path) -> None:
                 ),
             ),
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
+    as_stored_plain(pending)
     assert len(parse_pending_questions(pending)) == 2
 
     client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
     config = {"contradiction": {"resolve_max_per_run": 1}}
-    count = reresolve_open_questions(pending, client=client, config=config)
+    count = reresolve_open_questions(
+        pending,
+        store=queue_store(pending),
+        client=client,
+        config=config,
+    )
 
     # Exactly one resolver call consumed the budget; one block healed
     # (dropped), one block left open and proposal-less.
@@ -273,11 +306,12 @@ def test_unreconstructable_block_left_open(tmp_path: Path) -> None:
                 ),
             )
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
+    as_stored_plain(pending)
     before = pending.read_text(encoding="utf-8")
     client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
-    count = reresolve_open_questions(pending, client=client, config={})
+    count = reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
     assert count == 0
     client.messages.create.assert_not_called()
@@ -324,8 +358,9 @@ def test_reresolve_counts_resolver_calls_against_usage(tmp_path: Path) -> None:
                 ),
             ),
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
+    as_stored_plain(pending)
 
     # keep_a at 0.80 (below gate) → annotate-only; both blocks get a call.
     client = _fake_client(_payload("keep_a", confidence=0.80))
@@ -338,7 +373,13 @@ def test_reresolve_counts_resolver_calls_against_usage(tmp_path: Path) -> None:
         cache_read_input_tokens=2400,
     )
     usage = TokenUsage()
-    count = reresolve_open_questions(pending, client=client, config={}, usage=usage)
+    count = reresolve_open_questions(
+        pending,
+        store=queue_store(pending),
+        client=client,
+        config={},
+        usage=usage,
+    )
 
     assert count == 2
     assert client.messages.create.call_count == 2
@@ -353,7 +394,13 @@ def test_reresolve_offline_counts_nothing(tmp_path: Path) -> None:
     pending = _escalate_proposalless(tmp_path)
     usage = TokenUsage()
 
-    count = reresolve_open_questions(pending, client=None, config={}, usage=usage)
+    count = reresolve_open_questions(
+        pending,
+        store=queue_store(pending),
+        client=None,
+        config={},
+        usage=usage,
+    )
 
     assert count == 0
     assert usage.api_calls == 0
