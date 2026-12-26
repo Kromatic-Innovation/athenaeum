@@ -1947,6 +1947,7 @@ def _judged(identity: list[str], held: dict, raw: dict) -> list[str]:
         ("Acme Two", "Acme  Two", False),
         ("7", 7, False),
         ("  ", "  ", False),
+        ("\ufb01le", "file", False),
     ],
 )
 def test_what_counts_as_the_same_identity(held: object, given: object, same: bool) -> None:
@@ -1994,3 +1995,22 @@ def test_an_identity_kept_from_the_page_is_named(
         config=config,
     )
     assert "listed under keep_keys" in warnings_again.text
+
+
+def test_an_identity_outside_the_group_is_not_confirmed_even_when_both_sides_agree(
+    warnings_again,
+) -> None:
+    held = {"employer": "Acme", "crm_deal_stage": "Open"}
+    given = {"employer": "Acme", "crm_deal_stage": "Won"}
+    assert _judged(["employer"], held, given) == ["crm_deal_stage"]
+
+
+def test_an_identity_outside_the_group_is_named(warnings_again) -> None:
+    _identities({"fields": _DEAL, "identity": ["employer"]})
+    assert "are not in the group's fields" in warnings_again.text
+
+
+def test_a_field_entry_that_is_not_a_name_is_named(warnings_again) -> None:
+    config = {"librarian": {"field_groups": {"person": {"deal": ["crm_deal_name", 7]}}}}
+    assert resolve_page_type_field_groups(config) == {"person": {"deal": ("crm_deal_name",)}}
+    assert "are not field names" in warnings_again.text.replace("that are not", "are not")

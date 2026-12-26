@@ -1521,7 +1521,7 @@ def default_shape_rules_ledger_path(store: StorageFacade, *, location: str | Non
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.append_file`."""
-    append_file(path, line.encode("utf-8"))
+    append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def append_shape_rules_ledger(

@@ -744,7 +744,7 @@ def append_supersession_record(
         raise TypeError("append_supersession_record() missing required argument: 'record'")
     path = _ledger_path(store, location=location)
     line = json.dumps(record, separators=(",", ":")) + "\n"
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
     return path
 
 

@@ -71,6 +71,14 @@ STALE: the last refresh failed; no snapshot is available. ...
 Other statuses: `empty` (no matches), `disabled` (kill switch scope all; the
 snapshot is cleared on the next refresh), `withheld` (see egress).
 
+**An index that cannot be read** (no `wiki-index.db`, a lock that outlasts the
+two-second wait, a damaged file) is not an empty result. The command prints the
+reason to stderr and exits 1. A snapshot whose status is `ok` is left as it is,
+so its `stale_after` still says when to stop trusting it; otherwise the
+refresh-failed tombstone is written. An index that answers with no match writes
+the `empty` snapshot and exits 0. The launchd example runs this command on its
+own timer, so the exit code is recorded in launchd and blocks no session.
+
 **Dead-scheduler limitation.** If the launchd unit is unloaded or the venv is
 broken, nothing rewrites the file. Only the reader comparing the current time
 with `stale_after` can detect that; no file-side mechanism can.

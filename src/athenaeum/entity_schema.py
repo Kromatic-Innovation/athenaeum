@@ -76,6 +76,13 @@ class EntityClassInfo:
     fields: tuple[str, ...]
 
 
+class EntityTypesNotUtf8(UnicodeDecodeError):
+    """``_schema/types.md`` cannot be read as UTF-8; the message names the file."""
+
+    def __str__(self) -> str:
+        return "wiki/_schema/types.md is not UTF-8 text; save it as UTF-8"
+
+
 def declared_entity_classes(
     store: StorageFacade, *, location: str | None = None
 ) -> frozenset[str]:
@@ -98,7 +105,12 @@ def declared_entity_classes(
 
     root = store.directory("wiki", location=location)
     schema_dir = root / "_schema"
-    declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
+    try:
+        declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
+    except UnicodeDecodeError as exc:
+        raise EntityTypesNotUtf8(
+            exc.encoding, exc.object, exc.start, exc.end, exc.reason
+        ) from exc
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
 
 

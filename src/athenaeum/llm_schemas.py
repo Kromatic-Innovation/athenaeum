@@ -108,7 +108,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, RootModel, ValidationError
+from pydantic import BaseModel, ConfigDict, RootModel, ValidationError, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -433,6 +433,11 @@ class Tier2Entity(BaseModel):
     ``entity_type`` / ``access`` / ``tags`` / ``observations`` when absent, so
     only ``name`` is required here.
 
+    The person-hint prompts ask for a second shape in the same array, about an
+    entity that already exists: ``candidate_uid`` and ``observations``, with no
+    ``name``. The site takes that branch whenever ``candidate_uid`` is not null,
+    so ``name`` is required only when it is absent.
+
     ``extra="forbid"`` (M17 phase 2a, athenaeum#1035) — a deliberate exception to
     this module's phase-1 module-wide default (see :data:`STRICT_CONTRACTS` for
     the measured window and full reasoning). Measured 0% mismatch of any class
@@ -444,6 +449,7 @@ class Tier2Entity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
+    candidate_uid: Optional[str | int] = None
     entity_type: Optional[str] = None
     access: Optional[str] = None
     tags: Optional[list[Any]] = None
@@ -454,6 +460,14 @@ class Tier2Entity(BaseModel):
     #: put the same pair on other response shapes.
     category: Optional[str] = None
     confidence: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _hint_needs_no_name(cls, data: Any) -> Any:
+        # a copy: the payload the site parses is never changed
+        if isinstance(data, dict) and data.get("candidate_uid") is not None:
+            return {"name": "", **data}
+        return data
 
 
 class Tier2ClassifyResponse(RootModel[list[Tier2Entity]]):

@@ -32,7 +32,7 @@ from athenaeum.tiers import (
     tier4_escalate,
 )
 from tests.reader_support import reader_over
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 
 def _action(name: str = "Acme Corp") -> EntityAction:
@@ -234,9 +234,13 @@ class TestAC4ObservationRoundTrip:
     def test_notice_block_round_trips_its_observation(self, tmp_path: Path) -> None:
         pending = tmp_path / "wiki" / "_pending_questions.md"
         pending.parent.mkdir()
-        tier4_escalate([_notice()], pending)
+        tier4_escalate([_notice()], pending, store=queue_store(pending))
         # a second, unrelated block after it must still parse independently
-        tier4_escalate([_notice("Other Page", "drive/other.md")], pending)
+        tier4_escalate(
+            [_notice("Other Page", "drive/other.md")],
+            pending,
+            store=queue_store(pending),
+        )
         pqs = parse_pending_questions(pending)
         assert len(pqs) == 2
         pq = next(p for p in pqs if p.entity == "Big Page")
@@ -253,7 +257,7 @@ class TestAC4ObservationRoundTrip:
         pending.parent.mkdir()
         item = _notice()
         item.description = f"Parked, follows so it is not lost:\n\n{obs}"
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
         (pq,) = parse_pending_questions(pending)
         assert pq.observation == obs
 
@@ -324,7 +328,7 @@ class TestAC6MootClosure:
 
     def test_runs_without_a_resolver_client(self, tmp_path: Path) -> None:
         pending = self._setup(tmp_path, _legacy_block("drive/gone.md"))
-        assert reresolve_open_questions(pending, client=None) == 1
+        assert reresolve_open_questions(pending, store=queue_store(pending), client=None) == 1
         assert parse_pending_questions(pending) == []
 
 
