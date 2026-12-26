@@ -267,6 +267,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A run logs how long each finalize step took, and the slow first builds of the contact-attribution context, contact index and related-page index (athenaeum#4190).
 - A run with no field correction pending no longer reads every page for the correction phase (athenaeum#4190).
 - The default embedding model is loaded once per process and held to two threads, instead of being loaded again for every batch of names, and a batch is padded to its longest text instead of 256 tokens, which makes embedding page names many times faster; vectors differ only in float rounding (athenaeum#4190).
+- `read_entity` on a class whose records are wiki pages no longer parses every page to find the one it was asked for: the page found by uid is the record.
 - `recall` and `athenaeum recall` put a page first when the query of two or more words is exactly its `name` or one of its `aliases`, such as a former name. Pages marked `access: confidential` keep their ranked place. The hit shows the matched alias, and no line says that no page mentions a name that is a returned page's alias.
 - `athenaeum run --raw-root <knowledge-root>/raw/<folder>` no longer exits 1 with a `TypeError`
   (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits entity intake, shape

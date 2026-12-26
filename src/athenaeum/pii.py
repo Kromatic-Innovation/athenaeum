@@ -7000,6 +7000,15 @@ def read_entity(
         from athenaeum.storage import require_declared_for_sensitive_read
 
         require_declared_for_sensitive_read(config)
+    if entity_index is None:
+        from athenaeum.entity_index_cache import entity_index_for_uid
+
+        entity_index = entity_index_for_uid(
+            store,
+            uid,
+            cache_dir=cache_dir,
+            reader=reader,
+        )
     record_path = None
     stale = False
     if excluded_index is not None:
@@ -7018,17 +7027,18 @@ def read_entity(
         # surface. Same one-scan cost, but it warns only about a collision on
         # the uid actually asked for — the batch builder's corpus-wide
         # warning would be noise in a one-uid read.
-        record_path = resolve_contact_record_for_uid(contacts_root, uid)
-    contact_records = {} if record_path is None else {str(uid).strip(): record_path}
-    if entity_index is None:
-        from athenaeum.entity_index_cache import entity_index_for_uid
+        from athenaeum.storage import is_excluded
 
-        entity_index = entity_index_for_uid(
-            store,
-            uid,
-            cache_dir=cache_dir,
-            reader=reader,
-        )
+        if is_excluded(surface_class, config):
+            record_path = resolve_contact_record_for_uid(contacts_root, uid)
+        else:
+            # The records are the pages themselves, so the one that could be this
+            # uid's is the page already found: reading the rest of the wiki to
+            # find it again costs a parse of every page.
+            page = entity_index.get_by_uid(uid)
+            if page is not None and page.parent == contacts_root:
+                record_path = page
+    contact_records = {} if record_path is None else {str(uid).strip(): record_path}
     read = _entity_read_from_indexes(
         uid,
         entity_index=entity_index,

@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A look-up of one uid does not read every page or record, and does not hold others up.
+
+Counts reads, not seconds. Every person and company here is invented.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from athenaeum import mcp_server, pii
+from athenaeum.mcp_server import create_server, entity_read
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
+
+_PAGES = 12
+
+
+@pytest.fixture()
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every file parsed as a contact record."""
+    seen: list[Path] = []
+    real = pii.read_bounce_record
+
+    def counting(path: Path) -> dict[str, Any]:
+        seen.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(pii, "read_bounce_record", counting)
+    return seen
+
+
+def _wiki(tmp_path: Path, page_type: str) -> Path:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for i in range(_PAGES):
+        (wiki / f"u{i:02d}-entry.md").write_text(
+            f"---\nuid: u{i:02d}\nname: Entry Number{i}\ntype: {page_type}\n"
+            "emails:\n  - a@example.org\n---\n\nA short note.\n",
+            encoding="utf-8",
+        )
+    return wiki
+
+
+def test_a_uid_read_of_a_class_kept_in_the_wiki_scans_nothing(
+    tmp_path: Path, store: StorageFacade, reads: list[Path]
+) -> None:
+    _wiki(tmp_path, "company")
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    out = json.loads(entity_read(store, "u07", page_class="company", cache_dir=cache))
+    assert out["uid"] == "u07"
+    assert len(reads) <= 1
+
+
+def test_that_read_answers_as_it_did(tmp_path: Path, store: StorageFacade) -> None:
+    """The page is still its own record: the same redactions, the same path."""
+    _wiki(tmp_path, "person")
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    out = json.loads(entity_read(store, "u03", page_class="person", cache_dir=cache))
+    record = pii.resolve_contact_record_for_uid(tmp_path / "wiki", "u03")
+    assert record is not None
+    _, redactions, _ = pii.assemble_excluded_read(
+        record, {"uid": "u03"}, pii.read_bounce_record(record), surface_class="person"
+    )
+    assert [r["field"] for r in out["redactions"]] == [r.field for r in redactions]
+    assert str(record) in json.dumps(out)
+
+
+def test_a_held_read_entity_does_not_hold_up_recall(
+    tmp_path: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastmcp import Client
+
+    wiki = _wiki(tmp_path, "company")
+    (tmp_path / "raw").mkdir(exist_ok=True)
+    started, release = threading.Event(), threading.Event()
+
+    def held(*args: Any, **kwargs: Any) -> str:
+        started.set()
+        release.wait(30)
+        return "{}"
+
+    monkeypatch.setattr(mcp_server, "entity_read", held)
+    server = create_server(
+        store=tmp_path / "raw",
+        wiki_store=wiki,
+        cache_dir=tmp_path.with_name(tmp_path.name + "-cache"),
+        search_backend="keyword",
+    )
+
+    async def go() -> None:
+        async with Client(server) as client:
+            slow = asyncio.create_task(
+                client.call_tool("read_entity", {"uid": "u01", "entity_class": "company"})
+            )
+            assert await asyncio.to_thread(started.wait, 30)
+            quick = await asyncio.wait_for(client.call_tool("recall", {"query": "Number3"}), 30)
+            assert not slow.done()
+            assert "Number3" in quick.content[0].text
+            release.set()
+            await slow
+
+    try:
+        asyncio.run(go())
+    finally:
+        release.set()
