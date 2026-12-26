@@ -3573,7 +3573,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.storage.append_file` — the single shared implementation
     issue athenaeum#980 (S5) collapsed this module's copy onto (design note
     §2.4 / §6.2)."""
-    append_file(path, line.encode("utf-8"))
+    append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def build_ledger_record(outcome: BatchOutcome) -> dict[str, Any]:

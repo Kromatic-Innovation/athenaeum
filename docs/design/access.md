@@ -840,7 +840,8 @@ the run summary, which asks what the next append would).
 Two machine-local ledgers record access: `access-audit.jsonl` (one row per
 operation on a sensitive location) and the decision log
 (`access-decisions/<chain>.jsonl`). A read of a sensitive location appears in
-both. athenaeum#4171 bounds both.
+both. athenaeum#4171 bounds both. A look through many records is one row, not one
+for each ("A scan is one decision", below).
 
 ### The engine's own reads are counted
 
@@ -852,7 +853,7 @@ it acts for. That includes a person running the command line, because that is
 recorded as `system:cli`. A read made while serving a request is not the engine's
 own: the internal listings an MCP or HTTP call (or a hook) makes run as
 `system:cli` but carry the request's id (`served-request` when it has none), and
-are written one row each. So are the reads `athenaeum viewer` (and `demo`) makes
+are written as rows, not counts. So are the reads `athenaeum viewer` (and `demo`) makes
 while it answers a request.
 
 Each MCP tool call has its own request id. It is in the `request_id` of the
@@ -867,7 +868,7 @@ operation (a long run writes one per flush):
 - the decision log: an ordinary chained row whose `reason_ref` is
   `own-reads/op:<op>/count:<n>/since:<time>`.
 
-Recorded one by one, as before: every refusal, every write and act, every
+Written as rows and never counted: every refusal, every write and act, every
 break-glass read, every decision carrying an advisory, and every other caller
 (`hook`, `hand-edit`, `serve`, `unattributed`, and every HTTP or MCP request).
 
@@ -896,8 +897,8 @@ are granted until the counts fail to write, and then each needs its row again.
 
 Only the **local owner's** own reads are counted: the caller must pass both tests,
 the engine's own read above and the local owner of section 12 (the command line, a
-scheduled job or the librarian, on the machine that holds the store). A read is a
-row, as before, for every other caller: every HTTP caller (the policy's
+scheduled job or the librarian, on the machine that holds the store). A read is
+written as a row, never counted, for every other caller: every HTTP caller (the policy's
 `operator` signed in remotely included), every stdio MCP client, every hook, an
 agent acting for a person, another person or a service on any channel, and any
 read made while serving a request. So on a deployment with several people only
@@ -912,7 +913,7 @@ write, where a row per read failed at once.
 
 Two settings keep rows:
 
-- `access_ledgers.own_reads: rows`, for every read;
+- `access_ledgers.own_reads: rows`, for every read (a scan is one decision, above);
 - `audit_reads: true` **written** on a store, for reads of that store's location,
   even when `own_reads: counts` is set. Left unset, the store's reads are still
   recorded, and the owner's own are counted. `audit_reads: false` is unchanged: an
@@ -920,6 +921,21 @@ Two settings keep rows:
   counted when it is the owner's own).
 
 A store opened with an authorizer that does not read the policy writes rows.
+
+### A scan is one decision
+
+A **scan** is a look through many pages or records to find the ones to answer
+with: finding an entity by uid, building an index, scoring and ranking a search's
+candidates, listing a type. A scan writes one row for each location and
+operation, not one for each page or record it looks at (athenaeum#4229). Each
+page or record that is returned is read again and has its own row, and a refusal
+is never remembered, so it has its row too.
+
+Where this section says a read has a row, read it that way: a scan is one row
+together. That holds for every caller, for break-glass reads and decisions that
+carry an advisory (the scan has one such row and each thing returned has its
+own), and under `own_reads: rows` and `audit_reads: true`, which keep rows where
+there would be counts.
 
 ### Segments, bounds and archives
 

@@ -490,3 +490,20 @@ def test_a_keychain_whose_api_failed_to_import_is_a_refusal() -> None:
     source = erasure.KeychainKeySource(backend=FailingBackend(NameError("api")))
     with pytest.raises(erasure.ErasureKeyError):
         source.load_or_create()
+
+
+def test_loading_a_key_never_creates_one(op: Path, tmp_path: Path) -> None:
+    keychain = MemoryBackend()
+    sources = [
+        erasure.KeychainKeySource(backend=keychain),
+        _source(CONFIG_1P, tmp_path),
+        erasure.LocalFileKeySource(cache_dir=tmp_path / "cache"),
+    ]
+
+    assert [source.load() for source in sources] == [None, None, None]
+    assert keychain.items == {}
+    assert _items(op) == []
+    assert not erasure.LocalFileKeySource(cache_dir=tmp_path / "cache").path.exists()
+    assert [source.load() for source in sources if source.load_or_create()] == [
+        source.load_or_create() for source in sources
+    ]
