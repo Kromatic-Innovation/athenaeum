@@ -223,7 +223,9 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
                     )
                 elif o.reason != "stale":
                     left[name] = f"{o.why} (source: {o.source})"
-            left.update(f.split(": ", 1) for f in failed)
+            for failure in failed:
+                name, _colon, why = failure.partition(": ")
+                left[name] = why
         status = 1 if failed or left else 0
         if args.json:
             payload = report.to_dict()
