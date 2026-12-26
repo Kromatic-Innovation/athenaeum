@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import librarian, search, storage, stuck_ledger
+from athenaeum.corrections import run_correction_phase
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
     Ambiguous,
@@ -38,6 +39,7 @@ from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
     _clear_model_waits,
+    _create_name_texts,
     _model_waits,
     _record_model_wait,
     _record_stuck_failure,
@@ -54,6 +56,7 @@ from athenaeum.name_embeddings import (
     embedder_installed,
 )
 from athenaeum.pending_merges import parse_pending_merges
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
 from athenaeum.tiers import (
@@ -1668,3 +1671,103 @@ def test_the_late_name_check_stops_at_the_run_deadline(
     with storage.acting_as(RequestContext.system("cli")):
         store = storage.open_facade(storage.load_config(root), root)
         assert list(stuck_ledger.load_uncompared_names(store)) == ["uid00000"]
+
+
+def test_no_pending_correction_means_no_entity_index(tmp_path: Path) -> None:
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "raw").mkdir()
+
+    def load() -> Any:
+        pytest.fail("the index was loaded with nothing to correct")
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+        summary = run_correction_phase(
+            raw_store=store,
+            wiki_store=store,
+            knowledge_store=store,
+            index=load,
+            config=None,
+            escalate_one=lambda result, outcome: True,
+            cache_dir=tmp_path / "cache",
+        )
+
+    assert summary["batches_processed"] == 0
+
+
+def test_the_reference_fallback_is_embedded_ahead_though_undeclared() -> None:
+    pages = {"person": [("u1", "Alpha", None)], "reference": [("u2", "Delta Note", None)]}
+    index = SimpleNamespace(pages_of_type=lambda kind: pages.get(kind, []))
+
+    assert _create_name_texts(index, ["person"]) == ["alpha", "delta note"]
+    assert _create_name_texts(index, ["reference", "person"]) == ["delta note", "alpha"]
+
+
+def test_the_registry_from_the_index_scan_is_the_one_read_from_disk(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "p1.md").write_text(
+        "---\nuid: p1\ntype: person\nname: Alpha Person\naliases: [Al, '']\n---\n"
+    )
+    (wiki / "p2.md").write_text("---\nuid: p2\nmetadata:\n  type: person\nname: Al\n---\n")
+    (wiki / "nouid.md").write_text("---\ntype: person\nname: No Uid\n---\n")
+    (wiki / "co.md").write_text("---\nuid: c1\ntype: company\nname: A Company\n---\n")
+    (wiki / "_p3.md").write_text("---\nuid: p3\ntype: person\nname: Engine File\n---\n")
+    seen: list[Any] = []
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+        storage.load_entity_index(
+            store,
+            reader=storage.content_reader_for(tmp_path),
+            observe=lambda path, record: seen.append((path, record)),
+        )
+        read = PersonRegistry(wiki)
+        shared = PersonRegistry(wiki, records=seen)
+
+    assert dict(shared.items()) == dict(read.items())
+    assert len(shared) == len(read) == 2
+    assert dict(PersonRegistry(tmp_path / "elsewhere", records=seen).items()) == {}
+
+
+def test_finalize_names_each_of_its_steps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=2, files=0)
+    caplog.set_level(logging.INFO, logger="athenaeum")
+
+    _compile(root)
+
+    for name in ("anchor-and-push", "page-size-scan", "merge-revalidation", "backlog-advisory"):
+        assert f"step finalize/{name} done: wall=" in caplog.text
+
+
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["wiki", "another-folder"])
+def test_a_run_ends_with_the_stores_people_in_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, elsewhere: bool
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=3)
+    expected = ["uid00000", "uid00001", "uid00002"]
+    if elsewhere:
+        with (root / "athenaeum.yaml").open("a") as settings:
+            settings.write("\nperson_registry:\n  root: people\n")
+        _write_page(root / "people", "far00000", "Far Person")
+        expected = ["far00000"]
+    built: list[Any] = []
+    real = librarian.PersonRegistry
+
+    def registry(*args: Any, **kwargs: Any) -> Any:
+        built.append(real(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(librarian, "PersonRegistry", registry)
+
+    _compile(root)
+
+    assert built
+    assert all(built[-1].get_by_uid(uid) is not None for uid in expected)
+    if elsewhere:
+        assert built[-1].get_by_uid("uid00000") is None
