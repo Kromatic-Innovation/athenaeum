@@ -599,6 +599,9 @@ class DecisionAnswerOutcome:
     #: The question is marked answered and nothing else is written yet: the
     #: next ``ingest-answers`` pass writes it, or holds it.
     pending_write: bool = False
+    #: athenaeum#4044: the answer changed nothing and decided nothing; the item
+    #: is still open for a person, so no record of a decision follows from it.
+    recommendation: bool = False
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -2093,6 +2096,7 @@ def _apply_audit_answer(
         decision_id=answer.decision_id,
         decision_type=answer.decision_type,
         applied=True,
+        recommendation=bool(recommender),
         error_code=None,
         message=(
             follow_up
@@ -4241,7 +4245,7 @@ def _apply_loaded_answer(
         )
 
     outcome.evidence_strength = answer.evidence_strength
-    if outcome.applied:
+    if outcome.applied and not outcome.recommendation:
         # Best-effort: the budget ledger is instrumentation, never a
         # reason to fail an already-successful apply.
         try:
@@ -4319,6 +4323,8 @@ def _apply_loaded_answer(
                 dimension_name=outcome.dimension_name,
                 resolved_at=answer.resolved_at,
                 note=answer.note,
+                # athenaeum#4044: an agent or unknown answerer is not "human".
+                decided_by="human" if _from_a_person(answer) else _decided_by(answer, ""),
             )
         except Exception as exc:  # noqa: BLE001 - must never break apply
             log.debug(
