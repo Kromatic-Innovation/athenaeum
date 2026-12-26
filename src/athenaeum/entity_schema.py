@@ -238,8 +238,12 @@ def resolve_entity_classes_cached(
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(store, include_split=include_split, location=location)
-        _RESOLVED_CACHE[key] = cached
+        with storage.noting_unlogged_refusals() as refused:
+            cached = resolve_entity_classes(
+                store, include_split=include_split, location=location
+            )
+        if not refused:  # pages were skipped: answer this call only (athenaeum#4229)
+            _RESOLVED_CACHE[key] = cached
     return cached
 
 

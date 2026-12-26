@@ -2960,6 +2960,14 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
 
 
+def contact_record_stamps(contacts_root: Path) -> dict[str, tuple[int, int, int, int]] | None:
+    """The file stamps of :func:`iter_contact_records`'s files, by relative name, or ``None``."""
+    root = Path(contacts_root)
+    if not _is_directory(root):
+        return None
+    return dir_view(root).pages.stamps()
+
+
 def _log_collision_summary(
     uid_collisions: int, address_collisions: int | None
 ) -> None:

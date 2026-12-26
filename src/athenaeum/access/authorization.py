@@ -107,6 +107,7 @@ from athenaeum.storage import (
     flush_counts,
     is_own_read,
     local,
+    note_unlogged_refusal,
     using_authorizer,
     using_stamper,
 )
@@ -920,6 +921,7 @@ class AccessAuthorizer:
                 # about once and counted. Everyone else is refused below.
                 _warn_unlogged(self._cache_dir, exc)
                 return decision
+            note_unlogged_refusal(location)
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
 
