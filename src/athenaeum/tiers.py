@@ -7871,7 +7871,7 @@ def tier3_derive_actions(
                     new_entities.append(new_entity)
 
             elif action.kind == "update" and action.existing_uid:
-                existing_path = index.get_by_uid(action.existing_uid)
+                existing_path = index.page_for_update(action.existing_uid)
 
                 text = None if existing_path is None else _read_page_text(existing_path)
                 if existing_path is None or text is None:

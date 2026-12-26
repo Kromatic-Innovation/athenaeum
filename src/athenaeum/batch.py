@@ -2669,7 +2669,7 @@ def process_batch_run(
                     )
                     st.create_ids.append((cid, action))
                 elif action.kind == "update" and action.existing_uid:
-                    existing_path = index.get_by_uid(action.existing_uid)
+                    existing_path = index.page_for_update(action.existing_uid)
                     existing_text = (
                         _read_page_text(existing_path) if existing_path else None
                     )
@@ -3190,7 +3190,7 @@ def process_batch_run(
                     continue
                 new_entities.append(new_entity)
             for action in st.sync_merges:
-                existing_path = index.get_by_uid(action.existing_uid or "")
+                existing_path = index.page_for_update(action.existing_uid or "")
                 page_text = _read_page_text(existing_path) if existing_path else None
                 if existing_path is None or page_text is None:
                     escalations.append(
