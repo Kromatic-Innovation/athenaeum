@@ -29,7 +29,12 @@ from datetime import datetime
 from pathlib import Path
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, _parse_block, _split_blocks
+from athenaeum.answers import (
+    PendingQuestion,
+    _parse_block,
+    _split_blocks,
+    join_question_blocks,
+)
 from athenaeum.clock import now_iso
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
 from athenaeum.storage import DirView, RunLock
@@ -329,7 +334,7 @@ def _sweep(
                 kept.append(block)
         if not apply or not (result.retired or result.trimmed):
             return result
-        text = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        text = join_question_blocks(["# Pending Questions", *kept])
         if archived:
             _archive(wiki, archived, now_iso(now))
         if before_rewrite is not None:
