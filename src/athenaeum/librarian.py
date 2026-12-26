@@ -17466,7 +17466,7 @@ _ROOT_ARGUMENTS = (
 
 
 def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
-    """Raise ``TypeError`` for a root keyword left in *run_kwargs* (athenaeum#3919)."""
+    """Raise ``TypeError`` for a root keyword, or one :func:`run` does not take, in *run_kwargs*."""
     named = [name for name in _ROOT_ARGUMENTS if name in run_kwargs]
     if named:
         raise TypeError(
@@ -17474,6 +17474,14 @@ def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
             "open store and name a wiki location with wiki_location "
             "(athenaeum#3919)"
         )
+    # A keyword run() does not take is refused here, at entry, so a misspelling
+    # fails a dry run too: a dry run (or a no-op incremental pass) may never
+    # call run() at all.
+    params = inspect.signature(run).parameters
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        unknown = sorted(name for name in run_kwargs if name not in params)
+        if unknown:
+            raise TypeError(f"{function}() got an unexpected keyword argument {unknown[0]!r}")
 
 
 def _run_roots(
