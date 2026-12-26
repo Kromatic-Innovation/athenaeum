@@ -886,6 +886,7 @@ def _joined_lines(body: str) -> list[str]:
     another item: a wrapped sentence may start a line with a number."""
     out: list[str] = []
     fenced = in_list = numbered = False
+    count = 0  # the last number at the margin
     before = ""
     for line in body.splitlines():
         if line.lstrip().startswith("```"):
@@ -894,9 +895,13 @@ def _joined_lines(body: str) -> list[str]:
         kind = marker is not None and marker.group().strip()[0].isdigit()
         if marker and in_list and before.strip() and kind != numbered and not line[0].isspace():
             marker = None  # a wrapped sentence: "10. Above" inside a bullet
+        number = int(marker.group().strip()[:-1]) if marker is not None and kind else 0
+        if marker and in_list and before.strip() and kind and numbered and not line[0].isspace():
+            if number not in (count, count + 1):
+                marker = None  # a wrapped sentence: "10. Above" inside item 1
         if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
             if not line[0].isspace():
-                numbered = kind
+                numbered, count = kind, number
             line, in_list = line[marker.end() :], True
         elif line.strip() and not line.startswith((" ", "\t")):
             in_list = False

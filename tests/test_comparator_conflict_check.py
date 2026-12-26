@@ -724,3 +724,18 @@ def test_a_joined_quote_needs_one_place_and_real_markers(page: str, quote: str) 
 )
 def test_a_joined_quote_over_mixed_lists_is_located(page: str, quote: str) -> None:
     assert passages_located([quote, "Other page."], page, "Other page.")
+
+
+def test_a_number_wrapped_inside_a_numbered_item_is_not_a_marker() -> None:
+    page = "1. The cost is\n10. Above that, stop."
+
+    quote = "The cost is Above that, stop."
+
+    assert not passages_located([quote, "Other page."], page, "Other page.")
+
+
+@pytest.mark.parametrize("second", ["1.", "2."])
+def test_a_numbered_list_is_still_read_as_one(second: str) -> None:
+    page = f"1. Tag.\n{second} Publish."
+
+    assert passages_located(["Tag. Publish.", "Other page."], page, "Other page.")

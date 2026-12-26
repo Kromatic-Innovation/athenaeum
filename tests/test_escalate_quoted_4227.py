@@ -720,3 +720,20 @@ def test_an_edit_that_writes_the_notes_own_run_of_quote_lines_is_applied() -> No
 
     assert escalation is None
     assert run_of_lines in body
+
+
+@pytest.mark.parametrize("adds_new_claim", [True, False])
+def test_a_malformed_edit_list_with_quote_lines_raises_the_question(adds_new_claim: bool) -> None:
+    text = f"ESCALATE: Disputed.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}"
+    reply = json.dumps(
+        {
+            "ops": ["not an edit", {"op": "append_section", "text": text}],
+            "adds_new_claim": adds_new_claim,
+        }
+    )
+
+    body, escalation, fallback = parse_merge_ops_response(reply, _action(), "s/x.md", _PAGE)
+
+    assert body is None and not fallback
+    assert escalation.conflict_type == "principled"
+    assert _NEW_QUOTE in escalation.conflicting_claims

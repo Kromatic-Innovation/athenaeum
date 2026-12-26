@@ -6751,6 +6751,32 @@ def parse_merge_ops_response(
             )
             return None, None, False
 
+        # athenaeum#4227: looked for before ``adds_new_claim``, which would record
+        # a citation and drop an escalation written into an edit.
+        edits = _coerce_merge_ops(obj) or []
+        quoting = _quoting_edit(edits, existing_body, action.observations)
+        if quoting is not None:
+            escalation, _ = _model_escalation(
+                _ESCALATE_LINE_RE.sub("", quoting, count=1),
+                action,
+                source_ref,
+                existing_body,
+                usage,
+            )
+            texts = "\n\n".join(
+                str(op.get("text") or "") for op in edits if isinstance(op, dict)
+            )
+            kept = _scrub_prose_compile_body(
+                texts.strip(),
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            _keep_unapplied_text(escalation, kept or "")
+            return None, escalation, False
+
         # Issue athenaeum#1463: read BEFORE ops shape validation — when the
         # model says false, ops are never applied, so they need not even
         # parse cleanly. Only an exact JSON `false` (Python `False`) takes
@@ -6794,27 +6820,6 @@ def parse_merge_ops_response(
             from athenaeum.llm_schemas import observe_tier3_merge_ops
 
             observe_tier3_merge_ops(ops, call_site="tiers.parse_merge_ops_response")
-            quoting = _quoting_edit(ops, existing_body, action.observations)
-            if quoting is not None:
-                # athenaeum#4227: an escalation written into an edit is one.
-                escalation, _ = _model_escalation(
-                    _ESCALATE_LINE_RE.sub("", quoting, count=1),
-                    action,
-                    source_ref,
-                    existing_body,
-                    usage,
-                )
-                texts = "\n\n".join(str(op.get("text") or "") for op in ops)
-                kept = _scrub_prose_compile_body(
-                    texts.strip(),
-                    subject_uid=action.existing_uid or "",
-                    target_name=action.name,
-                    target_type=target_type,
-                    source_ref=source_ref,
-                    attribution_context=attribution_context,
-                )
-                _keep_unapplied_text(escalation, kept or "")
-                return None, escalation, False
             try:
                 applied = define_dangling_footnotes(
                     existing_body, apply_merge_ops(existing_body, ops), source_ref
