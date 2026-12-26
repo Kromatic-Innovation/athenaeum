@@ -557,6 +557,34 @@ def _adapter_from_config(name: str, raw: Any) -> StorageAdapter:
     return adapter
 
 
+@dataclass(frozen=True)
+class DeclaredSurface:
+    """Where one adapter keeps its pages, for asking what is on disk."""
+
+    name: str
+    root: Path
+    sensitive: bool
+    #: The built-in excluded surface, whose folder is only made when first used.
+    made_when_used: bool
+
+
+def declared_surfaces(knowledge_root: Path, config: dict[str, Any] | None) -> list[DeclaredSurface]:
+    """Every surface an adapter declares, built in or configured, indexed or not.
+
+    For asking whether a page is anywhere on disk (athenaeum#4242); a write asks
+    the store where it goes instead.
+    """
+    return [
+        DeclaredSurface(
+            name,
+            adapter.resolve_root(knowledge_root),
+            adapter.sensitive,
+            name == EXCLUDED.name,
+        )
+        for name, adapter in available_adapters(config).items()
+    ]
+
+
 def available_adapters(config: dict[str, Any] | None) -> dict[str, StorageAdapter]:
     """Resolve every adapter available to this config, keyed by name.
 
