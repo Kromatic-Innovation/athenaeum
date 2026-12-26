@@ -23,7 +23,7 @@ from athenaeum.access.policy import PolicyError, compile_policy
 from athenaeum.access.source import read_label, strip_label
 from athenaeum.cli import main
 from athenaeum.init import init_knowledge_dir
-from athenaeum.request_context import acting_as
+from athenaeum.request_context import AccessDenied, acting_as
 from athenaeum.storage import load_config, open_facade
 from tests.test_access_scan_rows import _call
 from tests.test_batch_mode import _clean_env, _FakeClient, _patch_uids, _scripted_responder
@@ -688,9 +688,15 @@ def test_doctor_names_a_folder_and_a_principal_that_are_not_there(
 def test_a_policy_that_does_not_compile_is_said_not_thrown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from athenaeum import decision_digest
+
     root = _store(tmp_path, _policy("everyone"))
-    _fixtures(root)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise AccessDenied("put", "wiki-markdown-embedded", "policy-invalid")
+
+    monkeypatch.setattr(decision_digest, "queue_digest", refused)
     capsys.readouterr()
 
     assert main(["decisions", "digest", "--path", str(root)]) == 2
