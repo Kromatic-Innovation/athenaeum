@@ -2449,6 +2449,10 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
+    elif pq.answerer_unknown:
+        # athenaeum#4044: not known to be a person's, so never written up as the
+        # user's. `precedence.source_rank` keeps the value as one.
+        ratified_source = f"agent-observed:pending-question:{pq.id}:unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -3362,8 +3366,9 @@ def ingest_answers(
                 outcome, detail = field_correction_outcome
                 if outcome == "applied" and pq.answerer_unknown and report is not None:
                     report.notes.append(
-                        f"{pq.id}: ratified by an answerer of unknown kind and kept as a "
-                        "person's ratification; give --answerer-kind to record who answered"
+                        f"{pq.id}: ratified by an answerer of unknown kind; the value is kept "
+                        "as a person's would be, and recorded as unknown. Give --answerer-kind "
+                        "to record who answered"
                     )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:

@@ -14,6 +14,7 @@ from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome
 from athenaeum.decision_digest import _headline, queue_digest
+from athenaeum.librarian import _run_correction_phase
 from tests.test_answer_rebinding_4194 import _file_answer, _only
 from tests.test_comparator_question_answers import (
     _direction,
@@ -25,6 +26,7 @@ from tests.test_comparator_question_answers import (
 )
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _seed
 from tests.test_ingest_answers_pass_4184 import _pending as _queue
+from tests.test_librarian_corrections import _batch, _make_ctx
 
 BAD_FILES = {
     "invalid utf-8": b"---\ndecision_id: abc\ndecision_type: question\nverdict: \xff\xfe\n---\n",
@@ -292,8 +294,23 @@ def test_a_ratification_by_an_unknown_answerer_is_kept_and_noted(
 
     out = capsys.readouterr().out
     page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
-    assert f"user:pending-question:{question.id}" in page
+    source = (
+        f"agent-observed:pending-question:{question.id}:unknown"
+        if kind == "unknown"
+        else f"user:pending-question:{question.id}"
+    )
+    assert source in page
     assert ("answerer of unknown kind" in out) is (kind == "unknown")
+
+    later = {"record": "correction", "target": {"uid": "p1"}, "op": "set"}
+    later |= {"field": "current_title", "value": "INTERN", "source": "api:vendor"}
+    later["observed_at"] = "2099-01-01T00:00:00Z"
+    batch = root / "raw" / "svc"
+    batch.mkdir()
+    (batch / "20260806T030000Z-1a2b3c4d.jsonl").write_text(_batch(later, submitter="svc"))
+    _run_correction_phase(_make_ctx(root, CONFIG))
+
+    assert "current_title: VP" in (wiki / "p1-person-1.md").read_text(encoding="utf-8")
 
 
 def test_an_applied_field_correction_drops_the_link_owner_table(

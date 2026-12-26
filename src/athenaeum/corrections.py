@@ -1492,15 +1492,6 @@ def _is_monotone_clear(value: Any, op: str) -> bool:
     return value in (None, "", False, 0)
 
 
-#: Source-type tokens that, per the 9-tier ladder, already occupy
-#: precedence rank 1 (`precedence.SOURCE_PRECEDENCE_TIERS`, athenaeum#2159).
-#: Used only by the F5 guard below -- NOT a new copy of the tier list (the
-#: issue's "no change to SOURCE_PRECEDENCE_TIERS" AC): this is a two-member
-#: set naming exactly the two tokens the guard must never let a rule-
-#: compiled correction outrank via an edge, not a ranking.
-_RANK_1_SOURCE_TYPES: frozenset[str] = frozenset({"user", "witnessed"})
-
-
 def _trust_edge_verdict(
     *,
     incoming_source: Any,
@@ -1546,14 +1537,9 @@ def _trust_edge_verdict(
 
     effective_edges = trust_edges
     if incoming_is_rule_compiled:
-        try:
-            existing_ref = parse_source(existing_source)
-        except ValueError:
-            # Same defensive handling as `precedence.source_rank` for a
-            # malformed source -- this guard must never be the first thing
-            # in this module to raise on bad input it did not create.
-            existing_ref = None
-        if existing_ref is not None and existing_ref.type in _RANK_1_SOURCE_TYPES:
+        # `source_rank` rather than the type: it also knows the one rank-1
+        # record whose type is not (athenaeum#4044). It never raises.
+        if source_rank(existing_source) == 1:
             effective_edges = ()
 
     if not effective_edges:
