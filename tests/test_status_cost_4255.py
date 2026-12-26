@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +14,7 @@ import pytest
 from athenaeum import librarian
 from athenaeum import status as status_mod
 from athenaeum.cli import main
+from athenaeum.request_context import Caller, acting_as
 
 
 @pytest.fixture
@@ -113,20 +116,20 @@ def _kept_files(kb: Path) -> list[Path]:
     return sorted((kb.parent / "cache").glob("status-corpus-*.json"))
 
 
-@pytest.mark.parametrize("how", ["missing", "empty", "mode-000", "mode-400"])
+@pytest.mark.parametrize("how", ["missing", "mode-000", "mode-400"])
 def test_a_wiki_that_shows_no_page_measures_nothing(
     kb: Path, capsys: pytest.CaptureFixture[str], how: str
 ) -> None:
     wiki = kb / "wiki"
     aside = kb / "aside"
-    if how in ("missing", "empty"):
+    if how == "missing":
         wiki.rename(aside)
-        if how == "empty":
-            wiki.mkdir()
     else:
         wiki.chmod(0 if how == "mode-000" else 0o400)
     try:
         out = _status(kb, capsys, "--scan")
+        if how == "missing":
+            shutil.rmtree(wiki, ignore_errors=True)  # status leaves a queue file there
         checks = _doctor(kb, capsys, "--scan")
     finally:
         if how.startswith("mode"):
@@ -196,9 +199,7 @@ def test_a_type_taken_from_a_page_is_not_written_down(
     assert "  other: 1" in _status(kb, capsys)
 
 
-def test_each_root_keeps_its_own_figures(
-    kb: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_each_root_keeps_its_own_figures(kb: Path, capsys: pytest.CaptureFixture[str]) -> None:
     other = kb.parent / "other"
     (other / "wiki").mkdir(parents=True)
     (other / "wiki" / "p.md").write_text("---\nname: P\ntype: person\n---\nx\n")
@@ -209,14 +210,16 @@ def test_each_root_keeps_its_own_figures(
 
 
 def test_nothing_is_kept_when_a_page_could_not_be_read(
-    kb: Path, capsys: pytest.CaptureFixture[str]
+    kb: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    page = kb / "wiki" / "aaaa0001-secretname.md"
-    page.chmod(0)
-    try:
-        _status(kb, capsys, "--scan")
-    finally:
-        page.chmod(0o644)
+    real = status_mod._top_level_page_text
+
+    def one_unread(*args: object, **kwargs: object) -> object:
+        first, *rest = real(*args, **kwargs)
+        return [(first[0], None), *rest]
+
+    monkeypatch.setattr(status_mod, "_top_level_page_text", one_unread)
+    assert "Wiki entities:        1" in _status(kb, capsys, "--scan")
     assert _kept_files(kb) == []
 
 
@@ -307,3 +310,172 @@ def test_ingest_measures_only_when_the_figures_are_a_day_old(
         kept.write_text(json.dumps({**value, "measured_at": "2020-01-01T00:00:00Z"}))
     assert main(["ingest", "--path", str(kb)]) == 0
     assert len(walks) == 2
+
+
+def test_a_wiki_with_no_page_says_no_pages_yet(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for page in (kb / "wiki").glob("*.md"):
+        page.unlink()
+    for args in ((), ("--scan",)):
+        out = _status(kb, capsys, *args)
+        for label in ("Wiki entities:", "over threshold):", "uncited-sentence ratio:"):
+            assert "no pages yet" in _lines(out, label)
+        checks = _doctor(kb, capsys, *args)
+        for label in ("page_relations", "merge_rejected_with_targets:"):
+            line = _lines(checks, label)
+            assert "no pages yet" in line and line.startswith("[OK]")
+        assert "not measured" not in checks
+    assert _kept_files(kb) == []
+
+
+def _ticks(kb: Path, monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> list[str]:
+    """Stub the compile and record, in order, each measurement and each compile."""
+    order = [] if order is None else order
+    done = SimpleNamespace(
+        exit_code=0,
+        file_outcomes=None,
+        poll_only=False,
+        did_work=False,
+        takeable=False,
+        summary=lambda: {"command": "ingest"},
+    )
+
+    def compile_(*args: object, **kwargs: object) -> object:
+        order.append("compile")
+        return done
+
+    real = status_mod.refresh_corpus_figures
+
+    def measure(*args: object) -> None:
+        order.append("measure")
+        real(*args)
+
+    monkeypatch.setattr(librarian, "ingest", compile_)
+    monkeypatch.setattr(status_mod, "refresh_corpus_figures", measure)
+    return order
+
+
+def _age(kb: Path, at: str, pattern: str = "status-corpus-*.json") -> None:
+    for kept in (kb.parent / "cache").glob(pattern):
+        value = json.loads(kept.read_text(encoding="utf-8"))
+        key = "at" if "at" in value else "measured_at"
+        kept.write_text(json.dumps({**value, key: at}))
+
+
+def _days_ago(days: int) -> str:
+    then = datetime.now(timezone.utc) - timedelta(days=days)
+    return then.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _tick(kb: Path, *args: str) -> None:
+    assert main(["ingest", "--path", str(kb), *args]) == 0
+
+
+def test_a_measurement_that_could_not_be_saved_waits_a_day(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = _ticks(kb, monkeypatch)
+    page = kb / "wiki" / "aaaa0001-secretname.md"
+    page.chmod(0)
+    try:
+        _tick(kb)
+        _tick(kb)
+        assert order.count("measure") == 1
+        _age(kb, _days_ago(2), "status-corpus-*-attempt.json")
+        _tick(kb)
+        assert order.count("measure") == 2
+    finally:
+        page.chmod(0o644)
+
+
+def test_an_answer_over_an_unread_page_is_not_kept(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = kb / "wiki" / "aaaa0001-secretname.md"
+    page.chmod(0)
+    try:
+        _doctor(kb, capsys, "--scan")
+    finally:
+        page.chmod(0o644)
+    assert _kept_files(kb) == []
+
+
+def test_figures_older_than_three_days_are_measured_before_the_compile(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = _ticks(kb, monkeypatch)
+    _tick(kb)
+    assert order == ["measure", "compile"]
+    order.clear()
+    _age(kb, _days_ago(2))
+    _tick(kb)
+    assert order == ["compile", "measure"]
+    order.clear()
+    _age(kb, _days_ago(4))
+    _tick(kb)
+    assert order == ["measure", "compile"]
+
+
+def test_no_measurement_before_a_compile_the_time_limit_would_not_cover(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = _ticks(kb, monkeypatch)
+    (kb / "athenaeum.yaml").write_text("librarian:\n  max_runtime: 200\n", encoding="utf-8")
+    _tick(kb)
+    assert order == ["compile", "measure"]
+
+
+def test_a_tick_measures_check_results_that_are_missing(
+    kb: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order = _ticks(kb, monkeypatch)
+    _status(kb, capsys, "--scan")  # the figures are fresh, the two checks are not
+    order.clear()
+    _tick(kb)
+    assert order == ["compile", "measure"]
+    assert "not measured" not in _doctor(kb, capsys)
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["quiet", "quiet-dry-run"])
+def test_a_tick_with_nothing_to_compile_measures(
+    kb: Path, monkeypatch: pytest.MonkeyPatch, dry: bool
+) -> None:
+    order = _ticks(kb, monkeypatch)
+    _tick(kb, "--if-triggered")  # the first run is due, and records that it ran
+    order.clear()
+    for kept in _kept_files(kb):
+        kept.unlink()
+    _tick(kb, "--if-triggered", *(["--dry-run"] if dry else []))
+    assert order == ([] if dry else ["measure"])
+
+
+def test_a_wiki_gone_unreadable_during_the_compile_does_not_fail_the_run(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run_then_close(*args: object, **kwargs: object) -> int:
+        (kb / "wiki").chmod(0)
+        return 0
+
+    monkeypatch.setattr(librarian, "run", run_then_close)
+    try:
+        assert _run(kb) == 0
+    finally:
+        (kb / "wiki").chmod(0o755)
+
+
+def test_the_last_line_says_results_are_from_an_earlier_measurement(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert "earlier measurement" not in _doctor(kb, capsys, "--scan").strip().splitlines()[-1]
+    last = _doctor(kb, capsys).strip().splitlines()[-1]
+    assert "2 result(s) are from an earlier measurement" in last
+
+
+@pytest.mark.parametrize(
+    ("caller", "kept"), [("cli", True), ("librarian", True), ("mcp", False), ("server", False)]
+)
+def test_only_a_caller_that_reads_every_page_saves(kb: Path, caller: str, kept: bool) -> None:
+    with acting_as(Caller.system(caller)):
+        status_mod.keep_check_figure(kb / "wiki", "page_relations", "ok", "0")
+    assert bool(_kept_files(kb)) is kept

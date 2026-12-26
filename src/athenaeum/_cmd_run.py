@@ -15,6 +15,7 @@ import argparse
 import logging
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -299,7 +300,11 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
 
 
 def _refresh_status_figures(
-    store: StorageFacade, pages: DirView, args: argparse.Namespace, started: float, rc: int
+    store: StorageFacade,
+    open_pages: Callable[[], DirView],
+    args: argparse.Namespace,
+    started: float,
+    rc: int,
 ) -> None:
     """Keep what a default ``status`` and ``doctor`` show (athenaeum#4255). Not after
     a run its deadline stopped, and never past the deadline."""
@@ -310,6 +315,7 @@ def _refresh_status_figures(
     if rc == EXIT_GRACEFUL_PARTIAL:
         return
     try:
+        pages = open_pages()  # a wiki gone unreadable since never fails a finished run
         budget = args.max_runtime
         if budget is None:
             budget = librarian_max_runtime(load_config(pages.root.parent))
@@ -476,7 +482,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         # store opened before that does not read.
         store = storage.facade_for(knowledge_root)
         refresh_index_after_run(store, cache_dir, wiki=wiki_root)
-        _refresh_status_figures(store, dir_view(knowledge_root / "wiki"), args, started, rc)
+        _refresh_status_figures(
+            store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc
+        )
         _purge_undo_area(store, cache_dir)
         return rc
     finally:

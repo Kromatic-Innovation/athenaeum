@@ -174,6 +174,8 @@ class StatusInfo(TypedDict):
     pages_unmarked_count: int | None
     pages_listed: bool
     corpus_measured_at: str | None
+    #: The wiki lists and holds no page.
+    no_pages: bool
     pages_skipped: int
     #: ``--scan`` found no page it could read, so nothing was measured.
     scan_failed: bool
@@ -669,23 +671,26 @@ def _usable_front_matter(text: str) -> bool:
         return False
 
 
-def wiki_has_readable_page(view: DirView) -> bool:
-    """Whether at least one top-level page of the wiki *view* can be listed and read."""
+def wiki_page_names(view: DirView) -> list[str] | None:
+    """The top-level pages of the wiki *view*; ``None`` when it is missing or cannot be
+    listed, which is not the same as a wiki with no page."""
     try:
         if not view.present():
-            return False
-        door = view.pages
-        for listed in door.list():
-            if "/" in listed.key.name:
-                continue
-            try:
-                if door.read(listed.key.name) is not None:
-                    return True
-            except (OSError, local.LocalRefusal, BackendKeyError):
-                continue
+            return None
+        return sorted(m.key.name for m in view.pages.list() if "/" not in m.key.name)
     except (OSError, local.LocalRefusal, BackendKeyError):
-        return False
-    return False
+        return None
+
+
+def wiki_pages_read(view: DirView, names: list[str]) -> int:
+    """How many of *names* can be read. A refused page is one that cannot."""
+    count = 0
+    for name in names:
+        try:
+            count += view.pages.read(name) is not None
+        except (OSError, local.LocalRefusal, BackendKeyError):
+            continue
+    return count
 
 
 def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
@@ -757,9 +762,36 @@ def figure_age(at: str) -> str:
     return f"{hours:.0f} h ago" if hours >= 1 else "under an hour ago"
 
 
-def figure_is_stale(at: str) -> bool:
+def figure_is_stale(at: str, hours: int = 24) -> bool:
     age = figure_age(at)
-    return age == "time unknown" or (age.endswith(" h ago") and int(age.split()[0]) >= 24)
+    return age == "time unknown" or (age.endswith(" h ago") and int(age.split()[0]) >= hours)
+
+
+def refresh_attempted(wiki: Path) -> bool:
+    """Whether a measurement that did not save everything began within the last day."""
+    try:
+        stored = _figures_state(wiki, "-attempt").get()
+        value = stored.value if stored is not None else None
+        return isinstance(value, dict) and not figure_is_stale(str(value["at"]))
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, local.LocalRefusal):
+        return False
+
+
+def record_refresh_attempt(wiki: Path) -> bool:
+    """Record that a measurement begins; ``False`` when that cannot be saved."""
+    try:
+        _figures_state(wiki, "-attempt").put({"at": now_iso()}, expect=local.ANY)
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.debug("status: measurement attempt not recorded (%s)", type(exc).__name__)
+        return False
+    return True
+
+
+def clear_refresh_attempt(wiki: Path) -> None:
+    try:
+        _figures_state(wiki, "-attempt").delete()
+    except (OSError, local.LocalRefusal) as exc:
+        log.debug("status: measurement attempt not cleared (%s)", type(exc).__name__)
 
 
 def keep_check_figure(wiki: Path, name: str, status: str, detail: str) -> None:
@@ -968,11 +1000,17 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         )
 
     # The figures that need every page: one walk, or the last one's counts.
-    measured = scan_corpus(store, config) if scan else None
+    try:
+        no_pages = wiki_page_names(dir_view(wiki_root)) == []
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError:  # closed to reading: not the same as holding no page
+        no_pages = False
+    measured = scan_corpus(store, config) if scan and not no_pages else None
     scan_failed = measured is not None and not measured.measurable
     if scan_failed:
         measured = None
-    kept = None if scan else _kept_figures(wiki_root)
+    kept = None if scan or no_pages else _kept_figures(wiki_root)
     entity_count: int | None = None
     entities_by_type: dict[str, int] = {}
     if measured is not None:
@@ -1354,6 +1392,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "pages_listed": measured is not None,
         "pages_skipped": skipped,
         "scan_failed": scan_failed,
+        "no_pages": no_pages,
         "corpus_measured_at": (
             now_iso() if measured is not None else kept["measured_at"] if kept else None
         ),
@@ -1488,6 +1527,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     """
     lines = ["Athenaeum Status", "=" * 40]
     unknown = _NOT_READABLE if info.get("scan_failed") else _NOT_MEASURED
+    if info.get("no_pages"):
+        unknown = "no pages yet"
     if info.get("pages_skipped"):
         lines.append(f"Pages skipped (front matter cannot be read): {info['pages_skipped']}")
     measured = _measured_line(info)

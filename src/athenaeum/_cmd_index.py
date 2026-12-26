@@ -789,35 +789,32 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         lock.release()
 
 
-def _refresh_figures_after_ingest(
-    args: argparse.Namespace, cfg: dict[str, Any], started: float
-) -> None:
-    """At the end of an ``ingest``, keep what a default ``status`` and ``doctor`` show
-    under a day old (athenaeum#4255). Never past the run's deadline, never fatal."""
+def _refresh_ingest_figures(
+    args: argparse.Namespace, cfg: dict[str, Any], started: float, *, before_work: bool = False
+) -> bool:
+    """Around an ``ingest``, keep what a default ``status`` and ``doctor`` show under
+    a day old (athenaeum#4255). Return whether a measurement was started. Never past
+    the run's deadline, never fatal."""
     import logging
-    import time
 
     try:
         from athenaeum.doctor import refresh_kept_figures
         from athenaeum.librarian import librarian_max_runtime
-        from athenaeum.status import corpus_figures_age, figure_is_stale
 
         knowledge_root = (
             local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
         )
-        wiki = knowledge_root / "wiki"
         budget = librarian_max_runtime(cfg)
-        deadline = started + budget if budget > 0 else None
-        if deadline is not None and deadline <= time.monotonic():
-            return
-        at, _seconds = corpus_figures_age(wiki)
-        if not figure_is_stale(at):
-            return  # opens no store on the usual tick
-        refresh_kept_figures(
-            facade_for(knowledge_root, cfg), dir_view(wiki), deadline=deadline, only_if_stale=True
+        return refresh_kept_figures(
+            facade_for(knowledge_root, cfg),
+            dir_view(knowledge_root / "wiki"),
+            deadline=started + budget if budget > 0 else None,
+            only_if_stale=not before_work,
+            before_work=before_work,
         )
     except Exception as exc:  # noqa: BLE001 - a figure never fails a tick
         logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+        return False
 
 
 @exit_when_compile_disabled("ingest")
@@ -1017,7 +1014,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
             if not args.dry_run and trigger_reason != "quiesced":
-                _refresh_figures_after_ingest(args, cfg, started)
+                _refresh_ingest_figures(args, cfg, started)
             return 0
         # The trigger fired and this run will compile: tag its spend
         # ``librarian-triggered`` unless ATHENAEUM_RUN_TYPE names something
@@ -1064,7 +1061,17 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 logging.getLogger(__name__).warning(
                     "body-address index was not built: %s", type(exc).__name__
                 )
+        # athenaeum#4255: ticks that each end at their deadline never reach the
+        # measurement after the compile. The time it takes comes out of this tick's.
+        clock: dict[str, Any] = {}
+        if (
+            not args.dry_run
+            and raw_targets is None
+            and _refresh_ingest_figures(args, cfg, started, before_work=True)
+        ):
+            clock["started_monotonic"] = started
         result = ingest(
+            **clock,
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
             wiki_store=wiki_root,
@@ -1145,7 +1152,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             detail = f"  ({row['reason']})" if row.get("reason") else ""
             print(f"{row['outcome']:<20} {row['path']}{detail}", file=sys.stderr)
     if not args.dry_run and result.exit_code == 0:
-        _refresh_figures_after_ingest(args, cfg, started)
+        _refresh_ingest_figures(args, cfg, started)
     return result.exit_code
 
 

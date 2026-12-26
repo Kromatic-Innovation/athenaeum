@@ -2663,14 +2663,19 @@ def _page_check(
         figure_age,
         keep_check_figure,
         kept_check_figure,
-        wiki_has_readable_page,
+        wiki_page_names,
+        wiki_pages_read,
     )
 
     command = "`athenaeum doctor --scan`"
     if pages is None:
         return CheckResult(name, "skip", "could not be measured: the wiki cannot be opened")
+    names = wiki_page_names(pages)
+    if names == []:
+        return CheckResult(name, "ok", "no pages yet")
     if scan:
-        if not wiki_has_readable_page(pages):
+        read = wiki_pages_read(pages, names or [])
+        if not read:
             return CheckResult(name, "skip", "could not be measured: no wiki page could be read")
         try:
             result = check(store)
@@ -2678,8 +2683,10 @@ def _page_check(
             raise
         except Exception as exc:  # noqa: BLE001 - one bad page never ends the report
             return CheckResult(name, "skip", f"could not be measured: {type(exc).__name__}")
+        # A check skips a page it cannot read, so its answer is then not kept.
         # the count before the colon: what follows it names pages
-        keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0])
+        if read == len(names or []):
+            keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0])
         return result
     kept = kept_check_figure(pages.root, name)
     if kept is None:
@@ -2699,38 +2706,62 @@ def refresh_kept_figures(
     *,
     deadline: float | None = None,
     only_if_stale: bool = False,
-) -> None:
-    """Keep what a default ``status`` and ``doctor`` show up to date, at the end of
-    ``run`` and ``ingest`` (athenaeum#4255).
+    before_work: bool = False,
+) -> bool:
+    """Keep what a default ``status`` and ``doctor`` show up to date, around ``run``
+    and ``ingest`` (athenaeum#4255). Return whether a measurement was started.
 
     Nothing is started that the time left (*deadline*, a ``time.monotonic`` value)
     may not cover, judged by how long the last measurement took. With
-    *only_if_stale* nothing is done while every figure is under a day old. Never
-    raises.
+    *only_if_stale* nothing is done while every figure is under a day old. With
+    *before_work* (a tick about to compile) only figures older than three days are
+    measured, and only when the time left covers the work after them too. A tick
+    that did not save everything waits a day before it measures again. Never raises.
     """
     from athenaeum import status as figures
 
     try:
         wiki = pages.root
         at, seconds = figures.corpus_figures_age(wiki)
-        if only_if_stale and not figures.figure_is_stale(at):
+
+        def due() -> bool:
             kept = [figures.kept_check_figure(wiki, name) for name, _ in _PAGE_CHECKS]
-            if all(k is not None and not figures.figure_is_stale(k[2]) for k in kept):
-                return
+            ages = [at, *("" if k is None else k[2] for k in kept)]
+            return any(figures.figure_is_stale(age) for age in ages)
+
+        if before_work and not figures.figure_is_stale(at, hours=72):
+            return False
+        if only_if_stale and not due():
+            return False
+        a_tick = only_if_stale or before_work
+        if a_tick and figures.refresh_attempted(wiki):
+            return False
+        if figures.wiki_page_names(pages) == []:
+            return False
         needed = max(2 * seconds, 60.0) if seconds else 120.0
+        if before_work:
+            needed *= 2
 
         def out_of_time() -> bool:
             return deadline is not None and deadline - time.monotonic() <= needed
 
         if out_of_time():
-            return
+            return False
+        # recorded first, so a measurement that fails part way also waits a day
+        if not figures.record_refresh_attempt(wiki) and a_tick:
+            return False
         figures.refresh_corpus_figures(store, wiki)
         for name, check in _PAGE_CHECKS:
             if out_of_time():
-                return
+                return True
             _page_check(name, store, pages, globals()[check], True)
+        at, _ = figures.corpus_figures_age(wiki)
+        if not due():
+            figures.clear_refresh_attempt(wiki)
+        return True
     except Exception as exc:  # noqa: BLE001 - a figure never fails a run
         logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+        return False
 
 
 def run_checks(
@@ -2883,6 +2914,9 @@ def format_report(results: list[CheckResult]) -> str:
         lines.append(f"All checks passed, with {len(warned)} warning(s).")
     else:
         lines.append("All checks passed.")
+    earlier = [r for r in results if r.name in names and ", as of " in r.detail]
+    if earlier:
+        lines[-1] = f"{lines[-1]} {len(earlier)} result(s) are from an earlier measurement."
     if failed:
         lines.append(_FRESH_INSTALL_NOTE)
     return "\n".join(lines)
