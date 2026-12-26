@@ -30,7 +30,7 @@ _QUIET_TOKENS = 62_868 / 60
 _CONTRADICTION_TOKENS = 82_436 / 65
 _SUPPLIED_TOKENS = 5_234 / 10
 _SCREEN_TOKENS = 46_553 / 55
-#: Not measured by a run yet: prompt sizes give about 2,800 a call, taken high.
+#: The module used 139,903 in run 51894083846, about 3,400 a call, taken high.
 _QUOTE_TOKENS = 3_500
 #: Every file on the shared session together, in run 51881029525.
 _SHARED_TOKENS = 197_596
