@@ -49,6 +49,7 @@ from athenaeum.remote_policy import (
     RemotePolicyError,
     build_remote_policy,
 )
+from athenaeum.storage import facade_for
 
 #: `pii` routed off-corpus; the shape of the live `~/knowledge/athenaeum.yaml`
 #: and of `tests/test_recall_with_pii.py`'s own fixture config.
@@ -257,8 +258,7 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        store=corpus_root / "raw",
-        wiki_store=corpus_root / "wiki",
+        facade_for(corpus_root, EXCLUDED_CONFIG),
         cache_dir=corpus_root.parent / "cache",
         config=EXCLUDED_CONFIG,
         **kwargs,

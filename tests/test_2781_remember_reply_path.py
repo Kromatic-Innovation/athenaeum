@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage import facade_for
+
 
 @pytest.fixture
 def corpus(tmp_path: Path) -> Path:
@@ -22,8 +24,7 @@ def _remember(corpus: Path, transport: str | None, **kwargs: object) -> str:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        store=corpus / "raw",
-        wiki_store=corpus / "wiki",
+        facade_for(corpus, {}),
         cache_dir=corpus.parent / "cache",
         config={},
         transport=transport,

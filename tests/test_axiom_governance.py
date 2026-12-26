@@ -360,7 +360,7 @@ class TestAuditListing:
         record = build_axiom_record(slug="other-page", action="promote", reason="r", by="b")
         (other / AXIOM_LEDGER_FILENAME).write_text(json.dumps(record) + "\n", encoding="utf-8")
 
-        server = create_server(store, other)
+        server = create_server(store, wiki_location="excluded")
 
         async def _run() -> list[dict]:
             tool = await server.get_tool("list_axiom_audit")

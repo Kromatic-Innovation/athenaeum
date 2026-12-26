@@ -272,7 +272,7 @@ def _build_app(corpus: Path, issuer: _FakeIssuer, serve_auth: Any, **kwargs: Any
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        store=_store(corpus),
+        _store(corpus),
         cache_dir=corpus.parent / "cache",
         serve_auth=serve_auth,
         jwks_http_client=issuer.http_client() if serve_auth is not None else None,
@@ -1110,7 +1110,7 @@ class TestAValidTokenReachesTheToolSurface:
         from athenaeum.mcp_server import create_server
 
         plain = create_server(
-            store=_store(corpus),
+            _store(corpus),
             cache_dir=corpus.parent / "cache",
         )
         # An authenticated (HTTP) server serves no act (athenaeum#3295): those three tools
@@ -1148,13 +1148,13 @@ class TestAValidTokenReachesTheToolSurface:
 
         plain = _schemas(
             create_server(
-                store=_store(corpus),
+                _store(corpus),
                 cache_dir=corpus.parent / "cache",
             )
         )
         guarded = _schemas(
             create_server(
-                store=_store(corpus),
+                _store(corpus),
                 cache_dir=corpus.parent / "cache",
                 serve_auth=_serve_auth(),
                 jwks_http_client=issuer.http_client(),

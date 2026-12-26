@@ -56,6 +56,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 
 # ---------------------------------------------------------------------------
@@ -146,7 +147,7 @@ class TestRememberBucket:
     def test_bucket_written_to_frontmatter(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "Daily status note", bucket="daily")
+        result = remember_write(facade_for(raw.parent), "Daily status note", bucket="daily")
         assert result.startswith("Saved to")
         files = list((raw / "claude-session").glob("*.md"))
         assert len(files) == 1
@@ -155,7 +156,7 @@ class TestRememberBucket:
     def test_invalid_bucket_rejected_at_boundary(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "content", bucket="monthly")
+        result = remember_write(facade_for(raw.parent), "content", bucket="monthly")
         assert result.startswith("Error")
         assert "bucket" in result
         # Nothing written -- rejection happens before any filesystem write.
@@ -164,14 +165,14 @@ class TestRememberBucket:
     def test_unset_bucket_writes_nothing(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        remember_write(raw, "content")
+        remember_write(facade_for(raw.parent), "content")
         files = list((raw / "claude-session").glob("*.md"))
         assert "bucket:" not in files[0].read_text()
 
     def test_suggested_valid_until_written(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        remember_write(raw, "content", valid_until="2026-08-20")
+        remember_write(facade_for(raw.parent), "content", valid_until="2026-08-20")
         files = list((raw / "claude-session").glob("*.md"))
         assert "valid_until: '2026-08-20'" in files[0].read_text()
 
@@ -180,7 +181,7 @@ class TestRememberBucket:
         # Error string (that posture is reserved for `bucket`).
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "content", valid_until="not-a-date")
+        result = remember_write(facade_for(raw.parent), "content", valid_until="not-a-date")
         assert result.startswith("Saved to")
         files = list((raw / "claude-session").glob("*.md"))
         assert "valid_until" not in files[0].read_text()

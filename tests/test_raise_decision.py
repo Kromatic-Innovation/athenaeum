@@ -41,6 +41,7 @@ from athenaeum.answers import (
 )
 from athenaeum.decision_answers import apply_decision_answers
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.storage import facade_for
 
 
 def _store(root: Path) -> Any:
@@ -63,7 +64,7 @@ def _server(tmp_path: Path, **kwargs: object):
     wiki = tmp_path / "wiki"
     raw.mkdir(exist_ok=True)
     wiki.mkdir(exist_ok=True)
-    return create_server(store=raw, wiki_store=wiki, **kwargs)  # type: ignore[arg-type]
+    return create_server(facade_for(wiki.parent), **kwargs)  # type: ignore[arg-type]
 
 
 def _call(server, name: str, caller):

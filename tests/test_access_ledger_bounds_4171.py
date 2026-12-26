@@ -37,7 +37,7 @@ from athenaeum.access import (
 from athenaeum.access import audit as audit_mod
 from athenaeum.cli import main
 from athenaeum.request_context import RequestContext, acting_as, internal_listing
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, ledger_bounds, local
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, facade_for, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
 
@@ -1082,8 +1082,7 @@ def test_reads_made_by_an_mcp_tool_call_are_rows(tmp_path: Path, cache: Path) ->
     )
     with access.authorizing():
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, config),
             cache_dir=cache,
             config=config,
         )
