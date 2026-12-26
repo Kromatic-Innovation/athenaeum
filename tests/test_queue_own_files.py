@@ -10,6 +10,7 @@ import pytest
 
 from athenaeum import answers, corrections, decisions, storage
 from athenaeum.answers import ingest_answers, parse_pending_questions
+from athenaeum.intake import discover_auto_memory_files, discover_raw_files
 from athenaeum.pending_merges import parse_pending_merges, render_block, resolve_merge
 from athenaeum.storage import facade as storage_facade
 from athenaeum.storage import load_config
@@ -615,3 +616,61 @@ def test_a_sensitive_location_the_store_was_opened_with_stays_refused(
     page = _page(root / "wiki" / "vault" / "c.md")
 
     assert not storage.question_may_act_on(_open(root), page, config={})
+
+
+_RAW_NAMES = [
+    "raw/sessions/a.md",
+    "raw/sessions/_x.md",
+    "raw/sessions/MEMORY.md",
+    "raw/sessions/sub/_y.md",
+    "raw/sessions/_sub/g.md",
+    "raw/_custom/c.md",
+    "raw/_custom/_c.md",
+    "raw/answers/d.md",
+    "raw/_stores/s1/e.md",
+    "raw/skip-me/f.md",
+    "raw/_skip/f.md",
+    "raw/top.md",
+    "raw/_top.md",
+    "raw/auto-memory/scope/_x.md",
+    "raw/auto-memory/scope/feedback_n.md",
+    "raw/auto-memory/scope/MEMORY.md",
+    "raw/auto-memory/_unscoped/u.md",
+    "raw/auto-memory/_scope/s.md",
+]
+
+
+def test_a_question_acts_on_exactly_what_intake_reads(tmp_path: Path) -> None:
+    root = _root(tmp_path, "librarian:\n  non_intake_sources: [skip-me, _skip]\n")
+    for name in _RAW_NAMES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "---\nname: n\nmetadata:\n  type: feedback\n---\nA note.\n", encoding="utf-8"
+        )
+    config = load_config(root)
+    store = _open(root)
+    reader = storage.content_reader_for(root, config)
+
+    with storage.acting_as(storage.Caller.system("cli")):
+        read = {f.path for f in discover_raw_files(store, config, reader=reader)}
+        read |= {
+            f.path for f in discover_auto_memory_files(store, config=config, reader=reader)
+        }
+        may_act = storage.own_files(store, config=config)
+        acted = {name for name in _RAW_NAMES if may_act(root / name)}
+
+    seen = {name for name in _RAW_NAMES if root / name in read}
+    # One more than discovery: a note directly in raw/ is a raw memory that a
+    # question may still annotate. The engine's own files there start ``_``.
+    assert acted == seen | {"raw/top.md"}
+    assert "raw/_custom/c.md" in seen and "raw/auto-memory/scope/_x.md" in seen
+
+
+@pytest.mark.parametrize("name", ["raw/sessions/.h.md", "raw/.hid/b.md"])
+def test_a_dot_name_is_refused_even_where_intake_would_read_it(
+    name: str, tmp_path: Path
+) -> None:
+    root, may_act = _refused(tmp_path)
+
+    assert not may_act(_page(root / name))

@@ -91,6 +91,7 @@ from athenaeum.storage.backends.files import (
     SURFACE_LAYOUT,
     FilesBackend,
     NamespaceLayout,
+    wiki_class,
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
@@ -1362,15 +1363,24 @@ def location_of(
     )
 
 
-#: The one underscore folder intake reads: the auto-memory scope with no project.
-_INTAKE_SCOPES = frozenset({"_unscoped"})
+#: The kinds of folder a question may act in, each with the rule of the
+#: discovery that reads it.
+_PAGES, _RAW, _INTAKE = "pages", "raw", "intake"
 
 
-def _own_roots(
-    store: StorageFacade, config: dict[str, Any] | None
-) -> tuple[list[str], list[str]]:
-    """``(roots, barred)``: where *store*'s pages and intake are, and what inside
-    them a question never acts on (the answer records, sensitive locations)."""
+@dataclass(frozen=True)
+class _OwnRoots:
+    """Where *store*'s pages and intake are, and what a question never acts on."""
+
+    roots: list[str]
+    kinds: list[str]
+    #: Answer records and sensitive locations, wherever they lie.
+    barred: list[str]
+    #: Raw source folders discovery skips whole.
+    skipped: frozenset[str]
+
+
+def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> _OwnRoots:
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.storage.loading import load_config
     from athenaeum.storage.routing import available_adapters
@@ -1379,34 +1389,44 @@ def _own_roots(
     default = store._locations[DEFAULT_ADAPTER_NAME]
     # A detached store over one wiki/ or raw/ folder holds its names at its top.
     whole = store._detached is None or default.layout is KNOWLEDGE_ROOT_LAYOUT
-    roots = [home / "wiki", home / "raw"] if whole else [home]
+    found: list[tuple[Path, str]] = (
+        [(home / "wiki", _PAGES), (home / "raw", _RAW)] if whole else [(home, _PAGES)]
+    )
     barred = [home / "raw" / "answers"] if whole else []
+    skipped: frozenset[str] = frozenset()
     for name, loc in store._locations.items():
         root = loc.root if loc.root is not None else loc.token
         if root is not None and loc.adapter.sensitive:
             barred.append(Path(root))
         elif root is not None and name != DEFAULT_ADAPTER_NAME:
-            roots.append(Path(root))
+            found.append((Path(root), _PAGES))
     if whole:
         if config is None:
             config = store._config if store._config is not None else load_config(home)
+        skipped = _screen.out_of_scope_sources(config)
         for name, adapter in available_adapters(config).items():
             if adapter.sensitive:
                 barred.append(adapter.resolve_root(home))
             elif name != DEFAULT_ADAPTER_NAME:
-                roots.append(adapter.resolve_root(home))
+                found.append((adapter.resolve_root(home), _PAGES))
         extras = resolve_extra_intake_roots(home, config)
-        roots += extras
-        roots += _linked_memory(home, extras)
-        roots += [
-            Path(declared.target)
-            for declared in _intake_roots.intake_roots_in_use(
-                config, home, store._cache_dir
-            )
+        declared = _intake_roots.intake_roots_in_use(config, home, store._cache_dir)
+        found += [
+            (root, _INTAKE)
+            for root in [
+                *extras,
+                *_linked_memory(home, extras),
+                *(Path(d.target) for d in declared),
+            ]
         ]
         # A root that holds the whole store would take its settings and history in.
-        roots = [root for root in roots if not _paths.is_within_path(home, root)]
-    return [os.fspath(r) for r in roots], [os.fspath(r) for r in barred]
+        found = [(r, kind) for r, kind in found if not _paths.is_within_path(home, r)]
+    return _OwnRoots(
+        [os.fspath(r) for r, _ in found],
+        [kind for _, kind in found],
+        [os.fspath(r) for r in barred],
+        skipped,
+    )
 
 
 def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
@@ -1430,15 +1450,22 @@ def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
     return found
 
 
-def _is_own_page(names: Sequence[str]) -> bool:
-    """Whether *names*, the path below a root, is a page or note and not a working file."""
-    return (
-        bool(names)
-        and names[-1].lower().endswith(".md")
-        and not any(
-            name.startswith((".", "_")) and name not in _INTAKE_SCOPES for name in names
-        )
-    )
+def _is_own_file(names: Sequence[str], kind: str, skipped: frozenset[str]) -> bool:
+    """Whether *names*, the path below a root of *kind*, is a page or note there."""
+    # Dot names are refused everywhere: a history or an editor keeps its files there.
+    if not names or not names[-1].lower().endswith(".md"):
+        return False
+    if any(name.startswith(".") for name in names):
+        return False
+    if kind == _PAGES:
+        return wiki_class("/".join(names)) == "pages"
+    if kind == _RAW:
+        # The engine's own files directly in raw/ all start ``_``; another note
+        # there is a raw memory. In a folder, discovery's skip set decides.
+        if len(names) == 1:
+            return not names[0].startswith("_")
+        return names[0] not in skipped
+    return names[-1] not in _screen.AUTO_MEMORY_SKIP_NAMES
 
 
 def own_files(
@@ -1446,19 +1473,22 @@ def own_files(
 ) -> Callable[[str | os.PathLike[str]], bool]:
     """:func:`question_may_act_on` for many paths: *store*'s roots are read once."""
     try:
-        roots, barred = _own_roots(store, config)
+        own = _own_roots(store, config)
     except (_paths.PathRefused, OSError):
         return lambda path: False
 
     def may_act(path: str | os.PathLike[str]) -> bool:
         try:
-            found = _paths.names_within(os.fspath(path), roots)
-            if any(names is not None for names in _paths.names_within(os.fspath(path), barred)):
-                return False
+            found = _paths.names_within(os.fspath(path), own.roots)
+            barred = _paths.names_within(os.fspath(path), own.barred)
         except (_paths.PathRefused, OSError):
             return False
-        inside = [names for names in found if names is not None]
-        return bool(inside) and _is_own_page(min(inside, key=len))
+        inside = [(names, kind) for names, kind in zip(found, own.kinds) if names is not None]
+        if not inside or any(names is not None for names in barred):
+            return False
+        # The deepest root holding the file says which rule reads it.
+        names, kind = min(inside, key=lambda item: len(item[0]))
+        return _is_own_file(names, kind, own.skipped)
 
     return may_act
 
@@ -1472,10 +1502,11 @@ def question_may_act_on(
     """Whether a queued question may act on *path*: a question acts only on files
     of its own store.
 
-    True when *path*, with symlinks followed, is a Markdown page or note under a
-    wiki, a raw root, a declared surface or an intake root of *store*, and no name
-    below that root marks a working file (``.`` or ``_``). Answer records and
-    sensitive locations never are. *config* is the store's settings; ``None`` uses
+    True when *path*, with symlinks followed, is a Markdown file of *store* that
+    discovery would read: a page under a wiki or declared surface (no ``_`` or
+    ``.`` name), a file in a raw source folder discovery does not skip, or a note
+    under an intake root. Names starting ``.``, answer records and sensitive
+    locations never are. *config* is the store's settings; ``None`` uses
     the ones it was opened with, or reads them from its directory. A path that
     cannot be resolved answers ``False``.
     """
