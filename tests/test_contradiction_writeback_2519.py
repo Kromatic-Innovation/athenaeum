@@ -350,7 +350,9 @@ class TestRawConsumptionUnchanged:
         )
         write_client = _mock_client(
             "ESCALATE: Existing page says fintech, new observation says pivot "
-            "away. Strategic direction conflict."
+            "away. Strategic direction conflict.\n"
+            "PAGE_QUOTE: Fintech startup.\n"
+            "NEW_QUOTE: Acme pivoted away from fintech."
         )
 
         result = process_one(
