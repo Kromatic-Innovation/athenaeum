@@ -19,6 +19,7 @@ from athenaeum._cli_shared import _refuse_external_wiki_root
 from athenaeum.cli import main
 
 _MESSAGE = "One store owns one wiki"
+_NO_LOCATION = "is not the wiki/ folder of the store"
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +100,27 @@ def test_wiki_root_inside_knowledge_root_is_not_refused(
 
     main(_argv(command, root, wiki))
 
-    assert _MESSAGE not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert _MESSAGE not in err
+    assert _NO_LOCATION not in err
+
+
+@pytest.mark.parametrize("command", ["run", "drain", "repair", "surface-divergence"])
+def test_wiki_root_that_is_a_surface_of_the_store_is_accepted(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _wiki, _outside = _layout(tmp_path)
+    surface = root / "shared"
+    surface.mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n    shared:\n"
+        "      backing_store: markdown\n      surface_root: shared\n",
+        encoding="utf-8",
+    )
+
+    main(_argv(command, root, surface))
+
+    assert _NO_LOCATION not in capsys.readouterr().err
 
 
 def test_symlink_out_of_the_store_is_refused(

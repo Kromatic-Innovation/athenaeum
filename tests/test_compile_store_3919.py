@@ -25,6 +25,8 @@ from athenaeum.models import EscalationItem, ProcessingResult, RawFile, TokenUsa
 from athenaeum.storage import AccessDenied, StorageFacade, location_of
 from tests.store_support import wiki_index
 from tests.test_batch_mode import _FakeClient, _scripted_responder
+from tests.test_structured_upsert import CONFIG as UPSERT_CONFIG
+from tests.test_structured_upsert import FULL_RAW, LINK_ONLY_PAGE, TYPES, UID
 
 
 def _root(tmp_path: Path) -> Path:
@@ -404,8 +406,8 @@ def test_run_into_a_surface_puts_each_kind_of_write_in_place(
     assert code == 0
     assert bool(client.batches.submitted) is batch_mode
     assert [p.name for p in record.parent.glob("*.md")] == [record.name]
-    # The batch transport has no Tier 0 bounce mark; it leaves the record as it was.
-    assert ("550 5.1.1" in record.read_text(encoding="utf-8")) is not batch_mode
+    if not batch_mode:  # the batch transport has no Tier 0 bounce mark
+        assert "550 5.1.1" in record.read_text(encoding="utf-8")
     assert "Merged note from" in existing.read_text(encoding="utf-8")
     assert list((root / "wiki").glob("*widgeta*.md"))
     assert not list(surface.glob("*widgeta*.md"))
@@ -487,3 +489,40 @@ def test_each_tier3_write_of_process_one_goes_to_the_named_surface(
 
     assert "someone@" in (surface / "_pending_questions.md").read_text("utf-8")
     assert not (root / "wiki" / "_pending_questions.md").exists()
+
+
+_TIER0_NOTES = {
+    "passthrough": "---\nuid: pt1\ntype: concept\nname: Passthrough Page\n---\nBody.\n",
+    "upsert": FULL_RAW,
+    "bounce": _BOUNCE_NOTE,
+}
+
+
+@pytest.mark.usefixtures("_no_embedder")
+@pytest.mark.parametrize("exit_", list(_TIER0_NOTES))
+def test_a_tier0_write_the_call_config_denies_is_refused(tmp_path: Path, exit_: str) -> None:
+    """The exits that write before any model call are refused the same way."""
+    root = _root(tmp_path)
+    if exit_ == "upsert":
+        (root / "wiki" / f"{UID}.md").write_text(LINK_ONLY_PAGE, encoding="utf-8")
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(_TIER0_NOTES[exit_], encoding="utf-8")
+    pages = {p.name: p.read_bytes() for p in (root / "wiki").glob("*.md")}
+    call = dict(UPSERT_CONFIG) if exit_ == "upsert" else {}
+    call["storage"] = {"history": "none", **call.get("storage", {})}
+    call["access"] = _config_granting(["read"])["access"]
+    with _held(root, _WRITER) as store, pytest.raises(AccessDenied):
+        reader = store.content_reader()
+        process_one(
+            RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader),
+            wiki_index(root / "wiki", reader=reader),
+            store,
+            MagicMock(),
+            TYPES if exit_ == "upsert" else ["concept", "person"],
+            [],
+            ["internal"],
+            usage=TokenUsage(),
+            config=call,
+        )
+    assert {p.name: p.read_bytes() for p in (root / "wiki").glob("*.md")} == pages

@@ -76,7 +76,8 @@ and were not written by you.
 
 **If you pass `--wiki-root`.** It must name the store's `wiki/` folder or the root of a
 surface declared in `athenaeum.yaml`. Every command refuses any other folder before it
-does anything.
+does anything. `dedupe persons` and `pii-restore` act on the store's own wiki, so they
+accept only `wiki/`.
 
 ## I want to upgrade to 0.36.0
 
