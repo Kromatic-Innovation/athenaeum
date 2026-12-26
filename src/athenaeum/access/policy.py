@@ -43,6 +43,7 @@ _TOP_KEYS = frozenset(
         "directory",
         "principals",
         "contact_details",
+        "drops",
         "approval",
         "hosts",
         "stores",
@@ -75,7 +76,7 @@ _STORE_KEYS = frozenset(
 _STORE_BOOL_KEYS = ("held", "per_principal", "audit_reads")
 _HOST_TYPES = frozenset({"public", "confidential"})
 _APPROVAL_MODES = frozenset({"local-channels"})
-_NULLABLE_SECTIONS = frozenset({"hosts", "stores", "roles", "grants"})
+_NULLABLE_SECTIONS = frozenset({"hosts", "stores", "roles", "grants", "drops"})
 _GRANT_KEYS = frozenset({"to", "role", "rights", "on"})
 _GRANT_KINDS = frozenset({"person", "group", "service"})
 _GRANT_WORDS = frozenset({"everyone", "anyone", "owner", "operator"})
@@ -145,6 +146,34 @@ class Policy:
     data: Mapping[str, Any]
     version_hash: str
     is_single_owner: bool = False
+
+    def drop_principal(self, name: str) -> str | None:
+        """Who a file an outside program dropped at *name* under ``raw/`` belongs to.
+
+        ``drops:`` answers it: ``"owner"`` for every drop, or a mapping of intake
+        folder to principal with an optional ``default``. The longest folder that
+        holds the file wins. ``None`` when the policy does not say (athenaeum#3293).
+        """
+        drops = self.data.get("drops")
+        if drops is None:
+            return None
+        if isinstance(drops, str):
+            return drops
+        folders = name.split("/")[:-1]
+        for end in range(len(folders), 0, -1):
+            found = drops.get("/".join(folders[:end]))
+            if found is not None:
+                return str(found)
+        default = drops.get("default")
+        return None if default is None else str(default)
+
+    @property
+    def drops_are_the_owners(self) -> bool:
+        """Whether ``drops:`` gives every unmapped dropped file to the owner."""
+        drops = self.data.get("drops")
+        if isinstance(drops, Mapping):
+            drops = drops.get("default")
+        return bool(drops == "owner")
 
     @classmethod
     def single_owner(cls) -> Policy:
@@ -249,6 +278,29 @@ def _contact_details(value: Any, path: str) -> None:
         _string(value["protect"], f"{path}.protect")
         return
     raise PolicyError(path, "expected 'readable' or a mapping with exactly one key, 'protect'")
+
+
+def _drop_owner(value: Any, path: str) -> None:
+    if value == "owner":
+        return
+    kind, sep, ident = str(value).partition(":")
+    if not (isinstance(value, str) and sep and kind in ("person", "service") and ident.strip()):
+        raise PolicyError(path, f"{value!r} is not owner, person:<id> or service:<id>")
+
+
+def _drops(value: Any, path: str) -> None:
+    if isinstance(value, str):
+        if value != "owner":
+            raise PolicyError(
+                path, "expected 'owner' or a mapping of intake folder to principal"
+            )
+        return
+    for folder, who in _mapping(value, path).items():
+        if folder != "default" and any(part in ("", ".", "..") for part in folder.split("/")):
+            raise PolicyError(
+                f"{path}.{folder}", "expected 'default' or a folder under raw/, like 'notes'"
+            )
+        _drop_owner(who, f"{path}.{folder}")
 
 
 def _approval(value: Any, path: str) -> str:
@@ -420,6 +472,8 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
         _string(block["principals"], f"{_ROOT}.principals")
     if "contact_details" in block:
         _contact_details(block["contact_details"], f"{_ROOT}.contact_details")
+    if "drops" in block:
+        _drops(block["drops"], f"{_ROOT}.drops")
     approval_mode = (
         _approval(block["approval"], f"{_ROOT}.approval")
         if "approval" in block

@@ -1744,6 +1744,32 @@ def check_service_unit_flags(
     )
 
 
+def check_local_drops(store: StorageFacade, config: dict) -> CheckResult:
+    """Whether files that local programs drop under ``raw/`` are taken in (athenaeum#3293)."""
+    from athenaeum import access
+
+    name = "local_drops"
+    try:
+        policy = access.load_policy(config)
+    except access.PolicyError as exc:
+        return CheckResult(name, "warn", f"the access: policy is invalid ({exc})")
+    if policy.is_single_owner:
+        return CheckResult(name, "ok", "no access: policy; every dropped file is the owner's")
+    from athenaeum.intake import held_drop_names
+
+    held = held_drop_names(store.directory(), config)
+    if not held and policy.data.get("drops") is not None:
+        return CheckResult(name, "ok", "access: drops: covers every dropped file")
+    shown = ", ".join(held[:5]) + (f" and {len(held) - 5} more" if len(held) > 5 else "")
+    return CheckResult(
+        name,
+        "warn",
+        f"{len(held)} dropped file(s) held, and every new one nobody is named for will be"
+        + (f": {shown}" if held else "")
+        + ". Say whose they are with access: drops: (for yourself, `drops: owner`)",
+    )
+
+
 def check_access_operator(store: StorageFacade, config: dict) -> CheckResult:
     """Say who the ``access:`` policy's operator is, and whether a remote sign-in is the owner.
 
@@ -2706,6 +2732,7 @@ def run_checks(
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
         _refusable("access_operator", lambda: check_access_operator(store, config)),
+        _refusable("local_drops", lambda: check_local_drops(store, config)),
         _refusable("page_relations", lambda: check_page_relations(store)),
         _refusable("merge_rejected_with_targets", lambda: check_merge_rejected_with_targets(store)),
         _refusable("name_comparison", lambda: check_name_comparison(store)),

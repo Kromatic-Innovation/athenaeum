@@ -316,10 +316,14 @@ Rules:
   produced.
 - Drops and extra intake roots are attributed to the owner on single-principal
   installs. On multi-principal installs they are attributed to their mapped
-  service, else quarantined. The policy has no intake-root mapping yet, so
-  today every dropped intake file on a multi-principal install is quarantined:
-  adoption leaves it where it is, unadopted, names it in the adoption report
-  and logs it.
+  service, else quarantined. `access: drops:` is that mapping: `owner`, or
+  intake folder (a path under `raw/`, or `default`) to `owner`, `person:<id>` or
+  `service:<id>`, the longest folder winning. A file it names nobody for is left
+  where it is, unadopted: the run does not take it, names it once and counts it,
+  and `status`, `doctor` and the start of `serve` say so. A drop given to anyone
+  but the owner is labelled `declared`, so a `user` claim in it ranks as
+  `claude`. A dropped file that already carries a label naming somebody else is
+  given to nobody.
 - A label in the bytes a caller supplies is never kept, whoever the caller is:
   the digest is unkeyed, so it shows a changed body but not who wrote the
   label. The only label that survives a rewrite is the one the store already

@@ -1839,6 +1839,33 @@ class RawSpace(Space):
         facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
         return [key.name for key in facade._unadopted_raw(DEFAULT_ADAPTER_NAME)]
 
+    def held(self) -> list[str]:
+        """The dropped files nobody can be named for, which stay as they are, sorted."""
+        facade = self._facade
+        if not facade._screening.active or getattr(facade._stamper, "holds_drop", None) is None:
+            return []  # nothing is ever unadopted, or nothing is ever held
+        caller = facade._caller()
+        return [
+            name
+            for name in self.unadopted()
+            if facade._holds_drop(caller, Ref("raw", name, None, DEFAULT_ADAPTER_NAME))
+        ]
+
+
+    def settle_drops(self) -> list[str]:
+        """Label the dropped files given to somebody else, and return the held ones.
+
+        A drop of the owner is left as it is, as on an install with one principal. For
+        a caller about to mark raw files screened, which would take a held one in.
+        """
+        facade = self._facade
+        apart = getattr(facade._stamper, "labels_drop_apart", None)
+        if apart is not None and facade._screening.active:
+            for name in self.unadopted():
+                if apart(name):
+                    facade._adopt_raw(name)
+        return self.held()
+
 
 class VaultSpace:
     """The one place a pointer becomes a value again (athenaeum#3524).

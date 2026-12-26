@@ -613,6 +613,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
         transport=transport,
         authenticated=serve_auth is not None,
     )
+    # athenaeum#3293: say at the start that local drops would be left alone.
+    try:
+        held_policy = access.load_policy(cfg)
+    except access.PolicyError:
+        held_policy = None
+    if held_policy is not None and not held_policy.is_single_owner:
+        if held_policy.data.get("drops") is None:
+            print(
+                "[access] local drops are held: files that other programs put under raw/ "
+                "are not taken in until access: drops: says whose they are "
+                "(for yourself, `drops: owner`).",
+                file=sys.stderr,
+            )
     contact = access.contact_details_choice(cfg)
     if contact.choice != "unset":
         print(f"[access] contact details: {contact.describe()}", file=sys.stderr)
