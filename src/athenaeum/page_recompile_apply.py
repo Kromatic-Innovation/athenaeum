@@ -374,17 +374,28 @@ def _rollback_apply(
             refusal = refusal or exc
         except OSError:  # pragma: no cover - defensive
             pass
+    removed: list[Path] = []
     for path, version in reversed(written):
         try:
             _delete_page(path, expect=version)
+            removed.append(path)
         except ConflictError:
             log.warning("page-recompile rollback: %s changed since it was written", path)
         except AccessDenied as exc:
             refusal = refusal or exc
         except OSError:
             pass
+    _prune_removed(removed)
     if refusal is not None:
         raise refusal
+
+
+def _prune_removed(paths: list[Path]) -> None:
+    """Pages this pass removed leave the body-address index (athenaeum#4241)."""
+    from athenaeum.registry import prune_body_email_index
+
+    for wiki in {path.parent for path in paths}:
+        prune_body_email_index(wiki, [p.name for p in paths if p.parent == wiki])
 
 
 def _git_blob_id(content: bytes) -> str:
