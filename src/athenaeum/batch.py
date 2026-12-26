@@ -168,6 +168,7 @@ from athenaeum.tiers import (
     existing_body_needs_full_echo,
     first_names,
     gate_create_name_classifications,
+    hint_claim_cap,
     join_claims,
     late_person_claims,
     left_out_escalations,
@@ -2630,7 +2631,12 @@ def process_batch_run(
         # Issue athenaeum#2653: hint-derived claims are capped and built by the
         # same helpers the sync transport uses (the owner is exempt from the cap).
         _claimed = list(classified)
-        classified, _ = cap_hint_claims(classified, st.hint_set.owner_uid, st.raw.ref)
+        classified, _ = cap_hint_claims(
+            classified,
+            st.hint_set.owner_uid,
+            st.raw.ref,
+            cap=hint_claim_cap(st.raw.content),
+        )
         st.address_escalations.extend(
             capped_claim_escalations(_claimed, classified, st.raw.ref)
         )

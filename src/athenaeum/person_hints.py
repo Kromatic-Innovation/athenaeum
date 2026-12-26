@@ -211,6 +211,8 @@ def cap_hint_claims(
     classified: "list[ClassifiedEntity]",
     owner_uid: str | None,
     ref: str,
+    *,
+    cap: int | None = None,
 ) -> "tuple[list[ClassifiedEntity], list[str]]":
     """Apply :data:`~athenaeum.intake.PERSON_OBSERVATION_MAX_FANOUT` to hint claims.
 
@@ -224,11 +226,11 @@ def cap_hint_claims(
     count = 0
     for c in classified:
         if c.from_person_hint and not (owner_uid and c.existing_uid == owner_uid):
-            if count >= PERSON_OBSERVATION_MAX_FANOUT:
+            if count >= (PERSON_OBSERVATION_MAX_FANOUT if cap is None else cap):
                 log.warning(
                     "  T2/T3 person-hint action cap %d reached for %s — "
                     "dropping additional hint-derived claim for uid=%s",
-                    PERSON_OBSERVATION_MAX_FANOUT,
+                    PERSON_OBSERVATION_MAX_FANOUT if cap is None else cap,
                     ref,
                     c.existing_uid,
                 )

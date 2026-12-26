@@ -14,6 +14,8 @@ import pytest
 
 from athenaeum import search, tiers
 from athenaeum.librarian import run
+from athenaeum.models import ClassifiedEntity
+from athenaeum.person_hints import cap_hint_claims
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -141,3 +143,18 @@ def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: P
     mixed = "Treasurer from May; also moving to Lisbon."
     assert not score_case(case, {**claims, "zq000001": mixed})[0]
     assert not score_case(case, {"zq000001": claims["zq000001"]})[0]
+
+
+@pytest.mark.parametrize(("chars", "written"), [(3000, 5), (9000, 12)], ids=["short", "long"])
+def test_a_long_note_may_write_a_claim_for_every_hinted_person(chars: int, written: int) -> None:
+    claims = [
+        ClassifiedEntity(
+            name=f"P{i}", entity_type="person", tags=[], access="", is_new=False,
+            existing_uid=f"u{i}", observations="said", from_person_hint=True,
+        )
+        for i in range(14)
+    ]
+
+    kept, _dropped = cap_hint_claims(claims, None, "r", cap=tiers.hint_claim_cap("x" * chars))
+
+    assert len(kept) == written

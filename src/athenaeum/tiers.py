@@ -175,6 +175,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
@@ -4589,6 +4590,18 @@ def person_aliases(registry: Any, uids: Iterable[str]) -> dict[str, tuple[str, .
         return {}
     entries = {uid: registry.get_by_uid(uid) for uid in uids}
     return {uid: entry.aliases for uid, entry in entries.items() if entry is not None}
+
+
+def hint_claim_cap(content: str) -> int | None:
+    """The most claims about people one note writes; ``None`` for the usual cap.
+
+    athenaeum#4303: the usual cap was set for what the classifier reads at once. A
+    longer note is read in two calls, so it may write one claim for each person who
+    can be hinted.
+    """
+    if len(content) <= CLASSIFY_CONTENT_CHARS:
+        return None
+    return PERSON_HINT_MAX_CANDIDATES
 
 
 def late_person_claims(

@@ -430,6 +430,7 @@ from athenaeum.tiers import (
     capped_claim_escalations,
     first_names,
     gate_create_name_classifications,
+    hint_claim_cap,
     join_claims,
     late_person_claims,
     left_out_escalations,
@@ -4595,7 +4596,7 @@ def process_one(
         # Issue athenaeum#2653: the owner's claim is exempt from that cap.
         _claimed = list(classified)
         classified, _capped_uids = cap_hint_claims(
-            classified, hint_set.owner_uid, raw.ref
+            classified, hint_set.owner_uid, raw.ref, cap=hint_claim_cap(raw.content)
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
         address_escalations.extend(
