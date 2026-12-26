@@ -703,7 +703,7 @@ def build_stale_description_report(
         elif limit is not None and len(report.assignments) >= limit:
             report.record(PageOutcome(path, None, "undecided"))
         else:
-            report.record(PageOutcome(path, value, "stale", previous=meta["description"]))
+            report.record(PageOutcome(path, value, "stale", previous=str(meta["description"])))
     return report
 
 
