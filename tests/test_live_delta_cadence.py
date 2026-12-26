@@ -54,6 +54,7 @@ from athenaeum.librarian import (
     _load_full_compile_stamp,
     run,
 )
+from athenaeum.storage import facade_for
 
 pytestmark = pytest.mark.usefixtures("_fake_api_key", "_deterministic_fallback_embeddings")
 
@@ -194,9 +195,7 @@ def _run(root: Path, **kwargs) -> int:
     kwargs.setdefault("retire", False)
     kwargs.setdefault("max_runtime", 0)
     return run(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         dry_run=False,
         **kwargs,
     )

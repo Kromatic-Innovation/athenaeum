@@ -824,9 +824,7 @@ class TestRunLevelNeverIngestSurvival:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_api_calls=100,
         )
 
@@ -853,9 +851,7 @@ class TestRunLevelNeverIngestSurvival:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -901,9 +897,7 @@ class TestRunLevelNeverIngestSurvival:
         for _ in range(3):
             stats: dict = {}
             rc = run(
-                raw_store=store_at(root),
-                wiki_store=store_at(root),
-                store=store_at(root),
+                store_at(root),
                 max_api_calls=100,
                 max_runtime=0,
                 out_run_stats=stats,
@@ -988,9 +982,7 @@ class TestNeverIngestWindowStarvation:
         # workable file.
         for _ in range(2):
             rc = run(
-                raw_store=store_at(root),
-                wiki_store=store_at(root),
-                store=store_at(root),
+                store_at(root),
                 max_api_calls=100,
                 max_files=2,
             )

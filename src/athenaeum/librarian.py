@@ -524,37 +524,6 @@ def _located(store: Any, location: str | None) -> "_storage.Resolved | None":
 _DEFAULT_LOCATIONS = (None, _storage.DEFAULT_ADAPTER_NAME)
 
 
-def _root_res(store: Any, kind: str) -> Any:
-    """The ``Resolved`` behind :func:`_root_arg`'s directory, ``None`` with none given.
-
-    athenaeum#3919: a caller that keeps it can pass a callee the store (or, for a
-    surface, the directory) instead of the directory alone.
-    """
-    if store is _MISSING or store is None:
-        return None
-    return _storage.resolve_store_arg(store, kind)
-
-
-def _given_store_res(store: Any, kind: str) -> Any:
-    """:func:`_root_res` when the root was given as a store, else ``None`` (athenaeum#3919)."""
-    if not isinstance(_fwd(store), _storage.StorageFacade):
-        return None
-    return _root_res(store, kind)
-
-
-def _fwd(store: Any, fallback: Any = None) -> Any:
-    """The argument a converted function was given for its root, as it was given.
-
-    athenaeum#3919: forwarded to a callee of the same kind, a store stays a store and a
-    path stays the path, so the callee resolves exactly what this function did. With
-    no argument given, *fallback* (the directory the function settled on, such as its
-    parameter's default) is forwarded.
-    """
-    if store is _MISSING or store is None:
-        return fallback
-    return store
-
-
 def _knowledge_arg(ctx: Any) -> Any:
     """What a phase hands a ``knowledge_root`` callee: the run's store, else the path.
 
@@ -806,8 +775,6 @@ def _remove_raw_with_undo(
 # used directly as real filesystem paths (function defaults below), so they must
 # be expanded here rather than left in tilde form.
 DEFAULT_KNOWLEDGE_ROOT = _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE.expanduser()
-DEFAULT_RAW_ROOT = DEFAULT_KNOWLEDGE_ROOT / "raw"
-DEFAULT_WIKI_ROOT = DEFAULT_KNOWLEDGE_ROOT / "wiki"
 
 # Run-level API call budget.
 # Raised 200 -> 800 (issue athenaeum#220): the 2026-06-11 nightly observed 404 calls
@@ -16594,9 +16561,11 @@ def _acting_as_librarian(fn: Callable[..., int]) -> Callable[..., int]:
 
 @_acting_as_librarian
 def run(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
+    *,
+    raw_location: str | None = None,
+    raw_folder: str | None = None,
+    wiki_location: str | None = None,
     dry_run: bool = False,
     max_files: int | None = None,
     max_api_calls: int | None = None,
@@ -16629,7 +16598,6 @@ def run(
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
-    raw_folder: str | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -16802,29 +16770,31 @@ def run(
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
 
-    A *raw_store* folder inside ``<knowledge root>/raw`` limits entity intake, shape
-    rules, the intake audit, corrections and the retention check to the files under
-    it (auto-memory, ``raw/_stores`` and rule proposals cover all of it); their refs
-    and ledger keys are those of a run over all of the intake. *raw_folder* names that
-    folder relative to the intake when *raw_store* is the store itself. Raw screening
-    and the stuck-ledger reap still cover all of it (athenaeum#3919).
+    *store* is the open store of the knowledge root (athenaeum#3919): open it with
+    :func:`athenaeum.storage.facade_for`. The run reads its settings, its raw intake
+    and its wiki through it. *raw_location* and *wiki_location* name other locations
+    of the store (``None``: the default one). A folder is refused with
+    :class:`TypeError`, and everything after *store* is keyword-only.
+
+    *raw_folder* names a folder inside the raw intake, relative to it, and limits
+    entity intake, shape rules, the intake audit, corrections and the retention check
+    to the files under it (auto-memory, ``raw/_stores`` and rule proposals cover all
+    of it); their refs and ledger keys are those of a run over all of the intake. Raw
+    screening and the stuck-ledger reap still cover all of it.
     """
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    # athenaeum#3919: a folder inside raw/ limits the run to it; the intake itself
-    # stays <knowledge root>/raw, so its files keep their refs and ledger keys. It is
-    # split off before the folder is turned into a store, which would refuse it.
-    raw_base = knowledge_root / "raw"
-    if raw_folder is None:
-        if raw_store is not _MISSING and not isinstance(raw_store, _storage.StorageFacade):
-            raw_folder = _storage_local.subfolder_of(Path(raw_store).expanduser(), raw_base)
-            if raw_folder is not None:
-                raw_store = raw_base
-    elif _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
-        raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
+    if not isinstance(store, _storage.StorageFacade):
+        raise TypeError(
+            f"store must be an open StorageFacade, not {type(store).__name__}: open the "
+            "knowledge root with athenaeum.storage.facade_for and name another surface "
+            "with wiki_location (athenaeum#3919)"
+        )
+    raw_base = _root_arg(store, "raw_root", location=raw_location)
+    if raw_location not in _DEFAULT_LOCATIONS:
+        # Only a location that holds raw intake: a surface's pages are not intake.
+        _storage.location_of(store, raw_base, "raw")
+    if raw_folder is not None:
+        if _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
+            raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
     # athenaeum#4159: the interrupt guard installed inside the pipeline is
     # removed here, on every exit path.
     saved_handlers = (
@@ -16840,9 +16810,9 @@ def run(
         )
     ), _restoring_signals(saved_handlers):
         return _run_pipeline(
-            raw_store=_fwd(raw_store, raw_root),
-            wiki_store=_fwd(wiki_store, wiki_root),
-            store=_fwd(store, knowledge_root),
+            store,
+            raw_location=raw_location,
+            wiki_location=wiki_location,
             dry_run=dry_run,
             max_files=max_files,
             max_api_calls=max_api_calls,
@@ -16876,6 +16846,7 @@ def run(
         )
 
 
+
 @contextlib.contextmanager
 def _restoring_signals(saved: Sequence[tuple[int, Any]]) -> Iterator[None]:
     try:
@@ -16904,9 +16875,10 @@ def _run_wiki_scans(ctx: RunContext) -> int | None:
 
 
 def _run_pipeline(
-    raw_store: _storage.StoreArg | None = None,
-    wiki_store: _storage.StoreArg | None = None,
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade,
+    *,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     dry_run: bool = False,
     max_files: int | None = None,
     max_api_calls: int | None = None,
@@ -16942,16 +16914,14 @@ def _run_pipeline(
     if started_monotonic is None:
         started_monotonic = time.monotonic()
     startup = startup_clock or phase_clock()
-    # athenaeum#3919: a root given as a store is kept, so the phases hand callees the
-    # store; a root given as a path stays a path all the way down.
-    raw_res = _given_store_res(raw_store, "raw_root")
-    wiki_res = _given_store_res(wiki_store, "wiki_root")
-    knowledge_res = _given_store_res(store, "knowledge_root")
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
+    # athenaeum#3919: the run's one store, and the locations of its wiki and raw
+    # intake. The folders below are what those locations are, for the path-based code.
+    knowledge_res = _storage.Resolved(store, None)
+    raw_res = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
+    wiki_res = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
+    knowledge_root = _root_arg(store, "knowledge_root")
+    raw_root = _root_arg(store, "raw_root", location=raw_res.location)
+    wiki_root = _root_arg(store, "wiki_root", location=wiki_res.location)
     # Issue athenaeum#540 (M25): stamp a fresh per-run correlation id so every log line
     # this run emits carries the same id (via the logconf run-id filter) — even
     # in a long-lived process that performs several runs — making a run's lines
@@ -17044,7 +17014,7 @@ def _run_pipeline(
     # is compiled or any correction is processed. The message prints the rules.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    if refuse_if_undeclared(ctx.config, _storage.as_store(_fwd(store, knowledge_root))) is not None:
+    if refuse_if_undeclared(ctx.config, store) is not None:
         return 1
 
     # athenaeum#3178: a non-boolean librarian.hold_unscreened_raw is a configuration error.
@@ -17222,7 +17192,7 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _w, _l = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+            _w, _l = wiki_res.store, wiki_res.location
             _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
@@ -17528,11 +17498,43 @@ def resolve_raw_targets(
     return sorted(files), unmatched
 
 
+#: Keywords ``ingest`` and ``session_end`` once took, or that only ``run`` takes;
+#: their ``**run_kwargs`` would otherwise swallow them (athenaeum#3919).
+_ROOT_ARGUMENTS = (
+    "raw_store",
+    "wiki_store",
+    "raw_root",
+    "wiki_root",
+    "knowledge_root",
+    "raw_folder",
+    "raw_location",
+)
+
+
+def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
+    """Raise ``TypeError`` for a root keyword, or one :func:`run` does not take, in *run_kwargs*."""
+    named = [name for name in _ROOT_ARGUMENTS if name in run_kwargs]
+    if named:
+        raise TypeError(
+            f"{function}() got an unexpected keyword argument {named[0]!r}: pass the "
+            "open store and name a wiki location with wiki_location "
+            "(athenaeum#3919)"
+        )
+    # A keyword run() does not take is refused here, at entry, so a misspelling
+    # fails a dry run too: a dry run (or a no-op incremental pass) may never
+    # call run() at all.
+    params = inspect.signature(run).parameters
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        unknown = sorted(name for name in run_kwargs if name not in params)
+        if unknown:
+            raise TypeError(f"{function}() got an unexpected keyword argument {unknown[0]!r}")
+
+
+
 def _ingest_raw_targets(
-    raw_store: _storage.StoreArg,
-    wiki_store: _storage.StoreArg,
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     targets: Sequence[str],
     manifest_path: Path,
     dry_run: bool,
@@ -17552,10 +17554,8 @@ def _ingest_raw_targets(
     file stays on disk and stays unstamped. A dry run and a nonzero compile never
     stamp.
     """
-    raw_root = _root_arg(raw_store, "raw_root")
-    wiki_root = _root_arg(wiki_store, "wiki_root")
-    knowledge_root = _root_arg(store, "knowledge_root")
-    raw_at = _root_res(raw_store, "raw_root")
+    _wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
     start = time.monotonic()
     files, unmatched = resolve_raw_targets(raw_at.store, targets, location=raw_at.location)
     outcomes: list[dict[str, Any]] = [
@@ -17581,9 +17581,8 @@ def _ingest_raw_targets(
                 continue
         run_stats: dict[str, Any] = {}
         exit_code = run(
-            raw_store=_fwd(raw_store, raw_root),
-            wiki_store=_fwd(wiki_store, wiki_root),
-            store=_fwd(store, knowledge_root),
+            store,
+            wiki_location=wiki_location,
             dry_run=dry_run,
             entity_changed_paths=set(files),
             targeted=True,
@@ -18211,10 +18210,9 @@ def _merge_set_aside(
 
 
 def ingest(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     incremental: bool = True,
     session: str | None = None,
     cache_dir: Path | None = None,
@@ -18260,27 +18258,29 @@ def ingest(
     therefore makes real, durable progress instead of leaving the stamp frozen
     behind a steady backlog.
 
+    *store* is the open store of the knowledge root and *wiki_location* a location
+    of it to compile into, ``None`` for the default one (athenaeum#3919). Raw
+    intake is the store's own. A path raises :class:`TypeError`.
+
     Issue athenaeum#3223: ``raw_targets`` (paths or globs, resolved against
-    *raw_root*) switches to a targeted compile of exactly those files -- see
+    the raw directory) switches to a targeted compile of exactly those files -- see
     :func:`_ingest_raw_targets`. It bypasses the incremental no-op gate and the
     manifest-only dry-run preview, so ``dry_run=True`` runs the compile in
     no-write mode and returns a per-file outcome for each named file.
     ``incremental`` and ``session`` do not apply to it.
     """
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
+    _refuse_root_arguments("ingest", run_kwargs)
+    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
+    raw_root = _root_arg(store, "raw_root")
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
     manifest_path = _resolve_cache_dir(cache_dir) / INGEST_MANIFEST_NAME
     if raw_targets is not None:
         return _ingest_raw_targets(
-            _fwd(raw_store, raw_root),
-            _fwd(wiki_store, wiki_root),
-            _fwd(store, knowledge_root),
+            store,
+            wiki_location=wiki_location,
             targets=raw_targets,
             manifest_path=manifest_path,
             dry_run=dry_run,
@@ -18309,11 +18309,9 @@ def ingest(
     # the operator's ``non_intake_sources`` are never compiled or drained, so
     # leaving them in made ``new_or_changed`` unable to reach zero.
     skip_sources = _RAW_SNAPSHOT_SKIP_SOURCES | frozenset(_resolve_non_intake_sources(config))
-    raw_at = _root_res(_fwd(raw_store, raw_root), "raw_root")
-    snapshot_store = _root_res(_fwd(store, knowledge_root), "knowledge_root").store
     before = _raw_hash_snapshot(
         raw_at.store,
-        snapshot_store,
+        store,
         raw_location=raw_at.location,
         session=session,
         prior_stats=raw_prior,
@@ -18325,7 +18323,7 @@ def ingest(
         if session is None
         else _raw_hash_snapshot(
             raw_at.store,
-            snapshot_store,
+            store,
             raw_location=raw_at.location,
             prior_stats=raw_prior,
             out_stats=before_all_stats,
@@ -18345,8 +18343,8 @@ def ingest(
         located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
     pending, found_aside, jsonl = _classify_ingest_backlog(
         raw_at,
-        snapshot_store,
-        wiki_at=_root_res(_fwd(wiki_store, wiki_root), "wiki_root"),
+        store,
+        wiki_at=wiki_at,
         config=config,
         reader=content_reader_for(knowledge_root, config),
         extra_roots=resolve_extra_intake_roots(knowledge_root, config=config),
@@ -18355,7 +18353,6 @@ def ingest(
     reported = _load_reported_set_aside(manifest_path)
     reported_excluded = _load_excluded(manifest_path)
     # A file the policy left out stays out until it or the policy changes.
-    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
     authority = resolve_authority_manifest_path(knowledge_root, config)
     policy = _policy_digest(
         config,
@@ -18482,9 +18479,8 @@ def ingest(
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
     exit_code = run(
-        raw_store=_fwd(raw_store, raw_root),
-        wiki_store=_fwd(wiki_store, wiki_root),
-        store=_fwd(store, knowledge_root),
+        store,
+        wiki_location=wiki_location,
         dry_run=dry_run,
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,
@@ -18495,7 +18491,7 @@ def ingest(
     )
 
     after_all = _raw_hash_snapshot(
-        raw_at.store, snapshot_store, raw_location=raw_at.location, skip_sources=skip_sources
+        raw_at.store, store, raw_location=raw_at.location, skip_sources=skip_sources
     )
     # Issue athenaeum#895: the per-file drained set. A raw file that was present before
     # the compile and is gone after it is one this run actually PROCESSED — the
@@ -18671,9 +18667,9 @@ def ingest(
 
 
 def reindex(
-    store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     cache_dir: Path | None = None,
     config: dict[str, object] | None = None,
     backend: str | None = None,
@@ -18691,14 +18687,12 @@ def reindex(
     logged warning (the same promise the generated ``athenaeum.yaml``
     comment and ``VectorBackend.query`` already make for the query side),
     and the returned ``backend_name`` reflects the backend actually used.
+
+    *store* is the open store of the knowledge root and *wiki_location* one of its
+    locations to index as the wiki, ``None`` for the default one (athenaeum#3919). A
+    path raises :class:`TypeError`.
     """
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    # athenaeum#3919: what the index builders are handed for the wiki -- the argument as
-    # given, else the knowledge store (its wiki is ``<root>/wiki``), else the directory.
-    wiki_arg: Any = _fwd(wiki_store)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=None)
+    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     from athenaeum.config import (
         resolve_embedding_model,
         resolve_index_globs,
@@ -18706,9 +18700,6 @@ def reindex(
     )
     from athenaeum.search import build_fts5_index, build_vector_index
 
-    if wiki_root is None:
-        wiki_root = knowledge_root / "wiki"
-        wiki_arg = store if isinstance(store, _storage.StorageFacade) else wiki_root
     if config is None:
         config = load_config(knowledge_root)
     resolved_cache = _resolve_cache_dir(cache_dir)
@@ -18719,10 +18710,8 @@ def reindex(
     backend_name = backend or resolve_search_backend(config)
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
-    pull_read_only_surfaces(_storage.as_store(_fwd(store, knowledge_root)), config)
+    pull_read_only_surfaces(store, config)
     indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
-    # The builders take a store and the location of its wiki in it.
-    wiki_at = _root_res(wiki_arg, "wiki_root")
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
         knowledge_root, config
@@ -18804,7 +18793,7 @@ def reindex(
 
         off_corpus.build_off_corpus_index(
             config,
-            _storage.as_store(_fwd(store, knowledge_root)),
+            store,
             resolved_cache,
             incremental=build_incremental,
         )
@@ -19021,9 +19010,9 @@ def _full_rebuild_blocker(
 
 
 def _reindex_would_change(
-    store: _storage.StoreArg,
-    wiki_store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     cache_dir: Path | None,
     config: dict[str, object],
     backend: str | None,
@@ -19070,9 +19059,10 @@ def _reindex_would_change(
     install diffs forever against a ``vector`` manifest that is never
     written (``reindex`` writes ``fts5``'s instead), always reports a
     pending change, and the athenaeum#1456 idle fast path never fires.
+
+    *store* and *wiki_location* are :func:`reindex`'s.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
-    wiki_root = _root_arg(wiki_store, "wiki_root")
+    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     from athenaeum.config import (
         resolve_index_globs,
         resolve_reindex_full_rehash_max_age_days,
@@ -19141,8 +19131,6 @@ def _reindex_would_change(
         )
         stored = None
     prior = _scan_prior(stored) if stored is not None else None
-    # athenaeum#3919: the scan takes a store and the location of its wiki.
-    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
@@ -19259,10 +19247,9 @@ class SessionEndResult:
 
 
 def session_end(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     session: str | None = None,
     incremental: bool = True,
     cache_dir: Path | None = None,
@@ -19319,34 +19306,20 @@ def session_end(
     :func:`run` (e.g. ``install_signal_handlers``). Single-flight locking is the
     caller's responsibility — the CLI wrapper holds the run lock across both
     steps.
+
+    *store* is the open store of the knowledge root and *wiki_location* a location
+    of it to compile into, ``None`` for the default one (athenaeum#3919). Raw
+    intake is the store's own. A path raises :class:`TypeError`.
     """
-    # athenaeum#3919: stores in, stores on -- the composition hands the steps the stores it
-    # was given; it falls back to the directories only for a caller that gave paths.
-    stores = (raw_store, wiki_store, store)
-    if all(isinstance(each, _storage.StorageFacade) for each in stores):
-        ingest_roots: dict[str, Any] = {
-            "raw_store": raw_store,
-            "wiki_store": wiki_store,
-            "store": store,
-        }
-        reindex_roots: dict[str, Any] = {"store": store, "wiki_store": wiki_store}
-    else:
-        ingest_roots = reindex_roots = {}
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    would_change_roots = (store, wiki_store) if reindex_roots else (knowledge_root, wiki_root)
+    _refuse_root_arguments("session_end", run_kwargs)
+    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
 
     ingest_result = ingest(
-        **(
-            ingest_roots
-            or {"raw_store": raw_root, "wiki_store": wiki_root, "store": knowledge_root}
-        ),
+        store,
+        wiki_location=wiki_location,
         incremental=incremental,
         session=session,
         cache_dir=cache_dir,
@@ -19407,8 +19380,8 @@ def session_end(
     should_reindex = gate_open and compile_ran
     if gate_open and not compile_ran:
         reindex_would_change = _reindex_would_change(
-            would_change_roots[0],
-            would_change_roots[1],
+            store,
+            wiki_location=wiki_location,
             cache_dir=cache_dir,
             config=config,
             backend=backend,
@@ -19441,7 +19414,8 @@ def session_end(
         sys.stderr.flush()
         try:
             backend_name, reindex_pages = reindex(
-                **(reindex_roots or {"store": knowledge_root, "wiki_store": wiki_root}),
+                store,
+                wiki_location=wiki_location,
                 cache_dir=cache_dir,
                 config=config,
                 backend=backend,
@@ -19463,8 +19437,8 @@ def session_end(
         # WOULD touch via a manifest hash-diff (the SAME delta reindex applies)
         # WITHOUT opening chromadb or loading any embedding model.
         reindex_would_change = _reindex_would_change(
-            would_change_roots[0],
-            would_change_roots[1],
+            store,
+            wiki_location=wiki_location,
             cache_dir=cache_dir,
             config=config,
             backend=backend,
@@ -19482,13 +19456,12 @@ def session_end(
 
         # Keep the wiki's location: a surface wiki's page texts are its own,
         # not the default wiki's (athenaeum#3919).
-        reference_res = _storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root")
         push_metrics.run_reference_determination(
             session,
             cache_dir=cache_dir,
             config=config,
-            store=reference_res.store,
-            location=reference_res.location,
+            store=wiki_at.store,
+            location=wiki_at.location,
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's
@@ -19533,7 +19506,7 @@ def session_end(
 
     liveness = push_metrics.check_sidecar_liveness(
         cache_dir=cache_dir,
-        store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
+        store=store,
     )
     # athenaeum#1592: STALE is warned exactly like FAIL — a ledger that has
     # stopped advancing is the same "fail loud" case as one whose recent

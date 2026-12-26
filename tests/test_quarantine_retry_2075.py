@@ -40,6 +40,7 @@ from athenaeum.quarantine import (
     read_quarantine_ledger,
     requeue_legacy_quarantine,
 )
+from athenaeum.storage import facade_for
 from tests.test_librarian_deadline import _seed_knowledge_root
 from tests.test_librarian_quarantine import _entity_pages, _make_over_budget_client
 
@@ -278,9 +279,7 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_store=root / "raw",
-            wiki_store=wiki,
-            store=root,
+            facade_for(root),
             max_api_calls=1000,
             max_runtime=0,
             out_run_stats=stats,

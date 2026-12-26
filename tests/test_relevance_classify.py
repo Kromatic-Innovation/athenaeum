@@ -131,9 +131,7 @@ def _run(root: Path, monkeypatch, responder, *, batch: bool, expect_rc: int = 0)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
     held = _store_at(root)
     rc = run(
-        raw_store=held,
-        wiki_store=held,
-        store=held,
+        held,
         max_api_calls=100,
         batch_mode=batch,
     )

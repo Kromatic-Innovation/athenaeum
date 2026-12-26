@@ -170,7 +170,7 @@ def test_librarian_runs_do_not_accumulate_open_stores_or_collect(
 
     def one_run() -> int:
         librarian.run(
-            raw_store=store, wiki_store=store, store=store, max_api_calls=100, max_runtime=0
+            store, max_api_calls=100, max_runtime=0
         )
         return len(facade_module._OPEN_FACADES)
 

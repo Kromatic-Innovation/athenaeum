@@ -267,7 +267,7 @@ def test_librarian_run_reports_and_leaves_the_store_untouched(
     before = (kr / "recipes" / "loaf.md").read_bytes()
     with caplog.at_level(logging.INFO):
         kb_store = _store_over(kr)
-        librarian.run(kb_store, kb_store, kb_store, merge_only=True)
+        librarian.run(kb_store, merge_only=True)
     assert "store 'recipes' not mounted: no-read-right" in caplog.text
     assert "unmounted=recipes=no-read-right" in caplog.text
     assert (kr / "recipes" / "loaf.md").read_bytes() == before
@@ -295,6 +295,6 @@ def test_run_start_reports_only_surfaces_the_gather_checks(
         subprocess.run(["git", *args], cwd=kr, check=True, capture_output=True)
     with caplog.at_level(logging.INFO):
         kb_store = _store_over(kr)
-        librarian.run(kb_store, kb_store, kb_store, merge_only=True)
+        librarian.run(kb_store, merge_only=True)
     assert "not mounted" not in caplog.text
     assert "unmounted=" not in caplog.text

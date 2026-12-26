@@ -212,7 +212,7 @@ class TestRunSummaryAttribution:
         )
         caplog.set_level(logging.INFO, logger="athenaeum")
         with _store_over(root) as store:
-            rc = run(raw_store=store, wiki_store=store, store=store, max_api_calls=100)
+            rc = run(store, max_api_calls=100)
         assert rc == 0  # attribution is observability-only; exit code unaffected
         return _summary_line(caplog)
 

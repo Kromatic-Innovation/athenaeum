@@ -114,9 +114,7 @@ class TestCallerScopedPinIsStillFairlyScheduled:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=6,
             max_api_calls=100,
             entity_changed_paths=_all_raw_paths(root),
@@ -142,9 +140,7 @@ class TestCallerScopedPinIsStillFairlyScheduled:
         )
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=8,
             max_api_calls=100,
             entity_changed_paths=_all_raw_paths(root),
@@ -170,9 +166,7 @@ class TestCallerScopedPinIsStillFairlyScheduled:
         )
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=3,
             max_api_calls=100,
             entity_changed_paths={mine.resolve()},
@@ -237,9 +231,7 @@ class TestStuckFilesDoNotConsumeWindowSlots:
         )
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=4,
             max_api_calls=100,
         )
@@ -264,9 +256,7 @@ class TestStuckFilesDoNotConsumeWindowSlots:
         )
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=10,
             max_api_calls=100,
         )
@@ -309,9 +299,7 @@ class TestWindowCompositionIsReported:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_files=6,
                 max_api_calls=100,
             )
@@ -343,9 +331,7 @@ class TestWindowCompositionIsReported:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_files=10,
                 max_api_calls=100,
             )

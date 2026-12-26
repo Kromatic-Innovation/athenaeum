@@ -33,7 +33,7 @@ def _root(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _fake_run(root: Path, code: int, drains: int) -> Callable[..., int]:
-    def _run(**_kwargs: Any) -> int:
+    def _run(*args: object, **_kwargs: Any) -> int:
         for path in sorted((root / "raw" / "sessions").glob("*.md"))[:drains]:
             path.unlink()
         return code

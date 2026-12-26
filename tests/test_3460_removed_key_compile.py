@@ -20,6 +20,7 @@ import pytest
 from athenaeum.cli import main as cli_main
 from athenaeum.config import parse_config
 from athenaeum.librarian import run
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
 from tests.test_session_end import _write_tier0_raw
 
@@ -64,7 +65,7 @@ def _queue_correction_batch(root: Path) -> Path:
 
 
 def _run(root: Path) -> int:
-    return run(raw_store=root / "raw", wiki_store=root / "wiki", store=root)
+    return run(facade_for(root))
 
 
 _REMOVED_KEY_YAML = (

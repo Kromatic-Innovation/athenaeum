@@ -134,7 +134,7 @@ def run_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     """Stand in for the librarian and the post-run index refresh; record each call."""
     calls: list[dict[str, object]] = []
 
-    def fake_run(**kwargs: object) -> int:
+    def fake_run(*args: object, **kwargs: object) -> int:
         calls.append(kwargs)
         return 0
 

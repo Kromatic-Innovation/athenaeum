@@ -1463,9 +1463,7 @@ class TestRetireIntegrationViaRun:
         from athenaeum.models import parse_frontmatter
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
         )
         assert rc == 0
@@ -1494,9 +1492,7 @@ class TestRetireIntegrationViaRun:
         from athenaeum.models import parse_frontmatter
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
         )
         assert rc == 0
         assert not _raw_file(retire_root).exists()
@@ -1520,9 +1516,7 @@ class TestRetireIntegrationViaRun:
         (scope_dir / "sess-live.jsonl").write_text("{}", encoding="utf-8")
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             projects_root=projects_root,
             live_session_guard=False,
         )
@@ -1537,9 +1531,7 @@ class TestRetireIntegrationViaRun:
         from athenaeum.models import parse_frontmatter
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
             retire=False,
         )
@@ -1567,9 +1559,7 @@ class TestRetireIntegrationViaRun:
         )
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
         )
         assert rc == 0
@@ -1591,9 +1581,7 @@ class TestRetireIntegrationViaRun:
         (scope_dir / "sess-live.jsonl").write_text("{}", encoding="utf-8")
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
             projects_root=projects_root,
         )
@@ -1615,9 +1603,7 @@ class TestRetireIntegrationViaRun:
         (scope_dir / "sess-live.jsonl").write_text("{}", encoding="utf-8")
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
             projects_root=projects_root,
             live_session_guard=False,
@@ -1647,9 +1633,7 @@ class TestRetireIntegrationViaRun:
         (scope_dir / "sess-live.jsonl").write_text("{}", encoding="utf-8")
 
         rc = run(
-            raw_store=_store_over(retire_root),
-            wiki_store=_store_over(retire_root),
-            store=_store_over(retire_root),
+            _store_over(retire_root),
             merge_only=True,
             projects_root=projects_root,
         )
@@ -1676,9 +1660,7 @@ class TestRetireIntegrationViaRun:
 
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
             rc = run(
-                raw_store=_store_over(retire_root),
-                wiki_store=_store_over(retire_root),
-                store=_store_over(retire_root),
+                _store_over(retire_root),
                 merge_only=True,
                 projects_root=projects_root,
             )

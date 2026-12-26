@@ -520,6 +520,7 @@ wa2-models,tests/test_ingest_index_rebuild_4197.py
 wb03-pii-attribution,tests/test_ingest_noop_pass_4164.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
+wl1-wl3-librarian,tests/test_ingest_store_signatures_3919.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
 wb10-merge-dedupe,tests/test_ingest_tick_scan_resume.py
 wl1-wl3-librarian,tests/test_ingest_waiting_4159.py

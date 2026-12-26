@@ -299,7 +299,7 @@ class TestSessionEndGuard:
 # ---------------------------------------------------------------------------
 
 
-def _never_call_run(**_kwargs: object) -> int:
+def _never_call_run(*args: object, **_kwargs: object) -> int:
     raise AssertionError(
         "athenaeum.librarian.run must not be called while the compile "
         "aspect is disabled"
@@ -405,7 +405,7 @@ class TestRunGuard:
 
         called: dict[str, bool] = {}
 
-        def fake_run(**_kwargs: object) -> int:
+        def fake_run(*args: object, **_kwargs: object) -> int:
             called["hit"] = True
             return 0
 

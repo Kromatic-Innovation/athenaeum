@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.cli import EXIT_LOCK_HELD, main
+from athenaeum.storage import facade_for
 
 # ---------------------------------------------------------------------------
 # fixtures / helpers
@@ -104,9 +105,7 @@ class TestIngestEngineTier0:
         cache = tmp_path / "cache"
 
         result = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -132,9 +131,7 @@ class TestIngestEngineTier0:
         cache = tmp_path / "cache"
 
         first = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -142,9 +139,7 @@ class TestIngestEngineTier0:
 
         # Nothing new since the last ingest → fast no-op, no compile.
         second = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -177,9 +172,7 @@ class TestIngestEngineTier0:
 
         # Incremental with an empty-but-present stamp and no raw files → no-op.
         inc = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -188,9 +181,7 @@ class TestIngestEngineTier0:
 
         # --full ignores the stamp and runs the compile.
         full = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=False,
             cache_dir=cache,
         )
@@ -210,9 +201,7 @@ class TestIngestEngineTier0:
         monkeypatch.setattr(lib, "run", lambda *a, **k: 1)  # simulate failure
 
         result = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -243,9 +232,7 @@ class TestIngestEngineTier0:
         cache = tmp_path / "cache"
 
         first = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
             max_files=1,  # truncate: one file compiled, one left beyond the window
@@ -267,9 +254,7 @@ class TestIngestEngineTier0:
         # The next ingest must actually pick up the remainder (no false no-op)
         # and compile it, leaving the intake drained and fully stamped.
         second = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -300,9 +285,7 @@ class TestIngestEngineTier0:
 
         # A different session sees nothing new → no-op.
         other = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             session="sess-OTHER",
             cache_dir=cache,
@@ -311,9 +294,7 @@ class TestIngestEngineTier0:
 
         # The owning session sees the new file → compiles.
         owner = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             session="sess-XYZ",
             cache_dir=cache,
@@ -369,9 +350,7 @@ class TestIngestPerFileStamping:
         cache = tmp_path / "cache"
 
         result = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
             max_files=2,  # two compiled, one left beyond the window
@@ -398,9 +377,7 @@ class TestIngestPerFileStamping:
         _write_tier0_raw(root, "p-0002", "Bob", "20240410T130000Z", "bbbbbbbb")
         cache = tmp_path / "cache"
         kwargs = {
-            "raw_store": root / "raw",
-            "wiki_store": root / "wiki",
-            "store": root,
+            "store": facade_for(root),
             "incremental": True,
             "cache_dir": cache,
         }
@@ -449,9 +426,7 @@ class TestIngestPerFileStamping:
 
         for expected_stamped in (1, 2, 3):
             result = ingest(
-                raw_store=root / "raw",
-                wiki_store=root / "wiki",
-                store=root,
+                facade_for(root),
                 incremental=True,
                 cache_dir=cache,
                 max_files=1,
@@ -483,9 +458,7 @@ class TestIngestPerFileStamping:
         monkeypatch.setattr(lib, "run", lambda *a, **k: 0)
 
         result = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -496,9 +469,7 @@ class TestIngestPerFileStamping:
         assert len(_pending(root)) == 1
 
         again = lib.ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )
@@ -523,9 +494,7 @@ class TestIngestPerFileStamping:
         )
 
         result = ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=cache,
         )

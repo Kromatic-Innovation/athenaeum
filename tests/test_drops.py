@@ -674,7 +674,7 @@ class TestEntityLoopIntegration:
             monkeypatch.setenv(key, value)
 
         held = _store_at(root)
-        run(raw_store=held, wiki_store=held, store=held)
+        run(held)
         return root
 
     def test_classify_empty_writes_drop_row_and_deletes_file(
@@ -768,7 +768,7 @@ class TestEntityLoopIntegration:
         assert resolve_drop_action(cfg) == "quarantine"
 
         held = _store_at(root)
-        run(raw_store=held, wiki_store=held, store=held)
+        run(held)
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert not raw_path.exists()
@@ -818,7 +818,7 @@ class TestEntityLoopIntegration:
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         held = _store_at(root)
         with pytest.raises(OSError, match="simulated"):
-            run(raw_store=held, wiki_store=held, store=held)
+            run(held)
 
         # The raw file was never touched -- disposal failed before anything
         # else happened to it.

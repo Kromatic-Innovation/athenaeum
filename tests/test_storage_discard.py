@@ -36,6 +36,7 @@ from athenaeum.storage import (
     configured_routes,
     discard_counts,
     discarded_page_types,
+    facade_for,
     reset_discard_counts,
     route_for,
     route_for_sensitivity_class,
@@ -541,7 +542,7 @@ def test_run_refuses_at_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         librarian, "load_config", lambda _root: {"sensitivity": {"routing": {"enabled": True}}}
     )
     code = librarian.run(
-        raw_store=knowledge / "raw", wiki_store=knowledge / "wiki", store=knowledge
+        facade_for(knowledge)
     )
     assert code == 1
 

@@ -203,9 +203,7 @@ def _phase_origin_stamp_scenario(
     def run_() -> None:
         with RunLock(knowledge_root) as lock:
             code = run(  # intake._stamp_in_place: put (the recovered originSessionId)
-                raw_store=knowledge_root / "raw",
-                wiki_store=knowledge_root / "wiki",
-                store=knowledge_root,
+                facade_for(knowledge_root),
                 projects_root=projects_root,
                 lock=lock,
             )
@@ -284,9 +282,7 @@ def _merge_only_scenario(
 
     def run_() -> None:
         code = run(  # merge._route_merged_entry_write + mkdir
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             merge_only=True,
         )
         assert code == 0

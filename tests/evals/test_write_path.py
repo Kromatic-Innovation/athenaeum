@@ -451,7 +451,7 @@ def test_compile_observation_stream_writes_athenaeum_yaml_pinning_every_model_kn
 def test_compile_observation_stream_raises_on_error_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("tests.evals.write_path.librarian_run", lambda **kwargs: 1)
+    monkeypatch.setattr("tests.evals.write_path.librarian_run", lambda store, **kwargs: 1)
     responder, _ = _make_stub_responder()
     client = FakeLLMClient(responder=responder)
 
@@ -465,7 +465,7 @@ def test_compile_observation_stream_raises_on_refusal_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "tests.evals.write_path.librarian_run", lambda **kwargs: EXIT_LIBRARIAN_REFUSAL
+        "tests.evals.write_path.librarian_run", lambda store, **kwargs: EXIT_LIBRARIAN_REFUSAL
     )
     responder, _ = _make_stub_responder()
     client = FakeLLMClient(responder=responder)
@@ -484,7 +484,7 @@ def test_compile_observation_stream_returns_partial_outcome_on_graceful_partial(
     its (possibly incomplete) store back, with ``CompileOutcome.partial``
     naming the fact."""
     monkeypatch.setattr(
-        "tests.evals.write_path.librarian_run", lambda **kwargs: EXIT_GRACEFUL_PARTIAL
+        "tests.evals.write_path.librarian_run", lambda store, **kwargs: EXIT_GRACEFUL_PARTIAL
     )
     responder, _ = _make_stub_responder()
     client = FakeLLMClient(responder=responder)

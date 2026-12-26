@@ -31,7 +31,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_knowledge_root, _resolve_wiki_root
+import pytest
+
+from athenaeum._cli_shared import (
+    _resolve_knowledge_root,
+    _resolve_wiki_root,
+    refresh_index_after_run,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -143,3 +149,38 @@ class TestResolveWikiRoot:
     def test_none_path_falls_back_to_default_knowledge_root(self) -> None:
         result = _resolve_wiki_root(_args(None))
         assert result == DEFAULT_KNOWLEDGE_ROOT.expanduser().resolve() / "wiki"
+
+
+def test_the_index_refresh_after_a_run_indexes_the_named_wiki(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # athenaeum#3919: a named wiki is indexed as its location of the store.
+    from athenaeum.storage import facade_for, location_of
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw").mkdir()
+    (root / "shared").mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    shared:\n"
+        "      backing_store: markdown\n      surface_root: shared\n",
+        encoding="utf-8",
+    )
+    store = facade_for(root)
+    calls: list[tuple[str, object, object]] = []
+
+    def _would_change(given: object, **kwargs: object) -> int:
+        calls.append(("would_change", given, kwargs["wiki_location"]))
+        return 1
+
+    def _reindex(given: object, **kwargs: object) -> tuple[str, int]:
+        calls.append(("reindex", given, kwargs["wiki_location"]))
+        return "fts5", 1
+
+    monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
+    monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
+
+    refresh_index_after_run(store, tmp_path / "cache", wiki=root / "shared")
+
+    location = location_of(store, root / "shared", "wiki")
+    assert calls == [("would_change", store, location), ("reindex", store, location)]

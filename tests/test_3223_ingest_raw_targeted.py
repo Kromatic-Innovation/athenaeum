@@ -95,8 +95,6 @@ def _ingest(root: Path, tmp_path: Path, *targets: str, **kw: Any) -> lib.IngestR
     store = _store(root)
     return ingest(
         store,
-        store,
-        store,
         cache_dir=tmp_path / "cache",
         raw_targets=list(targets),
         **kw,
@@ -489,9 +487,9 @@ class TestDryRun:
         seen: list[dict[str, Any]] = []
         real_run = lib.run
 
-        def spy(**kwargs: Any) -> int:
+        def spy(*args: Any, **kwargs: Any) -> int:
             seen.append(kwargs)
-            return real_run(**kwargs)
+            return real_run(*args, **kwargs)
 
         monkeypatch.setattr(lib, "run", spy)
         result = _ingest(root, tmp_path, "sessions/*.md", dry_run=True)
@@ -634,8 +632,6 @@ class TestPhaseGating:
         store = _store(root)
         ingest(
             store,
-            store,
-            store,
             cache_dir=tmp_path / "cache",
             max_api_calls=50,
         )
@@ -676,8 +672,6 @@ class TestPhaseGating:
         stats: dict[str, Any] = {}
         store = _store(root)
         rc = lib.run(
-            store,
-            store,
             store,
             max_api_calls=50,
             out_run_stats=stats,
