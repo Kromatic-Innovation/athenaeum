@@ -47,6 +47,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
 import athenaeum.storage.registry as _registry
+from athenaeum.config import resolve_access_declared
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -2340,6 +2341,21 @@ class StorageFacade:
         return (
             ledger_bounds.Bounds.from_config(self._config),
             resolve_access_own_reads(self._config) == "counts",
+        )
+
+    def _refuses_all_that(self, config: dict[str, Any]) -> bool:
+        """Whether this store already refuses every write that *config* would refuse.
+
+        It does when it was opened with the same settings (as they were then: a
+        dictionary changed afterwards does not count) and, where they declare an access
+        policy, under an authorizer that enforces one. An authorizer the caller passes is
+        trusted to enforce it: the check is only that it is not the default one.
+        """
+        opened = self._description
+        if opened is None or opened.fingerprint != _config_fingerprint(config):
+            return False
+        return not resolve_access_declared(config) or not isinstance(
+            self._authorizer, DefaultAuthorizer
         )
 
     def _gate(

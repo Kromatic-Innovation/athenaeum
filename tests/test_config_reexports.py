@@ -450,6 +450,7 @@ PINNED: dict[str, tuple[str, ...]] = {
         "resolve_sensitivity_classes",
         "resolve_sensitivity_routing",
         "resolve_storage_adapters",
+        "resolve_storage_config_with_adapter",
         "resolve_storage_git_hooks_and_signing",
         "resolve_storage_history",
         "resolve_storage_intake_roots",
