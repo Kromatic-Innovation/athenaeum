@@ -12875,6 +12875,19 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     _batch_wiki = _wiki_res(ctx)
                     _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
                     _base_skipped = ctx.total_skipped
+                    # athenaeum#765: the same mark, over one index for the run
+                    # (athenaeum#883), as the synchronous loop below builds it.
+                    _bounce_mark = functools.partial(
+                        tier0_bounce_mark,
+                        store=_batch_wiki.store,
+                        config=ctx.config,
+                        excluded_index=ExcludedRecordIndex(
+                            _storage.record_destination(
+                                ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
+                            ).root
+                        ),
+                        location=_batch_wiki.location,
+                    )
                     with (
                         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
                         _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
@@ -12931,6 +12944,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             knowledge_store=_batch_knowledge,
                             excluded_indexes=_batch_excluded_indexes(ctx),
                             on_file_done=ctx.batch_file_counter(),
+                            bounce_mark=_bounce_mark,
                         )
                     # athenaeum#4159: added to what the collect phase applied.
                     ctx.total_created = _base[0] + outcome.created
