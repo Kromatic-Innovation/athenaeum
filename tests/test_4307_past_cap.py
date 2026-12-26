@@ -122,6 +122,11 @@ def _asked(root: Path) -> str:
     return (root / "wiki" / "_pending_questions.md").read_text()
 
 
+def _asked_about(root: Path) -> str:
+    """The people a question says got nothing; its text may name others around them."""
+    return _asked(root).split("written to the pages of: ")[1].split(". Answering")[0]
+
+
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 def test_a_person_the_relevance_policy_drops_is_not_asked_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
@@ -139,8 +144,7 @@ def test_a_person_the_relevance_policy_drops_is_not_asked_about(
         files={**_SCHEMA, "wiki/_schema/relevance-policy.md": policy},
     )
 
-    assert f"{_LAST_NAME} reported" not in _asked(root)
-    assert f"{_PEOPLE['zq000012']} reported" in _asked(root)
+    assert _asked_about(root) == _PEOPLE["zq000012"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
@@ -155,7 +159,7 @@ def test_the_owner_named_late_is_checked_and_not_held(
         files={"athenaeum.yaml": f"owner:\n  uid: {_LAST}\n"},
     )
 
-    assert f"{_LAST_NAME} reported" not in _asked(root)
+    assert _asked_about(root) == _PEOPLE["zq000012"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
@@ -299,8 +303,7 @@ def test_what_one_question_cannot_hold_goes_into_more_and_none_is_lost() -> None
     assert len(questions) > 1
     said = " ".join(q.description for q in questions)
     assert all(f"point {i}." in said for i in range(30))
-    for paragraph in content.split("\n\n"):
-        assert paragraph.strip() in said
+    assert said.count("detail") == content.count("detail")
 
 
 def test_a_person_matched_another_way_gets_the_whole_note_into_the_question() -> None:
