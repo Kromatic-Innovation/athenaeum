@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import librarian, stuck_ledger
+from athenaeum import _cmd_index, batch, batch_state, librarian, stuck_ledger
 from athenaeum.cli import main
 from athenaeum.doctor import check_batch_request_errors
 from athenaeum.storage import facade_for
@@ -384,3 +384,209 @@ def test_files_that_keep_failing_as_whole_batches_are_reported_not_set_aside(
     before = len(client.batches.submitted)
     _run(root)
     assert len(client.batches.submitted) == before + 1  # still retried
+
+
+# -- athenaeum#4222 follow-up -----------------------------------------------------------
+
+
+def test_two_bad_files_that_come_back_alone_are_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch, only="WidgetC")
+    _erroring(client, monkeypatch, only="WidgetD")
+    threshold = librarian.librarian_stuck_file_threshold({})
+
+    _attempts(root, threshold + 3)
+
+    assert _failures(root) == {(threshold, True, 0)}
+    assert len(_ledger(root)) == 2
+    assert [len(s) for s in client.batches.submitted][2:] == [2] * (threshold - 1)
+
+
+def _faulted(results: dict[str, str]) -> set[str]:
+    """The custom ids of *results* (``cid -> error type or ""``) in a fault group."""
+    batch_results = batch.BatchResults({cid: None for cid in results})
+    batch_results.errors.update(
+        {cid: (kind, "no") for cid, kind in results.items() if kind}
+    )
+    return {cid for cid in results if batch_results.fault_of(cid)}
+
+
+_BAD = "invalid_request_error"
+
+
+@pytest.mark.parametrize(
+    ("results", "faulted"),
+    [
+        ({"t3-0-c0": _BAD, "t3-0-c1": _BAD}, set()),
+        ({"t2-0": _BAD, "t2-1": _BAD}, {"t2-0", "t2-1"}),
+        (
+            {"t3-0-c0": "", "t3-1-c0": "", "t3-0-m0": _BAD, "t3-1-m0": _BAD},
+            {"t3-0-m0", "t3-1-m0"},
+        ),
+        ({"t3-0-m0": _BAD, "t3-1-m0": "", "t3-2-c0": _BAD}, set()),
+        ({"t3-0-m0": _BAD, "t3-1-m0": "request_too_large"}, set()),
+    ],
+    ids=["one-file", "two-files", "only-merges", "a-merge-works", "two-types"],
+)
+def test_a_fault_is_judged_over_files_and_for_each_kind_of_request(
+    results: dict[str, str], faulted: set[str]
+) -> None:
+    assert _faulted(results) == faulted
+
+
+def _ending(client: Any, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    """Every request ends *outcome* (``expired`` or ``canceled``)."""
+    real = client.batches.results
+
+    def results(batch_id: str) -> Any:
+        for entry in real(batch_id):
+            yield SimpleNamespace(
+                custom_id=entry.custom_id, result=SimpleNamespace(type=outcome)
+            )
+
+    monkeypatch.setattr(client.batches, "results", results)
+
+
+@pytest.mark.parametrize("outcome", ["expired", "canceled"])
+def test_a_request_that_expired_or_was_canceled_waits_too(
+    outcome: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _ending(client, monkeypatch, outcome)
+
+    for _ in range(4):
+        _tick(root, capsys)
+
+    assert len(client.batches.submitted) == 1
+    assert {(e["failures"], e["waits"]) for e in _ledger(root).values()} == {(0, 1)}
+    _end_waits(root)
+    assert _tick(root, capsys)["trigger"] == "retry-due"
+
+
+@pytest.mark.parametrize("error_type", ["not_found_error", "overloaded_error", "api_error"])
+def test_a_lone_file_that_keeps_failing_is_reported(
+    error_type: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    for extra in _raws(root)[1:]:
+        extra.unlink()
+    _erroring(client, monkeypatch, error_type)
+    store = facade_for(root, {})
+
+    _attempts(root, 5)
+
+    check = check_batch_request_errors(store, {})
+    assert check.status == "warn" and check.detail.startswith("1 raw file(s)")
+
+
+def test_a_wait_left_by_a_clock_moved_back_is_due() -> None:
+    now = datetime.now(timezone.utc)
+    ahead = (now + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entry = {"failures": 0, "waits": 2, "last_failed": ahead}
+
+    assert librarian._stuck_backoff_window_open(entry, base_seconds=1, now=now) is False
+
+
+@pytest.mark.parametrize("bad", ["2", [], None, -1, True])
+def test_a_count_of_the_wrong_type_does_not_stop_a_run(
+    bad: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch)
+    _run(root)
+    path = root / "wiki" / stuck_ledger.STUCK_MANIFEST_NAME
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for entry in document["files"].values():
+        entry["waits"] = entry["faults"] = bad
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    assert _tick(root, capsys)["trigger"]
+    assert _run(root) in (0, 1)
+
+    assert all(type(e.get("waits", 0)) is int for e in _ledger(root).values())
+
+
+def _due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[Path, set[str]]:
+    """Five files whose wait has ended, and the last run stamped."""
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch)
+    _tick(root, capsys)
+    _tick(root, capsys)
+    _end_waits(root)
+    return root, set(_ledger(root))
+
+
+def _trigger(root: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    capsys.readouterr()
+    main(
+        ["ingest", "--evaluate-only", "--path", str(root)]
+        + ["--cache-dir", str(root.parent / "tick-cache")]
+    )
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])["trigger"]
+
+
+@pytest.mark.parametrize("held_by", ["a-lease", "an-orphaned-batch"])
+def test_a_due_file_something_else_holds_fires_nothing(
+    held_by: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, refs = _due(tmp_path, monkeypatch, capsys)
+    assert _trigger(root, capsys) == "retry-due"
+    if held_by == "a-lease":
+        monkeypatch.setattr(batch_state, "leased_refs", lambda *_a, **_k: set(refs))
+    else:
+        monkeypatch.setattr(batch, "orphaned_refs", lambda *_a, **_k: set(refs))
+
+    assert _trigger(root, capsys) == "none"
+
+
+def test_a_due_file_fires_ahead_of_a_pending_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, _refs = _due(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(_cmd_index, "_batch_poll_due", lambda _config: True)
+
+    assert _trigger(root, capsys) == "retry-due"
+
+
+def test_an_edited_file_starts_its_counts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    for extra in _raws(root)[1:]:
+        extra.unlink()
+    _erroring(client, monkeypatch)
+    _attempts(root, 2)
+    assert {(e["failures"], e["waits"]) for e in _ledger(root).values()} == {(2, 2)}
+    _raws(root)[0].write_text("A rewritten fact.\n", encoding="utf-8")
+
+    _run(root)
+
+    assert {(e["failures"], e["waits"]) for e in _ledger(root).values()} == {(1, 1)}
+
+
+def test_a_backoff_base_of_zero_disables_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch)
+
+    _run(root)
+    _run(root)
+
+    assert len(client.batches.submitted) == 2

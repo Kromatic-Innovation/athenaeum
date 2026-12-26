@@ -262,13 +262,24 @@ def _write_manifest(
         _LOADED[key] = version
 
 
+def _with_counts(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* with a ``waits`` or ``faults`` that is not a count read as ``0``."""
+    bad = {
+        key: 0
+        for key in ("waits", "faults")
+        if key in entry and (type(entry[key]) is not int or entry[key] < 0)
+    }
+    return {**entry, **bad} if bad else entry
+
+
 def request_errors_needing_a_person(
     ledger: dict[str, dict[str, Any]], after: int
 ) -> list[str]:
-    """Refs whose whole batch has errored *after* or more times in a row (athenaeum#4222).
+    """Refs whose requests failed *after* or more times in a row without counting.
 
-    They are never set aside and go on being retried, so only a person who
-    reads about them will end it.
+    athenaeum#4222: a fault, or an error that is not about the request. They are
+    never set aside and go on being retried, so only a person who reads about them
+    will end it.
     """
     return sorted(
         ref
@@ -298,7 +309,7 @@ def load_stuck_ledger(
     # Keep only well-shaped entries; drop anything a future/older schema wrote,
     # and drop any entry escalated against a now-retired error class.
     return {
-        ref: entry
+        ref: _with_counts(entry)
         for ref, entry in files.items()
         if isinstance(entry, dict)
         and isinstance(entry.get("failures"), int)

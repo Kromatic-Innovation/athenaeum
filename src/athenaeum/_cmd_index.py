@@ -1099,6 +1099,7 @@ def _evaluate_ingest_trigger(
     from datetime import datetime, timezone
 
     from athenaeum import batch_state
+    from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
     from athenaeum.intake_waiting import held_raw_refs
     from athenaeum.librarian import (
@@ -1127,6 +1128,8 @@ def _evaluate_ingest_trigger(
     # athenaeum#4192: nor is one already leased to a batch; the batch poll has it.
     leased = batch_state.leased_refs(batch_state.resolve_cache_dir())
     held = {**held, **dict.fromkeys(leased, "leased")}
+    # athenaeum#4222: nor is one only an orphaned batch's reservation names.
+    held = {**held, **dict.fromkeys(orphaned_refs(store), "orphaned")}
     backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location
