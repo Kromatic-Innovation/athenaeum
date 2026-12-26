@@ -298,8 +298,9 @@ class TestPhase2aStrictness:
         [
             {"candidate_uid": "abc123", "observations": "Leads the project."},
             {"candidate_uid": 19052, "observations": "x", "category": None, "confidence": "low"},
+            {"candidate_uid": "abc123", "name": None, "observations": "x"},
         ],
-        ids=["hint", "hint-with-category"],
+        ids=["hint", "hint-with-category", "hint-with-null-name"],
     )
     def test_tier2_accepts_the_person_hint_shape(
         self, item: dict[str, object], caplog: pytest.LogCaptureFixture

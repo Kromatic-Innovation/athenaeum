@@ -1018,6 +1018,7 @@ def recall_search(
     tool_use_id: str | None = None,
     session_resolver: Any | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    contacts_pinned_off: bool = False,
 ) -> str:
     """Search the knowledge wiki for pages relevant to *query*.
 
@@ -1167,6 +1168,7 @@ def recall_search(
         usage_classes=usage_classes,
         cache_dir=cache_dir,
         vault_read_allowed=vault_read_allowed,
+        contacts_pinned_off=contacts_pinned_off,
     )
     if handle_resolution is not None:
         # Issue athenaeum#1002: `contact_values[].source` can carry a raw
@@ -1216,6 +1218,7 @@ def entity_read(
     cache_dir: Path | None = None,
     sensitive_reads: bool = True,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    contacts_pinned_off: bool = False,
 ) -> str:
     """Read one entity's page by uid, with excluded-field inclusion gated by a flag.
 
@@ -1362,7 +1365,17 @@ def entity_read(
     # that changed, rather than by reading the whole surface for every request. A
     # surface that is not excluded is the wiki itself and is never indexed.
     excluded_index = None
-    if cache_dir is not None and is_excluded(surface_class, config):
+    from athenaeum.identity_resolution import contact_details_readable
+
+    # athenaeum#4229: decided before any record is looked up.
+    contacts_withheld = _vault_page is None and not contact_details_readable(
+        knowledge_store,
+        config,
+        surface_class,
+        vault_read_allowed,
+        pinned_off=contacts_pinned_off,
+    )
+    if not contacts_withheld and cache_dir is not None and is_excluded(surface_class, config):
         from athenaeum.identity_resolution import prepare_excluded_index
 
         excluded_index = prepare_excluded_index(
@@ -1383,6 +1396,7 @@ def entity_read(
         include_excluded=include_excluded,
         usage_classes=usage_classes,
         entity_index=entity_index,
+        contacts_withheld=contacts_withheld,
     )
     if result is None:
         return json.dumps(
@@ -1393,6 +1407,8 @@ def entity_read(
     # value straight from a bare YAML date — coerce it to ISO-8601 rather
     # than letting `json.dumps` raise on it.
     payload = result.to_dict()
+    if contacts_withheld:
+        payload["contact_details_withheld"] = True
     if not sensitive_reads:
         # Issue athenaeum#2383: say the pin acted. Without this, a withheld
         # read is indistinguishable from an entity with no excluded record,
@@ -3920,7 +3936,9 @@ def read_entity_tool_docstring() -> str:
         default ``False``, each withheld field is reported as a redaction
         marker (naming the field and that a value exists, never the value)
         rather than silently omitted — so an entity with a withheld field and
-        an entity with no such field at all stay distinguishable. With
+        an entity with no such field at all stay distinguishable. A caller with no
+        read right on the records gets ``contact_details_withheld: true`` in place of
+        markers, the same whether or not there is a record. With
         ``include_sensitive=True``, the actual values are included, read from
         whichever surface the class resolves to; this tool never constructs
         that path itself.
@@ -5226,6 +5244,7 @@ def create_server(
             tool_use_id=active_tool_use_id(),
             session_resolver=_session_resolver,
             vault_read_allowed=vault_gate,
+            contacts_pinned_off=_contacts_pinned_off(),
         )
         if withheld or (vault_gate is not None and vault_gate.denied):
             # A refused vault reads exactly as the ceiling being off.
@@ -6540,7 +6559,12 @@ def create_server(
             vault_read_allowed=(
                 _new_vault_gate("read_entity") if include_sensitive_value else None
             ),
+            contacts_pinned_off=_contacts_pinned_off(),
         )
+
+    def _contacts_pinned_off() -> bool:
+        """Whether this server resolves no contact detail for a remote call."""
+        return remote_policy is not None and not remote_policy.sensitive_reads and _over_http()
 
     read_entity.__doc__ = read_entity_tool_docstring()
     _register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)(read_entity)
