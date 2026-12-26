@@ -21,8 +21,8 @@ import yaml
 from athenaeum.access.providers import request as ip
 from athenaeum.cli import main
 from athenaeum.remote_policy import build_remote_policy
-from athenaeum.storage import open_facade
 from athenaeum.storage.facade import facade_for
+from tests.store_support import callers_store
 from tests.test_access_serve_policy import GRANTS, config_with, make_knowledge
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
@@ -73,26 +73,11 @@ def knowledge(tmp_path: Path) -> Path:
     return root
 
 
-def _callers_store(knowledge: Path) -> Any:
-    """A caller's own store that refuses no vault itself, so only the server's gate can.
-
-    A server store that were the caller's store would hand every value to every caller,
-    and the refusals below would fail.
-    """
-    return open_facade(
-        CONFIG,
-        knowledge,
-        cache_dir=knowledge.parent / "cache",
-        vault_read_allowed=lambda _caller, _vault: True,
-        class_read_policy_unrestricted=True,
-    )
-
-
 def _build(knowledge: Path, store: Any = None, **kwargs: Any) -> Any:
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        store if store is not None else _callers_store(knowledge),
+        store if store is not None else callers_store(knowledge, CONFIG),
         cache_dir=knowledge.parent / "cache",
         config=CONFIG,
         **kwargs,

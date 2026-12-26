@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from athenaeum.storage import facade_for
 from tests.storage_wave.support import Guard, run_entry
 from tests.store_support import queue_store, wiki_index, wiki_store
 
@@ -54,12 +55,10 @@ def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     def go(store: Any) -> None:
         with acting_as(_caller()):
             remember_write(
-                root / RAW,
+                facade_for(root, config),
                 "Riley prefers terse status updates.",
                 "e2e-session",
-                wiki_store=root / WIKI,
                 config=config,
-                knowledge_store=root,
             )
             store.raw.put(
                 "dropped/20261101T120000Z-aabbccdd.md", b"---\nsource: drop\n---\nDropped fact.\n"

@@ -20,6 +20,7 @@ from athenaeum import access, pii, storage
 from athenaeum.request_context import acting_as
 from athenaeum.storage import dir_view, ledger_bounds, local, scan_checks
 from athenaeum.storage.authz import AccessDenied
+from tests.store_support import callers_store
 from tests.test_access_own_reads_policy_4171 import (
     EXCLUDED,
     _audit,
@@ -98,8 +99,7 @@ def _server(
         }
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            callers_store(knowledge, _person_config()),
             cache_dir=tmp_path / "cache",
             config=_person_config(),
             search_backend=backend,

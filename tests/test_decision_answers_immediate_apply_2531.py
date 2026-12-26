@@ -29,6 +29,7 @@ from athenaeum.decision_answers import (
     write_and_apply_decision_answer,
     write_decision_answer,
 )
+from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
 from tests.test_decision_answers import _write_merge, _write_question_block
 from tests.test_decisions_answer_coordinate_cli import _seed_coordinate_item
@@ -121,7 +122,7 @@ def _mcp_fn(kroot: Path, name: str):
 
     from athenaeum.mcp_server import create_server
 
-    server = create_server(store=kroot / "raw", wiki_store=kroot / "wiki")
+    server = create_server(facade_for(kroot))
 
     async def _get():
         return (await server.get_tool(name)).fn

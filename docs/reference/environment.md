@@ -62,8 +62,8 @@ Three more variables name where the knowledge tree lives. They predate
 | Variable | Description |
 |----------|-------------|
 | `KNOWLEDGE_ROOT` | Knowledge root the shipped hook adapter resolves the `wiki/` directory under, when set in the process environment or in `~/.cache/athenaeum/config.env`. Default: `~/knowledge` |
-| `KNOWLEDGE_RAW_PATH` | `athenaeum serve` and the Claude Code `rebuild` worker: overrides the `raw/` root, independently of `KNOWLEDGE_WIKI_PATH`. It must be `<path>/raw` or a folder inside it; any other value is refused (exit 1). Default: `<path>/raw` |
-| `KNOWLEDGE_WIKI_PATH` | `athenaeum serve`: overrides the `wiki/` root, independently of `KNOWLEDGE_RAW_PATH`. Default: `<path>/wiki` |
+| `KNOWLEDGE_RAW_PATH` | `athenaeum serve` and the Claude Code `rebuild` worker: overrides the `raw/` root, independently of `KNOWLEDGE_WIKI_PATH`. For `serve` it must be `<path>/raw`; the `rebuild` worker also takes a folder inside it. Any other value is refused (exit 1). Default: `<path>/raw` |
+| `KNOWLEDGE_WIKI_PATH` | `athenaeum serve`: overrides the `wiki/` root, independently of `KNOWLEDGE_RAW_PATH`. It must be `<path>/wiki` or the root of a surface that holds pages; any other value is refused (exit 1). Default: `<path>/wiki` |
 
 The `athenaeum-claude-lifecycle` hooks also read these (the full table is in
 [Passive recall via hooks](../guides/sidecar.md)):

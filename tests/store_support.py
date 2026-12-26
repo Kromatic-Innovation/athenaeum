@@ -180,6 +180,25 @@ def root_store(root: Path) -> StorageFacade:
     return store
 
 
+def callers_store(root: Path, config: dict) -> StorageFacade:
+    """A library caller's own store over *root* that grants every vault read itself.
+
+    What a test hands ``mcp_server.create_server`` when it asserts the SERVER's per-vault
+    check: every store open over a root is asked about a read on it, so a caller's store
+    with no grant check refuses every request principal whatever the server's store
+    answers. With this one only the server's store can refuse. Closed like
+    :func:`root_store`'s.
+    """
+    facade = storage.open_facade(
+        config,
+        root,
+        vault_read_allowed=lambda _caller, _vault: True,
+        class_read_policy_unrestricted=True,
+    )
+    _INDEX_STORES.append(facade)
+    return facade
+
+
 def wiki_store(wiki: Path) -> StorageFacade:
     """:func:`root_store` for the ``<root>/wiki`` folder a test laid pages out in.
 

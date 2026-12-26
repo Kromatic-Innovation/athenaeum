@@ -419,7 +419,7 @@ def test_a_question_recommendation_reaches_every_listing(
         capsys.readouterr()
         assert cli_main([*argv, "--path", str(root)]) == 0
         assert RATIONALE in capsys.readouterr().out
-    server = create_server(kstore, kstore)
+    server = create_server(kstore)
     served = asyncio.run(server.get_tool("list_pending_decisions")).fn()
     assert RATIONALE in json.dumps(served, default=str)
 
@@ -488,7 +488,7 @@ def test_another_view_never_makes_a_shown_answer_stale(
     elif view == "library":
         list_pending_decisions(kstore, with_proposal=True)
     else:
-        server = create_server(kstore, kstore)
+        server = create_server(kstore)
         asyncio.run(server.get_tool("list_pending_decisions")).fn()
 
     assert _item(kstore, "question")["fingerprint"] == shown["fingerprint"]

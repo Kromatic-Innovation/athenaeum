@@ -52,7 +52,7 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw "
         "and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables "
         "override them individually (drop-in parity with the legacy knowledge-mcp server). "
-        "KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it.",
+        "KNOWLEDGE_RAW_PATH must be <path>/raw.",
     )
     # Issue athenaeum#2383: the three serve-time remote-profile pins. Help text
     # carries no issue ref on purpose -- `scripts/gen_cli_reference.py` strips
