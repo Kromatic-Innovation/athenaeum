@@ -43,7 +43,7 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # tool from FakeLLMClient (which never touches the network). Imported here,
 # rather than reimplemented, so there is exactly one implementation.
 # (`ci_sharding` is the CI shard partition used by the hooks below.)
-from tests import ci_sharding
+from tests import ci_sharding, ledger_opens
 from tests.evals.harness import RecordingClient  # noqa: F401
 from tests.storage_wave.seam import facade_io_counts  # noqa: F401  (athenaeum#3602)
 
@@ -1169,3 +1169,20 @@ def as_stored_plain(pending: Path) -> None:
         text = pending.read_text(encoding="utf-8")
         text = text.replace("\\Members involved:", "Members involved:")
         pending.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _record_access_ledger_opens(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Keep who opened an access ledger during this test (:mod:`tests.ledger_opens`)."""
+    ledger_opens.begin(request.node.nodeid)
+    yield
+    ledger_opens.end(request.node.nodeid)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
+    """Print the access ledger opens under a "changes nothing" test that failed."""
+    outcome = yield
+    report = outcome.get_result()
+    if report.when == "call" and report.failed and "changes_nothing" in item.name:
+        report.sections.append(("access ledger opens", ledger_opens.report()))
