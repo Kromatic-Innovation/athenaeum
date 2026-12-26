@@ -1277,7 +1277,9 @@ def _lost_start(
 
     The manifest, the newest archive entry, the first retained row and the row
     recording the removal must agree. With *read_archive* the archived files must
-    also be the ones recorded, and the newest must end at that row.
+    also hash to what is recorded. They are not unpacked: each was walked to its
+    end before its hash was recorded (:func:`_prepare_retire`), and the hash is in
+    the removal row the chain covers. ``verify --archived`` walks them again.
     """
     try:
         stored = local.state("access_decision_head", cache_dir=cache_dir, key=chain).get()
@@ -1298,14 +1300,8 @@ def _lost_start(
             return None
         if _recorded_for(log, start) != _list_digest(archives):
             return None
-        if read_archive:
-            if _archive_files_problem(log, manifest) is not None:
-                return None
-            if newest.get("mode") != "drop":  # a dropped segment left no file
-                anchor = newest["first_seq"] - 1, newest["start_hash"]
-                lines = log.archive(newest["name"]).iter_gzip_lines()
-                if _segment_rows(lines, *anchor, newest)[1] is not None:
-                    return None
+        if read_archive and _archive_files_problem(log, manifest) is not None:
+            return None
         return start
     except Exception:  # noqa: BLE001 - anything unreadable stays broken
         return None

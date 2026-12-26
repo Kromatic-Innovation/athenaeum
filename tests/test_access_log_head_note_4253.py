@@ -85,6 +85,44 @@ def test_the_note_is_named_and_restored(
     )
 
 
+def test_only_verify_and_reseal_read_the_archive(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bounds = _archived(cache)
+    _old_append(cache)
+    read: list[str] = []
+
+    def unreadable(self: local.Ledger, *args: object) -> None:
+        read.append(self.path.name)
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(local.Ledger, "digest", unreadable)
+    monkeypatch.setattr(local.Ledger, "iter_gzip_lines", unreadable)
+    for packed in (cache / "access-decision-archive").glob("*.gz"):
+        packed.chmod(0)
+    assert log_status(cache_dir=cache).head_note_lost
+    assert check_access_log(cache).status == "fail"
+    assert "damaged" in claude_code_lifecycle.access_log_warning()
+    _row(cache, bounds)
+    _segmented(cache, 10, bounds)
+    assert read == []
+
+
+def test_the_repair_does_not_unpack_the_archive(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _archived(cache)
+    _old_append(cache)
+
+    def unpack(self: local.Ledger) -> None:
+        raise AssertionError("the archive was unpacked")
+
+    monkeypatch.setattr(local.Ledger, "iter_gzip_lines", unpack)
+    assert verify_chain(cache_dir=cache).head_note_lost
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok
+
+
 def test_archiving_goes_on_after_the_restore(cache: Path) -> None:
     bounds = _archived(cache)
     _old_append(cache)

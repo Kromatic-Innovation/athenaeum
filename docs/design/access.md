@@ -759,7 +759,9 @@ append does not put it back. When the manifest, the newest archive, the first
 retained row and the row recording the removal all agree, `verify` says so and
 exits 4, `status`, `doctor` and the session-start notice say the log is damaged,
 and `reseal --apply` restores `start` and appends a row recording it. Restart the
-older process first. If any of them disagrees, the chain is broken as for any
+older process first. The archived files are checked by the sha256 of each
+compressed file as it lies, against the list the removal row covers; they are not
+unpacked. `verify --archived` is the full read. If any of them disagrees, the chain is broken as for any
 removal. A dropped segment has no archive file, so there the other three decide.
 
 ### A torn line
