@@ -150,7 +150,6 @@ from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
 from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
-from athenaeum.storage.local import within_folder
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
     BackendKeyError,
@@ -182,6 +181,7 @@ from athenaeum.storage import (
     undo_operation,
     write_file,
 )
+from athenaeum.storage.local import within_folder
 from athenaeum.trust_graph import (
     INCOMPARABLE,
     OUTRANKED,

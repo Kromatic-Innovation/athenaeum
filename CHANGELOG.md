@@ -233,6 +233,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Over HTTP under an `access:` policy, every tool answers a caller who may not use it with exactly `athenaeum: not-permitted`: no location name, no path, and no difference between a caller the registry does not list and one with no grant. `read_entity` gives a remote caller paths relative to the store instead of absolute server paths.
 - A remote caller who holds `write` and not `compile` can no longer raise a note's standing: the `sources` it declares to `remember` are recorded as a declaration and the note ranks as any remote note, source keys in the note's own frontmatter are dropped, and `explicit_request` is ignored. A caller who holds `compile`, a local caller and an install with no policy are unchanged.
 - Copies of a structured page that differ only in the engine's own bookkeeping (`last_audited`, `audit_version`, `schema_version`, `audit_findings`) are classified `unambiguous`; a shared registered source-handle key is stated in the rationale; and a proposal archives the open proposals it covers, so one group has one open item (athenaeum#4153).
+- `athenaeum run --raw-root <knowledge-root>/raw/<folder>` no longer exits 1 with a `TypeError`
+  (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits a run or a drain to
+  the files under it: the intake stays `<knowledge-root>/raw`, so a file keeps the ref,
+  compiled-exempt manifest key and stuck-ledger key of a run over all of it. Before 0.36.0 the
+  folder itself was read as the intake, so those keys were relative to the folder, and
+  `raw/<source>` read only the subfolders of that source. Raw screening still covers all of
+  `raw/`. `librarian.run` and `drain.run_drain` take `raw_folder` for a caller that passes the
+  store.
 - Existing page names are embedded once, not again for every new name
   (athenaeum#4190). The create-name check on the synchronous transport embedded
   every page name of the candidate's type for each new name. Vectors are now

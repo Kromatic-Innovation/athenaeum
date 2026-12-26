@@ -313,12 +313,12 @@ def run_drain(
     raw_arg = raw_store if raw_location in _DEFAULT_LOCATIONS else raw_dir
     wiki_arg = wiki_store if wiki_location in _DEFAULT_LOCATIONS else wiki_dir
 
-    def _raw_backlog(raw_folder: Path) -> int:
+    def _raw_backlog(intake_dir: Path) -> int:
         return len(
             discover_raw_files(
                 raw_store,
                 config,
-                reader=content_reader_for(raw_folder.parent, config),
+                reader=content_reader_for(intake_dir.parent, config),
                 location=raw_location,
                 raw_folder=raw_folder,
             )

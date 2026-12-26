@@ -181,3 +181,30 @@ def test_drain_command_counts_and_drains_the_folder(
     assert "raw backlog:      1 file(s)" in capsys.readouterr().out
     assert captured["raw_folder"] == "notes/deep"
     assert captured["raw_location"] is None
+
+
+def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    store = storage.facade_for(root)
+    windows: list[dict] = []
+
+    def one_window(**kwargs) -> int:
+        windows.append(kwargs)
+        for ref in (_IN_FOLDER, _DEEPER):
+            (root / "raw" / ref).unlink()
+        return 0
+
+    code = drain.run_drain(
+        store=store,
+        raw_store=store,
+        raw_folder="notes",
+        wiki_store=store,
+        max_usd=1.0,
+        max_files=None,
+        config={},
+        run_fn=one_window,
+        ledger_path=tmp_path / "ledger.jsonl",
+    )
+    # The file left in other/ is not backlog: the drain ends after one window.
+    assert code == 0
+    assert [window["raw_folder"] for window in windows] == ["notes"]
