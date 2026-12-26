@@ -120,6 +120,9 @@ src/athenaeum/tiers.py::_ESCALATE_BODY_SEPARATOR_RE
 src/athenaeum/tiers.py::_find_escalation
 src/athenaeum/tiers.py::_take_quotes
 src/athenaeum/tiers.py::_quoted_from
+src/athenaeum/tiers.py::_own_quotes
+src/athenaeum/tiers.py::_has_run
+src/athenaeum/tiers.py::_quoting_edit
 src/athenaeum/tiers.py::_ESCALATE_BODY_SEPARATOR_RE
 src/athenaeum/tiers.py::_model_escalation
 src/athenaeum/tiers.py::_comparable

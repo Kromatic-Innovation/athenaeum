@@ -5615,26 +5615,65 @@ def _split_escalation(reply: str) -> tuple[str, str | None]:
     return parts[0], parts[1] if len(parts) > 1 else None
 
 
+def _has_run(text: str, run: list[str]) -> bool:
+    """Whether *run* stands in *text* as lines that follow one another."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return any(lines[i : i + len(run)] == run for i in range(len(lines) - len(run) + 1))
+
+
+def _own_quotes(tail: str, *sides: str) -> bool:
+    """Whether *tail* holds quote lines that are the reply's own.
+
+    They are not only when everything down to the last of them stands, as one run
+    of lines, on the page or in the note: then it is their text being written.
+    """
+    lines = [line.strip() for line in tail.splitlines() if line.strip()]
+    last = max((i for i, line in enumerate(lines) if _QUOTE_LABEL_RE.match(line)), default=-1)
+    return last >= 0 and not any(_has_run(side, lines[: last + 1]) for side in sides)
+
+
+def _quoting_edit(
+    ops: list[dict[str, Any]], existing_body: str, observations: str
+) -> str | None:
+    """The text of the first edit that carries quote lines of the reply's own,
+    from its ``ESCALATE:`` line when it has one; None when no edit does."""
+    for op in ops:
+        text = op.get("text") if isinstance(op, dict) else None
+        if not isinstance(text, str):
+            continue
+        lines = text.splitlines(keepends=True)
+        first = next(
+            (i for i, line in enumerate(lines) if _QUOTE_LABEL_RE.match(line.rstrip("\r\n"))),
+            None,
+        )
+        if first is None:
+            continue
+        above = "".join(lines[:first])
+        match = _ESCALATE_LINE_RE.search(above)
+        tail = text[match.start() if match else len(above) :]
+        if _own_quotes(tail, existing_body, observations):
+            return tail
+    return None
+
+
 def _find_escalation(
     reply: str, existing_body: str, observations: str = ""
 ) -> tuple[str, str] | None:
     """``(text before, escalation)`` when a line of *reply* starts ``ESCALATE:``.
 
     A line the page or the new observation already has is text being written,
-    not an escalation -- unless a quote line of the reply's own follows it, which
-    is one neither side holds. So a reply that only repeats the note's line, or
-    the note's line with the note's own quote lines, is read as page text. A
-    leading ``ADDS_NEW_CLAIM:`` line is not counted as text before.
+    not an escalation. A quote line always raises a question, with or without an
+    ``ESCALATE:`` line, with one exception: everything from the ``ESCALATE:``
+    line (or, with none, from the first quote line) down to the last quote line
+    stands as one run of lines on the page or in the note. A leading
+    ``ADDS_NEW_CLAIM:`` line is not counted as text before.
     """
     # A short heading such as ``## ESCALATE`` counts only as a whole line.
     known = {line.strip() for line in f"{existing_body}\n{observations}".splitlines()}
     for match in _ESCALATE_LINE_RE.finditer(reply):
         line = reply[match.start() :].partition("\n")[0].strip()
         # Quote lines after it make it the model's own escalation, whatever it repeats.
-        quoted = any(
-            _QUOTE_LABEL_RE.match(after) and after.strip() not in known
-            for after in reply[match.end() :].splitlines()
-        )
+        quoted = _own_quotes(reply[match.start() :], existing_body, observations)
         if line in known and not quoted:
             continue
         # A line whose words the new observation holds is its text being merged.
@@ -5650,6 +5689,14 @@ def _find_escalation(
         if first_line.strip().upper().startswith("ADDS_NEW_CLAIM:"):
             before = rest.strip()
         return before, reply[match.end() :]
+    # Quote lines with no ``ESCALATE:`` line are never page text either.
+    offset = 0
+    for raw in reply.splitlines(keepends=True):
+        if _QUOTE_LABEL_RE.match(raw.rstrip("\r\n")):
+            if _own_quotes(reply[offset:], existing_body, observations):
+                return reply[:offset].strip(), reply[offset:]
+            break
+        offset += len(raw)
     return None
 
 
@@ -6747,6 +6794,27 @@ def parse_merge_ops_response(
             from athenaeum.llm_schemas import observe_tier3_merge_ops
 
             observe_tier3_merge_ops(ops, call_site="tiers.parse_merge_ops_response")
+            quoting = _quoting_edit(ops, existing_body, action.observations)
+            if quoting is not None:
+                # athenaeum#4227: an escalation written into an edit is one.
+                escalation, _ = _model_escalation(
+                    _ESCALATE_LINE_RE.sub("", quoting, count=1),
+                    action,
+                    source_ref,
+                    existing_body,
+                    usage,
+                )
+                texts = "\n\n".join(str(op.get("text") or "") for op in ops)
+                kept = _scrub_prose_compile_body(
+                    texts.strip(),
+                    subject_uid=action.existing_uid or "",
+                    target_name=action.name,
+                    target_type=target_type,
+                    source_ref=source_ref,
+                    attribution_context=attribution_context,
+                )
+                _keep_unapplied_text(escalation, kept or "")
+                return None, escalation, False
             try:
                 applied = define_dangling_footnotes(
                     existing_body, apply_merge_ops(existing_body, ops), source_ref

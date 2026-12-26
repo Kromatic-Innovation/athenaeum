@@ -2805,3 +2805,52 @@ def test_a_folded_page_costs_no_call(tmp_path: Path) -> None:
 
     assert client.messages.create.call_count == 1
     assert list(_rows(root)) == ["page-01+page-02"]
+
+
+def test_a_page_folded_after_discovery_is_not_owed_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import wiki_dedupe
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    page = root / "wiki" / "page-a.md"
+    cluster = wiki_dedupe.find_wiki_page_clusters
+
+    def fold_after(*args: Any, **kwargs: Any) -> Any:
+        found = cluster(*args, **kwargs)
+        text = page.read_text("utf-8")
+        page.write_text(
+            text.replace("---\n", "---\nstatus: folded\nfolded_into: page-b\n", 1), "utf-8"
+        )
+        return found
+
+    monkeypatch.setattr(wiki_dedupe, "find_wiki_page_clusters", fold_after)
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1), out_stop=stop)
+
+    assert "pairs_waiting" not in stop
+
+
+def test_failed_pairs_already_taken_leave_less_room_for_undecided_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    cache = tmp_path / "cache"
+    down = _down_client()
+    for _ in range(3):
+        _run_pass(root, client=down, cache_dir=cache)
+    for name in ("page-e", "page-f", "page-g", "page-h"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+    for _ in range(8):
+        _run_pass(root, client=down, cache_dir=cache)
+    # 6 reopened pairs and 22 undecided ones have failed.
+    assert len(_failures(cache)) == 28
+    for name, value in (("REOPEN", 8), ("RETRY_UNSHOWN", 0), ("FAILED", 1)):
+        monkeypatch.setattr(f"athenaeum.wiki_dedupe.{name}_PAIRS_PER_PASS", value)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+
+    _run_pass(root, client=client, cache_dir=cache)
+
+    # 6 reopened use 5 of the 8 unused places; the undecided get 1 and the other 3.
+    assert client.messages.create.call_count == 10

@@ -6,6 +6,7 @@ Synthetic pages and fake backends only.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -653,3 +654,69 @@ def test_a_note_with_quote_lines_of_its_own_is_written_not_questioned(line: str)
 
     assert escalation is None and full_escalation is None
     assert note in body and note in full_body
+
+
+_MODEL_REASON = "These two cannot both stand."
+_NOTE_PAGE_LINE = "PAGE_QUOTE: Release branches are cut weekly."
+_NOTE_NEW_LINE = "NEW_QUOTE: Release branches are never cut."
+#: A note that holds each line of the reply, never as one run.
+_SCATTERED = (
+    f"{_OBSERVATION}\nESCALATE: Disputed.\nfiller\n{_NOTE_PAGE_LINE}\nmore filler\n"
+    f"{_NOTE_NEW_LINE}"
+)
+_BEATING = {
+    "both-quotes-scattered": (f"ESCALATE: Disputed.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", _SCATTERED),
+    "with-the-models-reason": (
+        f"ESCALATE: Disputed.\n{_MODEL_REASON}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}",
+        _SCATTERED,
+    ),
+    "the-other-way-round": (f"ESCALATE: Disputed.\n{_NEW_QUOTE}\n{_PAGE_QUOTE}", _SCATTERED),
+    "only-the-notes-sentence": (
+        f"ESCALATE: Disputed.\n{_NEW_QUOTE}",
+        f"ESCALATE: Disputed.\nfiller\n{_OBSERVATION}\n{_NOTE_NEW_LINE}",
+    ),
+    "no-escalate-line": (f"{_PAGE_QUOTE}\n{_NEW_QUOTE}", _SCATTERED),
+}
+
+
+@pytest.mark.parametrize("case", list(_BEATING))
+def test_quotes_the_note_holds_apart_still_raise_a_question(parse: Any, case: str) -> None:
+    reply, note = _BEATING[case]
+    action = _action(note)
+    parser = {
+        _patch: lambda: parse_merge_ops_response(reply, action, "s/x.md", _PAGE)[:2],
+        _full: lambda: parse_tier3_merge(reply, action, "s/x.md", _PAGE),
+        _append: lambda: parse_tier3_merge_append(reply, action, "s/x.md", _PAGE),
+    }[parse]
+
+    body, escalation = parser()
+
+    assert body is None
+    assert escalation is not None
+
+
+def _ops(text: str) -> str:
+    return json.dumps({"ops": [{"op": "append_section", "text": text}], "adds_new_claim": True})
+
+
+def test_quote_lines_inside_an_edit_refuse_it_and_raise_the_question() -> None:
+    text = f"More.\nESCALATE: Disputed.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}"
+
+    body, escalation, fallback = parse_merge_ops_response(
+        _ops(text), _action(), "s/x.md", _PAGE
+    )
+
+    assert body is None and not fallback
+    assert escalation.conflict_type == "principled"
+    assert "More." in escalation.conflicting_claims
+
+
+def test_an_edit_that_writes_the_notes_own_run_of_quote_lines_is_applied() -> None:
+    run_of_lines = f"{_NOTE_PAGE_LINE}\n{_NOTE_NEW_LINE}"
+
+    body, escalation, _ = parse_merge_ops_response(
+        _ops(run_of_lines), _action(run_of_lines), "s/x.md", _PAGE
+    )
+
+    assert escalation is None
+    assert run_of_lines in body
