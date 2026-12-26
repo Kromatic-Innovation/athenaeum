@@ -85,7 +85,14 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
-from athenaeum.storage import BackendKeyError, dir_view, has_repository, is_vault_record_name, local
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    dir_view,
+    has_repository,
+    is_vault_record_name,
+    local,
+)
 
 if TYPE_CHECKING:
     from athenaeum.schedule import LoaderFn
@@ -2762,6 +2769,8 @@ def run_checks(
 
     try:
         wiki_view = dir_view(knowledge_dir / "wiki")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
     except PermissionError:  # closed to reading for now: the page checks say so
         wiki_view = None
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
