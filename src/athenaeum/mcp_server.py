@@ -40,6 +40,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -231,6 +232,7 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
         "deferred": result.deferred,
         "applied": result.status == "applied",
         "apply_status": result.status,
+        "pending_write": bool(result.outcome and result.outcome.pending_write),
         "answer_file": str(result.path),
         "decision_id": decision_id,
     }
@@ -276,7 +278,7 @@ def _answer_record_kwargs(
     version, host ``unknown``) under whatever the caller supplied. *actor* is
     the athenaeum#2523 placeholder. It is dropped only for a named human
     answerer, whose id becomes the actor; an answerer of kind ``unknown``
-    keeps it, so a merge it decides is still stamped as human-originated
+    keeps it, so a merge it decides is stamped ``unknown:unattributed``
     rather than as a pipeline decision (and an ``agent`` answerer is stamped
     ``agent:<id>`` regardless, see ``decision_answers._decided_by``).
     """
@@ -877,6 +879,9 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
+
+#: What a call whose audit line cannot be written answers: no path, no detail.
+AUDIT_LOG_UNWRITABLE = "athenaeum: the call could not be recorded"
 
 #: The most entities one ``enumerate_entities`` call returns over HTTP (athenaeum#4229).
 #: Each one returned is a row in the access ledgers.
@@ -4419,8 +4424,12 @@ def create_server(
         ``error``-level line naming the path, the tool and the outcome,
         BEFORE the ``OSError`` reaches the caller as a failed call) — it
         changes nothing about the fail-closed decision above; the
-        ``raise`` is unconditional.
+        ``raise`` is unconditional. What is raised to the client says only that the
+        call could not be recorded: the error names a path on this disk
+        (athenaeum#4229), so it is logged and not sent.
         """
+        from fastmcp.exceptions import ToolError
+
         from athenaeum.audit_log import record_tool_call
 
         # Every call site below only calls this when `audit_log_path is
@@ -4433,7 +4442,7 @@ def create_server(
         kwargs["request_id"] = None if caller is None else caller.request_id
         try:
             record_tool_call(audit_log_path, **kwargs)
-        except OSError:
+        except (OSError, storage.local.LocalRefusal):
             log.error(
                 "Failed to append a remote-audit-log record to %s "
                 "(tool=%r, outcome=%r): the audit log is unwritable "
@@ -4445,7 +4454,7 @@ def create_server(
                 kwargs.get("outcome"),
                 exc_info=True,
             )
-            raise
+            raise ToolError(AUDIT_LOG_UNWRITABLE) from None
 
     def _refused_by_policy(exc: BaseException) -> bool:
         """Whether *exc* is the call being refused, not failing (athenaeum#4229)."""
@@ -4829,20 +4838,25 @@ def create_server(
             return
         from fastmcp.exceptions import ToolError
 
+        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
         if audit_log_path is not None and serve_auth is not None:
             # athenaeum#4229: refused before any tool runs, so recorded here.
             from fastmcp.server.dependencies import get_access_token
 
             token = get_access_token()
-            _record_or_raise(
-                tool_name=name,
-                outcome="refused",
-                claims=token.claims if token is not None else None,
-                args=(),
-                kwargs=dict(getattr(context.message, "arguments", None) or {}),
-                reason="not_permitted",
-            )
-        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+            # The call is refused whether or not this line can be written, and the
+            # caller is told so either way; the failure is logged where it happens.
+            from fastmcp.exceptions import ToolError
+
+            with contextlib.suppress(ToolError):
+                _record_or_raise(
+                    tool_name=name,
+                    outcome="refused",
+                    claims=token.claims if token is not None else None,
+                    args=(),
+                    kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                    reason="not_permitted",
+                )
         raise ToolError(REMOTE_NOT_PERMITTED)
 
     _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
@@ -6547,7 +6561,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

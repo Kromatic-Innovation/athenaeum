@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Protocol
+
+import yaml
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
@@ -45,8 +48,10 @@ from athenaeum.comparator import (
 )
 from athenaeum.models import (
     aliases_of,
+    has_unreadable_frontmatter,
     is_retired,
     is_tombstone,
+    parse_refines,
     slugify,
     tombstone_target,
 )
@@ -101,6 +106,10 @@ _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdr
 
 class _PageNames(Protocol):
     def names_of(self, view: Any, page_id: str) -> list[str]: ...
+
+    def link_owners(
+        self, build: Callable[[], dict[str, set[str]]]
+    ) -> dict[str, set[str]]: ...
 
 
 @dataclass(frozen=True)
@@ -179,7 +188,7 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
         if page and not target:
             # A fold rewrites links to the canonical page's name, not its file name.
             return slugify(str(page.meta.get("name") or "")) == new and not _owned_elsewhere(
-                pending_path, new, page.id
+                pending_path, new, page.id, pages
             )
         old = slugify(target or "")
         if not old or old in seen:
@@ -188,23 +197,112 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
     return True
 
 
-def _owned_elsewhere(pending_path: Path, slug: str, page_id: str) -> bool:
-    """Whether a live page other than *page_id* also answers to the link *slug*.
+# A page that cannot be read, listed as a possible owner under this mark.
+_UNREADABLE = "?"
+# Where a page whose name cannot be read is listed: no slug is empty.
+_ANY_NAME = ""
+_UID_PREFIX_RE = re.compile(r"^[0-9a-f]{6,}-")
 
-    A link to a name two pages share may mean either one. Reads every page, on
-    the rare path where a link changed to a page's name.
+
+class _UnreadableNamesake(Exception):
+    """A page that cannot be read may answer to the same name."""
+
+
+def _recorded_names(raw: bytes) -> list[str] | None:
+    """The ``name:`` and ``aliases:`` of a page that will not parse as a whole.
+
+    Each field is parsed on its own, so a quoted or folded value is read as
+    written. ``None`` when the name cannot be read: it could be any name.
+    """
+    if b"\x00" in raw:  # not a text this reads (UTF-16)
+        return None
+    lines = raw.decode("utf-8-sig", errors="replace").splitlines()
+    if lines and lines[0].strip() == "---":
+        ends = [i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"]
+        lines = lines[1 : ends[0]] if ends else lines[1:]
+    names: list[str] = []
+    named = False
+    for start, line in enumerate(lines):
+        if line[:1] in (" ", "\t"):
+            continue
+        key = line.partition(":")[0].strip().strip("\"'")
+        if key not in ("name", "aliases"):
+            continue
+        end = start + 1
+        while end < len(lines) and lines[end][:1] in (" ", "\t", "-"):
+            end += 1
+        fragment = "\n".join(lines[start:end])
+        try:
+            value = yaml.safe_load(fragment)[key]
+        except (yaml.YAMLError, TypeError, KeyError):
+            return None
+        values = value if isinstance(value, list) else [value]
+        if "\ufffd" in fragment or not all(isinstance(v, str | int) for v in values):
+            return None
+        names += [str(v) for v in values]
+        named = named or key == "name"
+    return names if named else None
+
+
+def _link_owners(pending_path: Path) -> dict[str, set[str]]:
+    """Each link text to the live pages that answer to it. Reads every page.
+
+    A page that cannot be read is listed, marked, under its file name and any
+    name it can still be seen to record.
     """
     view = storage.dir_view(pending_path.parent)
+    owners: dict[str, set[str]] = {}
     for info in view.pages.list(hidden=True):
         name = info.key.name
-        if name.startswith("_") or page_id_for_path(Path(name)) == page_id:
+        if name.startswith("_"):
             continue
-        page = page_from_path(pending_path.parent / name)
-        if is_retired(page.meta) or tombstone_target(page.meta):
-            continue
-        names = [page.id, str(page.meta.get("name") or ""), *aliases_of(page.meta)]
-        if slug in {slugify(n) for n in names}:
-            return True
+        page_id = page_id_for_path(Path(name))
+        names = [page_id]
+        try:
+            page = page_from_path(pending_path.parent / name)
+            unreadable = has_unreadable_frontmatter(page.text)
+        except (OSError, UnicodeDecodeError) as exc:
+            log.warning("comparator answers: cannot read %s: %s", name, exc)
+            page, unreadable = None, True
+        if unreadable:
+            try:
+                raw = view.pages.read(name)
+            except OSError:
+                raw = None
+            recorded = None if raw is None else _recorded_names(raw)
+            names += [_UID_PREFIX_RE.sub("", page_id)]
+            names += recorded or []
+            page_id = _UNREADABLE + name
+            if recorded is None:
+                owners.setdefault(_ANY_NAME, set()).add(page_id)
+        elif page is not None:
+            if is_retired(page.meta) or tombstone_target(page.meta):
+                continue
+            names += [str(page.meta.get("name") or ""), *aliases_of(page.meta)]
+        for text in names:
+            if slug := slugify(text):
+                owners.setdefault(slug, set()).add(page_id)
+    return owners
+
+
+def _owned_elsewhere(
+    pending_path: Path, slug: str, page_id: str, pages: _PageNames | None
+) -> bool:
+    """Whether a live page other than *page_id* also answers to the link *slug*.
+
+    A link to a name two pages share may mean either one. The wiki is read only
+    when a link changed to a page's name, and once per pass.
+    """
+
+    def build() -> dict[str, set[str]]:
+        return _link_owners(pending_path)
+
+    owners = pages.link_owners(build) if pages is not None else build()
+    found = (owners.get(slug, set()) | owners.get(_ANY_NAME, set())) - {page_id}
+    if any(not owner.startswith(_UNREADABLE) for owner in found):
+        return True
+    if found:
+        raise _UnreadableNamesake(", ".join(sorted(o.removeprefix(_UNREADABLE) for o in found)))
     return False
 
 
@@ -292,12 +390,14 @@ def _state_guard(
     asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
     if not asked:
         return "" if _unchanged_since_asked(pq, pages, store, location) else _ASK_AGAIN
-    if all(
-        _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
-        for page in pages
-    ):
-        return ""
-    return _ASK_AGAIN
+    try:
+        same = all(
+            _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
+            for page in pages
+        )
+    except _UnreadableNamesake as exc:
+        return f"cannot tell which page a link names: {exc} cannot be read"
+    return "" if same else _ASK_AGAIN
 
 
 def _guard(
@@ -528,7 +628,19 @@ def _apply(
     if specific is not None:
         general_side = sides[1 - specific]
         target = sides[specific]
-        assert target.path is not None
+        assert target.path is not None and target.page is not None
+        assert general_side.page is not None
+        names = {
+            slugify(n)
+            for n in (target.page_id, str(target.page.meta.get("name") or ""))
+            if n
+        }
+        if names & {slugify(r) for r in parse_refines(general_side.page.meta)}:
+            return "held", (
+                f"{general_side.page_id} already refines {target.page_id}, and two pages "
+                "cannot refine each other; remove that declaration first, or answer the "
+                "other side"
+            )
         write_refines_declaration(target.path, general_side.page_id)
         _clear_contested(pq, sides, pending_path)
         _record(
@@ -555,6 +667,8 @@ def _apply(
         reason=(
             f"agent:{pq.answered_by_agent} answer to question {pq.id}"
             if pq.answered_by_agent
+            else f"unidentified answerer's answer to question {pq.id}"
+            if pq.answerer_unknown
             else f"operator answer to question {pq.id}"
         ),
     )

@@ -111,6 +111,7 @@ from athenaeum.pii_hazard_classifier import (
 )
 from athenaeum.pii_verdicts import load_is_pii_values, load_not_pii_allowlist
 from athenaeum.storage import BackendKeyError, local
+from athenaeum.verdicts import LedgerIndex
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
@@ -177,6 +178,11 @@ class RecompareResult:
     #: (``--apply`` only; a dry run never consults the memo). Already counted
     #: in ``compared``.
     reopened_legacy_scope: int = 0
+    #: athenaeum#4226: pairs left for the wiki pass, which bounds them: a decided
+    #: pair whose pages changed, or the second try of an unshown conflict.
+    skipped_waiting: int = 0
+    #: Pairs set aside because neither try stated its claims; no call is made.
+    skipped_unstated: int = 0
 
 
 def can_auto_apply(proposal: ProposalRecompare) -> bool:
@@ -476,9 +482,12 @@ def recompare_pending_merges(
         classifier_collector = None
 
     results: list[ProposalRecompare] = []
+    ledger = LedgerIndex(store) if apply else None
     compared = 0
     skipped_fresh = 0
     skipped_missing = 0
+    skipped_waiting = 0
+    skipped_unstated = 0
     reopened_legacy_scope = 0
 
     # Issue athenaeum#1245 (QA review finding 2): reset this pass's own
@@ -547,9 +556,16 @@ def recompare_pending_merges(
                             usage=usage,
                             lock=lock,
                             registry=registry,
+                            may_reopen_changed=False,
+                            may_retry_unshown=False,
+                            index=ledger,
                         )
                         if outcome.get("skipped") == "fresh":
                             skipped_fresh += 1
+                        elif outcome.get("skipped") == "waiting":
+                            skipped_waiting += 1
+                        elif outcome.get("skipped") == "unstated":
+                            skipped_unstated += 1
                         else:
                             compared += 1
                             if outcome.get("reopened"):
@@ -611,6 +627,8 @@ def recompare_pending_merges(
         total=len(unresolved),
         compared=compared,
         skipped_fresh=skipped_fresh,
+        skipped_waiting=skipped_waiting,
+        skipped_unstated=skipped_unstated,
         skipped_missing_source=skipped_missing,
         pii_hazard_ids=[r.proposal_id for r in results if r.pii_hazard],
         proposals=results,

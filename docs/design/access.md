@@ -724,11 +724,12 @@ make the log **unsealed** (athenaeum#4160):
 - `athenaeum doctor` warns, and the librarian's run summary carries an
   `access-log` entry.
 
-A row after the head record that does not chain from its predecessor, a line that
-is not a row, a log that ends before its head record, a changed row at the head
+A row after the head record that does not chain from its predecessor, a log that ends before its head record, a changed row at the head
 record, and a missing head record on a non-empty log are all **broken**: appends
 are refused, and there is no command that repairs it (a torn final line, below, is
-the exception). A first-ever append that
+the exception). The run summary's `access-log` entry says `state=unwritable` when
+appends are refused or a decision went unlogged, and `state=damaged` when the
+chain is broken behind the newest rows and recording goes on. A first-ever append that
 crashes before any head record exists is in that last case.
 
 ### Re-sealing
@@ -749,6 +750,23 @@ writer's lock, so appends wait while it runs. It checks the rows after the head
 record; `verify` walks the whole chain.
 
 There is no automatic re-seal: moving the head record is an explicit act.
+
+### A head record that lost its archive note
+
+A release without log archiving saves the head record without `start`, so a
+process of one that is still running drops it with its next append, and a later
+append does not put it back. When the manifest, the newest archive, the first
+retained row and the row recording the removal all agree, `verify` says so and
+exits 4, `status`, `doctor` and the session-start notice say the log is damaged,
+and `reseal --apply` restores `start` and appends a row recording it. Restart the
+older process first. The archived files are checked by the sha256 of each
+compressed file as it lies, against the list the removal row covers; they are not
+unpacked. `verify --archived` is the full read, and is what shows an archive with
+wrong contents. A removal row the head record has not reached is not accepted.
+The dry run prints the rows removed, by kind, and when; stop there if the log was
+not archived then. Remote callers stay allowed while only the note is missing,
+since rows are still recorded and sealed. If any of them disagrees, the chain is broken as for any
+removal. A dropped segment has no archive file, so there the other three decide.
 
 ### A torn line
 
@@ -778,8 +796,15 @@ one, move the chain's files (`access-decisions/<chain>.jsonl` and
 them.
 
 A torn line is what a cut-off write can leave: the start of a row, or NUL bytes.
-Any other line that is not a row stops appends, and `verify` names it; `reseal`
-does not remove it. If the head record cannot be written while the log is torn,
+Any other line that is not a row (a stray space or line ending, or anything else)
+stops no append either: the rows after it stay unsealed, `verify` exits 1 and
+names it, and `reseal --apply` removes it the same way, keeping its bytes and
+saying when what it removed was complete JSON. That covers a stray line after the
+head record; remote callers are refused from there as on any unsealed log. A stray
+line before the newest sealed row, or in a closed segment, leaves them allowed:
+`status` says broken and recording goes on. A re-seal does not change a closed
+segment. An object with a `seq` and a `prev` is an edited row, not a stray line:
+`verify` fails and no re-seal removes it. If the head record cannot be written while the log is torn,
 the row is still written, unsealed.
 
 A torn line among rows the head record has sealed, which an older release could

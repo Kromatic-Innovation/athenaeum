@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1770,9 +1771,11 @@ def test_a_case_alias_gets_the_same_treatment_and_name(tmp_path: Path, monkeypat
 
 def test_an_open_stores_audit_ledger_is_never_reached_through_a_view(tmp_path: Path) -> None:
     store, root = _vault_store(tmp_path)  # its cache directory is not the default one
-    with acting_as(Caller.system("cli")):
-        storage.dir_view(root).files.read("excluded/contacts/ada.md")  # writes an audit row
     ledger = tmp_path / "cache" / "access-audit.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.touch()
+    with acting_as(Caller.system("cli")):
+        storage.dir_view(root).files.read("excluded/contacts/ada.md")  # an audit row, or a count
     assert ledger.is_file()
     before = ledger.read_bytes()
     view = storage.dir_view(tmp_path)
@@ -1865,3 +1868,38 @@ def test_the_forgotten_root_refusal_says_a_restart_is_needed_not_just_a_reopen(
             storage.dir_view(root / "vault").files.read("s.md")
     text = str(raised.value)
     assert "restarted" in text and "very same option objects" in text
+
+
+def test_the_stamp_walk_stops_at_a_nested_location_that_refuses_list(tmp_path: Path) -> None:
+    """athenaeum#4229: the walk that only stats is gated as the listing is."""
+    authorizer = RecordingAuthorizer()
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        allowed = view.pages.stamps()
+        authorizer.deny = {("list", "excluded")}
+        refused = view.pages.stamps()
+
+    assert allowed is not None and refused is not None
+    assert [n for n in allowed if n.startswith("excluded/")]
+    assert [n for n in refused if n.startswith("excluded/")] == []
+    del store
+
+
+def test_a_stamp_changes_when_only_the_change_time_does(tmp_path: Path) -> None:
+    """A file rewritten in place with its old length and modification time."""
+    root = tmp_path / "s"
+    root.mkdir()
+    page = root / "a.md"
+    page.write_bytes(b"before")
+    before = page.stat()
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        first = view.pages.stamps()
+        time.sleep(0.05)  # a change time of its own on a coarse clock
+        page.write_bytes(b"after!")
+        os.utime(page, ns=(before.st_atime_ns, before.st_mtime_ns))
+        second = view.pages.stamps()
+
+    assert first is not None and second is not None
+    assert first["a.md"] != second["a.md"]

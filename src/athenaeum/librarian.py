@@ -602,6 +602,15 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
     return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
 
 
+def _raw_folder(ctx: Any) -> str | None:
+    """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
+
+    athenaeum#3919: every phase that walks raw intake takes it beside :func:`_raw_res`,
+    so refs and ledger keys stay the ones a run over all of the intake gives.
+    """
+    return getattr(ctx, "raw_folder", None)
+
+
 def _wiki_res_or_none(ctx: Any) -> "_storage.Resolved | None":
     """:func:`_wiki_res`, or ``None`` when the run's wiki names no usable store.
 
@@ -3463,7 +3472,9 @@ def _apply_tier3_results(
     # Purely deterministic and offline -- no LLM call, no network, no metered
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
+    step = phase_clock()
     stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
+    _log_slow_step("entity/related-page-index", step)
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
@@ -4604,12 +4615,14 @@ def process_one(
     # reaches the prose-compile scrub at all, since tier3_derive_actions
     # (and tier3_create/tier3_merge below it) only scrub when given a real
     # context.
+    step = phase_clock()
     attribution_context = pii_attribution.build_attribution_context(
         store,
         config,
         excluded_index=excluded_index,
         entity_index=index,
     )
+    _log_slow_step("entity/attribution-context", step)
     try:
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
             raw,
@@ -6538,10 +6551,14 @@ def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
-    """Every text the create-name check compares a new name of those types with."""
+    """Every text the create-name check compares a new name of those types with.
+
+    ``reference`` is one of them whether or not it is declared: a classification
+    of an unknown type is filed as that (athenaeum#4190).
+    """
     return [
         normalize_name(name)
-        for entity_type in entity_types
+        for entity_type in dict.fromkeys([*entity_types, "reference"])
         for _uid, name, _path in index.pages_of_type(entity_type)
     ]
 
@@ -7752,6 +7769,8 @@ class RunContext:
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
+    #: The folder under the raw intake a run is limited to (see :func:`_raw_folder`).
+    raw_folder: str | None = None
 
     def content_reader(self) -> ContentReader:
         """The reader of this run's store content, opened once (athenaeum#3486)."""
@@ -9489,6 +9508,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             reader=ctx.content_reader(),
             store=_shape_knowledge,
             raw_location=_unclaimed_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = _wiki_res(ctx)
@@ -9499,6 +9519,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
             raw_location=_shape_raw.location,
+            raw_folder=_raw_folder(ctx),
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -9571,6 +9592,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_audit_wiki.store,
             wiki_location=_audit_wiki.location,
             knowledge_store=_audit_knowledge,
@@ -9630,7 +9652,10 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
         }
     else:
         summary = check_raw_retention(
-            _retention_raw.store, ctx.config, location=_retention_raw.location
+            _retention_raw.store,
+            ctx.config,
+            location=_retention_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
@@ -11051,7 +11076,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
             )
 
         _idx_wiki = _wiki_res(ctx)
-        index = load_entity_index(
+        index = functools.partial(
+            load_entity_index,
             _idx_wiki.store,
             reader=ctx.content_reader(),
             location=_idx_wiki.location,
@@ -11062,6 +11088,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_corr_wiki.store,
             wiki_location=_corr_wiki.location,
             knowledge_store=_knowledge_store(ctx),
@@ -11661,6 +11688,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
+            _provider = None
             try:
                 _provider = resolve_provider(
                     ctx.config, knob="classify", default=ctx.provider
@@ -11720,6 +11748,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                    provider=_provider,
                 )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -11750,9 +11779,19 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
+            for _key in (
+                "pairs_examined",
+                "pairs_remaining",
+                "conflicts_dropped",
+                "pairs_waiting",
+                "pairs_set_aside",
+                "pairs_given_up",
+            ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "spend-ceiling":
+                # athenaeum#4228: the marker other spend-ceiling refusals log.
+                log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 # athenaeum#4193: with a screen still owed, leave out the
                 # fingerprint, so the pass runs again after its interval.
@@ -11761,6 +11800,10 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     if _wiki_dedup_stop.get("t1_rescreen_pending")
                     else _dedup_inputs
                 )
+                if _fields.get("pairs_waiting"):
+                    # athenaeum#4226: pairs still waiting, so an unchanged wiki
+                    # must not skip the next pass.
+                    _fields.pop(SCAN_INPUTS_FIELD, None)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -12399,8 +12442,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = _raw_res(ctx)
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
         ctx.raw_files = discover_raw_files(
-            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, location=_rloc
+            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
@@ -12637,11 +12681,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
             _index_wiki = _wiki_res(ctx)
+            # The person registry takes its pages from this scan rather than
+            # reading them all again (athenaeum#4190).
+            page_records: list[tuple[Path, PageIndexRecord]] = []
             index = load_entity_index(
                 _index_wiki.store,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
                 location=_index_wiki.location,
+                observe=lambda path, record: page_records.append((path, record)),
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
@@ -12654,9 +12702,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki_root/index. Defaults to `ctx.wiki_root` itself (see
             # `resolve_person_registry_root`), so this is a no-op relocation
             # on a corpus that has not yet undergone athenaeum#1247's physical move.
+            registry_root = resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            # A registry folder the scan did not cover is read on its own.
+            covered = registry_root == index.locator.wiki_root
             person_registry = PersonRegistry(
-                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+                registry_root, records=page_records if covered else None
             )
+            del page_records
             log.info("Loaded %d person-registry entries", len(person_registry))
 
             # Issue athenaeum#841: two knob-routed clients, not one shared client —
@@ -14659,7 +14711,7 @@ def _bridge_owner_memories(
         return 0
     try:
         # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
-        if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
+        if _raw_folder(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = _knowledge_store(ctx)
         _bridge_wiki = _wiki_res(ctx)
@@ -15594,6 +15646,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # A targeted run runs no wiki scan, so a failed note is retried here.
     _save_uncompared(ctx)
     assert ctx.push_after_run is not None
+    step = phase_clock()
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
     # entity tiers AND the auto-memory C2-C4 detector/resolver spend that
@@ -15649,6 +15702,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # which never checked ``dry_run`` either.
     ctx.librarian_refusal = _librarian_run_refusal_tripped(ctx)
 
+    step = _log_step_done("finalize/spend-ledger", step)
     if not ctx.dry_run:
         # Issue athenaeum#568 (H1): do NOT discard record_spend's return. When this run
         # actually spent budget and the ledger is enabled, a False return means
@@ -15747,6 +15801,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     _zy_alert_threshold,
                 )
 
+    step = _log_step_done("finalize/run-records", step)
     # athenaeum#4154: after this run's folds, retire the coordinate items and
     # comparator questions that now name a tombstone (the page state alone
     # settles each one). Before the notifier and the push, which both see it.
@@ -15793,6 +15848,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
         log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/tombstone-sweep", step)
     # Issue athenaeum#2533: optional decision-queue push (per-user command
     # notifier; off unless the user's notify config opts in). After every
     # phase that can change the queue; never raises, skipped on dry-run.
@@ -15806,6 +15862,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
+    step = _log_step_done("finalize/decision-notify", step)
     # Everything a run writes is committed by that run. The wiki scans and the
     # phases after them run after the entity phase's own commit, so their queue
     # and ledger writes are committed here, before the push, whether or not
@@ -15815,6 +15872,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "librarian: queue and ledger writes from the phases after the compile"
         )
 
+    step = _log_step_done("finalize/snapshot", step)
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
@@ -15828,6 +15886,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         surface_sync=ctx.surface_sync,
     )
 
+    step = _log_step_done("finalize/anchor-and-push", step)
     # Issue athenaeum#2160: the witness-attestation readout. AFTER the
     # anchoring pass whose coverage it reports, so its numbers describe the
     # state this run leaves behind -- and after the push rather than between
@@ -15839,6 +15898,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # ledger or the receipt ledger it reads.
     _maybe_run_nightly_witness_readout(ctx)
 
+    step = _log_step_done("finalize/witness-readout", step)
     # Issue athenaeum#310: warn-only page-size guardrail. Log a WARNING for each wiki
     # entity page over the flag threshold so a nightly run surfaces pages that
     # want splitting into linked sub-entities. Never fatal, never mutating —
@@ -15900,6 +15960,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — guardrail must never break a run
         log.warning("page-size guardrail check failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/page-size-scan", step)
     # Issue athenaeum#481: pending-merge revalidation advisor. athenaeum#480 stopped NEW
     # degenerate over-cluster proposals from being written; this surfaces
     # entries queued BEFORE the athenaeum#400/#421 gate tightened that the pipeline
@@ -15933,6 +15994,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 "pending-merge revalidation advisor failed (non-fatal): %s", exc
             )
 
+    step = _log_step_done("finalize/merge-revalidation", step)
     # Issue athenaeum#712: verdict-ledger night bookkeeping. OFF by default
     # (librarian.verdict_ledger_enabled) — with the flag off, or with no
     # caller-held lock (e.g. --dry-run), this block does not run at all and
@@ -15964,6 +16026,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.warning("verdict-ledger finalize advisor failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/verdict-ledger", step)
     # Issue athenaeum#464: normal finalize path — every return below this point
     # (the entity-loop deadline_tripped EXIT_GRACEFUL_PARTIAL/75, the
     # failed-files 1, the strict-budget 1, and the clean 0) shares this one
@@ -15975,8 +16038,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # athenaeum#4171: last before the summary (which reports it), so a signal
     # during a long archive costs neither the spend record nor the push.
     _run_access_archive(ctx)
+    step = _log_step_done("finalize/access-archive", step)
     ctx.emit_run_summary()
 
+    step = _log_step_done("finalize/summary", step)
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that
     # leaves raw intake undrained, project time-to-drain from OBSERVED
     # throughput (the athenaeum#378 ledger — including THIS run's record just written
@@ -15998,6 +16063,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         ctx.config,
                         reader=ctx.content_reader(),
                         location=_advisory_raw.location,
+                        raw_folder=_raw_folder(ctx),
                     )
                 ),
                 ledger_records=spend.read_ledger(
@@ -16012,6 +16078,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.debug("backlog-drain advisor skipped (%s): %s", type(exc).__name__, exc)
 
+    step = _log_step_done("finalize/backlog-advisory", step)
     # Issue athenaeum#396: the entity loop hit the wall-clock deadline and deferred the
     # remaining intake. The partial progress is committed (terminal commit
     # above) and the deferred files are picked up by the next run — exit
@@ -16150,6 +16217,23 @@ def log_phase_done(name: str, start: tuple[float, float]) -> tuple[float, float]
     cpu = time.process_time() - start[1]
     log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
     return wall, cpu
+
+
+def _log_step_done(name: str, start: tuple[float, float]) -> tuple[float, float]:
+    """Log how long one step took and return the mark the next one starts at."""
+    log.info(
+        "step %s done: wall=%.1fs cpu=%.1fs",
+        name,
+        time.monotonic() - start[0],
+        time.process_time() - start[1],
+    )
+    return phase_clock()
+
+
+def _log_slow_step(name: str, start: tuple[float, float]) -> None:
+    """Name a per-file step only when it took long, as the first one does."""
+    if time.monotonic() - start[0] >= 1.0:
+        _log_step_done(name, start)
 
 
 def _install_interrupt_guard(ctx: RunContext) -> None:
@@ -16341,6 +16425,7 @@ def run(
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -16512,12 +16597,29 @@ def run(
     per-window budget, so a stop it causes is worded that way. All three default
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
+
+    A *raw_store* folder inside ``<knowledge root>/raw`` limits the run to the files
+    under it; their refs and ledger keys are those of a run over all of the intake.
+    *raw_folder* names that folder relative to the intake when *raw_store* is the
+    store itself. Raw screening and the stuck-ledger reap still cover all of it
+    (athenaeum#3919).
     """
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    # athenaeum#3919: a folder inside raw/ limits the run to it; the intake itself
+    # stays <knowledge root>/raw, so its files keep their refs and ledger keys. It is
+    # split off before the folder is turned into a store, which would refuse it.
+    raw_base = knowledge_root / "raw"
+    if raw_folder is None:
+        if raw_store is not _MISSING and not isinstance(raw_store, _storage.StorageFacade):
+            raw_folder = _storage_local.subfolder_of(Path(raw_store).expanduser(), raw_base)
+            if raw_folder is not None:
+                raw_store = raw_base
+    elif _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
+        raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
+    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
+    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     # athenaeum#4159: the interrupt guard installed inside the pipeline is
     # removed here, on every exit path.
     saved_handlers = (
@@ -16565,6 +16667,7 @@ def run(
             poll_only=poll_only,
             started_monotonic=started_monotonic,
             startup_clock=startup_clock,
+            raw_folder=raw_folder,
         )
 
 
@@ -16628,6 +16731,7 @@ def _run_pipeline(
     poll_only: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
     if started_monotonic is None:
@@ -16711,6 +16815,7 @@ def _run_pipeline(
     ctx.knowledge_res = knowledge_res
     ctx.wiki_res = wiki_res
     ctx.raw_res = raw_res
+    ctx.raw_folder = raw_folder
     # Issue athenaeum#1135: same "set after construction" rationale as
     # ``entity_changed_paths`` above.
     ctx.allow_degraded = allow_degraded
