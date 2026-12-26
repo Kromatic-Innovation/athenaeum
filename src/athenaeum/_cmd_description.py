@@ -144,6 +144,16 @@ def cmd_description(args: argparse.Namespace) -> int:
 
 def _cmd_stale(args: argparse.Namespace, knowledge_root: Path, should_write: bool) -> int:
     """``description backfill --stale`` (athenaeum#4290). No model is asked."""
+    from athenaeum.storage import AccessDenied
+
+    try:
+        return _run_stale(args, knowledge_root, should_write)
+    except AccessDenied as exc:
+        print(f"error: not allowed for this caller: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: bool) -> int:
     from athenaeum.page_description import (
         apply_stale_descriptions,
         build_stale_description_report,
@@ -161,30 +171,45 @@ def _cmd_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             return lock
 
     try:
-        changed = apply_stale_descriptions(report) if should_write else 0
+        changed, failed = apply_stale_descriptions(report) if should_write else (0, [])
+        for failure in failed:
+            print(f"error: not written: {failure}", file=sys.stderr)
+        listed = [
+            o
+            for o in report.outcomes
+            if o.reason == "stale" or (args.needs_person and o.previous is not None)
+        ]
         if args.json:
             payload = report.to_dict()
             payload["applied"] = should_write
             payload["files_changed"] = changed
+            payload["failed"] = failed
             payload["pages"] = [
-                {"page": o.path.name, "from": o.previous, "to": o.description}
-                for o in report.assignments
+                {"page": o.path.name, "reason": o.reason, "from": o.previous, "to": o.description}
+                for o in listed
             ]
             sys.stdout.write(json.dumps(payload) + "\n")
-            return 0
+            return 1 if failed else 0
         print(f"scanned: {report.scanned} page(s) under {knowledge_root / 'wiki'}")
         print(f"stale descriptions: {len(report.assignments)}")
-        for reason, count in report.counts_by_reason().items():
+        counts = report.counts_by_reason()
+        for reason, count in counts.items():
             if reason != "stale":
-                print(f"  {reason}: {count}")
-        for o in report.assignments:
-            print(f"  {o.path.name}: {' '.join((o.previous or '').split())!r} -> {o.description!r}")
+                print(f"  {reason.replace('-', ' ')}: {count}")
+        if counts.keys() - {"stale"} and not args.needs_person:
+            print("  (--needs-person lists them)")
+        for o in listed:
+            old = " ".join((o.previous or "").split())
+            if o.description is not None:
+                print(f"  {o.path.name}: {old!r} -> {o.description!r}")
+            else:
+                print(f"  {o.path.name} ({o.reason.replace('-', ' ')}): {old!r}")
         print(
             f"applied: {changed} file(s) written"
             if should_write
             else "dry run: nothing written (pass --apply to write)"
         )
-        return 0
+        return 1 if failed else 0
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
@@ -230,9 +255,15 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
     backfill.add_argument(
         "--stale",
         action="store_true",
-        help="Instead of filling empty descriptions, replace one that names only "
-        "an ended employer with the current title and company, keeping the old "
-        "text in description_previous. No LLM call. Lists every page.",
+        help="Instead of filling empty descriptions, replace one that opens with a "
+        "title at an ended employer with the jobs the history says are held, "
+        "keeping the first old text in description_previous. No LLM call.",
+    )
+    backfill.add_argument(
+        "--needs-person",
+        action="store_true",
+        help="With --stale, also list the pages that name an ended employer but "
+        "are not changed.",
     )
     backfill.add_argument(
         "--mechanical",
