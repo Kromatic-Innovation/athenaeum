@@ -650,6 +650,7 @@ def _finish(
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    contacts: bool = True,
 ) -> HandleResolution:
     """Turn a resolved/unresolved walk outcome into the full response (D5/D6).
 
@@ -715,17 +716,20 @@ def _finish(
             with_pii = False
 
     # D6 step 4 — only now does an excluded-surface lookup happen.
-    contact_values, redactions = _assemble_contact_values(
-        store,
-        page_path,
-        page_fm,
-        uid,
-        page_type,
-        config=config,
-        with_pii=with_pii,
-        usage_classes=usage_classes,
-        excluded_index=excluded_index,
-    )
+    contact_values: tuple[ContactValueFact, ...] = ()
+    redactions: tuple[RedactionMarker, ...] = ()
+    if contacts:
+        contact_values, redactions = _assemble_contact_values(
+            store,
+            page_path,
+            page_fm,
+            uid,
+            page_type,
+            config=config,
+            with_pii=with_pii,
+            usage_classes=usage_classes,
+            excluded_index=excluded_index,
+        )
 
     display_name_raw = page_fm.get("name")
     display_name = str(display_name_raw) if display_name_raw else None
@@ -795,6 +799,42 @@ def prepare_excluded_index(
         )[0]
 
 
+#: The engine's own callers on the machine that holds the store. Their look-ups do not
+#: depend on a grant.
+_LOCAL_SYSTEMS = frozenset({"cli", "hook", "scheduled", "librarian"})
+
+
+def contact_details_readable(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    surface_class: str,
+    vault_read_allowed: Callable[[str], bool] | None = None,
+    *,
+    pinned_off: bool = False,
+) -> bool:
+    """Whether the ambient caller may learn anything from *surface_class*'s records.
+
+    Asked before any record is looked up, so a caller without the right has the same
+    work done whether or not there is a record to find. A surface that is not outside
+    the corpus is ordinary wiki content. *pinned_off* is a server that resolves no
+    sensitive field for anyone (athenaeum#2383): no grant is asked.
+    """
+    from athenaeum.request_context import current_caller
+    from athenaeum.storage import is_excluded, location_for_class
+
+    if not surface_class or not is_excluded(surface_class, config):
+        return True
+    if pinned_off:
+        return False
+    caller = current_caller()
+    if caller is None or caller.system_name in _LOCAL_SYSTEMS:
+        return True
+    location = location_for_class(surface_class, config)
+    if vault_read_allowed is not None and not vault_read_allowed(location):
+        return False
+    return store.read_refusal(location) is None
+
+
 def resolve_handle_query(
     store: storage.StorageFacade,
     wiki_store: storage.StorageFacade | None,
@@ -810,6 +850,7 @@ def resolve_handle_query(
     vault_read_allowed: Callable[[str], bool] | None = None,
     registry_entities: dict[str, Any] | None = None,
     body_email_cache: dict[str, Any] | None = None,
+    contacts_pinned_off: bool = False,
 ) -> HandleResolution | None:
     """The one entry point both ``recall`` implementations call (D7).
 
@@ -896,6 +937,34 @@ def resolve_handle_query(
     if email_handle is not None:
         from athenaeum import pii
 
+        normalized = pii.normalize_identifier(email_handle)
+        if not contact_details_readable(
+            store,
+            config,
+            pii.PII_ENTITY_CLASS,
+            vault_read_allowed,
+            pinned_off=contacts_pinned_off,
+        ):
+            # No record is opened. Addresses the wiki itself carries are still found.
+            return _finish(
+                store,
+                store if wiki_store is None else wiki_store,
+                location,
+                normalized,
+                _walk_email_fallback(
+                    store,
+                    normalized,
+                    registry_entities=registry_entities,
+                    body_email_cache=body_email_cache,
+                ),
+                config=config,
+                with_pii=False,
+                usage_classes=usage_classes,
+                entity_index=entity_index,
+                cache_dir=cache_dir,
+                contacts=False,
+            )
+
         # athenaeum#3176: the sensitive read of a served process is decided
         # per vault BEFORE the contact surface's index is built or any record
         # opened for values. A refusal is the ``with_pii=False`` read.
@@ -912,7 +981,6 @@ def resolve_handle_query(
             # lazily, and `_assemble_contact_values` still builds its own for
             # a page class mapped to a different surface.
             excluded_index = prepare_excluded_index(store, config=config, cache_dir=cache_dir)
-        normalized = pii.normalize_identifier(email_handle)
         walk = _walk_email_handle(
             store,
             normalized,
@@ -948,7 +1016,12 @@ def resolve_handle_query(
         # is treated as an ordinary query rather than an unresolvable handle.
         return None
 
+    from athenaeum import pii
+
     walk = _walk_registry_handle(uids)
+    readable = contact_details_readable(
+        store, config, pii.PII_ENTITY_CLASS, vault_read_allowed, pinned_off=contacts_pinned_off
+    )
     return _finish(
         store,
         store if wiki_store is None else wiki_store,
@@ -956,12 +1029,13 @@ def resolve_handle_query(
         stripped,
         walk,
         config=config,
-        with_pii=with_pii,
+        with_pii=with_pii and readable,
         usage_classes=usage_classes,
         excluded_index=excluded_index,
         entity_index=entity_index,
         cache_dir=cache_dir,
         vault_read_allowed=vault_read_allowed,
+        contacts=readable,
     )
 
 
