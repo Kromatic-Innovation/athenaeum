@@ -566,17 +566,27 @@ def load_registry(
     handle-shaped target simply cannot resolve (§3.3: "a target that
     resolves to zero entities... does not fail. It is a correction whose
     entity identity needs reasoning, so it goes up the ladder"), never a
-    crash.
+    crash. A read-only look-up uses this map as it is; a correction's target
+    is matched through :func:`load_target_registry`.
     """
     try:
         data = dir_view(store.directory()).files.read("registry.json")
         if data is None:
-            return _Registry({}, store)
+            return {}
         raw = json.loads(data.decode("utf-8"))
     except (*_READ_ERRORS, ValueError):
-        return _Registry({}, store)
+        return {}
     entities = raw.get("entities") if isinstance(raw, dict) else None
-    return _Registry(entities if isinstance(entities, dict) else {}, store)
+    return entities if isinstance(entities, dict) else {}
+
+
+def load_target_registry(store: StorageFacade) -> dict[str, Any]:
+    """:func:`load_registry` for resolving what a correction writes to.
+
+    Its handle matches are checked against the live pages, which reads every
+    page once when first needed.
+    """
+    return _Registry(load_registry(store), store)
 
 
 #: The handle key resolved through the PII/contacts surface rather than
@@ -595,6 +605,9 @@ EMAIL_HANDLE_KEY = "email"
 #: ``email`` target is, and never creates a page. ``alt_emails`` is also a page
 #: handle, but an address moved off its page stands on the contact record only.
 ADDRESS_HANDLE_KEYS = frozenset({EMAIL_HANDLE_KEY, "alt_emails"})
+#: Page handle keys holding an address, which may stand on the excluded record
+#: only: a page without one says nothing about ``registry.json`` being wrong.
+_OFF_PAGE_HANDLE_KEYS = frozenset({"alt_emails"})
 
 
 @dataclass(frozen=True)
@@ -1229,26 +1242,38 @@ def _handle_matches(
     can never drift on what "matches" means (issue athenaeum#865).
 
     Where several types carry one handle (a person page naming the company it
-    works at), *declared_type* picks the pages of that type. ``registry.json``
-    is compiled separately and goes out of date both ways, so for a registry
-    from :func:`load_registry` the pages as they are come first.
+    works at), *declared_type* picks the pages of that type. A map from
+    :func:`load_registry` is matched exactly as it stands. ``registry.json``
+    is compiled separately and goes out of date both ways, so for a correction
+    target (:func:`load_target_registry`) the pages as they are come first.
     """
-    value = value.strip()
     if not isinstance(registry_entities, _Registry):
         matches = _carrying(registry_entities, key, value)
         return _typed(registry_entities, matches, declared_type) or matches
+    from athenaeum import pii
+
+    # Spaces around a handle are not part of it, and an address matches
+    # whatever its case, as on the contact records.
+    said: Callable[[str], str] = str.strip
+    if key in ADDRESS_HANDLE_KEYS:
+        said = pii.normalize_identifier
+    value = said(value)
     live = registry_entities.current()
-    found = _carrying(live, key, value)
+    found = _carrying(live, key, value, said=said)
     if typed := _typed(live, found, declared_type):
         return typed
-    # Listed only in the compiled file, and for a page that was not read: a page
-    # read says itself which handles it carries, if any.
+    # Listed only in the compiled file. A page that was read says itself which
+    # handles it carries, except for an address, which is moved off pages.
     listed = {
         uid: entry
         for uid, entry in registry_entities.items()
-        if uid not in live and uid not in registry_entities.read
+        if uid not in found
+        and (
+            key in _OFF_PAGE_HANDLE_KEYS
+            or (uid not in live and uid not in registry_entities.read)
+        )
     }
-    more = _carrying(listed, key, value)
+    more = _carrying(listed, key, value, said=said)
     return _typed(listed, more, declared_type) or found + more
 
 
@@ -1261,14 +1286,14 @@ def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
     return not declared_type or str(entity.get("type", "")) == declared_type
 
 
-def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
-    from athenaeum import pii
-
-    # Addresses match whatever their case, as on the contact records.
-    said: Callable[[str], str] = str.strip
-    if key in ADDRESS_HANDLE_KEYS:
-        said = pii.normalize_identifier
-    value = said(value)
+def _carrying(
+    registry_entities: dict[str, Any],
+    key: str,
+    value: str,
+    *,
+    said: Callable[[str], str] | None = None,
+) -> list[str]:
+    """The uids carrying *value*, compared as *said* reads both sides."""
     matches: list[str] = []
     for candidate_uid, entity in registry_entities.items():
         if not isinstance(entity, dict):
@@ -1278,8 +1303,7 @@ def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[s
             continue
         hv = handles.get(key)
         held = hv if isinstance(hv, list) else [hv]
-        # Spaces around a handle are not part of it, on either side.
-        if any(isinstance(v, str) and said(v) == value for v in held):
+        if any(isinstance(v, str) and (said(v) if said else v) == value for v in held):
             matches.append(candidate_uid)
     return matches
 
@@ -3366,7 +3390,7 @@ def process_batch_file(
     predicted enforcement it cannot act on without writing.
     """
     if registry_entities is None:
-        registry_entities = load_registry(store)
+        registry_entities = load_target_registry(store)
     if dry_run_pages is None:
         dry_run_pages = {}
     if surface_indexes is None:
@@ -3505,7 +3529,7 @@ def _dry_pass(
         store,
         reader=content_reader_for(knowledge.directory(), config),
     )
-    registry_entities = load_registry(knowledge)
+    registry_entities = load_target_registry(knowledge)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []
     for path, source, envelope in find_correction_batches(store):
@@ -5205,7 +5229,7 @@ def run_correction_phase(
         "records_total": 0,
     }
     knowledge = knowledge_store
-    registry_entities = load_registry(knowledge)
+    registry_entities = load_target_registry(knowledge)
     # issue athenaeum#873: shared across every batch file this run processes,
     # same lifetime as `registry_entities` above — a dry-run create in one
     # batch file must be readable by a later record even if that record

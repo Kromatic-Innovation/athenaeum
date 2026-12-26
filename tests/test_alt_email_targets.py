@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.corrections import load_registry, process_correction_record
+from athenaeum.corrections import load_target_registry, process_correction_record
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _pending, _run, _seed
@@ -60,7 +60,7 @@ def _send(root: Path, content_reader: Any, target: dict[str, Any]) -> Any:
         {"schema_version": 1, "submitter": "svc", "defaults": {}},
         index=wiki_index(root / "wiki", reader=content_reader),
         store=store,
-        registry_entities=load_registry(store),
+        registry_entities=load_target_registry(store),
         config=CFG,
     )
 

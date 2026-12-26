@@ -12,7 +12,7 @@ import pytest
 
 from athenaeum import corrections
 from athenaeum.cli import main
-from athenaeum.corrections import load_registry, process_correction_record
+from athenaeum.corrections import load_target_registry, process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
@@ -123,7 +123,7 @@ def _send(tmp_path: Path, content_reader: Any, field: str, value: Any) -> Any:
         {"schema_version": 1, "submitter": "svc", "defaults": {}},
         index=wiki_index(tmp_path / "wiki", reader=content_reader),
         store=store,
-        registry_entities=load_registry(store),
+        registry_entities=load_target_registry(store),
         config=CFG,
     )
 
@@ -205,7 +205,7 @@ def test_a_name_a_person_may_have_given_is_not_a_placeholder(
         {"schema_version": 1, "submitter": "svc", "defaults": {}},
         index=wiki_index(tmp_path / "wiki", reader=content_reader),
         store=store,
-        registry_entities=load_registry(store),
+        registry_entities=load_target_registry(store),
         config=CFG,
     )
 
@@ -316,7 +316,7 @@ def test_a_handle_added_in_the_run_is_found_later_in_it(
 ) -> None:
     (tmp_path / "wiki").mkdir()
     store = facade_for(tmp_path)
-    registry = load_registry(store)
+    registry = load_target_registry(store)
     index = wiki_index(tmp_path / "wiki", reader=content_reader)
     config: dict[str, Any] = {
         "librarian": {
@@ -419,3 +419,42 @@ def test_a_tick_leaves_a_held_block_to_the_daily_pass(
     daily = tick()
 
     assert (first, quiet, with_new_answer, daily) == (1, 0, 0, 1)
+
+
+@pytest.mark.parametrize("key", ["apollo_organization_id", "alt_emails"])
+def test_a_read_only_lookup_answers_from_the_registry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """Recall and ``resolve-handles`` read no page to answer a handle."""
+    _seed(tmp_path, pages=2)
+    entry = {"type": "person", "name": "P", "handles": {key: "Kept.Off@example.com"}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"p1": entry}}), encoding="utf-8"
+    )
+    reads = _counted_reads(monkeypatch)
+    registry = corrections.load_registry(facade_for(tmp_path))
+
+    found = corrections._handle_matches(registry, key, "Kept.Off@example.com")
+    missed = corrections._handle_matches(registry, key, "kept.off@example.com")
+
+    assert (found, missed, reads[0]) == (["p1"], [], 0)
+
+
+def test_an_address_listed_only_in_the_registry_still_resolves_a_correction(
+    tmp_path: Path, content_reader: Any
+) -> None:
+    _seed(tmp_path, pages=2)
+    entry = {"type": "person", "name": "P", "handles": {"alt_emails": ["kept@x.test"]}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"p1": entry}}), encoding="utf-8"
+    )
+    store = facade_for(tmp_path)
+
+    found = corrections.resolve_target(
+        {"type": "person", "handle": {"alt_emails": "kept@x.test"}},
+        index=wiki_index(tmp_path / "wiki", reader=content_reader),
+        registry_entities=corrections.load_target_registry(store),
+        store=store,
+    )
+
+    assert found is not None and found.name == "p1-person-1.md"

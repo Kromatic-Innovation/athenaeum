@@ -2494,7 +2494,7 @@ class _CorrectionPass:
 
         if self._registry is None:
             assert self._store is not None
-            self._registry = corrections.load_registry(self._store)
+            self._registry = corrections.load_target_registry(self._store)
         return self._registry
 
     def index(self) -> "EntityIndex":
