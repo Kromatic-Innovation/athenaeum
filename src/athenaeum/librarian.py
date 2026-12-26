@@ -14282,6 +14282,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         if ctx.usage.malformed_merges
                         else {}
                     ),
+                    # athenaeum#4227: merge escalations queued without both quotes.
+                    **(
+                        {"unverified_escalations": ctx.usage.unverified_escalations}
+                        if ctx.usage.unverified_escalations
+                        else {}
+                    ),
                     # athenaeum#1196: NEW entity writes the write-boundary type guard
                     # refused (type outside declared ∪ KNOWN_TYPES). Only
                     # rendered when non-zero, mirroring degraded/truncated —

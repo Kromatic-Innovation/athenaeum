@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import gc
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -451,11 +452,16 @@ def test_a_raw_file_appended_after_a_fragment_stays_adopted(tmp_path: Path, thro
 
 def test_a_view_of_a_memory_store_starts_a_new_line(tmp_path: Path) -> None:
     token = tmp_path / "token"
-    open_facade({"storage": {"backend": "memory", "history": "none"}}, token, create=True)
+    # Held: a memory store's objects go with its facade, and a view of a dropped one
+    # opens it again, empty.
+    store = open_facade({"storage": {"backend": "memory", "history": "none"}}, token, create=True)
     files = dir_view(token / "wiki").files
     files.put("_x.jsonl", FRAGMENT)
+    gc.collect()  # a collection at any point must not take the store
     files.append("_x.jsonl", ROW, whole_lines=True)
+    gc.collect()
     assert files.read("_x.jsonl") == FRAGMENT + b"\n" + ROW
+    del store
 
 
 # -- every call site says whether it appends whole lines ----------------------------

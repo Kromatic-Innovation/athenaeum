@@ -28,6 +28,7 @@ wa2-models,tests/evals/test_detector_eval.py
 wa2-models,tests/evals/test_eval_call_signatures.py
 wx-shared,tests/evals/test_eval_corpus_observation_generator.py
 wx-shared,tests/evals/test_eval_hook_resolution_1887.py
+wx-shared,tests/evals/test_eval_token_budgets.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
 wx-shared,tests/evals/test_evals_yml_north_star_model_2309.py
 wx-shared,tests/evals/test_floor_scan_hardening.py
@@ -35,6 +36,9 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wx-shared,tests/evals/test_live_eval_markers.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
 wb10-merge-dedupe,tests/evals/test_merge_eval.py
 wx-shared,tests/evals/test_native_baseline_cli.py
 wx-shared,tests/evals/test_noise_floor.py
@@ -428,6 +432,7 @@ wb09-retire-erasure,tests/test_erasure_key_source.py
 wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_refusal.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
+wa2-models,tests/test_escalate_quoted_4227.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py
 wb02-pii,tests/test_eval_corpus_leakage.py
@@ -684,7 +689,8 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
-wb07-decisions-verdicts,tests/test_queue_block_text.py
+wb06-answers,tests/test_queue_block_text.py
+wb06-answers,tests/test_queue_own_files.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
