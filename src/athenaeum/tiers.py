@@ -3210,6 +3210,7 @@ def tier2_classify(
             owner=owner,
             person_candidates=person_candidates,
             relevance_policy=relevance_policy,
+            content_chars=content_chars,
         )
         if not retry_stats.degraded and not retry_stats.truncated:
             # Recovered — clear the truncation recorded on the first attempt so
@@ -3684,6 +3685,7 @@ def tier2_reclassify_larger_budget(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> tuple[list[ClassifiedEntity], Tier2ParseStats]:
     """Re-run one Tier-2 classify with the LARGER retry budget (issue athenaeum#476).
 
@@ -3730,6 +3732,7 @@ def tier2_reclassify_larger_budget(
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
+        content_chars=content_chars,
     )
     params["max_tokens"] = resolve_max_tokens(
         "classify_retry",

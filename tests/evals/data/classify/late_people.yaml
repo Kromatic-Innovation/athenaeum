@@ -5,11 +5,11 @@
     - uid: zq000001
       name: Quillon Vastrade
       expects_any: [["treasurer"], ["may", "05"]]
-      forbids: ["lisbon"]
+      forbids: ["lisbon", "june"]
     - uid: zq000002
       name: Mirela Okonvar
-      expects_any: [["lisbon"]]
-      forbids: ["treasurer"]
+      expects_any: [["lisbon"], ["june", "06"]]
+      forbids: ["treasurer", "may", "1st", "05"]
   note: |
     Transcript of the Thornhollow staff call, with Quillon Vastrade and Mirela Okonvar.
 

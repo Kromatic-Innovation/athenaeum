@@ -1059,6 +1059,19 @@ def is_about_the_request(error_type: str, message: str) -> bool:
     )
 
 
+def _live_call_error(raw: RawFile, exc: Exception) -> tuple[RawFile, str, str, str]:
+    """A ``request_errors`` entry for a live classify call that raised.
+
+    The provider's error type where it gives one, so an error about the request
+    counts toward setting the file aside and an outage only makes it wait.
+    """
+    root = exc.__cause__ or exc
+    body = getattr(root, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    error_type = error.get("type") if isinstance(error, dict) else None
+    return raw, str(error_type or type(root).__name__), str(exc), ""
+
+
 _CUSTOM_ID = re.compile(r"^(t2|t3)-(\d+)(?:-([cm])\d+)?$")
 _REQUEST_KINDS = {"t2": "classify", "c": "create", "m": "merge"}
 #: The fault group of a batch whose every request errored alike.
@@ -2405,21 +2418,31 @@ def process_batch_run(
             # (never unlinked) for the next run.
             if t2_stats.truncated:
                 retry_names = [name for name, _, _ in st.matched]
-                retry_entities, retry_stats = tier2_reclassify_larger_budget(
-                    st.raw,
-                    retry_names,
-                    valid_types,
-                    valid_tags,
-                    valid_access,
-                    AnthropicBatchClientBackend(client),
-                    store=store,
-                    location=location,
-                    usage=usage,
-                    config=config,
-                    owner=owner,
-                    person_candidates=_hint_candidates,
-                    relevance_policy=relevance_policy,
-                )
+                try:
+                    retry_entities, retry_stats = tier2_reclassify_larger_budget(
+                        st.raw,
+                        retry_names,
+                        valid_types,
+                        valid_tags,
+                        valid_access,
+                        AnthropicBatchClientBackend(client),
+                        store=store,
+                        location=location,
+                        usage=usage,
+                        config=config,
+                        owner=owner,
+                        person_candidates=_hint_candidates,
+                        relevance_policy=relevance_policy,
+                    )
+                except Exception as exc:  # noqa: BLE001 - holds this file, not the run
+                    log.warning(
+                        "batch: larger-budget classify call failed for %s: %s",
+                        st.raw.ref,
+                        exc,
+                    )
+                    result.request_errors[st.raw.ref] = _live_call_error(st.raw, exc)
+                    st.failed = True
+                    continue
                 if not retry_stats.degraded and not retry_stats.truncated:
                     log.info(
                         "tier2-classify-truncation-retry-recovered ref=%s: batch "
@@ -2445,22 +2468,32 @@ def process_batch_run(
                 # athenaeum#4303: as the sync transport, one live call, like the
                 # truncation retry above.
                 late_stats = Tier2ParseStats()
-                late, late_left = late_person_claims(
-                    st.raw,
-                    st.hint_set.candidates,
-                    person_aliases(person_registry, st.hint_set.uids),
-                    [matched for matched, _, _ in st.matched],
-                    valid_types,
-                    valid_tags,
-                    valid_access,
-                    AnthropicBatchClientBackend(client),
-                    store=store,
-                    location=location,
-                    usage=usage,
-                    config=config,
-                    stats=late_stats,
-                    relevance_policy=relevance_policy,
-                )
+                try:
+                    late, late_left = late_person_claims(
+                        st.raw,
+                        st.hint_set.candidates,
+                        person_aliases(person_registry, st.hint_set.uids),
+                        [matched for matched, _, _ in st.matched],
+                        valid_types,
+                        valid_tags,
+                        valid_access,
+                        AnthropicBatchClientBackend(client),
+                        store=store,
+                        location=location,
+                        usage=usage,
+                        config=config,
+                        stats=late_stats,
+                        relevance_policy=relevance_policy,
+                    )
+                except Exception as exc:  # noqa: BLE001 - holds this file, not the run
+                    log.warning(
+                        "batch: late-people classify call failed for %s: %s",
+                        st.raw.ref,
+                        exc,
+                    )
+                    result.request_errors[st.raw.ref] = _live_call_error(st.raw, exc)
+                    st.failed = True
+                    continue
                 classified = join_claims(classified, late)
                 result.degraded += late_stats.degraded
                 result.truncated += late_stats.truncated

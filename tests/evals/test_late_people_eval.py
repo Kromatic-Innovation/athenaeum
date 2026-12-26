@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from athenaeum.models import TokenUsage
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
     LAYER_CLASSIFY,
+    LAYER_LATE_PEOPLE,
     RecordingClient,
     build_live_client,
     live_ready,
@@ -57,15 +59,21 @@ def run_case(case: dict[str, Any], client: Any, root: Path) -> dict[str, str]:
     return {str(c.existing_uid): c.observations for c in claims}
 
 
+def _says(claim: str, words: str) -> bool:
+    """Whether *claim* has *words* whole: ``may`` is not in ``maybe``."""
+    return re.search(rf"\b{re.escape(words)}\b", claim) is not None
+
+
 def score_case(case: dict[str, Any], claims: dict[str, str]) -> tuple[bool, str]:
     reasons: list[str] = []
     for person in case["people"]:
         claim = claims.get(person["uid"], "").lower()
         for any_of in person["expects_any"]:
-            if not any(word in claim for word in any_of):
+            if not any(_says(claim, word) for word in any_of):
                 reasons.append(f"{person['uid']}: none of {any_of}")
         reasons += [
-            f"{person['uid']}: has {word!r}" for word in person["forbids"] if word in claim
+            f"{person['uid']}: has {word!r}" for word in person["forbids"]
+            if _says(claim, word)
         ]
     return not reasons, "; ".join(reasons) or "ok"
 
@@ -99,4 +107,12 @@ def test_late_people_case(
     client.end_case()
 
     passed, detail = score_case(case, claims)
+    eval_session.record_case(
+        LAYER_LATE_PEOPLE,
+        case["id"],
+        expected=str([p["expects_any"] for p in case["people"]]),
+        observed=str(claims),
+        passed=passed,
+        detail=detail,
+    )
     assert passed, f"{detail}; claims={claims}"
