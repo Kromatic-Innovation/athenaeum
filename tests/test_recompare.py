@@ -20,6 +20,8 @@ from athenaeum.comparator import (
     VERDICT_DUPLICATE,
     VERDICT_SPECIALIZATION,
     VERDICT_UNDERDETERMINED,
+    page_from_text,
+    record_comparison,
 )
 from athenaeum.pending_merges import render_block
 from athenaeum.recompare import (
@@ -385,6 +387,54 @@ class TestApplyWritesTheLedger:
             )
         assert second.skipped_fresh == 1
         assert second.compared == 0
+
+
+class TestPairsLeftForTheWikiPass:
+    """athenaeum#4226: ``--apply`` neither re-asks nor counts them as compared."""
+
+    def _twice(self, wiki_root: Path, first: str, *, rewrite: bool, times: int = 1) -> tuple:
+        a = _write_page(wiki_root, "a", extra="subject: locks")
+        b = _write_page(wiki_root, "b", extra="subject: locks")
+        _write_queue(wiki_root, [_block("clean", [a, b])])
+        client = _fake_client(first)
+        with RunLock(wiki_root) as lock:
+            for _ in range(times):
+                recompare_pending_merges(
+                    _wiki_store(wiki_root), client=client, apply=True, lock=lock
+                )
+            if rewrite:
+                _write_page(wiki_root, "a", body="another claim", extra="subject: locks")
+            calls = client.messages.create.call_count
+            result = recompare_pending_merges(
+                _wiki_store(wiki_root), client=client, apply=True, lock=lock
+            )
+        return result, client.messages.create.call_count - calls
+
+    def test_a_rewritten_distinct_pair_waits(self, wiki_root: Path) -> None:
+        result, calls = self._twice(wiki_root, _content_payload("compatible"), rewrite=True)
+        assert (result.skipped_waiting, result.compared, calls) == (1, 0, 0)
+
+    def test_the_second_try_of_an_unshown_conflict_waits(self, wiki_root: Path) -> None:
+        result, calls = self._twice(wiki_root, _content_payload("conflicting"), rewrite=False)
+        assert (result.skipped_waiting, result.compared, calls) == (1, 0, 0)
+
+
+    def test_a_twice_unstated_pair_is_counted_apart(self, wiki_root: Path) -> None:
+        a = _write_page(wiki_root, "a", extra="subject: locks")
+        b = _write_page(wiki_root, "b", extra="subject: locks")
+        _write_queue(wiki_root, [_block("clean", [a, b])])
+        client = _fake_client(
+            json.dumps({"content_relation": "conflicting", "why_incompatible": ""})
+        )
+        pages = [page_from_text(p.stem, p.read_text(encoding="utf-8")) for p in (a, b)]
+        with RunLock(wiki_root) as lock:
+            for _ in range(2):
+                record_comparison(_wiki_store(wiki_root), *pages, client=client, lock=lock)
+            result = recompare_pending_merges(
+                _wiki_store(wiki_root), client=client, apply=True, lock=lock
+            )
+        assert (result.skipped_unstated, result.compared) == (1, 0)
+        assert client.messages.create.call_count == 2
 
 
 class TestApplyHeartbeatsTheLock:

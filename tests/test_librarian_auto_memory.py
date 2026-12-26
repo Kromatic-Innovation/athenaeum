@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.cli import main
 from athenaeum.storage import facade_for
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -1913,7 +1914,8 @@ class TestRetirePendingQueueCrosscheck:
             "**Conflict type**: contradiction\n"
             "Members involved: "
             "-Users-tristankromer-Code-home/user_tristan_berlin_address.md\n"
-            "**Answer**: yes, confirmed long ago.\n",
+            "**Answer**: yes, confirmed long ago.\n"
+            "\n**Write-back**: none — nothing left to write\n",
             encoding="utf-8",
         )
 
@@ -1965,7 +1967,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
     athenaeum#2455's ``pq.answered is False`` filter is correct for a genuinely
     resolved question, but it also drops two cases that are still in flight:
     an ANSWERED question whose write-back is HELD (athenaeum#1804), and a
-    block that fails to parse at all. See :func:`athenaeum.retire._write_back_is_held`
+    block that fails to parse at all. See :func:`athenaeum.retire._write_back_is_pending`
     and :func:`athenaeum.retire._unaccounted_sidecar_text`.
     """
 
@@ -2042,6 +2044,37 @@ class TestRetireHeldWriteBackAndMalformedBlock:
         assert any(d.disposition == MOVE for d in report.dispositions)
         wiki = retire_root / "wiki"
         assert next(wiki.glob(f"{AUTO_WIKI_PREFIX}*.md")).exists()
+
+    def test_member_named_by_an_unprocessed_answer_is_held_until_it_applies(
+        self, retire_root: Path
+    ) -> None:
+        """Answered, not yet ingested: a retire pass keeps the member (athenaeum#4044)."""
+        from athenaeum.merge import merge_clusters_to_wiki
+        from athenaeum.retire import HOLD, run_retire_pass
+
+        member = _raw_file(retire_root)
+        ref = f"{member.parent.name}/{member.name}"
+        pending = retire_root / "wiki" / "_pending_questions.md"
+        pending.write_text(
+            "# Pending Questions\n\n"
+            f'## [2026-01-01] Entity: "Berlin address" (from {ref})\n'
+            "- [x] Is this still accurate?\n"
+            "**Conflict type**: contradiction\n"
+            f"Members involved: {ref}\n"
+            "**Answer**: yes, confirmed.\n",
+            encoding="utf-8",
+        )
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
+
+        report = run_retire_pass(entries, facade_for(retire_root))
+
+        assert member.exists()
+        assert [d.disposition for d in report.dispositions] == [HOLD]
+
+        assert main(["ingest-answers", "--path", str(retire_root)]) == 0
+        run_retire_pass(entries, facade_for(retire_root))
+
+        assert not member.exists()
 
     def test_member_in_unparseable_question_block_is_held(
         self, retire_root: Path, caplog: pytest.LogCaptureFixture

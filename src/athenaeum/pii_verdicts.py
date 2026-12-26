@@ -308,7 +308,7 @@ def load_not_pii_allowlist(
     entries = [
         e
         for _, e in iter_live_entries(store, location=location)
-        if e.verdict in NOT_PII_CLASSES and e.separator
+        if e.verdict in NOT_PII_CLASSES and e.separator and isinstance(e.separator[0], str)
     ]
     entries.sort(key=lambda e: e.at)
     out: dict[str, str] = {}
@@ -362,7 +362,7 @@ def _iter_off_corpus_pii_entries(
                     record = json.loads(line.decode("utf-8"))
                     if record.get("verdict") in PII_CLASSES:
                         out.append(VerdictEntry.from_dict(record))
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, TypeError, RecursionError, OverflowError):
                     continue
         except (OSError, UnicodeDecodeError, ValueError, BackendKeyError, local.LocalRefusal):
             continue
@@ -449,7 +449,7 @@ def load_is_pii_values(
     return frozenset(
         e.separator[0]
         for e in _iter_off_corpus_pii_entries(config, store)
-        if e.separator and e.verdict == CLASS_IS_PII
+        if e.separator and isinstance(e.separator[0], str) and e.verdict == CLASS_IS_PII
     )
 
 

@@ -516,7 +516,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
         body_email_retry_state,
         build_body_email_index,
         build_registry,
-        drop_gone_body_email_entries,
+        prune_body_email_index,
         render_registry,
     )
 
@@ -565,11 +565,25 @@ def cmd_registry(args: argparse.Namespace) -> int:
             )
     sidecar = body_email_index_state(knowledge_root / "wiki")
     refused: list[str] = []
-    built = build_body_email_index(store, refused)
-    if refused:
-        left = drop_gone_body_email_entries(knowledge_root / "wiki")
+    read: list[str] = []
+    built = build_body_email_index(store, refused, read)
+    if not read and not refused:
+        print(
+            "warning: no wiki page could be read; the body-address index was not "
+            "rewritten, so entries from the earlier index remain",
+            file=sys.stderr,
+        )
+    elif refused:
+        wiki = knowledge_root / "wiki"
+        had_file = local.probe(body_email_index_state(wiki).path).is_file
+        left = prune_body_email_index(wiki)
+        unusable = (
+            "the earlier index could not be read and was emptied"
+            if had_file
+            else "there is no earlier index to keep"
+        )
         kept = (
-            "there is no earlier index to keep"
+            unusable
             if left is None
             else f"the earlier index is kept, without the pages that are gone "
             f"({left} address(es) remain)"

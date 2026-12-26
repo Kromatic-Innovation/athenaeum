@@ -221,11 +221,12 @@ class TestRecordFields:
         # No answerer named: the placeholder actor is still recorded.
         assert meta["actor"] == "unattributed"
 
-    def test_an_answerer_of_unknown_kind_keeps_the_human_placeholder(
+    def test_an_answerer_of_unknown_kind_is_stamped_unknown(
         self, kroot: Path
     ) -> None:
         # Seer finding on PR athenaeum#3150: naming an answerer without a kind
         # must not turn a human surface's merge stamp into a pipeline one.
+        # athenaeum#4044: nor is it known to be a person's.
         wiki = _wiki(kroot)
         mid = _write_merge(
             wiki / "_pending_merges.md", target="Gamma", src_a=wiki / "a.md", src_b=wiki / "b.md"
@@ -238,7 +239,7 @@ class TestRecordFields:
         assert _meta(path)["actor"] == "unattributed"
         parsed = da._load_decision_answer(path)
         assert parsed is not None and parsed.answerer_kind == "unknown"
-        assert da._decided_by(parsed, "pipeline:merge-reject") == "human:unattributed"
+        assert da._decided_by(parsed, "pipeline:merge-reject") == "unknown:unattributed"
 
         res = _mcp(kroot, "resolve_merge")(
             mid, "reject", apply="deferred", answerer={"id": "ana"}
