@@ -71,11 +71,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 import shlex
 import sqlite3
 import sys
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +89,7 @@ from athenaeum.storage import BackendKeyError, dir_view, has_repository, is_vaul
 
 if TYPE_CHECKING:
     from athenaeum.schedule import LoaderFn
-    from athenaeum.storage import StorageFacade
+    from athenaeum.storage import DirView, StorageFacade
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
@@ -2632,33 +2634,96 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
         )
 
 
+_UNMEASURED = ("not measured yet", "could not be measured")
+
+#: The two checks that read every page, by row name.
+_PAGE_CHECKS: tuple[tuple[str, str], ...] = (
+    ("page_relations", "check_page_relations"),
+    ("merge_rejected_with_targets", "check_merge_rejected_with_targets"),
+)
+
+
 def _page_check(
     name: str,
     store: StorageFacade,
-    wiki: Path,
+    pages: DirView | None,
     check: Callable[[StorageFacade], CheckResult],
     scan: bool,
 ) -> CheckResult:
     """A check that reads every page: run with *scan*, else what it last found
-    (athenaeum#4255)."""
-    from athenaeum.status import keep_check_figure, kept_check_figure
+    (athenaeum#4255). Over a wiki with no readable page it measures nothing."""
+    from athenaeum.status import (
+        figure_age,
+        keep_check_figure,
+        kept_check_figure,
+        wiki_has_readable_page,
+    )
 
     command = "`athenaeum doctor --scan`"
+    if pages is None:
+        return CheckResult(name, "skip", "could not be measured: the wiki cannot be opened")
     if scan:
-        result = check(store)
+        if not wiki_has_readable_page(pages):
+            return CheckResult(name, "skip", "could not be measured: no wiki page could be read")
+        try:
+            result = check(store)
+        except PermissionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad page never ends the report
+            return CheckResult(name, "skip", f"could not be measured: {type(exc).__name__}")
         # the count before the colon: what follows it names pages
-        keep_check_figure(wiki, name, result.status, result.detail.split(": ")[0])
+        keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0])
         return result
-    kept = kept_check_figure(wiki, name)
+    kept = kept_check_figure(pages.root, name)
     if kept is None:
         return CheckResult(name, "skip", f"not measured yet; run {command}")
     status, detail, at = kept
     return CheckResult(
         name,
         "ok" if status == "ok" else "warn" if status == "warn" else "fail",
-        f"{detail}, as of {at}",
-        fix="" if status == "ok" else f"run {command} to measure again and name the pages",
+        f"{detail}, as of {at or '?'} ({figure_age(at)})",
+        fix="" if status == "ok" else f"run {command} to confirm a repair and name the pages",
     )
+
+
+def refresh_kept_figures(
+    store: StorageFacade,
+    pages: DirView,
+    *,
+    deadline: float | None = None,
+    only_if_stale: bool = False,
+) -> None:
+    """Keep what a default ``status`` and ``doctor`` show up to date, at the end of
+    ``run`` and ``ingest`` (athenaeum#4255).
+
+    Nothing is started that the time left (*deadline*, a ``time.monotonic`` value)
+    may not cover, judged by how long the last measurement took. With
+    *only_if_stale* nothing is done while every figure is under a day old. Never
+    raises.
+    """
+    from athenaeum import status as figures
+
+    try:
+        wiki = pages.root
+        at, seconds = figures.corpus_figures_age(wiki)
+        if only_if_stale and not figures.figure_is_stale(at):
+            kept = [figures.kept_check_figure(wiki, name) for name, _ in _PAGE_CHECKS]
+            if all(k is not None and not figures.figure_is_stale(k[2]) for k in kept):
+                return
+        needed = max(2 * seconds, 60.0) if seconds else 120.0
+
+        def out_of_time() -> bool:
+            return deadline is not None and deadline - time.monotonic() <= needed
+
+        if out_of_time():
+            return
+        figures.refresh_corpus_figures(store, wiki)
+        for name, check in _PAGE_CHECKS:
+            if out_of_time():
+                return
+            _page_check(name, store, pages, globals()[check], True)
+    except Exception as exc:  # noqa: BLE001 - a figure never fails a run
+        logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
 
 
 def run_checks(
@@ -2695,7 +2760,10 @@ def run_checks(
     ).resolved
     config = load_config(knowledge_dir, enforce_spend_ledger=False)
 
-    wiki = knowledge_dir / "wiki"
+    try:
+        wiki_view = dir_view(knowledge_dir / "wiki")
+    except PermissionError:  # closed to reading for now: the page checks say so
+        wiki_view = None
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
     return [
         check_package_version(fetch=fetch),
@@ -2719,14 +2787,14 @@ def run_checks(
         _refusable("access_operator", lambda: check_access_operator(store, config)),
         _refusable(
             "page_relations",
-            lambda: _page_check("page_relations", store, wiki, check_page_relations, scan),
+            lambda: _page_check("page_relations", store, wiki_view, check_page_relations, scan),
         ),
         _refusable(
             "merge_rejected_with_targets",
             lambda: _page_check(
                 "merge_rejected_with_targets",
                 store,
-                wiki,
+                wiki_view,
                 check_merge_rejected_with_targets,
                 scan,
             ),
@@ -2789,8 +2857,19 @@ def format_report(results: list[CheckResult]) -> str:
     failed = [r for r in results if r.status == "fail"]
     lines.append("")
     warned = [r for r in results if r.status == "warn"]
+    names = {name for name, _ in _PAGE_CHECKS}
+    unmeasured = [
+        r for r in results if r.name in names and r.detail.startswith(_UNMEASURED)
+    ]
     if failed:
         lines.append(f"{len(failed)} check(s) failed.")
+    if unmeasured:
+        said = f"{len(unmeasured)} check(s) not measured"
+        if warned and not failed:
+            said += f", with {len(warned)} warning(s)"
+        lines.append(f"{said}.")
+    elif failed:
+        pass
     elif warned:
         lines.append(f"All checks passed, with {len(warned)} warning(s).")
     else:

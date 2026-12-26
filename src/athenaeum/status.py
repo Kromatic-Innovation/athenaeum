@@ -70,10 +70,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, NamedTuple, TypedDict
 
 from athenaeum import storage
 from athenaeum.clock import now_iso, parse_ts_utc
@@ -101,12 +102,15 @@ from athenaeum.page_recompile import (
 from athenaeum.request_context import current_caller
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
 from athenaeum.storage import (
+    AccessDenied,
     BackendKeyError,
+    DirView,
     HistoryError,
     content_reader_for,
     dir_view,
     has_repository,
     load_config,
+    load_schema_list,
     local,
     repository,
 )
@@ -144,7 +148,8 @@ class StatusInfo(TypedDict):
     entities_by_type: dict[str, int]
     last_commit_date: str
     last_commit_message: str
-    pending_questions: int
+    #: ``None`` when the queue file cannot be read.
+    pending_questions: int | None
     # Issue athenaeum#3372: the API dollar limits in force, as the display lines
     # ``doctor`` also prints (each says whether it is the shipped default).
     spend_limits: list[str]
@@ -169,6 +174,9 @@ class StatusInfo(TypedDict):
     pages_unmarked_count: int | None
     pages_listed: bool
     corpus_measured_at: str | None
+    pages_skipped: int
+    #: ``--scan`` found no page it could read, so nothing was measured.
+    scan_failed: bool
     # Issue athenaeum#470: backlog-drain ETA advisory — a human sentence projecting
     # time-to-drain and naming the ``athenaeum drain`` remedy, or ``None`` when
     # the backlog is empty or its projected ETA is at/below
@@ -616,11 +624,18 @@ def _top_level_page_text(
     the reads (athenaeum#4255).
     """
     wiki_dir = store.directory("wiki", location=location)
-    if not dir_view(wiki_dir).present():
+    try:
+        if not dir_view(wiki_dir).present():
+            return []
+        door = dir_view(wiki_dir).pages
+        names = sorted(m.key.name for m in door.list() if "/" not in m.key.name)
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError as exc:  # closed to reading for now: nothing to measure
+        log.warning("status: the wiki could not be listed (%s)", type(exc).__name__)
         return []
-    door = dir_view(wiki_dir).pages
     found: PageTexts = []
-    for name in sorted(m.key.name for m in door.list() if "/" not in m.key.name):
+    for name in names:
         try:
             data = door.read(name)
             found.append((name, None if data is None else data.decode("utf-8")))
@@ -639,11 +654,45 @@ class CorpusScan:
     recompile: CandidateScan
     pages_unmarked: list[tuple[str, int, int]]
     unread: int
+    #: Pages left out because their front matter cannot be read.
+    skipped: int = 0
+    #: Whether any page could be read. A wiki that is missing, empty in its place or
+    #: closed to reading measures nothing: it is not a wiki of no pages.
+    measurable: bool = True
+
+
+def _usable_front_matter(text: str) -> bool:
+    try:
+        meta, _ = parse_frontmatter(text)
+        return meta is None or isinstance(meta, dict)
+    except Exception:  # noqa: BLE001 - one page's text, whatever it raises
+        return False
+
+
+def wiki_has_readable_page(view: DirView) -> bool:
+    """Whether at least one top-level page of the wiki *view* can be listed and read."""
+    try:
+        if not view.present():
+            return False
+        door = view.pages
+        for listed in door.list():
+            if "/" in listed.key.name:
+                continue
+            try:
+                if door.read(listed.key.name) is not None:
+                    return True
+            except (OSError, local.LocalRefusal, BackendKeyError):
+                continue
+    except (OSError, local.LocalRefusal, BackendKeyError):
+        return False
+    return False
 
 
 def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
     """Count the entities, the recompile backlog and the uncited pages in one walk."""
-    pages = _top_level_page_text(store)
+    read = _top_level_page_text(store)
+    measurable = any(text is not None for _name, text in read)
+    pages = [(n, t) for n, t in read if t is None or _usable_front_matter(t)]
     by_type: dict[str, int] = {}
     count = 0
     for _name, text in pages:
@@ -655,7 +704,8 @@ def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusS
         count += 1
         # ``type`` is str in practice (parse_frontmatter coerces the identity
         # fields); cast keeps the permissive dict key the walk always had
-        etype = cast(str, meta.get("type", "unknown"))
+        etype = meta.get("type", "unknown")
+        etype = etype if isinstance(etype, str) else "other"
         by_type[etype] = by_type.get(etype, 0) + 1
     walk = scan_page_backlog(
         store,
@@ -667,7 +717,9 @@ def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusS
         store, resolve_unmarked_sentence_max_ratio(config), pages=pages
     )
     unread = sum(1 for _name, text in pages if text is None)
-    return CorpusScan(count, by_type, walk.recompile, unmarked, unread)
+    return CorpusScan(
+        count, by_type, walk.recompile, unmarked, unread, len(read) - len(pages), measurable
+    )
 
 
 #: Figures kept between runs. Counts only: a page name would outlive its page.
@@ -687,13 +739,35 @@ def _figures_state(wiki: Path, suffix: str = "") -> local.State:
     return local.state("status_corpus", key=key + suffix)
 
 
+def _may_keep() -> bool:
+    """Whether this caller sees the whole wiki, so its figures may be kept."""
+    caller = current_caller()
+    return caller is not None and caller.system_name in ("cli", "hook", "librarian", "scheduled")
+
+
+def figure_age(at: str) -> str:
+    """``"3 h ago"`` for a kept time, or ``"time unknown"`` for an empty, unreadable
+    or future one."""
+    when = parse_ts_utc(at) if at else None
+    if when is None:
+        return "time unknown"
+    hours = (datetime.now(timezone.utc) - when).total_seconds() / 3600
+    if hours < 0:
+        return "time unknown"
+    return f"{hours:.0f} h ago" if hours >= 1 else "under an hour ago"
+
+
+def figure_is_stale(at: str) -> bool:
+    age = figure_age(at)
+    return age == "time unknown" or (age.endswith(" h ago") and int(age.split()[0]) >= 24)
+
+
 def keep_check_figure(wiki: Path, name: str, status: str, detail: str) -> None:
     """Keep the outcome of a ``doctor`` check that read every page (athenaeum#4255).
 
-    *detail* must hold counts only. Saved for the owner's own command line.
+    *detail* must hold counts only.
     """
-    caller = current_caller()
-    if caller is None or caller.system_name != "cli":
+    if not _may_keep():
         return
     value = {"measured_at": now_iso(), "status": status, "detail": detail}
     try:
@@ -710,21 +784,41 @@ def kept_check_figure(wiki: Path, name: str) -> tuple[str, str, str] | None:
         if not isinstance(value, dict):
             return None
         return str(value["status"]), str(value["detail"]), str(value["measured_at"])
-    except (OSError, ValueError, TypeError, KeyError, local.LocalRefusal):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, local.LocalRefusal):
         return None
 
 
-def _keep_figures(wiki: Path, scan: CorpusScan, block: dict[str, object]) -> None:
+def _known_types(wiki: Path) -> frozenset[str]:
+    """The entity types of the schema: only these are written to the kept file, so no
+    text taken from a page is."""
+    from athenaeum.schemas import KNOWN_TYPES
+
+    declared: list[str] = []
+    try:
+        reader = content_reader_for(wiki.parent, load_config(wiki.parent))
+        declared = load_schema_list(reader, wiki / "_schema", "types.md")
+    except Exception as exc:  # noqa: BLE001 - the built-in types then decide
+        log.debug("status: declared types not read (%s)", type(exc).__name__)
+    return KNOWN_TYPES | frozenset(declared) | {"unknown"}
+
+
+def _keep_figures(
+    wiki: Path, scan: CorpusScan, block: dict[str, object], seconds: float = 0.0
+) -> None:
     """Save *scan*'s counts for the next ``status``, when this caller read them all."""
-    caller = current_caller()
-    if scan.unread or caller is None:
+    if scan.unread or not scan.measurable or not _may_keep():
         return
-    if caller.system_name not in ("cli", "hook", "librarian", "scheduled"):
-        return
+    known = _known_types(wiki)
+    by_type: dict[str, int] = {}
+    for name, count in scan.entities_by_type.items():
+        key = name if name in known else "other"
+        by_type[key] = by_type.get(key, 0) + count
     value = {
         "measured_at": now_iso(),
         "entity_count": scan.entity_count,
-        "entities_by_type": {str(k): v for k, v in scan.entities_by_type.items()},
+        "entities_by_type": by_type,
+        "pages_skipped": scan.skipped,
+        "seconds": round(seconds, 1),
         "page_recompile": {key: block[key] for key in _KEPT_BACKLOG},
         "pages_unmarked_count": len(scan.pages_unmarked),
     }
@@ -749,21 +843,30 @@ def _kept_figures(wiki: Path) -> dict[str, Any] | None:
             "entities_by_type": dict(value["entities_by_type"]),
             "page_recompile": dict(value["page_recompile"]),
             "pages_unmarked_count": int(value["pages_unmarked_count"]),
+            "pages_skipped": int(value.get("pages_skipped", 0)),
+            "seconds": float(value.get("seconds", 0.0)),
         }
-    except (OSError, ValueError, TypeError, KeyError, local.LocalRefusal):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, local.LocalRefusal):
         return None
 
 
+def corpus_figures_age(wiki: Path) -> tuple[str, float]:
+    """``(measured at, seconds it took)`` of the kept figures; ``("", 0.0)`` with none."""
+    kept = _kept_figures(wiki)
+    return ("", 0.0) if kept is None else (kept["measured_at"], kept["seconds"])
+
+
 def refresh_corpus_figures(store: storage.StorageFacade, wiki: Path) -> None:
-    """Measure the corpus figures and keep them (``athenaeum run`` does, at its end)."""
+    """Measure the corpus figures and keep them."""
     config = load_config(wiki.parent)
+    started = time.monotonic()
     scan = scan_corpus(store, config)
     block = build_page_recompile_backlog(
         scan.recompile,
         threshold_chars=resolve_page_size_threshold_chars(config),
         ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
     )
-    _keep_figures(wiki, scan, block)
+    _keep_figures(wiki, scan, block, time.monotonic() - started)
 
 
 def _record_section_names() -> list[str]:
@@ -866,6 +969,9 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
 
     # The figures that need every page: one walk, or the last one's counts.
     measured = scan_corpus(store, config) if scan else None
+    scan_failed = measured is not None and not measured.measurable
+    if scan_failed:
+        measured = None
     kept = None if scan else _kept_figures(wiki_root)
     entity_count: int | None = None
     entities_by_type: dict[str, int] = {}
@@ -895,10 +1001,15 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
             last_commit_message = subject.strip()
 
     # Pending questions
-    pending_questions = 0
-    pq_raw = dir_view(wiki_root).files.read("_pending_questions.md")
-    if pq_raw is not None:
-        pending_questions = pq_raw.decode("utf-8").count("## [")
+    pending_questions: int | None = 0
+    try:
+        pq_raw = dir_view(wiki_root).files.read("_pending_questions.md")
+        if pq_raw is not None:
+            pending_questions = pq_raw.decode("utf-8").count("## [")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError:  # closed to reading for now: unknown, not none
+        pending_questions = None
 
     # Issue athenaeum#1988: parked `email-handle-no-match` corrections.
     # Best-effort, same discipline as the other advisory sections here -- a
@@ -939,6 +1050,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         unmarked_count = kept["pages_unmarked_count"]
     else:
         page_recompile.update({key: None for key in _KEPT_BACKLOG[2:]})
+    skipped = measured.skipped if measured is not None else (kept or {}).get("pages_skipped", 0)
 
     # Backlog-drain ETA advisor (issue athenaeum#470): surface the same projection the
     # end-of-run WARNING emits, so status/MCP surfaces show it between runs.
@@ -969,7 +1081,12 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     # Issue athenaeum#567: schema-fragment divergence — which operator-tunable fragments
     # differ from the bundled default. Observational (read-only); mirrors the
     # attribution the librarian run-summary line records.
-    schema_fragments = schema_fragment_state(store)
+    try:
+        schema_fragments = schema_fragment_state(store)
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError:  # the wiki is closed to reading for now
+        schema_fragments = {}
 
     # Issue athenaeum#899: the persisted consecutive-zero-yield run count. Read-only
     # (this module never writes the sidecar — the librarian finalize phase
@@ -1235,6 +1352,8 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "pages_unmarked": pages_unmarked,
         "pages_unmarked_count": unmarked_count,
         "pages_listed": measured is not None,
+        "pages_skipped": skipped,
+        "scan_failed": scan_failed,
         "corpus_measured_at": (
             now_iso() if measured is not None else kept["measured_at"] if kept else None
         ),
@@ -1276,7 +1395,7 @@ def _contact_details_line(config: dict[str, Any]) -> str:
 
 
 def _format_page_recompile_block(
-    block: dict[str, object], *, verbose: bool
+    block: dict[str, object], *, verbose: bool, unknown: str = ""
 ) -> list[str]:
     """The issue athenaeum#2536 backlog block, as output lines.
 
@@ -1294,7 +1413,7 @@ def _format_page_recompile_block(
 
     def _count(key: str) -> str:
         raw = block.get(key, 0)
-        return _NOT_MEASURED if raw is None else str(raw)
+        return unknown or _NOT_MEASURED if raw is None else str(raw)
 
     threshold = block.get("threshold_chars")
     ceiling = block.get("ceiling_chars")
@@ -1346,21 +1465,17 @@ def _format_page_recompile_block(
 
 #: Said for a figure no walk of the pages has produced yet (athenaeum#4255).
 _NOT_MEASURED = "not measured yet (run `athenaeum status --scan`)"
+_NOT_READABLE = "could not be measured (the wiki could not be read)"
 
 
 def _measured_line(info: StatusInfo) -> str | None:
     """When the page figures shown were measured, for a report that read no page."""
     at = info.get("corpus_measured_at")
-    if info.get("pages_listed", True) or not at:
+    if info.get("pages_listed", True) or at is None:
         return None
-    when = parse_ts_utc(at)
-    age = ""
-    if when is not None:
-        hours = (datetime.now(timezone.utc) - when).total_seconds() / 3600
-        age = f", {hours:.0f} h ago" if hours >= 1 else ", under an hour ago"
     return (
-        f"Page figures as of {at}{age}; `athenaeum status --scan` measures them again "
-        "and lists the pages."
+        f"Page figures as of {at or '?'} ({figure_age(at)}); `athenaeum status --scan` "
+        "measures them again and lists the pages."
     )
 
 
@@ -1372,6 +1487,9 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     every pre-athenaeum#2536 caller keeps the counts-only output it had.
     """
     lines = ["Athenaeum Status", "=" * 40]
+    unknown = _NOT_READABLE if info.get("scan_failed") else _NOT_MEASURED
+    if info.get("pages_skipped"):
+        lines.append(f"Pages skipped (front matter cannot be read): {info['pages_skipped']}")
     measured = _measured_line(info)
     if measured is not None:
         lines.append(measured)
@@ -1410,13 +1528,14 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
         )
 
     count = info["entity_count"]
-    lines.append(f"Wiki entities:        {_NOT_MEASURED if count is None else count}")
+    lines.append(f"Wiki entities:        {unknown if count is None else count}")
 
     if info["entities_by_type"]:
         for etype in sorted(info["entities_by_type"]):
             lines.append(f"  {etype}: {info['entities_by_type'][etype]}")
 
-    lines.append(f"Pending questions:    {info['pending_questions']}")
+    waiting = info["pending_questions"]
+    lines.append(f"Pending questions:    {'unknown' if waiting is None else waiting}")
 
     # Issue athenaeum#3372: always shown, so a default limit is never invisible.
     for spend_line in info.get("spend_limits", []):
@@ -1532,14 +1651,14 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     # nothing at all rather than a row of hollow zeros.
     page_recompile = info.get("page_recompile")
     if page_recompile:
-        lines.extend(_format_page_recompile_block(page_recompile, verbose=verbose))
+        lines.extend(_format_page_recompile_block(page_recompile, verbose=verbose, unknown=unknown))
 
     # Issue athenaeum#1730: uncited-prose summary. ``.get`` keeps pre-athenaeum#1730
     # status dicts formatting cleanly, same as the block above.
     pages_unmarked = info.get("pages_unmarked", [])
     over = info.get("pages_unmarked_count", len(pages_unmarked))
     lines.append(
-        f"Pages over the uncited-sentence ratio: {_NOT_MEASURED if over is None else over}"
+        f"Pages over the uncited-sentence ratio: {unknown if over is None else over}"
     )
     for name, unmarked, total in pages_unmarked:
         pct = round(100 * unmarked / total) if total else 0
