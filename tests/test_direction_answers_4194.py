@@ -437,7 +437,7 @@ def test_triage_submits_a_comparator_answer_verbatim() -> None:
     assert _verdict_text_for_submission(item, resolution, "agent:x") == "A"
 
 
-@pytest.mark.parametrize("kind", ["agent", "human"])
+@pytest.mark.parametrize("kind", ["agent", "human", "unknown"])
 def test_a_ratified_correction_is_attributed_to_who_ratified_it(
     tmp_path: Path, kind: str
 ) -> None:
@@ -446,17 +446,22 @@ def test_a_ratified_correction_is_attributed_to_who_ratified_it(
     root = tmp_path / "knowledge"
     wiki = _seed(root, pages=2)
     block = _block(1, {"uid": "p1"})
-    if kind == "agent":
+    if kind != "human":
         block = block.replace("\n- [x]", "\n- [ ]").replace("\nratify\n", "\n")
         _pending(wiki, [block])
         path = wiki / "_pending_questions.md"
         [pq] = parse_pending_questions(path)
-        assert resolve_by_id(path, pq.id, "ratify", agent="triage-bot")["ok"]
+        who = {"agent": "triage-bot"} if kind == "agent" else {}
+        assert resolve_by_id(path, pq.id, "ratify", unidentified=kind == "unknown", **who)["ok"]
     else:
         _pending(wiki, [block])
 
     assert _run(root).corrections_applied == 1
 
     page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
+    # athenaeum#4044: an unknown answerer may be a person who gave no kind, so the
+    # value keeps the protected `user` type with a marker saying who is not known.
     assert ("agent-observed:pending-question:" in page) is (kind == "agent")
-    assert ("user:pending-question:" in page) is (kind == "human")
+    assert (":agent:triage-bot" in page) is (kind == "agent")
+    assert ("user:pending-question:" in page) is (kind != "agent")
+    assert (":answerer-unknown" in page) is (kind == "unknown")
