@@ -3853,6 +3853,15 @@ REMOTE_INSTRUCTIONS_TEMPLATE_NAME = "remote_server_instructions.md"
 REMOTE_RECALL_LEAD_TEMPLATE_NAME = "remote_recall_lead.md"
 
 
+#: Said by a stdio server only, so a client that also has a remote athenaeum connected
+#: does not take the slower one or ask both.
+LOCAL_SERVER_NOTE = (
+    "This server runs on this computer. If a remote athenaeum connector is also "
+    "connected and both serve the same knowledge directory or a synced copy of it, "
+    "use this server and do not ask both. "
+)
+
+
 def _load_packaged_prompt(name: str) -> str:
     """Read a packaged ``athenaeum.prompts`` file, whitespace-trimmed.
 
@@ -4266,11 +4275,12 @@ def create_server(
             no-op for the default configuration (every class all-true).
         transport: The transport this server will be ``run`` on, as resolved
             by ``config.resolve_serve_transport`` (issue athenaeum#2385).
-            Governs the three :class:`TransportDefaults` ONLY — the provenance
+            Governs the three :class:`TransportDefaults` — the provenance
             defaults a `remember` call falls into, and whether push-metrics
             may attribute a recall to this process's environment. ``None``
             (the default) and any unrecognized name resolve to the stdio set,
-            so every existing caller is byte-identical. It does NOT change
+            so every existing caller is byte-identical. Only ``"stdio"`` itself also
+            adds :data:`LOCAL_SERVER_NOTE` to the ``instructions``. It does NOT change
             which tools are registered or any tool's schema: ``tools/list``
             is identical on both transports, by construction and by test.
         audit_log_path: Issue athenaeum#2603 — this process's resolved
@@ -4495,7 +4505,9 @@ def create_server(
         if _steer_for_remote
         else (
             "Knowledge memory server powered by Athenaeum. "
-            "Use `remember` to save information to raw intake for later compilation. "
+            # Only a stdio server may say where it runs: an HTTP one may be remote.
+            + (LOCAL_SERVER_NOTE if transport == "stdio" else "")
+            + "Use `remember` to save information to raw intake for later compilation. "
             "Use `recall` to search the compiled wiki for relevant knowledge — narrow "
             "by entity class with `recall(type=...)` when you know what kind of thing "
             "you're looking for (a person, a company, a principle, ...). Call "

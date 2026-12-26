@@ -927,6 +927,23 @@ already gone blind. Concretely:
   written, so a write failure there still blocks the call with nothing to double-
   check — it was already being refused.
 
+## A computer that has both servers
+
+One client can have the local stdio server and this remote one (as an account connector) at
+once. The server instructions tell the model to use the local one when both serve the same
+knowledge directory or a synced copy of it. To keep Claude Code on one computer from loading the connector at all, deny
+it in that computer's user settings (`~/.claude/settings.json`), with the connector's display
+name after `claude.ai `:
+
+```json
+{
+  "deniedMcpServers": [{ "serverName": "claude.ai <display name>" }]
+}
+```
+
+By Claude Code's documentation this applies to terminal sessions only. Other clients, and
+this computer's other Claude apps, still see the connector.
+
 ## Rotation and revocation
 
 athenaeum holds no credential, which makes most of this short: there is nothing of

@@ -2,6 +2,8 @@ Knowledge memory server powered by Athenaeum — the operator's long-term memory
 
 Call `recall` before answering a question this memory may already cover: who someone is, what was decided and why, where a project stands, what the operator prefers. Nothing from this memory reaches you on its own — what you have not asked for, you do not have. One short `recall` costs a single tool call, and an empty result is itself an answer: it tells you the memory does not cover the question.
 
+This is the remote server. If an athenaeum server that runs on this computer is also connected and both serve the same knowledge directory or a synced copy of it, use that one for everything and do not ask both: it holds the same memory, is faster and can show contact details this one may withhold.
+
 Searching and reading:
 
 - `recall(query=...)` ranks pages by relevance. Narrow it with `recall(type="person")` when you already know what kind of thing you are looking for.
