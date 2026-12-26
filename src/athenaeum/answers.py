@@ -2588,7 +2588,8 @@ def _apply_one_field_correction(
                 corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, retried next run
                 return "held", f"pending value could not be removed ({type(exc).__name__})"
-        return "rejected", f"operator rejected correction {parsed.correction_id}; no write"
+        who = "answerer unknown:" if pq.answerer_unknown else "operator"
+        return "rejected", f"{who} rejected correction {parsed.correction_id}; no write"
 
     # answer_token == "ratify"
     lost = _correction_target_gone(parsed.target, shared)
@@ -2627,9 +2628,9 @@ def _apply_one_field_correction(
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
     elif pq.answerer_unknown:
-        # athenaeum#4044: not known to be a person's, so never written up as the
-        # user's. `precedence.source_rank` keeps the value as one.
-        ratified_source = f"agent-observed:pending-question:{pq.id}:unknown"
+        # athenaeum#4044: it may be a person who gave no kind, so the value is
+        # protected as a person's; the source says nobody knows who answered.
+        ratified_source = f"user:pending-question:{pq.id}:answerer-unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -3647,9 +3648,8 @@ def ingest_answers(
                 outcome, detail = field_correction_outcome
                 if outcome == "applied" and pq.answerer_unknown and report is not None:
                     report.notes.append(
-                        f"{pq.id}: ratified by an answerer of unknown kind; the value is kept "
-                        "as a person's would be, and recorded as unknown. Give --answerer-kind "
-                        "to record who answered"
+                        f"{pq.id}: ratified, answerer unknown; the value is protected as a "
+                        "person's. Give --answerer-kind to record who answered"
                     )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if outcome == "closed":

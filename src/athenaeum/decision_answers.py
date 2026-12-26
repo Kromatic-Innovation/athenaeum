@@ -4743,17 +4743,17 @@ def apply_decision_answers(
     # "oldest-first" in this function's contract is now actually true.
     loaded.sort(key=lambda entry: _answer_order_key(entry[0], entry[1]))
     newest_answer_for: dict[str, Path] = {}
-    # athenaeum#4044: only a person's answer supersedes a person's.
-    person_answered: set[str] = set()
     for path, parsed, _load_exc in loaded:
-        if parsed is None:
-            continue
-        if _from_a_person(parsed):
-            person_answered.add(parsed.decision_id)
-        elif parsed.decision_id in person_answered:
-            continue
-        # The walk is oldest-first, so the last writer wins.
-        newest_answer_for[parsed.decision_id] = path
+        if parsed is not None:
+            # The walk is oldest-first, so the last writer wins.
+            newest_answer_for[parsed.decision_id] = path
+    # athenaeum#4044: an answer that is not a person's only records a
+    # recommendation on an audit, so it supersedes no person's answer there.
+    newest_person_audit = {
+        parsed.decision_id: path
+        for path, parsed, _load_exc in loaded
+        if parsed is not None and parsed.decision_type == "audit" and _from_a_person(parsed)
+    }
 
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.
@@ -4778,6 +4778,8 @@ def apply_decision_answers(
             continue
 
         winner = newest_answer_for[answer.decision_id]
+        if answer.decision_type == "audit" and _from_a_person(answer):
+            winner = newest_person_audit[answer.decision_id]
         if winner != path:
             # Issue athenaeum#2514 (AC5): a newer file decides this same id.
             message = (

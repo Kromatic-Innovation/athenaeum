@@ -192,6 +192,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - `athenaeum repair --wiki-root <surface> --apply` writes to that surface; it used to rewrite the default `wiki/` (athenaeum#3919).
 - `athenaeum repair --wiki-root <folder>` no longer creates a stray `wiki/athenaeum.yaml` (athenaeum#3919).
@@ -203,7 +204,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Overturning an attribution-tier audit, through `decisions answer` or
   `calibration review`, now re-files the contact value. When it cannot (the verdict
   needs an owner or a relation), the review is still recorded and you are told
-  which `athenaeum attribution place` command to run (athenaeum#4044). An agent's or unknown answerer's confirmation or overturn is recorded once as a recommendation: nothing moves, calibration does not count it, the item stays open, and only a person's answer supersedes a person's. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
+  which `athenaeum attribution place` command to run (athenaeum#4044). An agent's or unknown answerer's confirmation or overturn is recorded once as a recommendation: nothing moves, calibration does not count it, and the item stays open; on an audit, a later answer that is not a person's does not supersede a person's. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
 - A retire pass no longer retires the raw memory a question names between the
   answer and `ingest-answers`. A checked block in `_pending_questions.md` with no
   `**Write-back**:` stamp counts as not applied yet (athenaeum#4044).
@@ -358,7 +359,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A pass over many answers no longer parses the whole pending-questions file once per answer, or rebuilds the decision queue after each applied one (athenaeum#4242).
 - A contradiction answer no longer writes to a page of the wiki holding the question that has been folded or superseded (athenaeum#4196). An edit or note follows a fold to the surviving page. A verdict that would delete or retire a side of a folded page, and any answer whose page is superseded or retired, is held with the reason.
 - A merge decided by an answerer of unknown kind is recorded as `unknown:unattributed`, not as `human:unattributed`. A decision given on the command line without naming an answerer is still recorded as a person's (athenaeum#4044).
-- A ratified field correction or fold answered by an answerer of unknown kind is no longer sourced or described as the operator's (athenaeum#4044). Its source says unknown, and its value is kept against a later outside correction as a person's ratification is.
+- A ratified field correction or fold answered by an answerer of unknown kind is no longer sourced or described as the operator's (athenaeum#4044). Its source is `user:pending-question:<id>:answerer-unknown`: the value keeps a person's protection and every text says the answerer is unknown.
 - Held answers are no longer easy to miss: the queue digest headline and `athenaeum decisions next` say that they need a correction. The reply to a question answer says it was recorded rather than applied, and the "already answered" refusal names the file to edit (athenaeum#4044).
 - A link changed to a shared name is checked against one table of the wiki per pass rather than by reading the wiki for each answer, and a page that cannot be read holds the answer when its file name or recorded name could be the linked one, or its name cannot be read at all, and the reason names the file (athenaeum#4044).
 - A correction to an answer held by an earlier version is written to intake when no earlier note is left to update (athenaeum#4044).
