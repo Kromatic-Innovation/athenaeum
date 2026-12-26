@@ -649,3 +649,31 @@ def test_an_outage_of_all_writes_sets_nothing_aside(
     monkeypatch.setattr(client.batches, "results", real)
     assert _run(root) == 0
     assert _raws(root) == [] and _ledger(root) == {}
+
+
+def test_a_partly_applied_batch_is_still_judged_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4258: the second read asks only for what the deadline left."""
+    from tests import test_batch_deadline_4159 as deadline
+
+    seed = deadline._seed_root
+    monkeypatch.setattr(deadline, "_seed_root", lambda p, n, c: seed(p, n, c[:2]))
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch)
+    clock = deadline._Clock(monkeypatch)
+    note = batch._note_request_error
+
+    def slow(*args: Any) -> None:
+        clock.now += 2000.0
+        note(*args)
+
+    monkeypatch.setattr(batch, "_note_request_error", slow)
+
+    _run(root, max_runtime=1000)
+    assert len(_ledger(root)) == 1  # the deadline left the other file in the batch
+    _run(root, max_runtime=1000)
+
+    assert len(client.batches.submitted) == 1
+    assert _failures(root) == {(0, False, 1)}
+    assert len(_ledger(root)) == 2

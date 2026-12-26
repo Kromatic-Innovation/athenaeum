@@ -1078,6 +1078,14 @@ class BatchResults(dict[str, Any]):
             self._groups = self._fault_groups()
         return self._groups.get(custom_id, "")
 
+    def requests(self) -> list[str]:
+        """Every request this read knows of.
+
+        A later read of a partly applied batch asks only for what is left, so a
+        request already applied may be named by its error alone (athenaeum#4258).
+        """
+        return sorted(set(self) | set(self.errors))
+
     def _fault_groups(self) -> dict[str, str]:
         """``custom_id -> group`` for every request in a fault group (athenaeum#4258)."""
 
@@ -1088,10 +1096,11 @@ class BatchResults(dict[str, Any]):
                 and len({self.errors[cid][0] for cid in custom_ids}) == 1
             )
 
-        if alike(list(self)):
-            return dict.fromkeys(self, f"{id(self)}:{_WHOLE_BATCH}")
+        everything = self.requests()
+        if alike(everything):
+            return dict.fromkeys(everything, f"{id(self)}:{_WHOLE_BATCH}")
         kinds: dict[str, list[str]] = {}
-        for cid in self:
+        for cid in everything:
             kinds.setdefault(_kind_and_file(cid)[0], []).append(cid)
         return {
             cid: f"{id(self)}:{kind}"
@@ -1178,13 +1187,13 @@ def collect_batch_results(
             f"batch results failed ({description}): {exc}"
         ) from exc
     faulted: dict[str, str] = {}
-    for cid in results:
+    for cid in results.requests():
         group = results.fault_of(cid)
         if group:
             faulted[group.partition(":")[2]] = results.errors[cid][0]
     for kind, error_type in sorted(faulted.items()):
         every = kind == _WHOLE_BATCH or all(
-            _kind_and_file(cid)[0] == kind for cid in results
+            _kind_and_file(cid)[0] == kind for cid in results.requests()
         )
         log.warning(
             "every %srequest of batch %s errored with %s (%s, model %s): taken as a "
