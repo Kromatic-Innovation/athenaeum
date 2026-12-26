@@ -873,6 +873,7 @@ def warm_record_indexes(
     false leaves the excluded locations closed, for a server that looks up no record.
     """
     from athenaeum import contact_index_cache, entity_index_cache
+    from athenaeum.erasure import key_source_from_config
     from athenaeum.request_context import background_listing
 
     def skipped(path: Path, exc: Exception) -> None:
@@ -883,6 +884,8 @@ def warm_record_indexes(
             contact_index_cache.load_with_stats(
                 root,
                 cache_dir,
+                # Configured, and never asked here (``ask_key``).
+                key_source=key_source_from_config(config, store, cache_dir=cache_dir),
                 uid_only=True,
                 ask_key=False,
                 stop=stop,
