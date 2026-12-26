@@ -3422,6 +3422,8 @@ def ingest_answers(
                     gone, gone_reason = places.judge(
                         pq.raw_block, f"the note raw/{pq.source}", unclear, iso_ts, pages=False
                     )
+                    if not gone:
+                        gone_reason = f"no source ref resolved; {gone_reason}"
                 if gone:
                     lost_outcome = _apply_reingest_answer(
                         pq,

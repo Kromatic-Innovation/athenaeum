@@ -75,7 +75,8 @@ class Places:
         self.page_roots = [r for n, r in roots.items() if n == "wiki" or n.startswith("surface")]
         configured = (config or {}).get("recall", {}) or {}
         wanted = configured.get("extra_intake_roots") or []
-        self._away = [name for name, root in roots.items() if not _listable(root)]
+        # (the place it matters to, what to call it)
+        self._away = [(name, name) for name, root in roots.items() if not _listable(root)]
         for item in wanted if isinstance(wanted, list) else []:
             # A folder inside raw/ that is not there yet is normal; one outside it
             # that cannot be read may hold the note (a volume that is away).
@@ -84,7 +85,7 @@ class Places:
             root = Path(item).expanduser()
             root = root if root.is_absolute() else raw.parent / root
             if raw not in root.parents and not _listable(root):
-                self._away.append(f"the intake folder {root.name}")
+                self._away.append(("raw", f"the intake folder {root.name}"))
         self._roots = roots
         self._files: dict[str, list[str]] = {}
         self._pages: tuple[set[str], set[str], bool] | None = None
@@ -102,7 +103,7 @@ class Places:
                     raise
                 except OSError:
                     # A folder under it cannot be listed, so nothing is missing.
-                    self._away.append(f"part of {name}")
+                    self._away.append((name, f"part of {name}"))
             self._files[name] = found
         return self._files[name]
 
@@ -126,7 +127,10 @@ class Places:
 
         A page is looked for in the wiki and the surfaces; a note everywhere.
         """
-        if away := [n for n in self._away if not pages or n in self._places_of(True)]:
+        wanted = self._places_of(pages)
+        for name in wanted:  # listing is what finds a folder that cannot be listed
+            self.every_file(name)
+        if away := [said for place, said in self._away if place in wanted]:
             return f"{', '.join(away)} cannot be read"
         needed = "wiki" if pages else "raw"
         return "" if self.files(needed) else f"{needed} is empty"
