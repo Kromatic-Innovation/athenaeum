@@ -243,7 +243,7 @@ wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
 wb22-subjects-owner,tests/test_bounce_join.py
 wb22-subjects-owner,tests/test_bounce_join_public_api.py
-wa2-models,tests/test_bounce_mark.py
+wl1-wl3-librarian,tests/test_bounce_mark.py
 wa2-models,tests/test_bounce_verdict_mark.py
 wb07-decisions-verdicts,tests/test_bound_merge_read_path.py
 wb07-decisions-verdicts,tests/test_budget_deferred.py

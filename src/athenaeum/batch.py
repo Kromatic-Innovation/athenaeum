@@ -1765,8 +1765,14 @@ def process_batch_run(
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
     excluded_indexes: ExcludedIndexCache | None = None,
+    bounce_mark: "Callable[[RawFile], object] | None" = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
+
+    ``bounce_mark`` is the synchronous transport's Tier 0 bounce mark
+    (:func:`athenaeum.librarian.tier0_bounce_mark`), handed in because this module
+    does not import the librarian. A file it answers for is done with no model call
+    (athenaeum#765).
 
     ``audit_hook`` (issue athenaeum#1627): called as ``audit_hook(uid, path,
     meta, body)`` for a merge's TARGET page immediately before the merge
@@ -2073,6 +2079,19 @@ def process_batch_run(
                     st.updated_uids.append(su_outcome.uid)
                 st.done = True
                 continue
+
+            # athenaeum#765: the hard-bounce mark, as the synchronous path runs it.
+            if bounce_mark is not None:
+                try:
+                    marked = bounce_mark(raw) is not None
+                except Exception:  # one file's failure, as in the synchronous loop
+                    log.exception("Failed to process %s", raw.ref)
+                    st.failed = True
+                    continue
+                if marked:
+                    log.info("  T0 bounce-mark: %s marked non-deliverable", raw.ref)
+                    st.done = True
+                    continue
 
             # Issue athenaeum#2653: person-hint candidates (literal registry hits
             # plus the owner's reserved slot) from the SAME helper the sync
