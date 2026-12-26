@@ -288,8 +288,11 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         'compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 '
         "(cheap, side-effect-free: no lock taken). When one fired but today's spend already "
         "meets a per-day spending limit, it does not compile either: it prints the same "
-        'summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 '
-        "without taking the lock or calling a model, and logs a WARNING once per accounting "
+        'summary carrying trigger="per-day-spend-limit" and the limit reached, still '
+        "applies the answered questions and decision-answer files that need no model call "
+        "(a free-text answer and a judgement wait; the run lock is taken only when there "
+        "are some), counts what waits in held_for_spend_limit, exits 0 "
+        "without calling a model, and logs a WARNING once per accounting "
         "day (the next accounting day runs normally). When one fired and there is room to "
         "spend, runs the normal incremental ingest exactly as without this flag, with the "
         "firing trigger's name in the summary, and — on a clean non-dry-run completion — "
@@ -970,8 +973,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # athenaeum#3919: the store (the root's own raw intake) is what the evaluation reads.
         try:
             trigger_store = facade_for(knowledge_root, cfg)
+            looked: list[_Answers] = []
             decision, quiesce_state, _facts = _evaluate_ingest_trigger(
-                trigger_store, cfg, args.cache_dir
+                trigger_store, cfg, args.cache_dir, looked
             )
         except (DisabledError, LockHeld, UndeclaredVaultDataError):
             raise
@@ -1030,6 +1034,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 )
             if spend_limit is not None:
                 noop_summary["spend_limit"] = spend_limit
+                # Answers that need no model call do not wait for tomorrow.
+                found = looked[-1] if looked else _answers_to_apply(
+                    local.probe(args.path.expanduser()).resolved, args.cache_dir
+                )
+                left = found.spend_held
+                if raw_targets is None:
+                    answered = _answers_under_limit(args, cfg, found)
+                    if answered is not None:
+                        noop_summary["answers"] = answered
+                        left = _spend_held(_answer_stamp(args.cache_dir))
+                noop_summary["held_for_spend_limit"] = {
+                    "compile": True,
+                    "answered_questions": len(left[0]),
+                    "decision_files": len(left[1]),
+                }
             if args.session is not None:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
@@ -1209,6 +1228,7 @@ def _evaluate_ingest_trigger(
     store: StorageFacade,
     config: dict[str, Any],
     cache_dir: Path | None,
+    looked: "list[_Answers] | None" = None,
 ) -> "tuple[TriggerDecision, QuiesceState | None, dict[str, int | None]]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
@@ -1281,7 +1301,7 @@ def _evaluate_ingest_trigger(
         on_demand=False,
         config=config,
         quiesce=quiesce_state,
-        answers_waiting=_answers_to_apply(knowledge_dir, cache_dir).waiting,
+        answers_waiting=_answers_waiting(knowledge_dir, cache_dir, looked),
     )
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
@@ -1323,6 +1343,45 @@ class _Answers(NamedTuple):
     names: list[str]  # the answer files now
     stamp: dict[str, Any]
 
+    @property
+    def spend_held(self) -> tuple[set[str], set[str]]:
+        """The blocks and files a pass left because a spending limit was reached."""
+        return _spend_held(self.stamp)
+
+
+def _names(value: object) -> set[str]:
+    """*value* when it is a list of strings, else nothing: a damaged stamp is redone."""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return set(value)
+    return set()
+
+
+def _spend_held(stamp: dict[str, Any]) -> tuple[set[str], set[str]]:
+    held = stamp.get("spend_held")
+    if stamp.get("rules") != _ANSWER_PASS_RULES or not isinstance(held, dict):
+        return set(), set()
+    return _names(held.get("blocks")), _names(held.get("files"))
+
+
+def _answer_stamp(cache_dir: Path | None) -> dict[str, Any]:
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
+
+    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
+    return stamp if isinstance(stamp, dict) else {}
+
+
+def _answers_waiting(
+    knowledge_dir: Path, cache_dir: Path | None, looked: "list[_Answers] | None" = None
+) -> bool:
+    """Whether a tick should run for answers: new ones, or ones a limit held back.
+
+    What was found is added to *looked*, so that the tick lists the folder once.
+    """
+    answers = _answers_to_apply(knowledge_dir, cache_dir)
+    if looked is not None:
+        looked.append(answers)
+    return answers.waiting or any(answers.spend_held)
+
 
 def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     """What an answer pass would find, against what the last one saw.
@@ -1335,8 +1394,6 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
 
     from athenaeum.answers import block_digest, parse_pending_questions
     from athenaeum.clock import now_iso
-    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
-
     pending_path = knowledge_dir / "wiki" / "_pending_questions.md"
     seen = local.probe(pending_path)
     listing = storage.dir_view(knowledge_dir / "raw" / "answers").files.list()
@@ -1344,8 +1401,7 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     digest = hashlib.sha256(
         json.dumps([_ANSWER_PASS_RULES, seen.mtime_ns, seen.size, names]).encode("utf-8")
     ).hexdigest()
-    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
-    stamp = stamp if isinstance(stamp, dict) else {}
+    stamp = _answer_stamp(cache_dir)
     if str(stamp.get("next_try", "")) > now_iso():
         return _Answers(digest, False, False, False, names, stamp)
     current = stamp.get("rules") == _ANSWER_PASS_RULES
@@ -1396,6 +1452,7 @@ def _apply_answers(
     every_time: bool,
     deadline: float | None,
     files_deadline: float | None,
+    hold_paid: bool = False,
 ) -> dict[str, Any] | None:
     """Run the answer pass under the tick's lock; ``None`` when there was no need.
 
@@ -1403,9 +1460,13 @@ def _apply_answers(
     not seen, or once a day for held ones. A failure is reported, never raised.
     What is stamped as seen is what was there before the pass and what the pass
     itself wrote, never an answer given while it ran.
+
+    With *hold_paid* no model is called: an answer that needs one is left, noted
+    in the stamp, and taken by the next pass that may call.
     """
     from athenaeum._cmd_pending import _build_answer_clients, run_answer_pass
     from athenaeum.clock import now_iso
+    from athenaeum.decision_answers import HeldClient
     from athenaeum.killswitch import is_disabled
 
     target = local.probe(args.path.expanduser()).resolved
@@ -1413,7 +1474,7 @@ def _apply_answers(
     if is_disabled("compile"):
         return None
     before = _answers_to_apply(target, cache_dir)
-    if not before.present or not (every_time or before.waiting or before.stale):
+    if not _answer_pass_due(before, every_time=every_time, hold_paid=hold_paid):
         return None
     # A pass leaves alone what an earlier one dealt with: a block while that one
     # ran out of time or this one is only for new answers, an answer file until
@@ -1426,6 +1487,10 @@ def _apply_answers(
     skip_files = before.stamp.get("files") or [] if current else []
     if not unfinished and before.stale:
         skip_files = []
+    held_blocks, held_files = before.spend_held
+    if not hold_paid:  # they were marked as dealt with so that no tick retried them
+        skip = [b for b in skip if b not in held_blocks]
+        skip_files = [n for n in skip_files if n not in held_files]
     # What an earlier pass recorded as refused for good, if it is well formed.
     refused = before.stamp.get("settled")
     if not (isinstance(refused, dict) and all(isinstance(v, str) for v in refused.values())):
@@ -1450,12 +1515,16 @@ def _apply_answers(
 
     try:
         store = storage.facade_for(target, cfg)
+        clients: tuple[Any, Any] = (
+            (None, HeldClient()) if hold_paid else _build_answer_clients(cfg, store)
+        )
         decisions, count, report = run_answer_pass(
             store,
             target,
             cfg,
             lock=lock,
-            clients=_build_answer_clients(cfg, store),
+            clients=clients,
+            hold_paid=hold_paid,
             quiet=True,
             should_stop=_out_of_time,
             skip_blocks=frozenset(skip),
@@ -1475,6 +1544,7 @@ def _apply_answers(
     files = [n for n in after if n not in arrived]
     if decisions.stopped:
         handled = {o.path.name for o in decisions.outcomes} | set(decisions.settled)
+        handled |= set(decisions.spend_held)  # left on purpose, noted apart
         files = sorted(handled.union(skip_files).intersection(after))
     stamp = {
         "rules": _ANSWER_PASS_RULES,
@@ -1490,6 +1560,13 @@ def _apply_answers(
         # A skipped block was not tried: its daily retry stays due from before.
         "at": before.stamp.get("at") if skip else now_iso(),
     }
+    if hold_paid:  # those this pass skipped are still held
+        still = {
+            "blocks": sorted((held_blocks & report.seen_blocks) | report.spend_held),
+            "files": sorted((held_files & set(after)) | set(decisions.spend_held)),
+        }
+        if still["blocks"] or still["files"]:
+            stamp["spend_held"] = still
     _write_answer_stamp(cache_dir, stamp)
     # The shortcut is recorded only when nothing is left unseen.
     settled = _answers_to_apply(target, cache_dir)
@@ -1503,6 +1580,46 @@ def _apply_answers(
         "closed": report.closed,
         **({"stopped_at_deadline": True} if stopped else {}),
     }
+
+
+def _answer_pass_due(before: _Answers, *, every_time: bool, hold_paid: bool) -> bool:
+    """Whether there is anything for an answer pass to do."""
+    held_blocks, held_files = before.spend_held
+    waited = not hold_paid and bool(held_blocks or held_files)
+    return before.present and (every_time or before.waiting or before.stale or waited)
+
+
+def _answers_under_limit(
+    args: argparse.Namespace, cfg: dict[str, Any], before: _Answers
+) -> dict[str, Any] | None:
+    """The answer pass of a tick that a per-day spending limit stops from compiling.
+
+    ``None`` when there was nothing to do (no lock is taken then) or another run
+    holds the lock: the answers wait either way.
+    """
+    from athenaeum.librarian import librarian_max_runtime
+
+    if not _answer_pass_due(before, every_time=False, hold_paid=True):
+        return None
+    target = local.probe(args.path.expanduser()).resolved
+    lock = _acquire_or_exit(storage.facade_for(target), args, cfg)
+    if isinstance(lock, int):
+        return None
+    try:
+        limit = librarian_max_runtime(cfg)
+        started = time.monotonic()
+        return _apply_answers(
+            args,
+            cfg,
+            lock=lock,
+            every_time=False,
+            deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
+            files_deadline=started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None,
+            hold_paid=True,
+        )
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def _batch_poll_due(config: dict[str, Any]) -> bool:

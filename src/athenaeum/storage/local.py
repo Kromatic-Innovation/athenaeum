@@ -2379,6 +2379,17 @@ def _connect_on_checked(
     return conn
 
 
+def set_mtime(name: str, mtime_ns: int, *, cache_dir: Path | str | None = None) -> None:
+    """Put the modification time of the SQLite file kind *name* back to *mtime_ns*.
+
+    For a writer whose change must not read as a fresh build of the file.
+    """
+    k = _need(name, "sqlite", shape="file", what="set_mtime")
+    path = _locate(k, cache_dir)
+    _guard(k, path)
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
 def sqlite(
     name: str,
     *,

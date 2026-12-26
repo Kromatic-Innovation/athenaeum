@@ -1225,6 +1225,15 @@ class FilesystemStore:
                 size=info.st_size,
             )
 
+    def meta_of(self, key: StoreKey) -> ObjectMeta | None:
+        """What :meth:`iter_meta` says of the one object *key*, without listing."""
+        path = self._root_for_surface(key.surface) / key.key
+        if not path.is_file():
+            return None
+        info = path.stat()
+        version = f"{info.st_mtime_ns}:{info.st_size}"
+        return ObjectMeta(key=key, version=version, size=info.st_size)
+
     def iter_records(self, surface: str, prefix: str = "") -> Iterator[Record]:
         for meta in self.iter_meta(surface, prefix):
             frontmatter, body = parse_frontmatter(self.read(meta.key).decode("utf-8"))

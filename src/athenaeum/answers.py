@@ -2843,6 +2843,22 @@ class IngestAnswersReport:
     #: athenaeum#4242: every answered block still in the queue that this pass dealt
     #: with, as it reads now.
     seen_blocks: set[str] = field(default_factory=set)
+    #: Answered blocks left because applying them would call a model while paid
+    #: calls are held, by the digest of each.
+    spend_held: set[str] = field(default_factory=set)
+
+
+def _asks_a_model(pq: PendingQuestion) -> bool:
+    """Whether writing *pq*'s answer back to its sources would call a model.
+
+    Only an answer in free text does, or one about a compiled page.
+    """
+    if _writeback_class(pq) != "source":
+        return False
+    body = _answer_body(pq)
+    if not body or not _block_source_refs(pq):
+        return False
+    return bool(pq.compiled_page) or _parse_verdict(body)[0] is None
 
 
 def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> bool:
@@ -3088,6 +3104,7 @@ def ingest_answers(
     should_stop: "Callable[[], bool] | None" = None,
     places: "Places | None" = None,
     skip_blocks: "frozenset[str]" = frozenset(),
+    hold_model_calls: bool = False,
     edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
@@ -3346,6 +3363,11 @@ def ingest_answers(
 
         if pq.answered and block_digest(pq.raw_block) in skip_blocks:
             unanswered.append(pq)  # athenaeum#4242: an earlier pass dealt with it
+            continue
+        if pq.answered and hold_model_calls and _asks_a_model(pq):
+            if report is not None:
+                report.spend_held.add(block_digest(pq.raw_block))
+            unanswered.append(pq)  # left as it is until a call may be made
             continue
         if pq.answered and should_stop is not None and should_stop():
             not_reached.add(pq.id)

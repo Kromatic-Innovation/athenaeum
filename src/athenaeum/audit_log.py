@@ -26,10 +26,12 @@ Neither site is a tool body. Nothing here is called from inside
 ``create_server``'s 15 registered tools, which is what keeps this "wrap the
 dispatch point once", not a per-tool sprinkle.
 
-**What is never written.** No raw bearer token, no argument text and no page
+**What is never written.** No raw bearer token, no argument text (one uid apart, below) and no page
 body ever reaches :func:`append_audit_record` — only a SHA-256 digest of the
 canonicalised call arguments (:func:`canonical_argument_digest`) and the
 ``uid`` values :func:`extract_page_uids` can find in a tool's return value.
+The one argument written as it is: the uid a ``read_entity`` that gave no page
+was asked for, and only when it has the form of a minted uid.
 An exception message is never logged verbatim either (:func:`record_tool_call`
 logs only the exception's TYPE NAME on an ``error`` outcome) — an arbitrary
 ``ValueError`` raised deep in a tool body could otherwise echo back the very
@@ -63,6 +65,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -118,6 +121,24 @@ def canonical_argument_digest(args: Sequence[Any], kwargs: Mapping[str, Any]) ->
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+#: What a requested uid must look like to be written for a read that returned no
+#: page: a minted uid. The argument is a caller's text, so anything else (a name,
+#: a number, a token) is left to the digest.
+#: At least one letter, so that a phone or card number is never taken for one.
+_UID_SHAPE = re.compile(r"(?=[0-9]*[a-f])(?:[0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{32})")
+
+
+def _json_answer(result: Any) -> Mapping[str, Any] | None:
+    """The object a tool answered as JSON text (``read_entity``), else ``None``."""
+    if not isinstance(result, str) or not result.startswith("{"):
+        return None
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, Mapping) else None
+
+
 def extract_page_uids(result: Any) -> list[str]:
     """Best-effort, tool-shape-agnostic ``uid`` extraction from a tool result.
 
@@ -130,8 +151,10 @@ def extract_page_uids(result: Any) -> list[str]:
       merge proposal id is not a page identity), never any other field, and
       never the dict's other VALUES, which is what keeps a page body or a
       merge's ``draft_merged_body`` from ever being walked into the return.
-    - From a plain string result (``recall``'s and ``read_entity``'s
-      rendered markdown), only the ``**Uid:** <token>`` marker every hit
+    - From JSON text (``read_entity``), only the object's own ``uid``, and
+      none when it says ``"ok": false``: nothing in the page it carries is read.
+    - From any other string result (``recall``'s rendered markdown), only the
+      ``**Uid:** <token>`` marker every hit
       renderer in :mod:`athenaeum.mcp_server` already emits is matched — not
       a bare hex-shaped substring, which could otherwise coincide with text
       inside a snippet and give a false impression of precision.
@@ -142,7 +165,10 @@ def extract_page_uids(result: Any) -> list[str]:
     honest answer: that call did not hand back page identities, so there is
     nothing to report in the one field this exists to hold a lie out of.
     """
-    import re
+    answer = _json_answer(result)
+    if answer is not None:
+        uid = answer.get("uid")
+        return [uid] if isinstance(uid, str) and answer.get("ok") is not False else []
 
     uid_marker = re.compile(r"\*\*Uid:\*\*\s*(\S+)")
     seen: list[str] = []
@@ -232,6 +258,16 @@ def build_audit_record(
         page_uids = extract_page_uids(result)
         record["page_uids"] = page_uids
         record["result_count"] = len(page_uids)
+    if tool_name == "read_entity":
+        answer = _json_answer(result) if outcome == "ok" else None
+        unanswered = answer is not None and answer.get("ok") is False
+        if answer is not None and unanswered:
+            missing = " not found: uid=" in str(answer.get("error"))
+            record["reason"] = "not_found" if missing else "not_answered"
+        if unanswered or outcome != "ok":
+            asked = (kwargs or {}).get("uid", args[0] if args else None)
+            if isinstance(asked, str) and _UID_SHAPE.fullmatch(asked):
+                record["requested_uid"] = asked
     return record
 
 

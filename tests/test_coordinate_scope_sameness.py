@@ -35,8 +35,10 @@ from athenaeum.comparator import (
     page_from_path,
 )
 from athenaeum.decision_answers import (
+    HeldClient,
     ScopeSameness,
     apply_decision_answers,
+    holding_paid_calls,
     write_decision_answer,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
@@ -550,3 +552,102 @@ class TestJudgeNeverRunsOutsideItsTriggerShape:
 
         assert report.applied == 1
         client.messages.create.assert_not_called()
+
+
+def test_while_paid_calls_are_held_the_file_waits_and_nothing_is_written(tmp_path: Path) -> None:
+    """A per-day spending limit: the judge is a paid call, so nothing is half applied."""
+    with RunLock(tmp_path) as lock:
+        path_a, path_b, id_a, id_b, pair_key, pq = _seed_same_subject_scope_pending(
+            tmp_path, scope_a="one scope", scope_b="another scope"
+        )
+        write_decision_answer(
+            _store(tmp_path),
+            decision_id=pq.id,
+            decision_type="coordinate",
+            verdict=_same_subject_verdict(pair_key, id_a, id_b),
+        )
+
+        def content() -> dict[str, bytes]:
+            root = tmp_path.parent
+            return {
+                str(f.relative_to(root)): f.read_bytes()
+                for f in root.rglob("*")
+                # the queue index is built from the pending file by any reader of it
+                if f.is_file() and not f.name.startswith((".", "_decisions_queue"))
+            }
+
+        before = content()
+        with holding_paid_calls():
+            held = apply_decision_answers(_store(tmp_path), lock=lock, client=HeldClient())
+        assert content() == before
+        later = apply_decision_answers(
+            _store(tmp_path), lock=lock, client=_scope_client(ScopeSameness.SAME)
+        )
+
+    assert (held.applied, held.skipped, len(held.spend_held)) == (0, 0, 1)
+    assert (later.applied, later.spend_held) == (1, [])
+
+
+def test_a_later_pair_needing_the_judge_holds_the_whole_answer(tmp_path: Path) -> None:
+    """The first pair asks no model. It is not written while the second one waits."""
+    with RunLock(tmp_path) as lock:
+        members = []
+        ids = []
+        for n in (1, 2):
+            paths = [tmp_path / f"page-{n}{side}.md" for side in "ab"]
+            for path, scope in zip(paths, ("one scope", "another scope")):
+                _write_page(path, name=path.stem, body="A claim.", claimed_scope=scope)
+            pages = [page_from_path(path) for path in paths]
+            pair = make_pair_key(pages[0].id, pages[1].id)
+            outcome = CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["subject"])
+            members.append(
+                {
+                    "pair_key": pair,
+                    "request": build_coordinate_request(pages[0], pages[1], outcome),
+                    "conflict_type": "ambiguous",
+                }
+            )
+            ids.append((pair, pages[0].id, pages[1].id))
+        queue_coordinate_batch(members, store=_store(tmp_path), config=None)
+        (pq,) = parse_pending_questions(tmp_path / "_pending_questions.md")
+        answers = []
+        for (pair, id_a, id_b), values in zip(ids, (("alice", "bob"), ("carol", "carol"))):
+            subject = {id_a: values[0], id_b: values[1]}
+            answers.append({"pair": pair, "dimensions": {"subject": subject}})
+        write_decision_answer(
+            _store(tmp_path),
+            decision_id=pq.id,
+            decision_type="coordinate",
+            verdict=json.dumps({"answers": answers}),
+        )
+
+        def content() -> dict[str, bytes]:
+            root = tmp_path.parent
+            return {
+                str(f.relative_to(root)): f.read_bytes()
+                for f in root.rglob("*")
+                if f.is_file() and not f.name.startswith((".", "_decisions_queue"))
+            }
+
+        before = content()
+        with holding_paid_calls():
+            held = apply_decision_answers(_store(tmp_path), lock=lock, client=HeldClient())
+        assert content() == before
+        later = apply_decision_answers(
+            _store(tmp_path), lock=lock, client=_scope_client(ScopeSameness.SAME)
+        )
+
+    assert len(held.spend_held) == 1
+    assert later.applied == 1
+
+
+def test_a_held_call_is_not_mistaken_for_a_failed_one(tmp_path: Path) -> None:
+    """The judge catches every ``Exception`` of a call; this must get through it."""
+    from athenaeum.decision_answers import PaidCallHeld, _judge_scope_sameness
+
+    for name in ("a", "b"):
+        _write_page(tmp_path / f"{name}.md", name=name, body="A claim.")
+    pages = [page_from_path(tmp_path / f"{name}.md") for name in ("a", "b")]
+
+    with pytest.raises(PaidCallHeld):
+        _judge_scope_sameness(pages[0], pages[1], HeldClient())

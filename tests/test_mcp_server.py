@@ -1680,6 +1680,51 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert "ZX-9942" in out
         assert "[uncompiled]" in out
 
+    @pytest.mark.parametrize("search_backend", ["fts5", "vector"])
+    def test_remember_indexes_its_note_without_listing_the_store(
+        self, tmp_path: Path, search_backend: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write costs one file, not a listing of every indexed folder."""
+        import asyncio
+
+        from athenaeum.config import resolve_extra_intake_roots
+        from athenaeum.mcp_server import create_server
+        from athenaeum.storage.filestore import FilesystemStore
+
+        if search_backend == "vector":
+            pytest.importorskip("chromadb")
+        knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
+        (wiki / "older.md").write_text(
+            "---\nname: Older\n---\n\nThe older page about Quillon.\n", encoding="utf-8"
+        )
+        server = create_server(
+            facade_for(wiki.parent), search_backend=search_backend, cache_dir=cache
+        )
+        remember = asyncio.run(server.get_tool("remember")).fn
+        remember(content="The launch code for Project Zephyr is ZX-9942.")
+
+        def listing(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a folder was listed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(FilesystemStore, "iter_meta", listing)
+            remember(content="The second code, for Project Borealis, is BX-1138.")
+
+        for query, found in (
+            ("Borealis code", "BX-1138"),
+            ("Zephyr launch code", "ZX-9942"),
+            ("Quillon", "older.md"),
+        ):
+            out = recall_search(
+                wiki_store(wiki),
+                query,
+                top_k=5,
+                search_backend=search_backend,
+                cache_dir=cache,
+                indexed_roots=resolve_extra_intake_roots(knowledge),
+            )
+            assert found in out
+
     def test_remember_tool_description_does_not_advertise_a_session_dir(
         self, tmp_path: Path
     ) -> None:
