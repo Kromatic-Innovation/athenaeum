@@ -265,6 +265,7 @@ __all__ = [
     "scan_checks",
     "facade_for",
     "location_of",
+    "roots_more_private_than",
     "as_store",
     "as_ref",
     "Resolved",
@@ -520,6 +521,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
     "location_of": ("athenaeum.storage.facade", "location_of"),
+    "roots_more_private_than": ("athenaeum.storage.facade", "roots_more_private_than"),
     "as_ref": ("athenaeum.storage.facade", "as_ref"),
     # athenaeum#3940: the transitional store-argument seam.
     **dict.fromkeys(

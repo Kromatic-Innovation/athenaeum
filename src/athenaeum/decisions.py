@@ -116,6 +116,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
@@ -328,7 +329,7 @@ def source_info(
         title = gist = ""
     if not title:
         title = _fallback_title(source)
-    info = {"path": source, "title": title, "gist": gist}
+    info: dict[str, Any] = {"path": source, "title": title, "gist": gist}
     if private:
         info["private"] = True
     if problem:
@@ -482,16 +483,7 @@ def _more_private_than_wiki(
     store: storage.StorageFacade, location: str | None
 ) -> Callable[[Path], bool]:
     """Whether a file lies on a surface fewer may read than the wiki (athenaeum#4239)."""
-    home = store.directory()
-    adapters = storage.available_adapters(storage.load_config(home))
-    wiki = adapters[location or storage.DEFAULT_ADAPTER_NAME]
-    private = [
-        storage.local.probe(adapter.resolve_root(home)).resolved
-        for adapter in adapters.values()
-        if adapter.sensitive
-        or not adapter.corpus_policy.recallable
-        or adapter.store_id not in (None, wiki.store_id)
-    ]
+    private = storage.roots_more_private_than(store, location=location)
 
     def hidden(path: Path) -> bool:
         found = storage.local.probe(path).resolved
