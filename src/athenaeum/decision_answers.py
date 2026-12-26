@@ -228,6 +228,10 @@ ANSWER_VERSION_LEGACY = 1
 #: fingerprint is required for this version.
 ANSWER_VERSION = 2
 
+#: athenaeum#4259: a question answer from an agent or unknown answerer, refused
+#: while a person's answer to it can still apply.
+ERROR_PERSON_ANSWER_WAITING = "person_answer_waiting"
+
 ANSWERER_HUMAN = "human"
 ANSWERER_AGENT = "agent"
 ANSWERER_UNKNOWN = "unknown"
@@ -512,6 +516,54 @@ def _from_a_person(answer: DecisionAnswer) -> bool:
     return not answer.answerer or answer.answerer_kind == ANSWERER_HUMAN
 
 
+def _can_apply(
+    store: StorageFacade,
+    answer: DecisionAnswer,
+    questions: "list[PendingQuestion]",
+    live: "LiveQueue",
+    *,
+    config: dict | None,
+    location: str | None,
+) -> bool:
+    """Whether a person's answer to a question would apply now (athenaeum#4259).
+
+    The applier's own checks, and the answer is no older than the question: a
+    file that could not apply protects nothing.
+    """
+    from athenaeum.answers import answer_predates_reopening
+    from athenaeum.decision_framing import match_widen_candidate, widen_candidates
+
+    pq = next((q for q in questions if q.id == answer.decision_id and not q.answered), None)
+    if pq is None or answer_predates_reopening(pq, answer.path.name, answer.resolved_at):
+        return False
+    raised = pq.raised_at or pq.created_at
+    if answer.resolved_at[: len(raised)] < raised:
+        return False
+    candidates = widen_candidates(pq.description)
+    if candidates and match_widen_candidate(answer.verdict, candidates) is None:
+        return False
+    given = {"verdict": answer.verdict, "note": answer.note}
+    if shape_errors_only(validate_answer("question", given)):
+        return False
+    if _recorded_actor_refusal(store, answer.path, answer, config, location=location):
+        return False
+    return preflight_answer_record(answer, live) is None
+
+
+def _persons_answers(
+    loaded: "list[tuple[Path, DecisionAnswer | None]]", decision_id: str
+) -> list[DecisionAnswer]:
+    """The question answers for *decision_id* that are a person's."""
+    return [
+        answer
+        for _path, answer in loaded
+        if answer is not None
+        and answer.decision_type == "question"
+        and answer.decision_id == decision_id
+        and _from_a_person(answer)
+    ]
+
+
 def _agent_of(answer: DecisionAnswer) -> str:
     """The id of the agent that answered, or ``""`` (athenaeum#4194)."""
     if answer.answerer_kind != ANSWERER_AGENT:
@@ -602,6 +654,9 @@ class DecisionAnswerOutcome:
     #: athenaeum#4044: the answer changed nothing and decided nothing; the item
     #: is still open for a person, so no record of a decision follows from it.
     recommendation: bool = False
+    #: athenaeum#4259: the person's answer file a ``person_answer_waiting``
+    #: refusal defers to.
+    waiting_file: str = ""
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -4104,6 +4159,7 @@ def _apply_loaded_answer(
     client: "LLMBackend | None",
     usage: "TokenUsage | None",
     live: LiveQueue | None = None,
+    persons: list[DecisionAnswer] | None = None,
 ) -> DecisionAnswerOutcome:
     """Schema-check, dispatch and post-apply side channels for ONE parsed
     answer (extracted verbatim from :func:`apply_decision_answers`'s loop
@@ -4179,6 +4235,33 @@ def _apply_loaded_answer(
             refusal.message,
         )
         return refusal
+
+    # athenaeum#4259: on a question, an answer that is not a person's waits while
+    # one of *persons* can still apply.
+    if persons and answer.decision_type == "question" and not _from_a_person(answer):
+        from athenaeum.answers import parse_pending_questions
+
+        questions = parse_pending_questions(pending_questions_path)
+        queue = live if live is not None else LiveQueue(store, config, location=location)
+        waiting = [
+            person
+            for person in persons
+            if _can_apply(store, person, questions, queue, config=config, location=location)
+        ]
+        if waiting:
+            name = waiting[-1].path.name
+            return DecisionAnswerOutcome(
+                path=path,
+                decision_id=answer.decision_id,
+                decision_type=answer.decision_type,
+                applied=False,
+                error_code=ERROR_PERSON_ANSWER_WAITING,
+                waiting_file=name,
+                message=(
+                    f"{name}, a person's answer to this question, is waiting and will "
+                    "be applied by the next ingest-answers pass; this answer is not applied"
+                ),
+            )
 
     # Issue athenaeum#1990: look up the item's OWN raise timestamp before
     # dispatching — once applied, a question/merge/audit/proposed-rule
@@ -4396,6 +4479,13 @@ def apply_decision_answer_file(
             error_code="no_decision_id",
             message="file carries no decision_id; nothing to apply",
         )
+    others: list[tuple[Path, DecisionAnswer | None]] = []
+    if answer.decision_type == "question" and not _from_a_person(answer):
+        for other in _answer_md_files(store):
+            try:
+                others.append((other, _load_decision_answer(other)))
+            except MalformedDecisionAnswer:
+                continue
     outcome = _apply_loaded_answer(
         store,
         path,
@@ -4405,6 +4495,7 @@ def apply_decision_answer_file(
         lock=lock,
         client=client,
         usage=usage,
+        persons=_persons_answers(others, answer.decision_id),
     )
     log.info(
         "decision_answers: decision_id=%s type=%s applied=%s error_code=%s: %s",
@@ -4604,6 +4695,26 @@ def write_and_apply_decision_answer(
     )
 
 
+def _count(report: ApplyReport, outcome: DecisionAnswerOutcome, live: "LiveQueue") -> None:
+    """Add one walk outcome to *report* and log it."""
+    if outcome.quiet:
+        return
+    report.outcomes.append(outcome)
+    if outcome.applied:
+        live.invalidate()
+        report.applied += 1
+    else:
+        report.skipped += 1
+    log.info(
+        "decision_answers: decision_id=%s type=%s applied=%s error_code=%s: %s",
+        outcome.decision_id,
+        outcome.decision_type,
+        outcome.applied,
+        outcome.error_code,
+        outcome.message,
+    )
+
+
 def apply_decision_answers(
     store: StorageFacade,
     *,
@@ -4764,6 +4875,52 @@ def apply_decision_answers(
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.
     live = LiveQueue(store, config, location=location)
+
+    def _dispatch(
+        path: Path, answer: DecisionAnswer, persons: list[DecisionAnswer] | None = None
+    ) -> DecisionAnswerOutcome:
+        return _apply_loaded_answer(
+            store,
+            path,
+            answer,
+            location=location,
+            config=config,
+            lock=lock,
+            client=client,
+            usage=usage,
+            live=live,
+            persons=persons,
+        )
+
+    # athenaeum#4259: on a question answered by a person and by someone else, the
+    # other's newest file is tried first. While a person's can apply it is held
+    # back; the person's is then applied, and if that is refused, the other's.
+    answers = [(path, answer) for path, answer, _error in loaded]
+    newest_other = {
+        answer.decision_id: (path, answer)
+        for path, answer in answers
+        if answer is not None
+        and answer.decision_type == "question"
+        and not _from_a_person(answer)
+    }
+    tried: set[Path] = set()
+    held_back: dict[str, tuple[Path, DecisionAnswer, DecisionAnswerOutcome]] = {}
+    for decision_id, (other_path, other) in newest_other.items():
+        persons = _persons_answers(answers, decision_id)
+        if not persons:
+            continue
+        outcome = _dispatch(other_path, other, persons)
+        tried.add(other_path)
+        if outcome.waiting_file:
+            held_back[decision_id] = (other_path, other, outcome)
+            newest_answer_for[decision_id] = next(
+                p.path for p in persons if p.path.name == outcome.waiting_file
+            )
+        else:
+            newest_answer_for[decision_id] = other_path
+            _count(report, outcome, live)
+    person_applied: set[str] = set()
+
     for path, answer, load_error in loaded:
         if load_error is not None:
             log.warning("decision_answers: %s", load_error)
@@ -4781,6 +4938,9 @@ def apply_decision_answers(
 
         if answer is None:
             # No decision_id — legacy/non-decision file, not our concern.
+            continue
+
+        if path in tried:
             continue
 
         winner = newest_answer_for[answer.decision_id]
@@ -4807,34 +4967,14 @@ def apply_decision_answers(
             report.skipped += 1
             continue
 
-        outcome = _apply_loaded_answer(
-            store,
-            path,
-            answer,
-            location=location,
-            config=config,
-            lock=lock,
-            client=client,
-            usage=usage,
-            live=live,
-        )
+        outcome = _dispatch(path, answer)
+        if outcome.applied and answer.decision_id in held_back:
+            person_applied.add(answer.decision_id)
+        _count(report, outcome, live)
 
-        if outcome.quiet:
-            continue
-        report.outcomes.append(outcome)
-        if outcome.applied:
-            live.invalidate()
-            report.applied += 1
-        else:
-            report.skipped += 1
-        log.info(
-            "decision_answers: decision_id=%s type=%s applied=%s error_code=%s: %s",
-            outcome.decision_id,
-            outcome.decision_type,
-            outcome.applied,
-            outcome.error_code,
-            outcome.message,
-        )
+    for decision_id, (path, answer, refusal) in held_back.items():
+        # The person's was applied, or was refused in this pass.
+        _count(report, refusal if decision_id in person_applied else _dispatch(path, answer), live)
 
     return report
 
@@ -4849,6 +4989,7 @@ __all__ = [
     "CHANNEL_FIELDS",
     "ERROR_STALE",
     "ERROR_HELD_UNCONFIRMED",
+    "ERROR_PERSON_ANSWER_WAITING",
     "ERROR_AGENT_ON_AUTHORITY",
     "AnswerRecordInvalid",
     "LiveQueue",
