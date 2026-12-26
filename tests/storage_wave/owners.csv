@@ -512,7 +512,7 @@ wl1-wl3-librarian,tests/test_import_memory_healthy_run_2736.py
 wb05-mcp-memory,tests/test_import_memory_open_store.py
 wb05-mcp-memory,tests/test_include_sensitive_copy.py
 wb10-merge-dedupe,tests/test_incremental_compile_cost_3399.py
-wb16-search-index,tests/test_index_daily_expiry.py
+wa2-models,tests/test_index_daily_expiry.py
 wb16-search-index,tests/test_index_rebuild_marker.py
 wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py

@@ -588,7 +588,10 @@ _MANIFEST_REHASH_KEY = "last_full_rehash_at"
 # treated exactly like a v1 manifest (no usable stats), forcing ONE full
 # re-hash on the next build (the same mechanism issue athenaeum#373's periodic
 # backstop already models), after which the write path stamps this version.
-_STORE_STATS_SCHEMA_VERSION = 3
+#
+# 4: the recorded date is empty for a ``bucket: daily`` page (:func:`_index_until`).
+# A version 3 record holds one, which would drop the page once when it passes.
+_STORE_STATS_SCHEMA_VERSION = 4
 
 
 def _now() -> float:
