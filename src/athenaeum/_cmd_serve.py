@@ -234,9 +234,11 @@ def _resolve_serve_roots(target: Path) -> tuple[Path, Path]:
     override the respective root INDEPENDENTLY. This preserves drop-in parity
     with the legacy standalone ``knowledge-mcp`` server this command supersedes
     (issue athenaeum#355): an existing MCP config (or ``start.sh``) that pins those env
-    vars keeps working unchanged after the cwc copy is removed. ``--path`` is
-    still where config (``athenaeum.yaml``) and extra intake roots resolve, so
-    the common case (both under ``~/knowledge``) is unaffected. A
+    vars to the folders of the ``--path`` store keeps working. ``--path`` is where
+    config (``athenaeum.yaml``), the store and extra intake roots resolve.
+    ``cmd_serve`` then takes each folder as a location of that store: a wiki is
+    ``<target>/wiki`` or the root of another location holding pages, and a raw
+    intake is ``<target>/raw`` (athenaeum#3919). A
     ``KNOWLEDGE_RAW_PATH`` that is not ``<target>/raw`` or a folder inside it raises
     :class:`athenaeum._cli_shared.RawRootOutsideStore` (athenaeum#3919).
     """
@@ -580,11 +582,23 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.
     from athenaeum import access
-    from athenaeum.storage import facade_for
+    from athenaeum.config import StorageConfigError
+    from athenaeum.storage import facade_for, location_of
+
+    # athenaeum#3919: the store this server runs on, opened from its own settings.
+    # Bad storage settings, and a KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH folder that
+    # is no location of that store, stop the command here, before anything is served.
+    try:
+        store = facade_for(target, cfg)
+        location_of(store, raw_root, "raw")
+        wiki_location = location_of(store, wiki_root, "wiki")
+    except (StorageConfigError, TypeError) as exc:
+        print(f"[storage] cannot serve {target}: {exc}", file=sys.stderr)
+        return 1
 
     startup_refusal = access.startup_refusal(
         cfg,
-        store=facade_for(target),
+        store=store,
         transport=transport,
         authenticated=serve_auth is not None,
     )
@@ -651,8 +665,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # (issue athenaeum#2383).
     try:
         server = create_server(
-            store=raw_root,
-            wiki_store=wiki_root,
+            store=store,
+            wiki_location=wiki_location,
             search_backend=backend,
             cache_dir=cache_dir,
             indexed_roots=indexed_roots,
