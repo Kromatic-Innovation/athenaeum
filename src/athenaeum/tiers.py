@@ -9235,7 +9235,7 @@ def archive_pending_blocks(
     del questions
     if not raw_blocks:
         return 0
-    from athenaeum.answers import _split_blocks
+    from athenaeum.answers import _split_blocks, join_question_blocks
 
     archived: list[str] = []
 
@@ -9251,7 +9251,7 @@ def archive_pending_blocks(
             parts.append(block)
         if not archived:
             return None
-        return "\n\n---\n\n".join(parts) + "\n"
+        return join_question_blocks(parts)
 
     if not _rewrite_text(pending_path, drop_blocks):
         return 0
@@ -9389,7 +9389,12 @@ def _reresolve_open_questions_impl(
     if client is None and decision_backend is None:
         return 0
 
-    from athenaeum.answers import _parse_block, _split_blocks, parse_pending_questions
+    from athenaeum.answers import (
+        _parse_block,
+        _split_blocks,
+        join_question_blocks,
+        parse_pending_questions,
+    )
     from athenaeum.models import ContradictionResult
     from athenaeum.resolutions import (
         CORRECT_A_ACTION,
@@ -9733,7 +9738,7 @@ def _reresolve_open_questions_impl(
             primary_parts.append(
                 (replacement.rstrip("\n")) if replacement is not None else pq.raw_block
             )
-        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        primary_body = join_question_blocks(primary_parts)
         try:
             # Replaces only the file that was parsed above.
             _write_text(pending_path, primary_body, expect=version)

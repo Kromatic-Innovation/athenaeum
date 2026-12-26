@@ -402,6 +402,11 @@ def apply_rename(
         [new_page_path, preview.page_path], wiki_root.parent, op="entity rename"
     )
     _write_renamed_page(preview, new_page_path)
+    if new_page_path != preview.page_path:
+        from athenaeum.registry import prune_body_email_index
+
+        # the old file name is gone (athenaeum#4241)
+        prune_body_email_index(wiki_root, [preview.page_path.name])
 
     links_rewritten = 0
     link_details: list[dict[str, str]] = []

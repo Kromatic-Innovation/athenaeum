@@ -1341,6 +1341,7 @@ def discover_raw_files(
     reader: ContentReader,
     unsupported: list[str] | None = None,
     location: str | None = None,
+    raw_folder: str | None = None,
 ) -> list[RawFile]:
     """Find all raw intake files, sorted by timestamp.
 
@@ -1460,16 +1461,17 @@ def discover_raw_files(
         # which has its own handler and never reaches the classify path.
         if source in skipped:
             continue
-        files.extend(
-            _discover_raw_files_in_dir(
-                storage.dir_view(source_dir),
-                source=source,
-                exempt_refs=exempt_refs,
-                raw_file_max_bytes=raw_file_max_bytes,
-                reader=reader,
-                unsupported=unsupported,
+        if local.within_folder(source_dir, raw_dir, raw_folder):
+            files.extend(
+                _discover_raw_files_in_dir(
+                    storage.dir_view(source_dir),
+                    source=source,
+                    exempt_refs=exempt_refs,
+                    raw_file_max_bytes=raw_file_max_bytes,
+                    reader=reader,
+                    unsupported=unsupported,
+                )
             )
-        )
         # Issue athenaeum#974: a source directory that is itself a dedicated
         # extra-intake-root (default: `raw/auto-memory`) already has its OWN
         # nested-subdirectory discovery function -- see the docstring's
@@ -1491,6 +1493,8 @@ def discover_raw_files(
         # itself, rather than one wasted `stat()` per ordinary file just to
         # learn "not a directory".
         for subdir in (raw_dir / name for name in sorted(raw_view.files.dirs(source))):
+            if not local.within_folder(subdir, raw_dir, raw_folder):
+                continue
             files.extend(
                 _discover_raw_files_in_dir(
                     storage.dir_view(subdir),
@@ -1612,6 +1616,7 @@ def discover_shape_rule_extra_intake_files(
     *,
     reader: ContentReader,
     location: str | None = None,
+    raw_folder: str | None = None,
 ) -> list[RawFile]:
     """Find raw files one level below each ``recall.extra_intake_roots``
     entry (default ``raw/auto-memory``), for the SHAPE-RULE PHASE only
@@ -1689,6 +1694,8 @@ def discover_shape_rule_extra_intake_files(
         if _resolved(source_dir) not in extra_intake_roots:
             continue
         for subdir in (raw_dir / name for name in sorted(raw_view.files.dirs(source))):
+            if not local.within_folder(subdir, raw_dir, raw_folder):
+                continue
             files.extend(
                 _discover_raw_files_in_dir(
                     storage.dir_view(subdir),
@@ -1739,6 +1746,7 @@ def check_raw_retention(
     config: dict[str, Any] | None = None,
     *,
     location: str | None = None,
+    raw_folder: str | None = None,
 ) -> dict[str, Any]:
     """Report raw-intake files/sources exceeding configured size ceilings
     (issue athenaeum#1269) — detect and report ONLY, never act.
@@ -1807,6 +1815,8 @@ def check_raw_retention(
     for source in sorted(raw_view.files.dirs()):
         source_total = 0
         for found in raw_view.files.list(f"{source}/"):
+            if not local.within_folder((raw_dir / found.key.name).parent, raw_dir, raw_folder):
+                continue
             size = found.size
             source_total += size
             if max_file_bytes is not None and size >= max_file_bytes:
