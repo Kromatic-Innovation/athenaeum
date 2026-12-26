@@ -5767,7 +5767,8 @@ def create_server(
         pending_path = wiki_path / "_pending_questions.md"
         all_items = list_unanswered(pending_path)
         page = paginate(all_items, offset=offset, limit=limit)
-        return _queue_for_remote({**page, "items": mark_question_items(page["items"])})
+        page = _queue_for_remote(page)
+        return {**page, "items": mark_question_items(page["items"])}
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def resolve_question(
@@ -6086,8 +6087,8 @@ def create_server(
 
         merges_path = wiki_path / "_pending_merges.md"
         config = load_config(_knowledge_root)
-        return _queue_for_remote(
-            mark_merge_items(
+        return mark_merge_items(
+            _queue_for_remote(
                 _list_pending_merges(
                     merges_path,
                     config=config,
@@ -6233,8 +6234,8 @@ def create_server(
             if sensitive
             else None
         )
-        return _queue_for_remote(
-            mark_decision_items(
+        return mark_decision_items(
+            _queue_for_remote(
                 list_pending_decisions_page(
                     _wiki_store_arg,
                     location=_wiki_location,
@@ -6348,6 +6349,8 @@ def create_server(
 
     def _queue_for_remote(listing: Any) -> Any:
         """*listing* (a queue listing) with the paths of its path fields shortened.
+
+        Called before the typed fields are marked, which are made from these.
 
         For a remote caller only; a local one, and an install with no ``access:``
         policy, get the listing as it is. A queue holds whatever paths its writers

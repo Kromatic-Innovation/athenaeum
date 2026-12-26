@@ -337,7 +337,7 @@ def _queues(knowledge: Path, outside: Path) -> tuple[str, str]:
         knowledge / "wiki" / "_pending_merges.md",
         merge_target_name="Widget",
         sources=[inside, away],
-        rationale=f"Both describe the widget, see {knowledge}/wiki/open-widget.md",
+        rationale="Both describe the widget.",
         draft_merged_body="The widget record.",
         confidence=0.9,
         store=root_store(knowledge),
