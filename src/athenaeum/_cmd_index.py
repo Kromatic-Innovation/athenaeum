@@ -515,6 +515,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
         body_email_retry_state,
         build_body_email_index,
         build_registry,
+        drop_gone_body_email_entries,
         render_registry,
     )
 
@@ -565,9 +566,16 @@ def cmd_registry(args: argparse.Namespace) -> int:
     refused: list[str] = []
     built = build_body_email_index(store, refused)
     if refused:
+        left = drop_gone_body_email_entries(knowledge_root / "wiki")
+        kept = (
+            "there is no earlier index to keep"
+            if left is None
+            else f"the earlier index is kept, without the pages that are gone "
+            f"({left} address(es) remain)"
+        )
         print(
-            f"warning: {len(refused)} page(s) were refused; the body-address index "
-            "was not rewritten",
+            f"warning: {len(refused)} page(s) were refused: {', '.join(refused)}. The "
+            f"body-address index was not rebuilt; {kept}",
             file=sys.stderr,
         )
     else:
@@ -1012,8 +1020,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 upgrade_body_email_index,
             )
 
-            if body_email_index_needs_build(wiki_root):
-                upgrade_body_email_index(facade_for(knowledge_root, cfg), wiki_root)
+            try:
+                if body_email_index_needs_build(wiki_root):
+                    upgrade_body_email_index(facade_for(knowledge_root, cfg), wiki_root)
+            except Exception as exc:  # noqa: BLE001 - never stop or fail a tick
+                logging.getLogger(__name__).warning(
+                    "body-address index was not built: %s", type(exc).__name__
+                )
         result = ingest(
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
