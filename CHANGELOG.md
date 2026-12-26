@@ -193,6 +193,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- Checking whether the access audit log can be written no longer creates it, and a store writes its audit rows to the cache it was opened with, so a store left open cannot put a file into another one (athenaeum#3181).
 - A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
 - A `## ` heading from page text left unfenced in an old pending question is no longer reported as a malformed header, once per heading: the file gets one warning with a count, and a rewrite keeps the text under its question instead of dividing it off (athenaeum#4248).
 - An older process that keeps writing after `access log archive` drops the head record's archive note. `verify` now names that case (exit 4), `status` and `doctor` no longer report it sealed, and `access log reseal --apply` restores the note (athenaeum#4253).
