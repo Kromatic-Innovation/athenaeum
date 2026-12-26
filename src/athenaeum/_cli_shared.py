@@ -183,7 +183,13 @@ def _refuse_external_raw_root(command: str, raw_arg: Path | None, store_arg: Pat
         return None
     refusal = raw_root_refusal(f"`{command}` --raw-root", raw_arg, store_arg)
     if refusal is None:
-        return None
+        # athenaeum#3919: a folder inside raw/ limits the command, so a mistyped one
+        # must stop it rather than run it over nothing.
+        given = Path(raw_arg).expanduser()
+        below = local.subfolder_of(given, Path(store_arg).expanduser() / "raw")
+        if below is None or local.probe(given).is_dir:
+            return None
+        refusal = f"`{command}` --raw-root {given} is not an existing, readable folder."
     print(f"error: {refusal}", file=sys.stderr)
     return 1
 

@@ -64,3 +64,9 @@ Rules:
 - Put new prose inside a section above the footnote definitions, never
   after them.
 - Do NOT modify YAML frontmatter — return body content only
+When you return `ESCALATE:`, put these two lines directly after the description
+and end the reply there, with no page text:
+PAGE_QUOTE: <one sentence or line copied exactly from the existing page>
+NEW_QUOTE: <one sentence or line copied exactly from the new observation>
+The two quotes must be the statements that cannot both stand. If you cannot
+quote both exactly, still return `ESCALATE:` with the quote you have.

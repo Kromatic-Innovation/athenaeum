@@ -249,13 +249,15 @@ class TestAC2AnswersLaneClassification:
         # this test is about off-corpus provenance ROUTING, not the hold
         # path (write-back resolution is a separate mechanism from
         # provenance-doc routing).
-        (raw_root / "recall-offcorpus:jane-doe").write_text(
+        # A question acts only on markdown files of its own store, so the stand-in
+        # the ref resolves to is one.
+        (raw_root / "recall-offcorpus:jane-doe.md").write_text(
             "Jane Doe off-corpus recall.\n", encoding="utf-8"
         )
         pending_path = knowledge_root / "wiki" / "_pending_questions.md"
         pending_path.parent.mkdir(parents=True)
         pending_path.write_text(
-            "# Pending Questions\n\n" + _answered_block(source="recall-offcorpus:jane-doe"),
+            "# Pending Questions\n\n" + _answered_block(source="recall-offcorpus:jane-doe.md"),
             encoding="utf-8",
         )
 
@@ -275,7 +277,7 @@ class TestAC2AnswersLaneClassification:
         answer_objs = list(store.iter_meta("off-corpus-test"))
         assert len(answer_objs) == 1
         routed = store.read(answer_objs[0].key).decode("utf-8")
-        assert "source: recall-offcorpus:jane-doe" in routed
+        assert "source: recall-offcorpus:jane-doe.md" in routed
         assert "Confirmed: yes, still active." in routed
 
     def test_answer_with_ordinary_source_is_unaffected(

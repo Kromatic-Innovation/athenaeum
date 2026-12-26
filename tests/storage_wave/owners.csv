@@ -28,6 +28,7 @@ wa2-models,tests/evals/test_detector_eval.py
 wa2-models,tests/evals/test_eval_call_signatures.py
 wx-shared,tests/evals/test_eval_corpus_observation_generator.py
 wx-shared,tests/evals/test_eval_hook_resolution_1887.py
+wx-shared,tests/evals/test_eval_token_budgets.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
 wx-shared,tests/evals/test_evals_yml_north_star_model_2309.py
 wx-shared,tests/evals/test_floor_scan_hardening.py
@@ -35,6 +36,9 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wx-shared,tests/evals/test_live_eval_markers.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
 wb10-merge-dedupe,tests/evals/test_merge_eval.py
 wx-shared,tests/evals/test_native_baseline_cli.py
 wx-shared,tests/evals/test_noise_floor.py
@@ -166,7 +170,7 @@ wb23-spend-batch,tests/test_4191_batch_excluded_index.py
 wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
 wb10-merge-dedupe,tests/test_4193_merge_screen_config.py
-wb15-raw-recovery,tests/test_4222_batch_request_errors.py
+wb23-spend-batch,tests/test_4222_batch_request_errors.py
 wb06-answers,tests/test_4242_answers_get_applied.py
 wb06-answers,tests/test_4242_answers_in_words.py
 wb06-answers,tests/test_4242_gone_needs_proof.py
@@ -184,6 +188,7 @@ wb19-sync-federation,tests/test_access_decision.py
 wb19-sync-federation,tests/test_access_directory.py
 wb19-sync-federation,tests/test_access_effective_token.py
 wb19-sync-federation,tests/test_access_hosts.py
+wb19-sync-federation,tests/test_access_identifier_lookups.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_ledger_bounds_4171.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
@@ -435,6 +440,7 @@ wb09-retire-erasure,tests/test_erasure_key_source.py
 wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_refusal.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
+wa2-models,tests/test_escalate_quoted_4227.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py
 wb02-pii,tests/test_eval_corpus_leakage.py
@@ -560,11 +566,13 @@ wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_logconf.py
 wa2-models,tests/test_mcp_caller_authz_e2e.py
+wb05-mcp-memory,tests/test_mcp_gate_store_3919.py
 wa1-config,tests/test_mcp_handshake_latency.py
 wa1-config,tests/test_mcp_oauth_resource_server.py
 wb05-mcp-memory,tests/test_mcp_remote_mode_safety.py
 wb05-mcp-memory,tests/test_mcp_remote_profile.py
 wb05-mcp-memory,tests/test_mcp_server.py
+wb05-mcp-memory,tests/test_mcp_server_store_3919.py
 wb05-mcp-memory,tests/test_mcp_steered_recall.py
 wb05-mcp-memory,tests/test_mcp_types_not_utf8.py
 wb24-metrics,tests/test_measure_cli.py
@@ -691,7 +699,8 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
-wb07-decisions-verdicts,tests/test_queue_block_text.py
+wb06-answers,tests/test_queue_block_text.py
+wb06-answers,tests/test_queue_own_files.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
@@ -819,6 +828,7 @@ wa1-config,tests/test_serve_auth_allowed_clients.py
 wb05-mcp-memory,tests/test_serve_host_origin_guard.py
 wb05-mcp-memory,tests/test_serve_transport.py
 wb05-mcp-memory,tests/test_serve_unknown_session.py
+wb05-mcp-memory,tests/test_serve_vault_read_4276.py
 wl1-wl3-librarian,tests/test_session_end.py
 wb20-raise-witness,tests/test_shadow_linkage.py
 wb24-metrics,tests/test_shadow_parity.py
@@ -838,6 +848,7 @@ wb23-spend-batch,tests/test_spend.py
 wb23-spend-batch,tests/test_spend_account.py
 wb23-spend-batch,tests/test_spend_accounting_timezone.py
 wb26-ops-health,tests/test_status.py
+wb26-ops-health,tests/test_status_cost_4255.py
 wa1-config,tests/test_storage.py
 wa2-models,tests/test_storage_discard.py
 wb05-mcp-memory,tests/test_storage_enforcement.py

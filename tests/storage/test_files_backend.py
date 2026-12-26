@@ -19,6 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
+from athenaeum.intake import discover_raw_files
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import content_reader_for
 from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import (
@@ -796,3 +800,104 @@ def test_stat_asks_for_the_stored_spelling_of_the_leaf(
     meta = backend.stat(PAGE)
     assert meta is not None and meta.key == PAGE
     assert seen == [True]
+
+
+# -- athenaeum#4280: one file that cannot be read does not fail the listing ------------
+
+OTHER = Key("pages", "people/grace.md")
+
+
+@pytest.fixture(params=["mtime-ahead-of-the-clock", "clock-inside-the-window"])
+def unreadable(
+    backend: FilesBackend,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> Iterator[Path]:
+    """PAGE, mode 000 and inside the racy window, beside a readable OTHER."""
+    backend.put(PAGE, b"abc")
+    backend.put(OTHER, b"def")
+    path = root / "wiki" / "people" / "ada.md"
+    if request.param == "mtime-ahead-of-the-clock":
+        later = time.time() + 86_400
+        os.utime(path, (later, later))
+    else:
+        monkeypatch.setattr(files_mod, "_now_ns", lambda: 0)
+    path.chmod(0)
+    yield path
+    path.chmod(0o644)
+
+
+def test_an_unreadable_file_is_listed_beside_the_others(
+    backend: FilesBackend, unreadable: Path
+) -> None:
+    listed = {meta.key.name: meta for meta in backend.list("pages").items}
+    assert set(listed) == {PAGE.name, OTHER.name}
+    assert listed[PAGE.name].size == 3
+    assert listed[PAGE.name].version.startswith("unknown:")
+    assert not listed[OTHER.name].version.startswith("unknown:")
+    with pytest.raises(PermissionError):
+        backend.read(PAGE)
+
+
+def test_an_unknown_version_is_never_taken_as_the_content(
+    backend: FilesBackend, unreadable: Path
+) -> None:
+    first, second = (backend.list("pages", PAGE.name).items[0].version for _ in range(2))
+    assert first != second  # a cache comparing the two reads again
+    assert not backend.version_matches(PAGE, first)
+    with pytest.raises(ConflictError):
+        backend.put(PAGE, b"xyz", expect=first)
+    with pytest.raises(ConflictError):
+        backend.delete(PAGE, expect=first)
+    unreadable.chmod(0o644)
+    assert not backend.version_matches(PAGE, first)  # nor once it can be read
+    assert unreadable.read_bytes() == b"abc"
+
+
+def test_a_folder_that_cannot_be_read_still_fails_the_listing(
+    backend: FilesBackend, root: Path
+) -> None:
+    backend.put(PAGE, b"abc")
+    folder = root / "wiki" / "people"
+    folder.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            backend.list("pages")
+    finally:
+        folder.chmod(0o755)
+
+
+def test_a_containment_refusal_still_fails_the_listing(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend.put(PAGE, b"abc")
+    monkeypatch.setattr(files_mod, "_now_ns", lambda: 0)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise BackendKeyError("resolves outside the location")
+
+    monkeypatch.setattr(FilesBackend, "_read_state", refuse)
+    with pytest.raises(BackendKeyError):
+        backend.list("pages")
+
+
+def test_raw_intake_is_still_found_beside_an_unreadable_file(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    notes = root / "raw" / "notes"
+    (root / "wiki").mkdir(parents=True)
+    notes.mkdir(parents=True)
+    names = ["20261201T000000Z-aaaa1111.md", "20261201T000000Z-bbbb2222.md"]
+    for name in names:
+        (notes / name).write_text("A note.\n", encoding="utf-8")
+    later = time.time() + 86_400
+    os.utime(notes / names[0], (later, later))
+    (notes / names[0]).chmod(0)
+    try:
+        with acting_as(Caller.system("cli")):
+            found = discover_raw_files(
+                storage.facade_for(root), {}, reader=content_reader_for(root, {})
+            )
+        assert sorted(raw.path.name for raw in found) == names
+    finally:
+        (notes / names[0]).chmod(0o644)

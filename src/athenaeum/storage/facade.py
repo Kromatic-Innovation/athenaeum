@@ -21,6 +21,7 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import errno
@@ -38,8 +39,9 @@ import stat
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
@@ -89,6 +91,7 @@ from athenaeum.storage.backends.files import (
     SURFACE_LAYOUT,
     FilesBackend,
     NamespaceLayout,
+    wiki_class,
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
@@ -1356,6 +1359,243 @@ def location_of(
         f"<knowledge-root>/{namespace}, or declare the folder as a location of the store "
         "in its storage configuration (athenaeum#3919)"
     )
+
+
+#: The kinds of folder a question may act in, each with the rule of the
+#: discovery that reads it.
+_PAGES, _RAW, _INTAKE = "pages", "raw", "intake"
+
+
+@dataclass(frozen=True)
+class _OwnRoots:
+    """Where *store*'s pages and intake are, and what a question never acts on."""
+
+    roots: list[str]
+    kinds: list[str]
+    #: Answer records and sensitive locations, wherever they lie.
+    barred: list[str]
+    #: How many of the first roots are the store's own ``wiki/`` and ``raw/``,
+    #: whose rules also hold for any other root inside them.
+    own: int
+    #: Raw source folders discovery skips whole.
+    skipped: frozenset[str]
+
+
+def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> _OwnRoots:
+    from athenaeum.config import resolve_extra_intake_roots
+    from athenaeum.storage.loading import load_config
+    from athenaeum.storage.routing import available_adapters
+
+    home = Path(store._knowledge_root)
+    default = store._locations[DEFAULT_ADAPTER_NAME]
+    # A detached store over one wiki/ or raw/ folder holds its names at its top.
+    whole = store._detached is None or default.layout is KNOWLEDGE_ROOT_LAYOUT
+    found: list[tuple[Path, str]] = (
+        [(home / "wiki", _PAGES), (home / "raw", _RAW)] if whole else [(home, _PAGES)]
+    )
+    barred = [home / "raw" / "answers"] if whole else []
+    skipped: frozenset[str] = frozenset()
+    for name, loc in store._locations.items():
+        root = loc.root if loc.root is not None else loc.token
+        if root is not None and loc.adapter.sensitive:
+            barred.append(Path(root))
+        elif root is not None and name != DEFAULT_ADAPTER_NAME:
+            found.append((Path(root), _PAGES))
+    if whole:
+        if config is None:
+            config = store._config if store._config is not None else load_config(home)
+        skipped = _screen.out_of_scope_sources(config)
+        for name, adapter in available_adapters(config).items():
+            if adapter.sensitive:
+                barred.append(adapter.resolve_root(home))
+            elif name != DEFAULT_ADAPTER_NAME:
+                found.append((adapter.resolve_root(home), _PAGES))
+        extras = resolve_extra_intake_roots(home, config)
+        declared = _intake_roots.intake_roots_in_use(config, home, store._cache_dir)
+        found += [
+            (root, _INTAKE)
+            for root in [
+                *extras,
+                *_linked_memory(home, extras),
+                *(Path(d.target) for d in declared),
+            ]
+        ]
+        # A root that holds the whole store would take its settings and history in.
+        found = [(r, kind) for r, kind in found if not _paths.is_within_path(home, r)]
+    return _OwnRoots(
+        [os.fspath(r) for r, _ in found],
+        [kind for _, kind in found],
+        [os.fspath(r) for r in barred],
+        2 if whole else 0,
+        skipped,
+    )
+
+
+def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
+    """The folders that links under an intake root lead to inside the projects directory.
+
+    Intake discovery follows those links whether or not they are declared, so
+    what it reads there is the store's own.
+    """
+    from athenaeum.session_recovery import default_projects_root
+
+    projects = default_projects_root()
+    found: list[Path] = []
+    for link in _intake_roots.linked_folders(home):
+        place = home / link.link
+        # The link itself sits under an intake root; where it leads is judged below.
+        if any(_paths.is_within_path(place.parent, root) for root in intake):
+            try:
+                if _paths.is_within_path(link.target, projects):
+                    found.append(Path(link.target))
+            except (_paths.PathRefused, OSError):
+                continue
+    return found
+
+
+def _is_own_file(names: Sequence[str], kind: str, skipped: frozenset[str]) -> bool:
+    """Whether *names*, the path below a root of *kind*, is a page or note there."""
+    # Dot names are refused everywhere: a history or an editor keeps its files there.
+    if not names or not names[-1].lower().endswith(".md"):
+        return False
+    if any(name.startswith(".") for name in names):
+        return False
+    if kind == _PAGES:
+        return wiki_class("/".join(names)) == "pages"
+    if kind == _RAW:
+        # The engine's own files directly in raw/ all start ``_``; another note
+        # there is a raw memory. In a folder, discovery's skip set decides.
+        if len(names) == 1:
+            return not names[0].startswith("_")
+        return names[0] not in skipped
+    return names[-1] not in _screen.AUTO_MEMORY_SKIP_NAMES
+
+
+def own_files(
+    store: StorageFacade, *, config: dict[str, Any] | None = None
+) -> Callable[[str | os.PathLike[str]], bool]:
+    """:func:`question_may_act_on` for many paths: *store*'s roots are read once."""
+    try:
+        own = _own_roots(store, config)
+    except (_paths.PathRefused, OSError):
+        return lambda path: False
+
+    def may_act(path: str | os.PathLike[str]) -> bool:
+        try:
+            found = _paths.names_within(os.fspath(path), own.roots)
+            barred = _paths.names_within(os.fspath(path), own.barred)
+        except (_paths.PathRefused, OSError):
+            return False
+        inside = [(names, kind) for names, kind in zip(found, own.kinds) if names is not None]
+        if not inside or any(names is not None for names in barred):
+            return False
+        # The deepest root holding the file says which rule reads it.
+        names, kind = min(inside, key=lambda item: len(item[0]))
+        # An intake root configured inside wiki/ or raw/ opens nothing they close.
+        if kind == _INTAKE and not all(
+            _is_own_file(below, own.kinds[n], own.skipped)
+            for n, below in enumerate(found[: own.own])
+            if below is not None
+        ):
+            return False
+        return _is_own_file(names, kind, own.skipped)
+
+    return may_act
+
+
+def question_may_act_on(
+    store: StorageFacade,
+    path: str | os.PathLike[str],
+    *,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a queued question may act on *path*: a question acts only on files
+    of its own store.
+
+    True when *path*, with symlinks followed, is a Markdown file of *store* that
+    discovery would read: a page under a wiki or declared surface (no ``_`` or
+    ``.`` name), a file in a raw source folder discovery does not skip, or a note
+    under an intake root. Names starting ``.``, answer records and sensitive
+    locations never are. *config* is the store's settings; ``None`` uses
+    the ones it was opened with, or reads them from its directory. A path that
+    cannot be resolved answers ``False``.
+    """
+    return own_files(store, config=config)(path)
+
+
+@dataclass
+class CheckedFiles:
+    """The files a question was checked against, and those found moved since."""
+
+    #: ``absolute path -> real path`` at the check.
+    found: dict[str, str] = field(default_factory=dict)
+    moved: list[str] = field(default_factory=list)
+    #: The paths a write or delete was let through to.
+    written: list[str] = field(default_factory=list)
+
+
+_CHECKED: ContextVar[CheckedFiles | None] = ContextVar("athenaeum_checked_files", default=None)
+
+
+def _where(path: str | os.PathLike[str]) -> str:
+    """Where *path* leads now, to tell later whether it moved. No containment is
+    decided from it (that is :mod:`athenaeum.storage.paths`)."""
+    return os.fspath(local.probe(os.fspath(path)).resolved)
+
+
+def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> None:
+    """Record in *found* the real path *path* is being checked at."""
+    found[os.path.abspath(path)] = _where(path)
+
+
+def pin_checked(path: str | os.PathLike[str]) -> None:
+    """Hold *path* to where it is now, inside a :func:`checked_files` block."""
+    checked = _CHECKED.get()
+    if checked is not None:
+        remember_checked(checked.found, path)
+
+
+@contextlib.contextmanager
+def checked_files(found: dict[str, str] | None = None) -> Iterator[CheckedFiles]:
+    """Hold each file of *found* to the real path it was checked at."""
+    checked = CheckedFiles({} if found is None else found)
+    token = _CHECKED.set(checked)
+    try:
+        yield checked
+    finally:
+        _CHECKED.reset(token)
+
+
+def refuse_if_any_moved() -> None:
+    """Raise :class:`ConflictError` when any pinned file has moved since the check.
+
+    Called before the first write, so that nothing is left half done.
+    """
+    checked = _CHECKED.get()
+    if checked is None:
+        return
+    for path, pinned in checked.found.items():
+        if _where(path) != pinned:
+            checked.moved.append(path)
+            raise ConflictError(f"{path} moved since it was checked")
+
+
+def refuse_if_moved(path: str | os.PathLike[str]) -> None:
+    """Raise :class:`ConflictError` when *path* no longer is the file that was checked.
+
+    Called right before a write or a delete. A path nothing was checked for passes.
+    Before the first write every pinned file is compared.
+    """
+    checked = _CHECKED.get()
+    if checked is None:
+        return
+    if not checked.written:
+        refuse_if_any_moved()
+    pinned = checked.found.get(os.path.abspath(path))
+    if pinned is not None and _where(path) != pinned:
+        checked.moved.append(os.fspath(path))
+        raise ConflictError(f"{os.fspath(path)} moved since it was checked")
+    checked.written.append(os.fspath(path))
 
 
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:

@@ -363,13 +363,11 @@ def _remember_write_scenario(
 
     def run_() -> None:
         result = remember_write(  # sensitivity_routing.atomic_write_text: put (the vault record)
-            kb / "raw",
+            facade_for(kb, cfg),
             f"Mail {ROUTED} today.",
             "sessions",
-            wiki_store=kb / "wiki",
             sources="user-stated:test",
             config=cfg,
-            knowledge_store=kb,
         )
         assert result.startswith("Saved to ")
         assert len(_vault_records(vault)) == 1
