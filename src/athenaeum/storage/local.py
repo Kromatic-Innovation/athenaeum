@@ -737,6 +737,9 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).
     ("relevance_class_cache", "relevance_class_cache.json"),
 )
+# Counts from the last walk of the wiki pages, one small file per knowledge root
+# (athenaeum#4255): no page name, so nothing to erase with a page.
+register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json", apis=("state",))
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
 register_kind(

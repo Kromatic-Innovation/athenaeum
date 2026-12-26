@@ -68,11 +68,14 @@ baseline.
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from typing import Any, NamedTuple, TypedDict, cast
 
 from athenaeum import storage
+from athenaeum.clock import now_iso, parse_ts_utc
 from athenaeum.config import (
     resolve_cache_dir,
     resolve_drop_log,
@@ -94,6 +97,7 @@ from athenaeum.page_recompile import (
     classify_page_text,
     sort_candidates,
 )
+from athenaeum.request_context import current_caller
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
 from athenaeum.storage import (
     BackendKeyError,
@@ -134,7 +138,8 @@ class StatusInfo(TypedDict):
     """
 
     raw_pending: int
-    entity_count: int
+    #: ``None`` when no page was read and none ever measured (athenaeum#4255).
+    entity_count: int | None
     entities_by_type: dict[str, int]
     last_commit_date: str
     last_commit_message: str
@@ -158,6 +163,11 @@ class StatusInfo(TypedDict):
     # only — a compiled page is a source for the level above, so uncited prose
     # is a provenance gap worth showing, never a reason to refuse a page.
     pages_unmarked: list[tuple[str, int, int]]
+    # athenaeum#4255: how many there are, whether the page names are listed, and
+    # when the figures that need every page were measured.
+    pages_unmarked_count: int | None
+    pages_listed: bool
+    corpus_measured_at: str | None
     # Issue athenaeum#470: backlog-drain ETA advisory — a human sentence projecting
     # time-to-drain and naming the ``athenaeum drain`` remedy, or ``None`` when
     # the backlog is empty or its projected ETA is at/below
@@ -405,6 +415,7 @@ def scan_page_backlog(
     flag_bytes: int | None = None,
     threshold_chars: int,
     ceiling_chars: int,
+    pages: PageTexts | None = None,
 ) -> PageSizeWalk:
     """ONE walk of ``wiki/*.md`` producing BOTH page-size reports (issue
     athenaeum#2536 AC3).
@@ -434,13 +445,11 @@ def scan_page_backlog(
     pages_flag: list[tuple[str, int]] = []
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
-    if not dir_view(wiki_dir).present():
-        return PageSizeWalk(pages_warn, pages_flag, CandidateScan((), ()))
-    for page_name in _top_level_page_names(store, location=location):
+    if pages is None:
+        pages = read_top_level_pages(store, location=location)
+    for page_name, text in pages:
         fpath = wiki_dir / page_name
-        try:
-            text = _top_level_page_text(store, page_name, location=location)
-        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+        if text is None:
             # The candidate scan REPORTS an unreadable page (athenaeum#2534
             # AC2) where the byte buckets silently skip it; preserve both
             # behaviours rather than quietly changing either.
@@ -559,6 +568,7 @@ def scan_unmarked_sentences(
     max_ratio: float,
     *,
     location: str | None = None,
+    pages: PageTexts | None = None,
 ) -> list[tuple[str, int, int]]:
     """Wiki pages whose uncited-prose ratio exceeds *max_ratio* (issue athenaeum#1730).
 
@@ -576,13 +586,11 @@ def scan_unmarked_sentences(
     """
     wiki_dir = store.directory("wiki", location=location)
     out: list[tuple[str, int, int]] = []
-    if not dir_view(wiki_dir).present():
-        return out
-    for page_name in _top_level_page_names(store, location=location):
+    if pages is None:
+        pages = read_top_level_pages(store, location=location)
+    for page_name, text in pages:
         fpath = wiki_dir / page_name
-        try:
-            text = _top_level_page_text(store, page_name, location=location)
-        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+        if text is None:
             continue
         meta, body = parse_frontmatter(text)
         if not meta or not meta.get("name"):
@@ -594,25 +602,141 @@ def scan_unmarked_sentences(
     return out
 
 
-def _top_level_page_names(
+#: ``(file name, text)`` of each top-level page; ``None`` text for an unreadable one.
+PageTexts = list[tuple[str, "str | None"]]
+
+
+def read_top_level_pages(
     store: storage.StorageFacade, *, location: str | None = None
-) -> list[str]:
-    """Sorted names of the pages directly inside the store's wiki (no sub-directories)."""
+) -> PageTexts:
+    """Every page directly inside the store's wiki (no sub-directories), read once.
+
+    One directory view serves the whole walk: building one per page cost more than
+    the reads (athenaeum#4255).
+    """
     wiki_dir = store.directory("wiki", location=location)
-    listed = dir_view(wiki_dir).pages.list()
-    return sorted(m.key.name for m in listed if "/" not in m.key.name)
+    if not dir_view(wiki_dir).present():
+        return []
+    door = dir_view(wiki_dir).pages
+    found: PageTexts = []
+    for name in sorted(m.key.name for m in door.list() if "/" not in m.key.name):
+        try:
+            data = door.read(name)
+            found.append((name, None if data is None else data.decode("utf-8")))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+            found.append((name, None))
+    return found
 
 
-def _top_level_page_text(
-    store: storage.StorageFacade, name: str, *, location: str | None = None
-) -> str:
-    """The text of one top-level page; ``OSError`` when it is gone, ``UnicodeDecodeError`` when
-    it is not UTF-8 (what ``Path.read_text`` raised)."""
-    wiki_dir = store.directory("wiki", location=location)
-    data = dir_view(wiki_dir).pages.read(name)
-    if data is None:
-        raise FileNotFoundError(name)
-    return data.decode("utf-8")
+@dataclass(frozen=True)
+class CorpusScan:
+    """The figures that need every page, from one read of each."""
+
+    #: ``None`` when no page was read and none ever measured (athenaeum#4255).
+    entity_count: int | None
+    entities_by_type: dict[str, int]
+    recompile: CandidateScan
+    pages_unmarked: list[tuple[str, int, int]]
+    unread: int
+
+
+def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
+    """Count the entities, the recompile backlog and the uncited pages in one walk."""
+    pages = read_top_level_pages(store)
+    by_type: dict[str, int] = {}
+    count = 0
+    for _name, text in pages:
+        if text is None:
+            continue
+        meta, _ = parse_frontmatter(text)
+        if not meta or not meta.get("name"):
+            continue
+        count += 1
+        # ``type`` is str in practice (parse_frontmatter coerces the identity
+        # fields); cast keeps the permissive dict key the walk always had
+        etype = cast(str, meta.get("type", "unknown"))
+        by_type[etype] = by_type.get(etype, 0) + 1
+    walk = scan_page_backlog(
+        store,
+        threshold_chars=resolve_page_size_threshold_chars(config),
+        ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
+        pages=pages,
+    )
+    unmarked = scan_unmarked_sentences(
+        store, resolve_unmarked_sentence_max_ratio(config), pages=pages
+    )
+    unread = sum(1 for _name, text in pages if text is None)
+    return CorpusScan(count, by_type, walk.recompile, unmarked, unread)
+
+
+#: Figures kept between runs. Counts only: a page name would outlive its page.
+_KEPT_BACKLOG = (
+    "threshold_chars",
+    "ceiling_chars",
+    "backlog",
+    "flagged",
+    "over_ceiling",
+    "blocked",
+    "blocked_by_reason",
+)
+
+
+def _figures_state(store: storage.StorageFacade) -> local.State:
+    wiki = local.probe(store.directory("wiki")).resolved
+    key = hashlib.sha256(str(wiki).encode("utf-8")).hexdigest()[:16]
+    return local.state("status_corpus", key=key)
+
+
+def _keep_figures(store: storage.StorageFacade, scan: CorpusScan, block: dict[str, object]) -> None:
+    """Save *scan*'s counts for the next ``status``, when this caller read them all."""
+    caller = current_caller()
+    if scan.unread or caller is None:
+        return
+    if caller.system_name not in ("cli", "hook", "librarian", "scheduled"):
+        return
+    value = {
+        "measured_at": now_iso(),
+        "entity_count": scan.entity_count,
+        "entities_by_type": {str(k): v for k, v in scan.entities_by_type.items()},
+        "page_recompile": {key: block[key] for key in _KEPT_BACKLOG},
+        "pages_unmarked_count": len(scan.pages_unmarked),
+    }
+    try:
+        _figures_state(store).put(value, expect=local.ANY)
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.debug("status: corpus figures not kept (%s)", type(exc).__name__)
+
+
+def _kept_figures(store: storage.StorageFacade) -> dict[str, Any] | None:
+    """The counts of the last measurement, or ``None`` when there is none to use."""
+    try:
+        stored = _figures_state(store).get()
+        value = stored.value if stored is not None else None
+        if not isinstance(value, dict):
+            return None
+        if not set(_KEPT_BACKLOG) <= set(value["page_recompile"]):
+            return None
+        return {
+            "measured_at": str(value["measured_at"]),
+            "entity_count": int(value["entity_count"]),
+            "entities_by_type": dict(value["entities_by_type"]),
+            "page_recompile": dict(value["page_recompile"]),
+            "pages_unmarked_count": int(value["pages_unmarked_count"]),
+        }
+    except (OSError, ValueError, TypeError, KeyError, local.LocalRefusal):
+        return None
+
+
+def refresh_corpus_figures(store: storage.StorageFacade) -> None:
+    """Measure the corpus figures and keep them (``athenaeum run`` does, at its end)."""
+    config = load_config(store.directory())
+    scan = scan_corpus(store, config)
+    block = build_page_recompile_backlog(
+        scan.recompile,
+        threshold_chars=resolve_page_size_threshold_chars(config),
+        ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
+    )
+    _keep_figures(store, scan, block)
 
 
 def _record_section_names() -> list[str]:
@@ -655,8 +779,12 @@ def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def status(store: storage.StorageFacade) -> StatusInfo:
-    """Gather status information about a knowledge base."""
+def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
+    """Gather status information about a knowledge base.
+
+    With *scan* false no page is read: the figures that need every page come from
+    the last measurement, with when it was taken (athenaeum#4255).
+    """
     knowledge_dir = store.directory()
     wiki_root = store.directory("wiki")
 
@@ -709,29 +837,15 @@ def status(store: storage.StorageFacade) -> StatusInfo:
             exc,
         )
 
-    # Entity counts
+    # The figures that need every page: one walk, or the last one's counts.
+    measured = scan_corpus(store, config) if scan else None
+    kept = None if scan else _kept_figures(store)
+    entity_count: int | None = None
     entities_by_type: dict[str, int] = {}
-    entity_count = 0
-    if dir_view(wiki_root).present():
-        for page_name in _top_level_page_names(store):
-            try:
-                text = _top_level_page_text(store, page_name)
-            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
-                continue
-            meta, _ = parse_frontmatter(text)
-            if not meta or not meta.get("name"):
-                continue
-            entity_count += 1
-            # meta is dict[str, object] (arbitrary YAML scalars); ``type``
-            # is one of the identity fields parse_frontmatter coerces to
-            # str when the YAML loader produced an int (e.g. a bare
-            # numeric type name), so it is str in practice. Cast rather
-            # than assert: the original code used the raw value as a dict
-            # key unconditionally (no crash for other hashable types), and
-            # a cast preserves that permissiveness while satisfying the
-            # dict[str, int] annotation.
-            etype = cast(str, meta.get("type", "unknown"))
-            entities_by_type[etype] = entities_by_type.get(etype, 0) + 1
+    if measured is not None:
+        entity_count, entities_by_type = measured.entity_count, measured.entities_by_type
+    elif kept is not None:
+        entity_count, entities_by_type = kept["entity_count"], kept["entities_by_type"]
 
     # Last git commit
     last_commit_date = ""
@@ -781,29 +895,23 @@ def status(store: storage.StorageFacade) -> StatusInfo:
             "status: corrections-parked check skipped (%s): %s", type(exc).__name__, exc
         )
 
-    # Oversized wiki pages: the chars-based candidate scan (athenaeum#2534)
-    # the splitter itself acts on. Thresholds come from config so an operator
-    # can tune them; the scan is warn-only and never mutates anything.
-    threshold_chars = resolve_page_size_threshold_chars(config)
-    ceiling_chars = resolve_oversize_hard_ceiling_chars(config)
-    page_walk = scan_page_backlog(
-        store,
-        threshold_chars=threshold_chars,
-        ceiling_chars=ceiling_chars,
-    )
+    # Oversized wiki pages (athenaeum#2534) and per-claim provenance
+    # (athenaeum#1730): warn-only, from the same walk as the entity counts.
     page_recompile = build_page_recompile_backlog(
-        page_walk.recompile,
-        threshold_chars=threshold_chars,
-        ceiling_chars=ceiling_chars,
+        measured.recompile if measured is not None else CandidateScan((), ()),
+        threshold_chars=resolve_page_size_threshold_chars(config),
+        ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
         store=store,
     )
-
-    # Per-claim provenance post-check (issue athenaeum#1730). Same posture as the
-    # oversized-page scan directly above: a configurable soft threshold, a
-    # surfaced count, and nothing blocked.
-    pages_unmarked = scan_unmarked_sentences(
-        store, resolve_unmarked_sentence_max_ratio(config)
-    )
+    pages_unmarked = measured.pages_unmarked if measured is not None else []
+    unmarked_count: int | None = len(pages_unmarked) if measured is not None else None
+    if measured is not None:
+        _keep_figures(store, measured, page_recompile)
+    elif kept is not None:
+        page_recompile.update(kept["page_recompile"])
+        unmarked_count = kept["pages_unmarked_count"]
+    else:
+        page_recompile.update({key: None for key in _KEPT_BACKLOG[2:]})
 
     # Backlog-drain ETA advisor (issue athenaeum#470): surface the same projection the
     # end-of-run WARNING emits, so status/MCP surfaces show it between runs.
@@ -1098,6 +1206,11 @@ def status(store: storage.StorageFacade) -> StatusInfo:
         "corrections_parked": corrections_parked,
         "corrections_parked_oldest_days": corrections_parked_oldest_days,
         "pages_unmarked": pages_unmarked,
+        "pages_unmarked_count": unmarked_count,
+        "pages_listed": measured is not None,
+        "corpus_measured_at": (
+            now_iso() if measured is not None else kept["measured_at"] if kept else None
+        ),
         "drain_advisory": drain_advisory,
         "schema_fragments": schema_fragments,
         "zero_yield_consecutive": zero_yield_consecutive,
@@ -1152,14 +1265,18 @@ def _format_page_recompile_block(
         raw = block.get(key)
         return PAGE_RECOMPILE_NOT_AVAILABLE if raw is None else str(raw)
 
+    def _count(key: str) -> str:
+        raw = block.get(key, 0)
+        return _NOT_MEASURED if raw is None else str(raw)
+
     threshold = block.get("threshold_chars")
     ceiling = block.get("ceiling_chars")
     lines = [
         "Page recompile backlog (chars):",
-        f"  backlog (flagged or over threshold): {block.get('backlog', 0)}",
-        f"  flagged (needs_split: true):         {block.get('flagged', 0)}",
-        f"  over hard ceiling:                   {block.get('over_ceiling', 0)}",
-        f"  blocked:                             {block.get('blocked', 0)}",
+        f"  backlog (flagged or over threshold): {_count('backlog')}",
+        f"  flagged (needs_split: true):         {_count('flagged')}",
+        f"  over hard ceiling:                   {_count('over_ceiling')}",
+        f"  blocked:                             {_count('blocked')}",
     ]
     blocked_by_reason = block.get("blocked_by_reason") or {}
     if isinstance(blocked_by_reason, dict):
@@ -1200,6 +1317,26 @@ def _format_page_recompile_block(
     return lines
 
 
+#: Said for a figure no walk of the pages has produced yet (athenaeum#4255).
+_NOT_MEASURED = "not measured yet (run `athenaeum status --scan`)"
+
+
+def _measured_line(info: StatusInfo) -> str | None:
+    """When the page figures shown were measured, for a report that read no page."""
+    at = info.get("corpus_measured_at")
+    if info.get("pages_listed", True) or not at:
+        return None
+    when = parse_ts_utc(at)
+    age = ""
+    if when is not None:
+        hours = (datetime.now(timezone.utc) - when).total_seconds() / 3600
+        age = f", {hours:.0f} h ago" if hours >= 1 else ", under an hour ago"
+    return (
+        f"Page figures as of {at}{age}; `athenaeum status --scan` measures them again "
+        "and lists the pages."
+    )
+
+
 def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     """Format status dict as human-readable output.
 
@@ -1208,6 +1345,9 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     every pre-athenaeum#2536 caller keeps the counts-only output it had.
     """
     lines = ["Athenaeum Status", "=" * 40]
+    measured = _measured_line(info)
+    if measured is not None:
+        lines.append(measured)
 
     lines.append(f"Raw files pending:    {info['raw_pending']}")
 
@@ -1242,7 +1382,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
             f"  why: {last_failure.get('detail') or last_failure.get('error') or 'unknown'}"
         )
 
-    lines.append(f"Wiki entities:        {info['entity_count']}")
+    count = info["entity_count"]
+    lines.append(f"Wiki entities:        {_NOT_MEASURED if count is None else count}")
 
     if info["entities_by_type"]:
         for etype in sorted(info["entities_by_type"]):
@@ -1369,7 +1510,10 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     # Issue athenaeum#1730: uncited-prose summary. ``.get`` keeps pre-athenaeum#1730
     # status dicts formatting cleanly, same as the block above.
     pages_unmarked = info.get("pages_unmarked", [])
-    lines.append(f"Pages over the uncited-sentence ratio: {len(pages_unmarked)}")
+    over = info.get("pages_unmarked_count", len(pages_unmarked))
+    lines.append(
+        f"Pages over the uncited-sentence ratio: {_NOT_MEASURED if over is None else over}"
+    )
     for name, unmarked, total in pages_unmarked:
         pct = round(100 * unmarked / total) if total else 0
         lines.append(f"  [warn] {name} ({unmarked}/{total} sentences uncited, {pct}%)")
