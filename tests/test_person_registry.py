@@ -60,7 +60,7 @@ from athenaeum.librarian import process_one, tier0_handle_upsert
 from athenaeum.models import RawFile
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.tiers import tier1_programmatic_match
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -468,7 +468,14 @@ class TestAC3TierZeroNoLLM:
 
         client = _FakeClient()
         process_one(
-            raw, index, wiki, client, ["person"], [], ["internal"], person_registry=registry
+            raw,
+            index,
+            wiki_store(wiki),
+            client,
+            ["person"],
+            [],
+            ["internal"],
+            person_registry=registry,
         )
 
         assert client.calls == []
@@ -503,7 +510,14 @@ class TestAC3TierZeroNoLLM:
 
         client = _FakeClient()
         process_one(
-            raw, index, wiki, client, ["person"], [], ["internal"], person_registry=registry
+            raw,
+            index,
+            wiki_store(wiki),
+            client,
+            ["person"],
+            [],
+            ["internal"],
+            person_registry=registry,
         )
 
         assert client.calls == []

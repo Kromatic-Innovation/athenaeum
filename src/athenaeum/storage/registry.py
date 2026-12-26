@@ -2923,6 +2923,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="failed-comparisons-state",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="wiki_dedupe.py FAILED_COMPARISONS_FILENAME",
+        face="local",
+        kind="failed_comparisons",
+        anchor="cache",
+        path="failed-comparisons.json",
+        private=False,
+        owners=(
+            "wiki_dedupe.py:FAILED_COMPARISONS_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="pending-batches-state",
         persistence_class="operational",
         operational_scope="machine-local",

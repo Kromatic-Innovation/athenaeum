@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.models import RawFile, RawFileTooLargeError
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -1552,7 +1552,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
             process_one(
                 raw,
                 wiki_index(wiki_root, reader=content_reader),
-                wiki_root,
+                wiki_store(wiki_root),
                 classify_client,
                 valid_types=["company"],
                 valid_tags=[],
@@ -1593,7 +1593,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             client=MagicMock(),  # never called — tier0_handle_upsert handles it
             valid_types=["company"],
             valid_tags=[],
@@ -1713,7 +1713,7 @@ class TestProcessOnePerKnobClientRouting:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             classify_client,
             valid_types=["reference", "person"],
             valid_tags=[],
@@ -1761,7 +1761,7 @@ class TestProcessOnePerKnobClientRouting:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             client,
             valid_types=["reference", "person"],
             valid_tags=[],
@@ -1838,7 +1838,7 @@ class TestProcessOneProseCompileScrub:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             classify_client,
             valid_types=["reference", "person"],
             valid_tags=[],

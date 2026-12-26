@@ -59,6 +59,7 @@ from athenaeum.librarian import (
     unbatchable_knobs_enabled,
 )
 from athenaeum.provider import ProviderConfigError
+from athenaeum.run_summary_log import SCAN_INPUTS_FIELD
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.test_rule_proposals import (
     _NOW,
@@ -2195,3 +2196,67 @@ class TestWikiDedupPhaseLimit:
         )
         _run_wiki_dedup_phase(ctx)
         assert ctx.run_profile[0][2]["reason"] == "budget"
+
+
+def test_a_wiki_dedup_spend_ceiling_stop_is_marked_degraded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """athenaeum#4228: the same marker other spend-ceiling refusals log."""
+    wiki_root = tmp_path / "wiki"
+    wiki_root.mkdir()
+    ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+    def _stopped(*_a: object, out_stop: dict, **_kw: object) -> list:
+        out_stop.update(reason="spend-ceiling", pairs_examined=1, pairs_remaining=5)
+        return []
+
+    with (
+        patch("athenaeum.wiki_dedupe.propose_wiki_page_merges", side_effect=_stopped),
+        caplog.at_level(logging.ERROR),
+    ):
+        _run_wiki_dedup_phase(ctx)
+
+    assert "librarian-run-degraded reason=spend-ceiling phase=wiki-dedup" in caplog.text
+    assert ctx.run_profile[0][2]["reason"] == "spend-ceiling"
+
+
+@pytest.mark.parametrize("waiting", [3, 0])
+def test_a_wiki_dedup_pass_with_waiting_pairs_records_no_fingerprint(
+    tmp_path: Path, waiting: int
+) -> None:
+    """athenaeum#4226: an unchanged wiki must not skip the pairs still waiting."""
+    wiki_root = tmp_path / "wiki"
+    wiki_root.mkdir()
+    ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+    def _passed(*_a: object, out_stop: dict, **_kw: object) -> list:
+        out_stop.update(reason="completed", pairs_examined=5, pairs_remaining=0)
+        if waiting:
+            out_stop["pairs_waiting"] = waiting
+        return []
+
+    with (
+        patch("athenaeum.wiki_dedupe.propose_wiki_page_merges", side_effect=_passed),
+        patch("athenaeum.librarian._scan_inputs", return_value={SCAN_INPUTS_FIELD: "f"}),
+    ):
+        _run_wiki_dedup_phase(ctx)
+
+    fields = ctx.run_profile[0][2]
+    assert fields.get("pairs_waiting", 0) == waiting
+    assert (SCAN_INPUTS_FIELD in fields) is (waiting == 0)
+
+
+def test_the_wiki_dedup_pass_is_told_the_provider_its_client_talks_to(tmp_path: Path) -> None:
+    """athenaeum#4228: the provider picks the unit of the spend ceiling."""
+    wiki_root = tmp_path / "wiki"
+    wiki_root.mkdir()
+    ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+    with (
+        patch("athenaeum.librarian.resolve_provider", return_value="claude-cli"),
+        patch("athenaeum.librarian.build_llm_client"),
+        patch("athenaeum.wiki_dedupe.propose_wiki_page_merges", return_value=[]) as pass_,
+    ):
+        _run_wiki_dedup_phase(ctx)
+
+    assert pass_.call_args.kwargs["provider"] == "claude-cli"

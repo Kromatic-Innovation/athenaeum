@@ -181,6 +181,7 @@ from athenaeum.storage import (
     undo_operation,
     write_file,
 )
+from athenaeum.storage.local import within_folder
 from athenaeum.trust_graph import (
     INCOMPARABLE,
     OUTRANKED,
@@ -1003,6 +1004,11 @@ def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | Non
     """
     landed = _follow_dead_page(path, index=index, dry_run_pages=None)
     return landed.path, landed.reason
+
+
+def page_uid(path: Path) -> str:
+    """The ``uid`` a page declares, or ``""``."""
+    return str((_page_meta(path, None) or {}).get("uid") or "").strip()
 
 
 def dead_page_state(path: Path) -> str | None:
@@ -2654,7 +2660,13 @@ def _process_correction_record(
             verdict, reason = (
                 ("noop", "identical value (delta gate)")
                 if existing_value == value
-                else ("apply", "operator-ratified correction")
+                # athenaeum#4044: not said to be the operator's when nobody knows.
+                else (
+                    "apply",
+                    "ratified correction, answerer unknown"
+                    if str(ratified_source).endswith(":answerer-unknown")
+                    else "operator-ratified correction",
+                )
             )
         else:
             existing_fs = read_meta.get("field_sources")
@@ -3041,7 +3053,7 @@ class BatchOutcome:
 
 
 def find_correction_batches(
-    store: StorageFacade, *, location: str | None = None
+    store: StorageFacade, *, location: str | None = None, raw_folder: str | None = None
 ) -> list[tuple[Path, str, dict[str, Any]]]:
     """Walk ``raw/<source>/`` for `.jsonl` files whose first line is a valid
     batch envelope (§3.1) — the mirror image of `intake.discover_raw_files`'s
@@ -3063,7 +3075,7 @@ def find_correction_batches(
     raw_dir = store.directory("raw", location=location)
     files = dir_view(raw_dir).files
     for source in sorted(files.dirs()):
-        if source in _SKIPPED_SOURCES:
+        if source in _SKIPPED_SOURCES or not within_folder(raw_dir / source, raw_dir, raw_folder):
             continue
         for name in sorted(
             meta.key.name for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl")
@@ -4917,8 +4929,9 @@ def run_correction_phase(
     wiki_store: storage.StorageFacade,
     knowledge_store: storage.StorageFacade,
     raw_location: str | None = None,
+    raw_folder: str | None = None,
     wiki_location: str | None = None,
-    index: EntityIndex,
+    index: EntityIndex | Callable[[], EntityIndex],
     config: dict[str, Any] | None,
     escalate_one: Callable[[CorrectionRecordResult, BatchOutcome], bool],
     deadline_check: Callable[[], bool] | None = None,
@@ -5030,9 +5043,16 @@ def run_correction_phase(
         set() if dry_run else set(load_parked_corrections(wiki_store, location=wiki_location))
     )
 
-    for path, source, envelope in find_correction_batches(
-        raw_store, location=raw_location
-    ):
+    batches = find_correction_batches(
+        raw_store, location=raw_location, raw_folder=raw_folder
+    )
+    if callable(index):
+        # athenaeum#4190: building it reads every page, so not for nothing.
+        if not batches and not parked_before_run:
+            return summary
+        index = index()
+
+    for path, source, envelope in batches:
         if deadline_check is not None and deadline_check():
             # §10.1: deadline checked at BATCH boundaries only -- never
             # mid-batch. Every remaining candidate (including this one) is

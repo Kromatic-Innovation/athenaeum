@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import os
@@ -199,3 +200,90 @@ def test_a_failing_flock_never_fails_an_append(
     _ledger(path).append({"n": 1})
     append_line_durable(path, b'{"n": 2}\n')
     assert path.read_bytes() == b'{"n": 0}\n{"n"\n{"n": 1}\n{"n": 2}\n'
+
+
+def test_the_skipped_wait_ends_with_time_success_and_another_file(
+    held: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000.0]
+
+    def clock() -> float:
+        now[0] += 0.01
+        return now[0]
+
+    monkeypatch.setattr(paths, "_append_clock", clock)
+    monkeypatch.setattr(paths, "_append_stuck", {})
+    other = tmp_path / "other.jsonl"
+    other.write_bytes(b"")
+
+    def waited(path: Path) -> float:
+        """Clock time one turn on *path* took while someone else holds it."""
+        holder, fd = os.open(path, os.O_RDONLY), os.open(path, os.O_RDONLY)
+        try:
+            with contextlib.suppress(BlockingIOError):  # the fixture may hold it
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            started = now[0]
+            with paths.append_turn(fd, 1.0):
+                pass
+            return now[0] - started
+        finally:
+            os.close(fd)
+            os.close(holder)
+
+    assert waited(held) >= 1.0
+    (until,) = paths._append_stuck.values()
+    assert waited(held) < 0.1  # skipped
+    assert list(paths._append_stuck.values()) == [until]  # and not extended
+    assert waited(other) >= 1.0  # another file is still waited for
+    now[0] = until + 1  # thirty seconds later
+    assert waited(held) >= 1.0
+
+
+def test_a_turn_that_is_taken_forgets_the_file_was_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b"")
+    file = path.stat()
+    stuck = {(file.st_dev, file.st_ino): paths._append_clock() + 30}
+    monkeypatch.setattr(paths, "_append_stuck", stuck)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        with paths.append_turn(fd):
+            pass
+    finally:
+        os.close(fd)
+    assert stuck == {}
+
+
+def test_the_skip_lasts_thirty_seconds() -> None:
+    assert paths._APPEND_STUCK_SECONDS == 30.0
+
+
+@pytest.mark.parametrize("whole_lines", [False, True])
+def test_the_files_backend_finishes_a_short_write_in_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whole_lines: bool
+) -> None:
+    backend = FilesBackend(tmp_path / "root")
+    key = Key("ledgers", "_x.jsonl")
+    backend.append(key, b'{"n": 0}\n')
+    (path,) = (tmp_path / "root").rglob(key.name)
+    real = os.write
+    locked: list[bool] = []
+
+    def one_byte(fd: int, data: bytes) -> int:
+        probe = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked.append(False)
+        except BlockingIOError:
+            locked.append(True)
+        finally:
+            os.close(probe)
+        return real(fd, bytes(data[:1]))
+
+    monkeypatch.setattr(os, "write", one_byte)
+    backend.append(key, b'{"n": 1}\n', whole_lines=whole_lines)
+    monkeypatch.undo()
+    assert path.read_bytes() == b'{"n": 0}\n{"n": 1}\n'
+    assert locked and all(locked)

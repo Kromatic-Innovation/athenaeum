@@ -1010,7 +1010,9 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     scan_failed = measured is not None and not measured.measurable
     if scan_failed:
         measured = None
-    kept = None if scan or no_pages else _kept_figures(wiki_root)
+    # A wiki that shows no page may be an empty mount point: what was last
+    # measured is then shown rather than "no pages yet" (athenaeum#4255).
+    kept = None if scan and not no_pages else _kept_figures(wiki_root)
     entity_count: int | None = None
     entities_by_type: dict[str, int] = {}
     if measured is not None:
@@ -1529,6 +1531,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     unknown = _NOT_READABLE if info.get("scan_failed") else _NOT_MEASURED
     if info.get("no_pages"):
         unknown = "no pages yet"
+        if info.get("corpus_measured_at") is not None:
+            lines.append("The wiki shows no page now; the page figures are from before.")
     if info.get("pages_skipped"):
         lines.append(f"Pages skipped (front matter cannot be read): {info['pages_skipped']}")
     measured = _measured_line(info)
@@ -1696,8 +1700,9 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
 
     # Issue athenaeum#1730: uncited-prose summary. ``.get`` keeps pre-athenaeum#1730
     # status dicts formatting cleanly, same as the block above.
-    pages_unmarked = info.get("pages_unmarked", [])
-    over = info.get("pages_unmarked_count", len(pages_unmarked))
+    pages_unmarked = info.get("pages_unmarked")
+    over = 0 if pages_unmarked is None else info.get("pages_unmarked_count", len(pages_unmarked))
+    pages_unmarked = pages_unmarked or []
     lines.append(
         f"Pages over the uncited-sentence ratio: {unknown if over is None else over}"
     )

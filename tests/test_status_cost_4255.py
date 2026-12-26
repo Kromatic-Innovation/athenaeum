@@ -479,3 +479,24 @@ def test_only_a_caller_that_reads_every_page_saves(kb: Path, caller: str, kept: 
     with acting_as(Caller.system(caller)):
         status_mod.keep_check_figure(kb / "wiki", "page_relations", "ok", "0")
     assert bool(_kept_files(kb)) is kept
+
+
+def test_an_empty_folder_in_place_of_the_wiki_is_not_healthy(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _status(kb, capsys, "--scan")
+    _doctor(kb, capsys, "--scan")
+    wiki = kb / "wiki"
+    wiki.rename(kb / "aside")
+    wiki.mkdir()
+    for args in ((), ("--scan",)):
+        out = _status(kb, capsys, *args)
+        assert "The wiki shows no page now" in out and "as of " in out
+        assert "Wiki entities:        2" in out and "no pages yet" not in out
+        capsys.readouterr()
+        assert main(["doctor", "--path", str(kb), *args]) == 1
+        checks = capsys.readouterr().out
+        for label in ("page_relations", "merge_rejected_with_targets:"):
+            line = _lines(checks, label)
+            assert line.startswith("[FAIL]") and "shows no page now" in line
+        assert "All checks passed" not in checks

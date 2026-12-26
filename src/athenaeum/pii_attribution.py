@@ -97,7 +97,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -111,10 +111,12 @@ from athenaeum.calibration import (
     attribution_threshold_action_id,
     auto_apply_threshold_ledger_override_for,
     read_calibration_ledger,
+    record_audit_recommendation,
     record_audit_review,
     sample_tier_decision,
 )
 from athenaeum.calibration import AUDIT_KIND as _CALIBRATION_AUDIT_KIND
+from athenaeum.calibration import REVIEW_KIND as _CALIBRATION_REVIEW_KIND
 from athenaeum.clock import now_iso
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -145,6 +147,7 @@ from athenaeum.storage import (
     read_file,
     route_for,
 )
+from athenaeum.vault_declaration import require_declared_vault_data
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -4290,6 +4293,138 @@ def record_attribution_audit_review(
     return AttributionAuditReviewOutcome(review=review, placement=placement)
 
 
+def _still_filed(context: AttributionContext, suspect_id: str) -> str:
+    """Where the suspect's address is filed now, for a person to act on; else ``""``."""
+    root = context.contacts_root
+    try:
+        suspect = read_suspect(root, suspect_id)
+    except (SuspectIdError, pii.ExcludedSurfaceUnavailable):
+        return ""  # the review stands; there is no record to name
+    if suspect is None:
+        return ""
+    index = pii.ExcludedRecordIndex(root)
+    holding = index.all_by_identifier(suspect.value)
+    target = index.by_uid(suspect.target_uid)
+    named = [target] if target in holding else holding
+    if not named:
+        return ""
+    return (
+        f" The address is still on {', '.join(str(p) for p in named)}; no command "
+        "removes a filed address, so edit that record."
+    )
+
+
+def review_sampled_audit(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    audit_id: str,
+    human_verdict: str,
+    note: str = "",
+    location: str | None = None,
+    reviewed_by: str = "",
+    answer_file: str = "",
+) -> tuple[dict[str, Any], str]:
+    """Record a review of any sampled audit item, re-filing where the tier needs it.
+
+    The one call for ``decisions answer`` and ``calibration review``: an overturn
+    in the attribution tier also re-files the contact value
+    (athenaeum#4044). Returns ``(review record, follow-up)``; *follow-up* is
+    empty unless the value was not re-filed, and then says what to run. The
+    review is recorded either way. Raises :class:`ValueError` as
+    :func:`athenaeum.calibration.record_audit_review` does.
+
+    *reviewed_by* is set when the answerer is not a person. Its answer, confirm or
+    overturn, is recorded as a recommendation under that name: no contact value
+    moves, calibration does not count it and the item stays open for a person.
+    *answer_file* names the answer file, so it is recorded once.
+
+    A person's overturn raises
+    :class:`~athenaeum.storage.UndeclaredVaultDataError`, before anything is
+    written, where ``attribution place`` would refuse to file.
+    """
+    audit = next(
+        (
+            r
+            for r in read_calibration_ledger(store, location=location)
+            if r.get("kind") == _CALIBRATION_AUDIT_KIND and str(r.get("id")) == audit_id
+        ),
+        None,
+    )
+
+    def _record() -> dict[str, Any]:
+        return record_audit_review(
+            store,
+            location=location,
+            audit_id=audit_id,
+            human_verdict=human_verdict,
+            note=note,
+        )
+
+    attribution = audit is not None and audit.get("tier") == ATTRIBUTION_TIER_NAME
+    overturn = audit is not None and human_verdict != audit.get("verdict")
+    if reviewed_by and audit is not None:
+        suggested = record_audit_recommendation(
+            store,
+            location=location,
+            audit_id=audit_id,
+            verdict=human_verdict,
+            recommended_by=reviewed_by,
+            note=note,
+            answer_file=answer_file,
+        )
+        move = ""
+        if attribution and overturn:
+            move = (
+                " The value was not moved. A person can re-file it with `athenaeum "
+                f"attribution place {audit.get('proposal_id')} "
+                "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
+            )
+        return suggested, (
+            f"recorded as a recommendation: {reviewed_by} is not a person, so the item "
+            f"stays open for a person.{move}"
+        )
+    if audit is None or not attribution or not overturn:
+        return _record(), ""
+    recovery = (
+        f"Re-file it with `athenaeum attribution place {audit.get('proposal_id')} "
+        "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
+    )
+    require_declared_vault_data(config, store)
+    try:
+        context = replace(build_attribution_context(store, config), location=location)
+    except Exception as exc:  # noqa: BLE001 - the review must still be recorded
+        return _record(), (
+            f"the value was not re-filed ({type(exc).__name__}: {exc}). {recovery}"
+        )
+    try:
+        outcome = record_attribution_audit_review(
+            context, audit_id=audit_id, human_verdict=human_verdict, note=note
+        )
+    except AttributionAuditReviewError as exc:
+        # The re-file failed after the ledger write.
+        written = next(
+            r
+            for r in read_calibration_ledger(store, location=location)
+            if r.get("kind") == _CALIBRATION_REVIEW_KIND and str(r.get("id")) == audit_id
+        )
+        return written, str(exc)
+    placement = outcome.placement
+    stays = _still_filed(context, str(audit.get("proposal_id") or ""))
+    withheld = (pii.PLACEMENT_SKIPPED, pii.PLACEMENT_QUEUED, pii.PLACEMENT_DECLINED)
+    if placement is not None and (
+        placement.outcome in withheld
+        # The re-check read it as non-personal; the reviewer did not say so.
+        or (placement.outcome == pii.PLACEMENT_LOGGED and human_verdict != "non-personal")
+    ):
+        return outcome.review, (
+            f"the value was not re-filed ({placement.detail}). {recovery}{stays}"
+        )
+    if human_verdict in (JUDGEMENT_OTHER_UNKNOWN, JUDGEMENT_NON_PERSONAL) and stays:
+        return outcome.review, f"nothing was filed for {human_verdict!r}.{stays}"
+    return outcome.review, ""
+
+
 # ---------------------------------------------------------------------------
 # Observe-mode pipeline hook (design §9.1, §9.2)
 # ---------------------------------------------------------------------------
@@ -4584,6 +4719,7 @@ __all__ += [
     "AttributionAuditReviewError",
     "AttributionAuditReviewOutcome",
     "record_attribution_audit_review",
+    "review_sampled_audit",
     "ShadowEscalationSummary",
     "escalate_shadow_suspects",
     "escalate_enforced_suspects",

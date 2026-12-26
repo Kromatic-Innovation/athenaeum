@@ -736,6 +736,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("store_access_evidence", "store_access_evidence.json"),
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).
     ("relevance_class_cache", "relevance_class_cache.json"),
+    # Wiki-dedup comparisons that gave no verdict, one record per pair (athenaeum#4226).
+    ("failed_comparisons", "failed-comparisons.json"),
 )
 # Counts from the last walk of the wiki pages, one small file per knowledge root
 # (athenaeum#4255): no page name, so nothing to erase with a page.
@@ -1113,6 +1115,25 @@ def is_within(path: Path | str, root: Path | str) -> bool:
         return paths.is_within_path(path, root)
     except paths.PathRefused as exc:
         raise LocalRefusal(f"cannot decide whether {path} is inside {root}: {exc}") from exc
+
+
+def subfolder_of(path: Path | str, root: Path | str) -> str | None:
+    """The POSIX folder of *path* under *root*, or ``None`` when it is not strictly inside.
+
+    Decided by file identity, as :func:`is_within` decides (symlinks and ``..``
+    followed, a case alias is the same directory). ``None`` too for *root* itself and
+    for a path the kernel cannot resolve.
+    """
+    try:
+        names = paths.names_within(path, [root])[0]
+    except (paths.PathRefused, OSError):
+        return None
+    return "/".join(names) if names else None
+
+
+def within_folder(path: Path | str, root: Path | str, folder: str | None) -> bool:
+    """Whether *path* is in *folder* of *root*; every path is when *folder* is ``None``."""
+    return folder is None or is_within(path, Path(root) / folder)
 
 
 def _store_refusal(label: str) -> LocalRefusal:
@@ -1925,6 +1946,13 @@ class Ledger:
         _guard(self._k, self._path)
         self._path.unlink(missing_ok=True)
 
+    def could_append(self) -> bool:
+        """Whether a row could be appended, without creating the ledger or anything else.
+
+        For a check that may never be followed by a write (athenaeum#3181).
+        """
+        return _could_append(self._k, self._path)
+
     def ensure_writable(self) -> bool:
         """Create the ledger if absent (opened for append, then closed); ``False`` on ``OSError``.
 
@@ -1941,6 +1969,37 @@ class Ledger:
         except OSError:
             return False
         return True
+
+
+def _could_append(k: Kind, path: Path) -> bool:
+    """Whether an append to *path* would open it, creating and changing nothing.
+
+    A file that is there is opened for append and closed. For one that is not, the
+    nearest folder that is there must be a folder this process may write in.
+    """
+    _guard(k, path)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            return os.fstat(fd).st_nlink == 1  # an append refuses a hard link
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    for folder in path.parents:
+        try:
+            if not stat.S_ISDIR(os.stat(folder).st_mode):
+                return False
+        except FileNotFoundError:
+            if folder.is_symlink():
+                return False  # dangling: no folder can be made there
+            continue
+        except OSError:
+            return False
+        return os.access(folder, os.R_OK | os.W_OK | os.X_OK)
+    return False
 
 
 def _open_append(k: Kind, path: Path) -> int:
@@ -3233,6 +3292,17 @@ def tree_stamp(path: Path | str) -> str:
         digest.update(row.encode("utf-8", "surrogateescape"))
         digest.update(b"\n")
     return digest.hexdigest()[:16]
+
+
+def page_names(folder: Path | str) -> frozenset[str] | None:
+    """The names of the pages a listing of *folder* shows (``*.md``, no leading ``_``),
+    or ``None`` when it is missing or cannot be listed. Names only: no file is looked at,
+    so a page that cannot be read is still named (athenaeum#4241)."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    return frozenset(n for n in names if n.endswith(".md") and not n.startswith("_"))
 
 
 def probe(path: Path | str, *, listable: bool = False) -> PathProbe:

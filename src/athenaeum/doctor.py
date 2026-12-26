@@ -2471,7 +2471,7 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     ``athenaeum access log verify`` walks the whole chain (athenaeum#4160).
     """
     from athenaeum.access import UNSEALED_CAUTION, log_status
-    from athenaeum.access.audit import TORN
+    from athenaeum.access.audit import TORN, closed_stray, reseal_would_repair
 
     status = log_status(cache_dir=cache_dir, use_cursor=False)
     if status.torn and status.state != "broken":
@@ -2480,8 +2480,21 @@ def check_access_log(cache_dir: Path) -> CheckResult:
             "warn",
             f"the access decision log is unsealed: {TORN}. It keeps recording; "
             f"{status.unsealed} unsealed row(s) after seq {status.sealed}",
-            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
-            "removed and sealed; `athenaeum access log reseal --apply` does it",
+            fix=(
+                f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
+                "removed and sealed; `athenaeum access log reseal --apply` does it"
+                if reseal_would_repair(cache_dir=cache_dir)
+                else "a re-seal cannot repair it; `athenaeum access log verify` names the line"
+            ),
+        )
+    if status.head_note_lost:
+        return CheckResult(
+            "access_log",
+            "fail",
+            f"the access decision log is broken: {status.problem}. An athenaeum process "
+            "from a release without log archiving is still writing; restart it",
+            fix="restart that process, then run `athenaeum access log reseal`: it shows "
+            "what was removed, and offers the repair only when the rest agrees",
         )
     if status.state == "broken":
         return CheckResult(
@@ -2489,6 +2502,15 @@ def check_access_log(cache_dir: Path) -> CheckResult:
             "fail",
             f"the access decision log is broken: {status.problem}",
             fix="run `athenaeum access log verify` to find the row",
+        )
+    segment = closed_stray(cache_dir=cache_dir)
+    if segment is not None:
+        return CheckResult(
+            "access_log",
+            "warn",
+            f"closed segment {segment} of the access decision log holds a line that is "
+            "not a row, so `verify` fails; a re-seal does not change a closed segment",
+            fix="run `athenaeum access log verify` to see it",
         )
     if status.state == "unsealed":
         return CheckResult(
@@ -2660,6 +2682,7 @@ def _page_check(
     """A check that reads every page: run with *scan*, else what it last found
     (athenaeum#4255). Over a wiki with no readable page it measures nothing."""
     from athenaeum.status import (
+        corpus_figures_age,
         figure_age,
         keep_check_figure,
         kept_check_figure,
@@ -2672,7 +2695,20 @@ def _page_check(
         return CheckResult(name, "skip", "could not be measured: the wiki cannot be opened")
     names = wiki_page_names(pages)
     if names == []:
-        return CheckResult(name, "ok", "no pages yet")
+        # An empty mount point looks like a new wiki: only a root that was never
+        # measured is one.
+        kept = kept_check_figure(pages.root, name)
+        if kept is None and not corpus_figures_age(pages.root)[0]:
+            return CheckResult(name, "ok", "no pages yet")
+        before = ""
+        if kept is not None:
+            before = f"; before: {kept[1]}, as of {kept[2] or '?'} ({figure_age(kept[2])})"
+        return CheckResult(
+            name,
+            "fail",
+            f"the wiki shows no page now{before}",
+            fix="check that the wiki folder is the one meant (an unmounted volume?)",
+        )
     if scan:
         read = wiki_pages_read(pages, names or [])
         if not read:
@@ -2718,25 +2754,34 @@ def refresh_kept_figures(
     measured, and only when the time left covers the work after them too. A tick
     that did not save everything waits a day before it measures again. Never raises.
     """
-    from athenaeum import status as figures
+    from athenaeum.status import (
+        clear_refresh_attempt,
+        corpus_figures_age,
+        figure_is_stale,
+        kept_check_figure,
+        record_refresh_attempt,
+        refresh_attempted,
+        refresh_corpus_figures,
+        wiki_page_names,
+    )
 
     try:
         wiki = pages.root
-        at, seconds = figures.corpus_figures_age(wiki)
+        at, seconds = corpus_figures_age(wiki)
 
         def due() -> bool:
-            kept = [figures.kept_check_figure(wiki, name) for name, _ in _PAGE_CHECKS]
+            kept = [kept_check_figure(wiki, name) for name, _ in _PAGE_CHECKS]
             ages = [at, *("" if k is None else k[2] for k in kept)]
-            return any(figures.figure_is_stale(age) for age in ages)
+            return any(figure_is_stale(age) for age in ages)
 
-        if before_work and not figures.figure_is_stale(at, hours=72):
+        if before_work and not figure_is_stale(at, hours=72):
             return False
         if only_if_stale and not due():
             return False
         a_tick = only_if_stale or before_work
-        if a_tick and figures.refresh_attempted(wiki):
+        if a_tick and refresh_attempted(wiki):
             return False
-        if figures.wiki_page_names(pages) == []:
+        if wiki_page_names(pages) == []:
             return False
         needed = max(2 * seconds, 60.0) if seconds else 120.0
         if before_work:
@@ -2748,16 +2793,16 @@ def refresh_kept_figures(
         if out_of_time():
             return False
         # recorded first, so a measurement that fails part way also waits a day
-        if not figures.record_refresh_attempt(wiki) and a_tick:
+        if not record_refresh_attempt(wiki) and a_tick:
             return False
-        figures.refresh_corpus_figures(store, wiki)
+        refresh_corpus_figures(store, wiki)
         for name, check in _PAGE_CHECKS:
             if out_of_time():
                 return True
             _page_check(name, store, pages, globals()[check], True)
-        at, _ = figures.corpus_figures_age(wiki)
+        at, _ = corpus_figures_age(wiki)
         if not due():
-            figures.clear_refresh_attempt(wiki)
+            clear_refresh_attempt(wiki)
         return True
     except Exception as exc:  # noqa: BLE001 - a figure never fails a run
         logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)

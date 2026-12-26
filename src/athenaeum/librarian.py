@@ -80,7 +80,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -93,7 +92,7 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, ParamSpec, TypeVar
+from typing import Any, Callable, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -249,6 +248,7 @@ from athenaeum.models import (
     EntityAction,
     EntityIndex,
     EscalationItem,
+    PageIndexRecord,
     ProcessingResult,
     RawFile,
     RawFileOverBudgetError,
@@ -386,7 +386,6 @@ from athenaeum.storage import (
     content_reader_for,
     discard_counts,
     discarded_page_types,
-    facade_for,
     load_config,
     load_entity_index,
     load_schema_list,
@@ -597,6 +596,15 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
     if res is not None:
         return res
     return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
+
+
+def _raw_folder(ctx: Any) -> str | None:
+    """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
+
+    athenaeum#3919: every phase that walks raw intake takes it beside :func:`_raw_res`,
+    so refs and ledger keys stay the ones a run over all of the intake gives.
+    """
+    return getattr(ctx, "raw_folder", None)
 
 
 def _wiki_res_or_none(ctx: Any) -> "_storage.Resolved | None":
@@ -2047,7 +2055,6 @@ def tier0_handle_upsert(
     ``updated`` stamped to today) and ``(entity, True)`` is returned.
     """
     _require("tier0_handle_upsert", valid_types=valid_types)
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, _ = parse_frontmatter(raw.content)
     if not meta:
         return None
@@ -2217,7 +2224,7 @@ def tier0_handle_upsert(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2282,7 +2289,6 @@ def tier0_bounce_mark(
             caller, and every test calling this directly) keeps today's
             unindexed per-call scan and today's behaviour exactly.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2301,7 +2307,7 @@ def tier0_bounce_mark(
     # A bounce names an address, not an owner: no uid, so no field rule applies. The
     # store says where the contact records of the ``pii`` class are kept.
     contacts_dest = _storage.record_destination(
-        wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+        _root_arg(store, "knowledge_root"), config, page_type=PII_ENTITY_CLASS
     )
     mark_bounced(
         contacts_dest,
@@ -2390,7 +2396,6 @@ def tier0_bounce_verdict_mark(
     Respects *dry_run* exactly like :func:`tier0_bounce_mark` /
     :func:`tier0_do_not_email_mark`: detect and report, never write.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_verdict_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2503,7 +2508,7 @@ def tier0_bounce_verdict_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2576,7 +2581,6 @@ def tier0_do_not_email_mark(
     ``observed_at``, when present) are merged onto the existing frontmatter
     and ``(entity, True)`` is returned.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, body_text = parse_frontmatter(raw.content)
     fact: DoNotEmailFact | None = detect_do_not_email_fact(body_text)
     if fact is None:
@@ -2683,7 +2687,7 @@ def tier0_do_not_email_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, wiki_root.parent, config, op="tier-0 page update"
+        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2929,10 +2933,10 @@ def _record_correspondent_contact(
         return
     identity_store = knowledge_store if knowledge_store is not None else store
     try:
-        wiki_root = _root_arg(store, "wiki_root", location=location)
+        knowledge_root = _root_arg(knowledge_store or store, "knowledge_root")
     except Exception:  # fail-open: a refused argument records nothing
         log.warning(
-            "  Could not resolve the wiki directory for %s; correspondent address "
+            "  Could not resolve the knowledge root for %s; correspondent address "
             "not recorded (athenaeum#3917)",
             raw.ref,
             exc_info=True,
@@ -3019,7 +3023,7 @@ def _record_correspondent_contact(
     # propagates, never read as "no rule" (athenaeum#3526).
     try:
         contacts_dest = _storage.field_destination(
-            wiki_root.parent, config, uid=entity.uid, field="emails", page_type=entity.type
+            knowledge_root, config, uid=entity.uid, field="emails", page_type=entity.type
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)
@@ -3028,7 +3032,7 @@ def _record_correspondent_contact(
         # No rule places the address: the contact record is kept where the
         # contact records of the `pii` class are kept, as it always was.
         contacts_dest = _storage.record_destination(
-            wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+            knowledge_root, config, page_type=PII_ENTITY_CLASS
         )
     try:
         # Issue athenaeum#2210: the attribution seam runs HERE, in the
@@ -3154,41 +3158,65 @@ def _record_correspondent_contact(
         )
 
 
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
+def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resolved, Path, Path]:
+    """The wiki a per-file compile writes, its folder, and the knowledge root.
 
-
-def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
-    """Run *fn* under an open store of the knowledge root, the parent of its ``wiki_root``.
-
-    The per-file compile and its Tier-3 writer are entry points on their own, called
-    from the run and directly; the store is opened with the call's own ``config`` so a
-    config-file warning is not repeated (athenaeum#3860). Where a store is already open
-    on the root the call opens one more, as every block-scoped store does.
-
-    A wrapped function with a ``knowledge_store`` parameter that the call leaves unset is
-    handed the store the block holds, so it reads the knowledge root through that store
-    instead of turning the wiki's parent back into one (athenaeum#3919).
+    *store* is the open store of the knowledge root and *wiki_location* one of its
+    locations (``None``: the default one). A folder is refused (athenaeum#3919): the
+    compile reads the knowledge root and writes the wiki through one store.
     """
-    signature = inspect.signature(fn)
-
-    @functools.wraps(fn)
-    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        from athenaeum.store_decisions import open_store_scope
-
-        given = signature.bind(*args, **kwargs).arguments
-        # The wiki directory comes as the ``store`` argument: a store, or the wiki's
-        # path (athenaeum#3917, athenaeum#3919).
-        wiki_root = _root_arg(given.get("store", _MISSING), "wiki_root")
-        with open_store_scope(wiki_root.parent, given.get("config")) as opened:
-            if "knowledge_store" in signature.parameters and given.get("knowledge_store") is None:
-                kwargs["knowledge_store"] = opened
-            return fn(*args, **kwargs)
-
-    return wrapper
+    if not isinstance(store, _storage.StorageFacade):
+        raise TypeError(
+            f"store must be an open StorageFacade, not {type(store).__name__}: open the "
+            "knowledge root with athenaeum.storage.open_facade and name a surface with "
+            "wiki_location (athenaeum#3919)"
+        )
+    wiki = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
+    return (
+        wiki,
+        _root_arg(store, "wiki_root", location=wiki_location),
+        _root_arg(store, "knowledge_root"),
+    )
 
 
-@_under_open_store
+def _compile_root(ctx: Any) -> Path:
+    """The folder of the store whose location is the run's wiki.
+
+    The knowledge root when the wiki is one of its locations, else the parent of a
+    ``wiki/`` folder. Any other folder raises :class:`TypeError`.
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    wiki_root = Path(ctx.wiki_root)
+    if wiki_root == Path(ctx.knowledge_root) / "wiki":
+        return Path(ctx.knowledge_root)
+    with open_store_scope(Path(ctx.knowledge_root), ctx.config) as store:
+        try:
+            _storage.location_of(store, wiki_root, "wiki")
+        except TypeError:
+            if wiki_root.name != "wiki":
+                raise
+            return wiki_root.parent
+    return Path(ctx.knowledge_root)
+
+
+@contextlib.contextmanager
+def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | None]]:
+    """The store and wiki location the entity loop compiles one raw file into.
+
+    The run's store when it was given one whose default wiki is the run's; otherwise a
+    store opened for the file on :func:`_compile_root`.
+    """
+    given = _wiki_arg(ctx)
+    if isinstance(given, _storage.StorageFacade):
+        yield given, None
+        return
+    from athenaeum.store_decisions import open_store_scope
+
+    with open_store_scope(_compile_root(ctx), ctx.config) as opened:
+        yield opened, _storage.location_of(opened, ctx.wiki_root, "wiki")
+
+
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -3196,22 +3224,21 @@ def _apply_tier3_results(
     pending_updates: list[tuple[Path, str]],
     updated_uids: list[str],
     escalations: list[EscalationItem],
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade,
+    wiki_location: str | None = None,
     index: EntityIndex,
     config: dict[str, object] | None,
     incoming_handles: dict[str, object] | None = None,
     raw: RawFile | None = None,
     excluded_index: ExcludedRecordIndex | None = None,
-    knowledge_store: _storage.StorageFacade | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
 
-    Runs under an open store of the knowledge root, the parent of the wiki *store* names
-    (:func:`_under_open_store`, athenaeum#3860): the merge and create writes and the
-    field-constraint and type guards' parked copies and ledgers are gated and screened
-    by it. *knowledge_store* is that store unless the call names one: a new page's
-    destination and the correspondent's contact record are resolved through it, not
-    through a store rebuilt from the wiki's parent folder (athenaeum#3919).
+    *store* is the open store of the knowledge root and *wiki_location* the location
+    of it whose pages are written, ``None`` for the default one (athenaeum#3919). The
+    merge and create writes and the field-constraint and type guards' parked copies
+    and ledgers are gated and screened by it, and a new page's destination and the
+    correspondent's contact record are resolved through it.
 
     Shared by :func:`process_one`'s clean-completion path and its
     over-budget partial-progress path (issue athenaeum#994) so both apply the
@@ -3257,10 +3284,7 @@ def _apply_tier3_results(
     :func:`~athenaeum.pii.record_observed_contact_value` documents; it never
     disables the recording itself.
     """
-    _wres = _root_res(store, "wiki_root")
-    wiki_root = _root_arg(store, "wiki_root")
-    # Filled by _under_open_store with the store it holds over the wiki's parent.
-    assert knowledge_store is not None
+    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
         for _, _pending_content in pending_updates:
@@ -3398,7 +3422,7 @@ def _apply_tier3_results(
             continue
         # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
         _ro_refusal = refuse_read_only_write(
-            _update_path, wiki_root.parent, config, op="compile update"
+            _update_path, knowledge_root, config, op="compile update"
         )
         if _ro_refusal is not None:
             log.warning("  Refused (read-only surface): %s", _ro_refusal)
@@ -3444,11 +3468,13 @@ def _apply_tier3_results(
     # Purely deterministic and offline -- no LLM call, no network, no metered
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
+    step = phase_clock()
     stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
+    _log_slow_step("entity/related-page-index", step)
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
-    _page_config = config if config is not None else load_config(wiki_root.parent)
+    _page_config = config if config is not None else load_config(knowledge_root)
     # A class mapped to a READ-ONLY surface (athenaeum#2621) is refused per
     # entity instead: nothing is written for it, the raw is retained and the
     # refusal counted; the other entities in the file are unaffected.
@@ -3456,13 +3482,13 @@ def _apply_tier3_results(
     _create_vaults: list[str | None] = []
     for _e in new_entities:
         try:
-            _dest = destination_for_new_entity(_e, _page_config, knowledge_store)
+            _dest = destination_for_new_entity(_e, _page_config, store)
             _create_roots.append(_dest.root)
             # athenaeum#3174: a page of a type routed to a vault is looked up
             # in that vault only; a name already held there is an update, not
             # a second page, so nothing is created and the raw is kept.
             if vault_page_exists(
-                _dest, _e.name, reader=content_reader_for(wiki_root.parent, _page_config)
+                _dest, _e.name, reader=content_reader_for(knowledge_root, _page_config)
             ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
@@ -3541,7 +3567,7 @@ def _apply_tier3_results(
             )
             continue
         _ro_refusal = refuse_read_only_write(
-            page_path, wiki_root.parent, config, op="compile create"
+            page_path, knowledge_root, config, op="compile create"
         )
         if _ro_refusal is not None:
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
@@ -3591,7 +3617,7 @@ def _apply_tier3_results(
         escalations=escalations,
         store=_wres.store,
         location=_wres.location,
-        knowledge_store=knowledge_store,
+        knowledge_store=store,
         index=index,
         config=config,
         excluded_index=excluded_index,
@@ -3607,7 +3633,7 @@ def _apply_tier3_results(
     # (athenaeum#3662), opened only for a source that can have provenance.
     if raw is not None and _written_uids and raw.source in SOURCE_OBJECT_ID_KEYS:
         try:
-            _provenance_store = facade_for(wiki_root.parent, config)
+            _provenance_store = store
         except (StorageConfigError, BackendError) as exc:
             # Fail-open like the ledger write itself: an audit trail never breaks a compile.
             log.warning("adapter-provenance: store not opened, nothing recorded: %s", exc)
@@ -3648,16 +3674,15 @@ def _apply_tier3_results(
         tier4_escalate(
             escalations,
             wiki_root / "_pending_questions.md",
-            config=config if config is not None else load_config(wiki_root.parent),
-            store=knowledge_store,
+            config=config if config is not None else load_config(knowledge_root),
+            store=store,
         )
 
 
-@_under_open_store
 def process_one(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     client: LLMBackend | None = _MISSING,
     valid_types: list[str] = _MISSING,
     valid_tags: list[str] = _MISSING,
@@ -3677,16 +3702,15 @@ def process_one(
     relevance_policy: RelevancePolicy | None = None,
     person_registry: PersonRegistry | None = None,
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
-    knowledge_store: _storage.StorageFacade | None = None,
+    wiki_location: str | None = None,
 ) -> ProcessingResult:
     """Process a single raw file through all tiers.
 
-    Runs under an open store of the knowledge root, the parent of the wiki *store* names
-    (:func:`_under_open_store`, athenaeum#3860): the Tier 0 passthrough, upsert and
-    bounce writes, the raw move, the amendment proposals and the Tier-3 page writes are
-    gated and screened by it. *knowledge_store* is that store unless the call names one:
-    the address-named-page gate (for a wiki given as a bare folder) and the per-file
-    attribution context read the knowledge root through it (athenaeum#3919).
+    *store* is the open store of the knowledge root and *wiki_location* the location
+    of it that is compiled into, ``None`` for the default one (athenaeum#3919). The
+    Tier 0 passthrough, upsert and bounce writes, the raw move, the amendment proposals
+    and the Tier-3 page writes are gated and screened by it, and the per-file
+    attribution context reads the knowledge root through it.
 
     ``audit_hook`` (issue athenaeum#1627): passed straight through to
     :func:`~athenaeum.tiers.tier3_derive_actions`, which calls it for an
@@ -3763,10 +3787,7 @@ def process_one(
         valid_tags=valid_tags,
         valid_access=valid_access,
     )
-    _wres = _root_res(store, "wiki_root")
-    wiki_root = _root_arg(store, "wiki_root")
-    # Filled by _under_open_store with the store it holds over the wiki's parent.
-    assert knowledge_store is not None
+    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
 
@@ -3808,7 +3829,7 @@ def process_one(
         # file on disk is not touched, so a dropped file nobody adopted reaches the
         # tiers screened too (athenaeum#3523: the storage package's read screen).
         raw_meta, raw_body = _storage.screen_raw_for_read(
-            raw, config=config, knowledge_root=wiki_root.parent
+            raw, config=config, knowledge_root=knowledge_root
         )
         incoming_handles = collect_handles(raw_meta)
 
@@ -4370,21 +4391,10 @@ def process_one(
         # pii_attribution calls in this same scope — so a candidate's
         # uid->page lookup reuses it instead of a fresh full scan per
         # candidate. See docs/design/librarian-email-gate-index-coherence.md.
-        # athenaeum#3919: the gate reads the knowledge root's identity records beside the
-        # wiki, so it needs the store over the wiki's parent. A wiki given as a bare folder is
-        # a detached store rooted at the wiki itself, so the gate reads through
-        # *knowledge_store*, the store this call runs under over that parent.
-        _addr_store, _addr_location = _wres.store, _wres.location
-        if (
-            _addr_location in _DEFAULT_LOCATIONS
-            and _storage_local.probe(_addr_store.directory()).resolved
-            != _storage_local.probe(wiki_root.parent).resolved
-        ):
-            _addr_store, _addr_location = knowledge_store, None
         address_outcome = resolve_address_named_classifications(
             classified,
-            store=_addr_store,
-            location=_addr_location,
+            store=_wres.store,
+            location=_wres.location,
             config=config,
             excluded_index=excluded_index,
             entity_index=index,
@@ -4570,7 +4580,8 @@ def process_one(
                     pending_updates=[],
                     updated_uids=[],
                     escalations=address_escalations,
-                    store=_fwd(store, wiki_root),
+                    store=store,
+                    wiki_location=wiki_location,
                     index=index,
                     config=config,
                     incoming_handles=incoming_handles,
@@ -4600,12 +4611,14 @@ def process_one(
     # reaches the prose-compile scrub at all, since tier3_derive_actions
     # (and tier3_create/tier3_merge below it) only scrub when given a real
     # context.
+    step = phase_clock()
     attribution_context = pii_attribution.build_attribution_context(
-        knowledge_store,
+        store,
         config,
         excluded_index=excluded_index,
         entity_index=index,
     )
+    _log_slow_step("entity/attribution-context", step)
     try:
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
             raw,
@@ -4645,7 +4658,8 @@ def process_one(
             pending_updates=exc.pending_updates,
             updated_uids=exc.updated_uids,
             escalations=address_escalations + exc.escalations,
-            store=_fwd(store, wiki_root),
+            store=store,
+            wiki_location=wiki_location,
             index=index,
             config=config,
             raw=raw,
@@ -4676,7 +4690,8 @@ def process_one(
         pending_updates=pending_updates,
         updated_uids=updated_uids,
         escalations=address_escalations + escalations,
-        store=_fwd(store, wiki_root),
+        store=store,
+        wiki_location=wiki_location,
         index=index,
         config=config,
         incoming_handles=incoming_handles,
@@ -6532,10 +6547,14 @@ def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
-    """Every text the create-name check compares a new name of those types with."""
+    """Every text the create-name check compares a new name of those types with.
+
+    ``reference`` is one of them whether or not it is declared: a classification
+    of an unknown type is filed as that (athenaeum#4190).
+    """
     return [
         normalize_name(name)
-        for entity_type in entity_types
+        for entity_type in dict.fromkeys([*entity_types, "reference"])
         for _uid, name, _path in index.pages_of_type(entity_type)
     ]
 
@@ -7746,6 +7765,8 @@ class RunContext:
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
+    #: The folder under the raw intake a run is limited to (see :func:`_raw_folder`).
+    raw_folder: str | None = None
 
     def content_reader(self) -> ContentReader:
         """The reader of this run's store content, opened once (athenaeum#3486)."""
@@ -8754,6 +8775,15 @@ def _run_preconditions(ctx: RunContext) -> int | None:
         log.error("Wiki root does not exist: %s", ctx.wiki_root)
         return 1
 
+    # athenaeum#3919: a wiki folder no store location names fails the run here,
+    # once, not every raw file it would have compiled.
+    if not ctx.skip_entity_tiers:
+        try:
+            _compile_root(ctx)
+        except (TypeError, StorageConfigError) as exc:
+            log.error("%s", exc)
+            return 1
+
     if not ctx.dry_run and not ctx.skip_entity_tiers:
         # Issue athenaeum#3219: decide from the store's DECLARED history
         # capability, not from a ``.git`` probe of our own. A store declared
@@ -9474,6 +9504,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             reader=ctx.content_reader(),
             store=_shape_knowledge,
             raw_location=_unclaimed_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = _wiki_res(ctx)
@@ -9484,6 +9515,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
             raw_location=_shape_raw.location,
+            raw_folder=_raw_folder(ctx),
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -9556,6 +9588,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_audit_wiki.store,
             wiki_location=_audit_wiki.location,
             knowledge_store=_audit_knowledge,
@@ -9615,7 +9648,10 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
         }
     else:
         summary = check_raw_retention(
-            _retention_raw.store, ctx.config, location=_retention_raw.location
+            _retention_raw.store,
+            ctx.config,
+            location=_retention_raw.location,
+            raw_folder=_raw_folder(ctx),
         )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
@@ -10875,7 +10911,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
             )
 
         _idx_wiki = _wiki_res(ctx)
-        index = load_entity_index(
+        index = functools.partial(
+            load_entity_index,
             _idx_wiki.store,
             reader=ctx.content_reader(),
             location=_idx_wiki.location,
@@ -10886,6 +10923,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
+            raw_folder=_raw_folder(ctx),
             wiki_store=_corr_wiki.store,
             wiki_location=_corr_wiki.location,
             knowledge_store=_knowledge_store(ctx),
@@ -11485,6 +11523,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
+            _provider = None
             try:
                 _provider = resolve_provider(
                     ctx.config, knob="classify", default=ctx.provider
@@ -11544,6 +11583,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                    provider=_provider,
                 )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -11574,9 +11614,19 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
+            for _key in (
+                "pairs_examined",
+                "pairs_remaining",
+                "conflicts_dropped",
+                "pairs_waiting",
+                "pairs_set_aside",
+                "pairs_given_up",
+            ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "spend-ceiling":
+                # athenaeum#4228: the marker other spend-ceiling refusals log.
+                log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 # athenaeum#4193: with a screen still owed, leave out the
                 # fingerprint, so the pass runs again after its interval.
@@ -11585,6 +11635,10 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     if _wiki_dedup_stop.get("t1_rescreen_pending")
                     else _dedup_inputs
                 )
+                if _fields.get("pairs_waiting"):
+                    # athenaeum#4226: pairs still waiting, so an unchanged wiki
+                    # must not skip the next pass.
+                    _fields.pop(SCAN_INPUTS_FIELD, None)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -12223,8 +12277,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = _raw_res(ctx)
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
         ctx.raw_files = discover_raw_files(
-            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, location=_rloc
+            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
@@ -12461,11 +12516,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
             _index_wiki = _wiki_res(ctx)
+            # The person registry takes its pages from this scan rather than
+            # reading them all again (athenaeum#4190).
+            page_records: list[tuple[Path, PageIndexRecord]] = []
             index = load_entity_index(
                 _index_wiki.store,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
                 location=_index_wiki.location,
+                observe=lambda path, record: page_records.append((path, record)),
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
@@ -12478,9 +12537,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki_root/index. Defaults to `ctx.wiki_root` itself (see
             # `resolve_person_registry_root`), so this is a no-op relocation
             # on a corpus that has not yet undergone athenaeum#1247's physical move.
+            registry_root = resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            # A registry folder the scan did not cover is read on its own.
+            covered = registry_root == index.locator.wiki_root
             person_registry = PersonRegistry(
-                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+                registry_root, records=page_records if covered else None
             )
+            del page_records
             log.info("Loaded %d person-registry entries", len(person_registry))
 
             # Issue athenaeum#841: two knob-routed clients, not one shared client —
@@ -13048,36 +13111,38 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     else file_start + (names.fill_seconds - filled) + file_limit,
                                 )
 
-                            result = process_one(
-                                raw,
-                                index,
-                                _wiki_arg(ctx),
-                                classify_client,
-                                valid_types,
-                                valid_tags,
-                                valid_access,
-                                dry_run=ctx.dry_run,
-                                usage=ctx.usage,
-                                config=ctx.config,
-                                excluded_index=excluded_index,
-                                max_api_calls_for_file=raw_file_max_api_calls,
-                                max_runtime_for_file=raw_file_max_runtime_seconds,
-                                calls_before_file=_file_calls_before,
-                                started_at_file=_file_start,
-                                before_classify=_prefill_names,
-                                # Issue athenaeum#841: tier3_derive_actions (the
-                                # ``write`` knob) gets its own client — ``None``
-                                # falls back to *client* (``classify``)
-                                # unchanged.
-                                write_client=write_client,
-                                never_ingest_manifest=never_ingest_manifest,
-                                relevance_policy=relevance_policy,
-                                person_registry=person_registry,
-                                # Issue athenaeum#1627: re-audit an `update`
-                                # action's target page before tier3_merge
-                                # rewrites it.
-                                audit_hook=ctx.build_audit_hook(),
-                            )
+                            with _compile_store(ctx) as (compile_store, compile_location):
+                                result = process_one(
+                                    raw,
+                                    index,
+                                    compile_store,
+                                    classify_client,
+                                    valid_types,
+                                    valid_tags,
+                                    valid_access,
+                                    dry_run=ctx.dry_run,
+                                    usage=ctx.usage,
+                                    config=ctx.config,
+                                    excluded_index=excluded_index,
+                                    max_api_calls_for_file=raw_file_max_api_calls,
+                                    max_runtime_for_file=raw_file_max_runtime_seconds,
+                                    calls_before_file=_file_calls_before,
+                                    started_at_file=_file_start,
+                                    before_classify=_prefill_names,
+                                    # Issue athenaeum#841: tier3_derive_actions (the
+                                    # ``write`` knob) gets its own client — ``None``
+                                    # falls back to *client* (``classify``)
+                                    # unchanged.
+                                    write_client=write_client,
+                                    never_ingest_manifest=never_ingest_manifest,
+                                    relevance_policy=relevance_policy,
+                                    person_registry=person_registry,
+                                    # Issue athenaeum#1627: re-audit an `update`
+                                    # action's target page before tier3_merge
+                                    # rewrites it.
+                                    audit_hook=ctx.build_audit_hook(),
+                                    wiki_location=compile_location,
+                                )
                         except RawFileTooLargeError as exc:
                             # Issue athenaeum#898: the per-file BYTE bound (checked by
                             # RawFile.content, raised before any bytes are read or
@@ -14481,7 +14546,7 @@ def _bridge_owner_memories(
         return 0
     try:
         # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
-        if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
+        if _raw_folder(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = _knowledge_store(ctx)
         _bridge_wiki = _wiki_res(ctx)
@@ -15416,6 +15481,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # A targeted run runs no wiki scan, so a failed note is retried here.
     _save_uncompared(ctx)
     assert ctx.push_after_run is not None
+    step = phase_clock()
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
     # entity tiers AND the auto-memory C2-C4 detector/resolver spend that
@@ -15471,6 +15537,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # which never checked ``dry_run`` either.
     ctx.librarian_refusal = _librarian_run_refusal_tripped(ctx)
 
+    step = _log_step_done("finalize/spend-ledger", step)
     if not ctx.dry_run:
         # Issue athenaeum#568 (H1): do NOT discard record_spend's return. When this run
         # actually spent budget and the ledger is enabled, a False return means
@@ -15569,6 +15636,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     _zy_alert_threshold,
                 )
 
+    step = _log_step_done("finalize/run-records", step)
     # athenaeum#4154: after this run's folds, retire the coordinate items and
     # comparator questions that now name a tombstone (the page state alone
     # settles each one). Before the notifier and the push, which both see it.
@@ -15615,6 +15683,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
         log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/tombstone-sweep", step)
     # Issue athenaeum#2533: optional decision-queue push (per-user command
     # notifier; off unless the user's notify config opts in). After every
     # phase that can change the queue; never raises, skipped on dry-run.
@@ -15628,6 +15697,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
+    step = _log_step_done("finalize/decision-notify", step)
     # Everything a run writes is committed by that run. The wiki scans and the
     # phases after them run after the entity phase's own commit, so their queue
     # and ledger writes are committed here, before the push, whether or not
@@ -15637,6 +15707,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "librarian: queue and ledger writes from the phases after the compile"
         )
 
+    step = _log_step_done("finalize/snapshot", step)
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
@@ -15650,6 +15721,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         surface_sync=ctx.surface_sync,
     )
 
+    step = _log_step_done("finalize/anchor-and-push", step)
     # Issue athenaeum#2160: the witness-attestation readout. AFTER the
     # anchoring pass whose coverage it reports, so its numbers describe the
     # state this run leaves behind -- and after the push rather than between
@@ -15661,6 +15733,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # ledger or the receipt ledger it reads.
     _maybe_run_nightly_witness_readout(ctx)
 
+    step = _log_step_done("finalize/witness-readout", step)
     # Issue athenaeum#310: warn-only page-size guardrail. Log a WARNING for each wiki
     # entity page over the flag threshold so a nightly run surfaces pages that
     # want splitting into linked sub-entities. Never fatal, never mutating —
@@ -15722,6 +15795,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — guardrail must never break a run
         log.warning("page-size guardrail check failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/page-size-scan", step)
     # Issue athenaeum#481: pending-merge revalidation advisor. athenaeum#480 stopped NEW
     # degenerate over-cluster proposals from being written; this surfaces
     # entries queued BEFORE the athenaeum#400/#421 gate tightened that the pipeline
@@ -15755,6 +15829,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 "pending-merge revalidation advisor failed (non-fatal): %s", exc
             )
 
+    step = _log_step_done("finalize/merge-revalidation", step)
     # Issue athenaeum#712: verdict-ledger night bookkeeping. OFF by default
     # (librarian.verdict_ledger_enabled) — with the flag off, or with no
     # caller-held lock (e.g. --dry-run), this block does not run at all and
@@ -15786,6 +15861,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.warning("verdict-ledger finalize advisor failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/verdict-ledger", step)
     # Issue athenaeum#464: normal finalize path — every return below this point
     # (the entity-loop deadline_tripped EXIT_GRACEFUL_PARTIAL/75, the
     # failed-files 1, the strict-budget 1, and the clean 0) shares this one
@@ -15797,8 +15873,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # athenaeum#4171: last before the summary (which reports it), so a signal
     # during a long archive costs neither the spend record nor the push.
     _run_access_archive(ctx)
+    step = _log_step_done("finalize/access-archive", step)
     ctx.emit_run_summary()
 
+    step = _log_step_done("finalize/summary", step)
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that
     # leaves raw intake undrained, project time-to-drain from OBSERVED
     # throughput (the athenaeum#378 ledger — including THIS run's record just written
@@ -15820,6 +15898,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         ctx.config,
                         reader=ctx.content_reader(),
                         location=_advisory_raw.location,
+                        raw_folder=_raw_folder(ctx),
                     )
                 ),
                 ledger_records=spend.read_ledger(
@@ -15834,6 +15913,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.debug("backlog-drain advisor skipped (%s): %s", type(exc).__name__, exc)
 
+    step = _log_step_done("finalize/backlog-advisory", step)
     # Issue athenaeum#396: the entity loop hit the wall-clock deadline and deferred the
     # remaining intake. The partial progress is committed (terminal commit
     # above) and the deferred files are picked up by the next run — exit
@@ -15972,6 +16052,23 @@ def log_phase_done(name: str, start: tuple[float, float]) -> tuple[float, float]
     cpu = time.process_time() - start[1]
     log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
     return wall, cpu
+
+
+def _log_step_done(name: str, start: tuple[float, float]) -> tuple[float, float]:
+    """Log how long one step took and return the mark the next one starts at."""
+    log.info(
+        "step %s done: wall=%.1fs cpu=%.1fs",
+        name,
+        time.monotonic() - start[0],
+        time.process_time() - start[1],
+    )
+    return phase_clock()
+
+
+def _log_slow_step(name: str, start: tuple[float, float]) -> None:
+    """Name a per-file step only when it took long, as the first one does."""
+    if time.monotonic() - start[0] >= 1.0:
+        _log_step_done(name, start)
 
 
 def _install_interrupt_guard(ctx: RunContext) -> None:
@@ -16163,6 +16260,7 @@ def run(
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -16334,12 +16432,29 @@ def run(
     per-window budget, so a stop it causes is worded that way. All three default
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
+
+    A *raw_store* folder inside ``<knowledge root>/raw`` limits the run to the files
+    under it; their refs and ledger keys are those of a run over all of the intake.
+    *raw_folder* names that folder relative to the intake when *raw_store* is the
+    store itself. Raw screening and the stuck-ledger reap still cover all of it
+    (athenaeum#3919).
     """
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    # athenaeum#3919: a folder inside raw/ limits the run to it; the intake itself
+    # stays <knowledge root>/raw, so its files keep their refs and ledger keys. It is
+    # split off before the folder is turned into a store, which would refuse it.
+    raw_base = knowledge_root / "raw"
+    if raw_folder is None:
+        if raw_store is not _MISSING and not isinstance(raw_store, _storage.StorageFacade):
+            raw_folder = _storage_local.subfolder_of(Path(raw_store).expanduser(), raw_base)
+            if raw_folder is not None:
+                raw_store = raw_base
+    elif _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
+        raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
+    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
+    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
     # athenaeum#4159: the interrupt guard installed inside the pipeline is
     # removed here, on every exit path.
     saved_handlers = (
@@ -16387,6 +16502,7 @@ def run(
             poll_only=poll_only,
             started_monotonic=started_monotonic,
             startup_clock=startup_clock,
+            raw_folder=raw_folder,
         )
 
 
@@ -16450,6 +16566,7 @@ def _run_pipeline(
     poll_only: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
+    raw_folder: str | None = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
     if started_monotonic is None:
@@ -16533,6 +16650,7 @@ def _run_pipeline(
     ctx.knowledge_res = knowledge_res
     ctx.wiki_res = wiki_res
     ctx.raw_res = raw_res
+    ctx.raw_folder = raw_folder
     # Issue athenaeum#1135: same "set after construction" rationale as
     # ``entity_changed_paths`` above.
     ctx.allow_degraded = allow_degraded

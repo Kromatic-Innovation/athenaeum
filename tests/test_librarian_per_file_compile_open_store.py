@@ -43,7 +43,7 @@ from athenaeum.models import (
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
 from tests.reader_support import facade_over
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -160,7 +160,7 @@ def _process(raw: RawFile, wiki: Path, reader: Any, **kw: Any) -> ProcessingResu
     return process_one(
         raw,
         wiki_index(wiki, reader=reader),
-        wiki,
+        wiki_store(wiki),
         kw.pop("client", MagicMock()),
         valid_types=kw.pop("valid_types", ["person", "company", "concept", "session"]),
         valid_tags=[],
@@ -317,7 +317,7 @@ def _apply(wiki: Path, reader: Any, **kw: Any) -> ProcessingResult:
         pending_updates=kw.pop("pending_updates", []),
         updated_uids=kw.pop("updated_uids", []),
         escalations=[],
-        store=wiki,
+        store=wiki_store(wiki),
         index=wiki_index(wiki, reader=reader),
         config=None,
     )
@@ -553,11 +553,12 @@ def test_open_store_scope_gives_the_block_its_store(tmp_path: Path) -> None:
         assert Path(store.directory()).resolve() == root.resolve()
 
 
-def test_tier3_destination_reads_through_the_store_the_call_runs_under(
+def test_tier3_destination_reads_through_the_store_it_is_given(
     tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A new page's destination is resolved through the block's store, not ``as_store``."""
+    """A new page's destination is resolved through the given store, not ``as_store``."""
     root, wiki = _knowledge(tmp_path)
+    named = wiki_store(wiki)
     held = _record_scopes(monkeypatch)
     rebuilt = _record_as_store_from_readers(monkeypatch)
     given: list[Any] = []
@@ -569,48 +570,19 @@ def test_tier3_destination_reads_through_the_store_the_call_runs_under(
 
     monkeypatch.setattr(librarian_mod, "destination_for_new_entity", _destination)
     entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
-    _settle(root)
     result = _apply(wiki, reader, new_entities=[entity])
     assert [e.name for e in result.created] == ["Acme Corp"]
-    assert given and len(held) == 1
-    assert all(store is held[0] for store in given)
+    assert given and held == []
+    assert all(store is named for store in given)
     assert rebuilt == []
 
 
-def test_tier3_results_use_a_knowledge_store_the_call_names(
+def test_process_one_attribution_reads_through_the_store_it_is_given(
     tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, wiki = _knowledge(tmp_path)
-    named = facade_over(root)
-    given: list[Any] = []
-    original = librarian_mod.destination_for_new_entity
-
-    def _destination(entity: Any, config: Any, store: Any) -> Any:
-        given.append(store)
-        return original(entity, config, store)
-
-    monkeypatch.setattr(librarian_mod, "destination_for_new_entity", _destination)
-    entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
-    result = ProcessingResult(raw_file=_raw_at(root / "raw.md", reader))
-    _apply_tier3_results(
-        result,
-        new_entities=[entity],
-        pending_updates=[],
-        updated_uids=[],
-        escalations=[],
-        store=wiki,
-        index=wiki_index(wiki, reader=reader),
-        config=None,
-        knowledge_store=named,
-    )
-    assert given and all(store is named for store in given)
-
-
-def test_process_one_attribution_reads_through_the_store_the_call_runs_under(
-    tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The per-file attribution context is built over process_one's own block store."""
+    """The per-file attribution context is built over the store process_one is given."""
     root, run_ = _tier3_create(tmp_path, reader, monkeypatch)
+    named = wiki_store(root / "wiki")
     held = _record_scopes(monkeypatch)
     rebuilt = _record_as_store_from_readers(monkeypatch)
     built: list[Any] = []
@@ -621,10 +593,9 @@ def test_process_one_attribution_reads_through_the_store_the_call_runs_under(
         return original(store, *args, **kwargs)
 
     monkeypatch.setattr(librarian_mod.pii_attribution, "build_attribution_context", _build)
-    _settle(root)
     run_()
-    assert built and held
-    assert built[0] is held[0]
+    assert built and held == []
+    assert built[0] is named
     assert rebuilt == []
 
 
