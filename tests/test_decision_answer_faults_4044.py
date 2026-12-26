@@ -248,6 +248,30 @@ def test_a_damaged_page_with_another_name_holds_only_by_its_file_name(
     assert ("refines" in _meta(general)) is not held
 
 
+@pytest.mark.parametrize("decision_type", ["question", "audit"])
+def test_only_an_audit_keeps_a_persons_answer_over_a_newer_agents(
+    kb: Path, capsys: pytest.CaptureFixture[str], decision_type: str
+) -> None:
+    from athenaeum.decision_answers import apply_decision_answers
+
+    answers_dir = kb / "raw" / "answers"
+    answers_dir.mkdir(parents=True)
+    for stamp, who in (("20260101T000000Z", "human"), ("20260101T000001Z", "agent")):
+        (answers_dir / f"{stamp}-{decision_type}-abc.md").write_text(
+            f"---\ndecision_id: abc\ndecision_type: {decision_type}\nverdict: approve\n"
+            f"resolved_at: '2026-01-01T00:00:00Z'\nanswerer: {{id: x, kind: {who}}}\n---\n",
+            encoding="utf-8",
+        )
+
+    cli_main(["ingest-answers", "--path", str(kb)])
+    report = apply_decision_answers(storage.facade_for(kb))
+
+    superseded = [o.path.name for o in report.outcomes if o.error_code == "superseded"]
+    assert superseded == (
+        [] if decision_type == "audit" else [f"20260101T000000Z-{decision_type}-abc.md"]
+    )
+
+
 def test_next_json_says_how_many_answers_are_held(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -297,6 +321,9 @@ def test_a_ratification_by_an_unknown_answerer_is_kept_and_noted(
 
     root = tmp_path / "knowledge"
     wiki = _seed(root, pages=2)
+    page_path = wiki / "p1-person-1.md"
+    seeded = page_path.read_text(encoding="utf-8")
+    page_path.write_text(seeded.replace("---\n", "---\ncurrent_title: CTO\n", 1), "utf-8")
     path = _queue(wiki, [_block(1, {"uid": "p1"}, answer="").replace("- [x]", "- [ ]")])
     (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
     [question] = parse_pending_questions(path)
@@ -312,13 +339,13 @@ def test_a_ratification_by_an_unknown_answerer_is_kept_and_noted(
 
     out = capsys.readouterr().out
     page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
-    source = (
-        f"agent-observed:pending-question:{question.id}:unknown"
-        if kind == "unknown"
-        else f"user:pending-question:{question.id}"
-    )
-    assert source in page
-    assert ("answerer of unknown kind" in out) is (kind == "unknown")
+    source = f"user:pending-question:{question.id}"
+    assert source + (":answerer-unknown" if kind == "unknown" else "") in page
+    assert (":answerer-unknown" in page) is (kind == "unknown")
+    archive = (wiki / "_pending_questions_archive.md").read_text(encoding="utf-8")
+    assert ("operator-ratified" in archive) is (kind == "human")
+    assert ("ratified correction, answerer unknown" in archive) is (kind == "unknown")
+    assert ("ratified, answerer unknown" in out) is (kind == "unknown")
 
     later = {"record": "correction", "target": {"uid": "p1"}, "op": "set"}
     later |= {"field": "current_title", "value": "INTERN", "source": "api:vendor"}
