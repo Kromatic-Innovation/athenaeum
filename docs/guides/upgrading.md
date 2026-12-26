@@ -78,7 +78,9 @@ and were not written by you.
 surface declared in `athenaeum.yaml`. Every command refuses any other folder before it
 does anything. `dedupe persons` and `pii-restore` act on the store's own wiki, so they
 accept only `wiki/`. A folder
-that is a link to somewhere else is refused; make it a real folder. `run` and `drain` also
+that is a link to somewhere else is refused; make it a real folder. That goes for the
+default `wiki/` as well: `run` and `drain` refuse it when it is a link, with or without
+`--wiki-root`. `run` and `drain` also
 need a surface to sit directly under the knowledge directory.
 
 ## I want to upgrade to 0.36.0

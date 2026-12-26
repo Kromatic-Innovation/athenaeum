@@ -2082,7 +2082,8 @@ class StorageFacade:
 
         It does when it was opened with the same settings (as they were then: a
         dictionary changed afterwards does not count) and, where they declare an access
-        policy, under an authorizer that enforces one.
+        policy, under an authorizer that enforces one. An authorizer the caller passes is
+        trusted to enforce it: the check is only that it is not the default one.
         """
         opened = self._description
         if opened is None or opened.fingerprint != _config_fingerprint(config):
