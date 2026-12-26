@@ -31,6 +31,13 @@ question was put again, or stamped earlier by a host whose clock is behind, is
 refused. A change of accent, bold or an HTML comment on a page counts as a
 change.
 
+An answer changes only the files a question may change: the Markdown pages and
+notes of the store's wikis, declared surfaces, raw folders and intake roots, as
+discovery reads them. A question that names another file is held with the reason;
+change `held` to `waived` on that line to archive it without a write. A declared
+surface is trusted as a whole, so if its folder contains another athenaeum store,
+questions in this store can change that store's pages too.
+
 To see only what is worth your attention right now, ask for the digest:
 
 ```bash

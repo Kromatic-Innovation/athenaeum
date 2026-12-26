@@ -175,7 +175,7 @@ class TestTier4Dedup:
         pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
-            _item("Gamma", _desc_with_members("c.md", "d.md")),
+            _item("Gamma", _desc_unsourced("baz", "qux")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
@@ -241,7 +241,6 @@ class TestTier4Dedup:
             pending,
             store=queue_store(pending),
         )
-        as_stored_plain(pending)
         # New batch — same pair, different entity.
         tier4_escalate(
             [_item("Beta", _desc_with_members("a.md", "b.md"))],
@@ -434,7 +433,6 @@ class TestTier4DedupAutoApply:
         # Batch 1: no proposal → block written as [ ].
         first = _item("Alpha", _desc_with_members("a.md", "b.md"))
         tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
-        as_stored_plain(pending)
         first_text = pending.read_text()
         assert "- [ ]" in first_text
         assert "**Auto-resolved**" not in first_text

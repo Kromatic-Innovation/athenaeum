@@ -2595,6 +2595,7 @@ def _mark_member_frontmatter(path: Path, key: str, value: Any) -> bool:
         meta[key] = value
         rendered = render_frontmatter(meta) + body
         try:
+            storage.refuse_if_moved(path)
             door.put(path.name, rendered.encode("utf-8"), expect=found.version)
         except storage.ConflictError:
             continue
@@ -3114,8 +3115,9 @@ def enact_resolution(
         return None
     target = Path(member_paths[idx])
     try:
+        storage.refuse_if_moved(target)
         removed = _page_door(target).delete(target.name)
-    except (OSError, storage.BackendKeyError) as exc:
+    except (OSError, storage.BackendKeyError, storage.ConflictError) as exc:
         if isinstance(exc, storage.AccessDenied):
             raise
         log.warning(
