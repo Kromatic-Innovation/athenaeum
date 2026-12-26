@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -108,3 +109,120 @@ def test_an_excerpt_keeps_the_start_and_the_neighbours_of_a_passage() -> None:
     assert blocks[5].strip() not in excerpt
     assert left == ""
     assert tiers.note_excerpt("short note", "x") == ("short note", "")
+
+
+def _whole_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: Any, batch: bool, runs: int = 1
+) -> tuple[Path, list[str]]:
+    root = _seed_root(tmp_path, "kb", ["Kestrel Forge signed the deal. Last words of it.\n"])
+    asked: list[str] = []
+
+    def respond(params: dict[str, Any]) -> str:
+        content = params["messages"][0]["content"]
+        asked.append(content)
+        return answers(content)
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    store = _store_over(root)
+    for _run_number in range(runs):
+        run(raw_store=store, wiki_store=store, store=store, batch_mode=batch)
+    return root, asked
+
+
+def _raws(root: Path) -> list[Path]:
+    return list((root / "raw" / "sessions").glob("*.md"))
+
+
+def _questions(root: Path) -> str:
+    path = root / "wiki" / "_pending_questions.md"
+    return path.read_text() if path.exists() else ""
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_an_unreadable_classification_keeps_the_note_and_is_not_paid_for_for_ever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root, asked = _whole_run(tmp_path, monkeypatch, lambda _c: "not json at all", batch, runs=1)
+    assert _raws(root)
+    store = _store_over(root)
+    before = len(asked)
+    for _again in range(8):
+        run(raw_store=store, wiki_store=store, store=store, batch_mode=batch)
+
+    assert _raws(root)
+    # Backed off: eight more runs straight after do not each pay again.
+    assert len(asked) - before < 8
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_create_that_is_only_planning_text_raises_a_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    def answers(content: str) -> str:
+        if "## Entity to create" in content:
+            return "I'll think about this some more."
+        return json.dumps(
+            [{"name": "Kestrel Forge", "entity_type": "company", "tags": [],
+              "access": "internal", "observations": "Signed the deal."}]
+        )
+
+    root, _asked = _whole_run(tmp_path, monkeypatch, answers, batch)
+
+    assert "Signed the deal." in _questions(root)
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_an_item_without_a_name_raises_a_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    answer = json.dumps([{"entity_type": "company", "observations": "Signed the deal."}])
+
+    root, _asked = _whole_run(tmp_path, monkeypatch, lambda _c: answer, batch)
+
+    assert "Signed the deal." in _questions(root)
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_nothing_to_say_raises_no_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root, _asked = _whole_run(tmp_path, monkeypatch, lambda _c: "[]", batch)
+
+    assert not _raws(root)
+    assert _questions(root) == ""
+
+
+@pytest.mark.parametrize(
+    ("item", "said"),
+    [
+        ({"candidate_uid": "nobody", "observations": "claim one"}, "claim one"),
+        ({"candidate_uid": "p1", "observations": ""}, ""),
+        ({"name": "Alex Widget", "observations": "claim two"}, "claim two"),
+    ],
+    ids=["unknown-id", "empty-claim", "name-for-id"],
+)
+def test_a_dropped_person_hint_is_reported(item: dict[str, str], said: str) -> None:
+    stats = tiers.Tier2ParseStats()
+
+    tiers.parse_tier2_entities(
+        json.dumps([item]),
+        "sessions/a.md",
+        ["person"],
+        [],
+        ["internal"],
+        stats=stats,
+        person_candidates=[{"uid": "p1", "name": "Alex Widget"}],
+    )
+
+    assert [text for _name, text, _why in stats.unwritten] == [said]
+
+
+def test_a_question_cuts_long_text_and_names_the_note() -> None:
+    assert tiers.parked("short", "s/a.md") == "short"
+    long = "x" * (tiers.MAX_PARKED_OBSERVATION_CHARS + 5)
+
+    carried = tiers.parked(long, "s/a.md")
+
+    assert carried.endswith("[cut here; the whole note was raw/s/a.md]")
+    assert carried.count("x") == tiers.MAX_PARKED_OBSERVATION_CHARS

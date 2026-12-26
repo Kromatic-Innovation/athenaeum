@@ -2125,6 +2125,8 @@ class EntityAction:
     # the merge prompt; ``tiers.tier3_merge`` reads it to drop (never
     # full-echo) an action that needs the full-echo fallback.
     from_person_hint: bool = False
+    #: Set by a merge that dropped this action though it should have been written.
+    unwritten_why: str = ""
 
 
 @dataclass

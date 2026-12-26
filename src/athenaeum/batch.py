@@ -156,17 +156,20 @@ from athenaeum.structured_upsert import (
     tier0_structured_upsert,
 )
 from athenaeum.tiers import (
+    PREAMBLE_ONLY_WHY,
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     PreambleOnlyResponseError,
     Tier2ParseStats,
     TruncatedCreateResponseError,
     attach_contradiction_writeback_copy,
+    capped_claim_escalations,
     check_page_size_gate,
     existing_body_needs_full_echo,
     gate_create_name_classifications,
     left_out_escalations,
     note_excerpt,
+    parked,
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
@@ -185,6 +188,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     tier4_escalate,
     truncated_create_escalation,
+    unwritten_claim_escalation,
     unwritten_update_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type
@@ -1026,8 +1030,15 @@ def execute_batch(
 
 
 #: Provider error types that say something about the request sent (athenaeum#4222).
+#: A classify answer that could not be read: about this file, like a bad request.
+UNREADABLE_CLASSIFICATION = "unreadable_classification"
 _REQUEST_ERROR_TYPES = frozenset(
-    {"invalid_request", "invalid_request_error", "request_too_large"}
+    {
+        "invalid_request",
+        "invalid_request_error",
+        "request_too_large",
+        UNREADABLE_CLASSIFICATION,
+    }
 )
 
 
@@ -2386,6 +2397,20 @@ def process_batch_run(
                     t2_stats.repaired += retry_stats.repaired
             result.degraded += t2_stats.degraded
             result.truncated += t2_stats.truncated
+            if t2_stats.degraded or t2_stats.truncated:
+                # athenaeum#4292: kept, and counted toward setting it aside.
+                result.request_errors[st.raw.ref] = (
+                    st.raw,
+                    UNREADABLE_CLASSIFICATION,
+                    "the classifier's answer could not be read",
+                    "",
+                )
+                st.failed = True
+                continue
+            st.address_escalations.extend(
+                unwritten_claim_escalation(name, st.raw.ref, why, text)
+                for name, text, why in t2_stats.unwritten
+            )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
             )
@@ -2469,7 +2494,7 @@ def process_batch_run(
                         f"(reason: {_reason}); no address-named page was "
                         "created (athenaeum#1126). The statement text "
                         f"follows so the fact is not lost:\n\n"
-                        f"{st.raw.content[:2000]}"
+                        f"{parked(st.raw.content, st.raw.ref)}"
                     ),
                 )
             )
@@ -2536,7 +2561,11 @@ def process_batch_run(
             _rel_drops.extend(_rel_outcome.drops)
         # Issue athenaeum#2653: hint-derived claims are capped and built by the
         # same helpers the sync transport uses (the owner is exempt from the cap).
+        _claimed = list(classified)
         classified, _ = cap_hint_claims(classified, st.hint_set.owner_uid, st.raw.ref)
+        st.address_escalations.extend(
+            capped_claim_escalations(_claimed, classified, st.raw.ref)
+        )
         for c in classified:
             if c.from_person_hint:
                 st.actions.append(build_hint_action(c))
@@ -3073,6 +3102,11 @@ def process_batch_run(
                         st.raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(
+                            action, st.raw.ref, why=PREAMBLE_ONLY_WHY
+                        )
+                    )
                     continue
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: same per-action (never per-file)
@@ -3186,6 +3220,11 @@ def process_batch_run(
                         st.raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(
+                            action, st.raw.ref, why=PREAMBLE_ONLY_WHY
+                        )
+                    )
                     continue
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: tier3_create raises this for a
@@ -3267,6 +3306,12 @@ def process_batch_run(
                     # batched-merge loop's own comment above for why.
                     target_type=resolve_page_type(meta) or None,
                 )
+                if updated_body is None and action.unwritten_why:
+                    escalations.append(
+                        unwritten_claim_escalation(
+                            action.name, st.raw.ref, action.unwritten_why, action.observations
+                        )
+                    )
                 if esc:
                     # Issue athenaeum#2519: same durable write-back stamp as
                     # the synchronous path (tier3_derive_actions) — this
@@ -3359,6 +3404,7 @@ def process_batch_run(
                             f"correspondent's ({_route.correspondent_uid}), whose "
                             "own page received no write at all. Reasons: "
                             + "; ".join(_route.reasons)
+                            + f"\n\nThe note:\n\n{parked(st.raw.content, st.raw.ref)}"
                         ),
                     )
                 )

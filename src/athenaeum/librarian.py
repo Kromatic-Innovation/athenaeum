@@ -419,10 +419,13 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
+    UnreadableClassificationError,
     attach_contradiction_writeback_copy,
+    capped_claim_escalations,
     gate_create_name_classifications,
     left_out_escalations,
     note_excerpt,
+    parked,
     partition_code_artifact_classifications,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
@@ -432,6 +435,7 @@ from athenaeum.tiers import (
     tier3_derive_actions,
     tier4_escalate,
     type_guidance_state,
+    unwritten_claim_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
 
@@ -3408,6 +3412,7 @@ def _apply_tier3_results(
                     f"person page other than the correspondent's "
                     f"({_route.correspondent_uid}), whose own page received no "
                     "write at all. Reasons: " + "; ".join(_route.reasons)
+                    + f"\n\nThe note:\n\n{parked(raw.content, raw.ref)}"
                 ),
             )
         )
@@ -4345,6 +4350,10 @@ def process_one(
         )
         result.degraded += t2_stats.degraded
         result.truncated += t2_stats.truncated  # issue athenaeum#476
+        if t2_stats.degraded or t2_stats.truncated:
+            # athenaeum#4292: what the note said is unknown, so it is kept. The
+            # failure count and back-off bound how often it is paid for again.
+            raise UnreadableClassificationError(t2_stats.degraded, t2_stats.truncated)
         log.info("  T2 classified %d new entities", len(classified))
         if _owner_only:
             # Issue athenaeum#2690: deterministic owner-only scope, before tier 3.
@@ -4428,7 +4437,7 @@ def process_one(
                         "address that resolves to no known entity (reason: "
                         f"{_reason}); no address-named page was created "
                         "(athenaeum#1126). The statement text follows so the "
-                        f"fact is not lost:\n\n{raw.content[:2000]}"
+                        f"fact is not lost:\n\n{parked(raw.content, raw.ref)}"
                     ),
                 )
             )
@@ -4499,8 +4508,14 @@ def process_one(
         # `athenaeum.intake` for why this cap moved here rather than being
         # removed.
         # Issue athenaeum#2653: the owner's claim is exempt from that cap.
+        _claimed = list(classified)
         classified, _capped_uids = cap_hint_claims(
             classified, hint_set.owner_uid, raw.ref
+        )
+        address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
+        address_escalations.extend(
+            unwritten_claim_escalation(name, raw.ref, why, text)
+            for name, text, why in t2_stats.unwritten
         )
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
@@ -13415,6 +13430,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 exc,
                             )
                             entity_heartbeat.tick(raw.ref, error=1)
+                            if isinstance(exc, UnreadableClassificationError):
+                                ctx.total_degraded += exc.degraded
+                                ctx.total_truncated += exc.truncated
                             ctx.failed_files.append(raw.ref)
                             ctx.note_outcome(raw, "failed", type(exc).__name__)
                             # Issue athenaeum#1177: named for the all-calls-failed exit

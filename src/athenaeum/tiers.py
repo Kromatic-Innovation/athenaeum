@@ -2429,7 +2429,7 @@ def gate_create_name_classifications(
                         "and could not pick a single winner, so folding this "
                         "observation into any one of them is not a safe "
                         "disambiguation. No page was created; the observation "
-                        f"follows so the fact is not lost:\n\n{raw_content[:2000]}"
+                        f"follows so the fact is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -2452,7 +2452,7 @@ def gate_create_name_classifications(
                         f"athenaeum#1406): {exc.reason}. The retired page's "
                         f"content is preserved at {exc.demoted_to}. No page "
                         "was created; the observation follows so the fact "
-                        f"is not lost:\n\n{raw_content[:2000]}"
+                        f"is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -2490,7 +2490,7 @@ def gate_create_name_classifications(
                             "so folding this observation into it is not a "
                             "safe disambiguation. No page was created; the "
                             "observation follows so the fact is not lost:"
-                            f"\n\n{raw_content[:2000]}"
+                            f"\n\n{parked(raw_content, raw_ref)}"
                         ),
                     )
                 )
@@ -2523,7 +2523,7 @@ def gate_create_name_classifications(
                         "prior junk mints (\"develop\", \"ready\", \"claim\", "
                         "\"cwc\", \"yml\") that were never useful as index "
                         "keys. No page was created; the observation follows "
-                        f"so the fact is not lost:\n\n{raw_content[:2000]}"
+                        f"so the fact is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -3206,6 +3206,7 @@ def tier2_classify(
             )
             stats.truncated -= 1
             stats.repaired += retry_stats.repaired
+            stats.unwritten = retry_stats.unwritten
             entities = retry_entities
 
     # athenaeum#472 step 2: a NON-truncation parse failure (a bare control character
@@ -3264,6 +3265,7 @@ def tier2_classify(
             )
             stats.degraded -= 1
             stats.repaired += retry_stats.repaired
+            stats.unwritten = retry_stats.unwritten
             entities = retry_entities
 
     return entities
@@ -3330,6 +3332,8 @@ class Tier2ParseStats:
     degraded: int = 0
     truncated: int = 0
     hint_drops: dict[str, str] = field(default_factory=dict)
+    #: ``(name, text, why)`` of what the answer said that no page will get.
+    unwritten: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 def _parse_relevance_category(
@@ -3529,6 +3533,14 @@ def parse_tier2_entities(
                     ref,
                     _hint_uid,
                 )
+                if stats is not None and str(item.get("observations", "")).strip():
+                    stats.unwritten.append(
+                        (
+                            _hint_uid,
+                            str(item["observations"]),
+                            "the classifier named a person who was not offered to it",
+                        )
+                    )
                 continue
             _claim = str(item.get("observations", "")).strip()
             if not _claim:
@@ -3540,6 +3552,14 @@ def parse_tier2_entities(
                 )
                 if stats is not None:
                     stats.hint_drops[_hint_uid] = "dropped"
+                    stats.unwritten.append(
+                        (
+                            str(_candidate["name"]),
+                            "",
+                            "the classifier spoke of this person with no claim; see the "
+                            f"note raw/{ref}",
+                        )
+                    )
                 continue
             # athenaeum#2654: the hint answer carries the same category and
             # confidence pair as an ordinary item.
@@ -3561,6 +3581,10 @@ def parse_tier2_entities(
             continue
 
         if not item.get("name"):
+            _said = str(item.get("observations", "")).strip()
+            log.warning("tier2-classify-item-without-name ref=%s — not written", ref)
+            if stats is not None and _said:
+                stats.unwritten.append(("(no name)", _said, "the classifier gave no name"))
             continue
         if _PLACEHOLDER_LABEL_RE.match(str(item["name"]).strip()):
             log.warning(
@@ -3586,6 +3610,13 @@ def parse_tier2_entities(
             )
             if stats is not None:
                 stats.hint_drops[person_candidate_names_lower[_name_key]] = "dropped"
+                stats.unwritten.append(
+                    (
+                        str(item["name"]),
+                        str(item.get("observations", "")),
+                        "the classifier gave a name where it had to give the person's id",
+                    )
+                )
             continue
         entity_type = item.get("entity_type", "reference")
         if entity_type not in valid_types:
@@ -4255,12 +4286,13 @@ def tier3_create_params(
 #: athenaeum#1615 name-collision create suppression uses for the same parked
 #: text — the escalation is the only surviving copy of the claim, so this is
 #: deliberately generous rather than a log-prefix-sized peek.
-MAX_PARKED_OBSERVATION_CHARS = 2000
+MAX_PARKED_OBSERVATION_CHARS = 20_000
 
 #: The most of a note one merge is given (athenaeum#4292).
 NOTE_EXCERPT_CHARS = 6000
 #: The most of the passages left out that a question carries.
 MAX_LEFT_OUT_CHARS = 20_000
+PREAMBLE_ONLY_WHY = "the model answered with planning text and no page"
 _NOTE_BLOCK_CHARS = 1000
 _GAP = "[...]"
 
@@ -4302,6 +4334,55 @@ def note_excerpt(content: str, name: str) -> tuple[str, str]:
     if last != len(blocks) - 1:
         parts.append(_GAP)
     return "\n\n".join(parts), "\n\n".join(blocks[i] for i in named if i not in taken)
+
+
+def parked(text: str, source_ref: str) -> str:
+    """*text* as a question carries it: cut at the limit, saying so and naming the note."""
+    if len(text) <= MAX_PARKED_OBSERVATION_CHARS:
+        return text
+    note_discard("question_text_cut")
+    return (
+        f"{text[:MAX_PARKED_OBSERVATION_CHARS]}\n\n[cut here; the whole note was "
+        f"raw/{source_ref}]"
+    )
+
+
+def unwritten_claim_escalation(
+    name: str, source_ref: str, why: str, text: str
+) -> EscalationItem:
+    """The question for something a note said that reached no page (athenaeum#4292)."""
+    return EscalationItem(
+        raw_ref=source_ref,
+        entity_name=name,
+        conflict_type="principled",
+        description=(
+            f"Nothing was written: {why}. Answering this question writes nothing to a "
+            "page: a person must add what matters by hand.\n\n"
+            f"{parked(text.strip(), source_ref)}"
+        ),
+    )
+
+
+def capped_claim_escalations(
+    before: Sequence[ClassifiedEntity], after: Sequence[ClassifiedEntity], source_ref: str
+) -> list[EscalationItem]:
+    """A question for each hint claim the per-file cap left out."""
+    return [
+        unwritten_claim_escalation(
+            c.name, source_ref, "the note made more claims than one file may", c.observations
+        )
+        for c in before
+        if c.from_person_hint and c not in after
+    ]
+
+
+class UnreadableClassificationError(RuntimeError):
+    """The classifier's answer could not be read, also on the retry (athenaeum#4292)."""
+
+    def __init__(self, degraded: int, truncated: int) -> None:
+        super().__init__("the classifier's answer could not be read; the note is kept")
+        self.degraded = degraded
+        self.truncated = truncated
 
 
 def left_out_escalations(
@@ -4645,7 +4726,7 @@ def unwritten_update_escalation(
 
 
 def truncated_create_escalation(
-    action: EntityAction, source_ref: str
+    action: EntityAction, source_ref: str, *, why: str = ""
 ) -> EscalationItem:
     """The escalation recorded for a truncated Tier-3 create (athenaeum#2112).
 
@@ -4665,10 +4746,14 @@ def truncated_create_escalation(
     ``action.observations`` is exactly what the create prompt was given, so
     it is the right unit here rather than the whole raw file.
     """
+    if why:
+        return unwritten_claim_escalation(
+            action.name, source_ref, why, action.observations or ""
+        )
     observation = (action.observations or "").strip()
-    parked = (
+    carried = (
         f" The observation follows so the fact is not "
-        f"lost:\n\n{observation[:MAX_PARKED_OBSERVATION_CHARS]}"
+        f"lost:\n\n{parked(observation, source_ref)}"
         if observation
         else ""
     )
@@ -4680,7 +4765,7 @@ def truncated_create_escalation(
             "Tier 3 create response was truncated (max_tokens) before "
             "emitting any page content; refusing to persist an empty page. "
             "Entity left unwritten pending human review (issue "
-            f"athenaeum#2112).{parked}"
+            f"athenaeum#2112).{carried}"
         ),
     )
 
@@ -6755,6 +6840,7 @@ def tier3_merge(
                 usage.person_hint_decisions.append(
                     (action.existing_uid, "write_merge", "dropped")
                 )
+            action.unwritten_why = "the page needs a full rewrite, which a person page never gets"
             return None, None
         return tier3_merge_full(
             action,
@@ -6846,6 +6932,7 @@ def tier3_merge(
             usage.person_hint_decisions.append(
                 (action.existing_uid, "write_merge", "dropped")
             )
+        action.unwritten_why = "the merge needed a full rewrite, which a person page never gets"
         return None, None
 
     return tier3_merge_full(
@@ -7724,7 +7811,7 @@ def check_page_size_gate(
                     f"and has been demoted to a log at {dest} (issue "
                     f"athenaeum#1248). The new observation from {source_ref} "
                     "was not merged this run; it follows so it is not lost:"
-                    f"\n\n{action.observations[:2000]}"
+                    f"\n\n{parked(action.observations, source_ref)}"
                 ),
             )
         # No librarian.preserved_log_dir configured, or the move failed --
@@ -7932,6 +8019,9 @@ def tier3_derive_actions(
                         raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(action, raw.ref, why=PREAMBLE_ONLY_WHY)
+                    )
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: a thinking-only max_tokens create
                     # response. Caught HERE, scoped to this one create — same
@@ -8009,6 +8099,12 @@ def tier3_derive_actions(
                     # too, since "" (unlike None) wrongly trips D3.
                     target_type=resolve_page_type(meta) or None,
                 )
+                if updated_body is None and action.unwritten_why:
+                    escalations.append(
+                        unwritten_claim_escalation(
+                            action.name, raw.ref, action.unwritten_why, action.observations
+                        )
+                    )
                 if esc:
                     # Issue athenaeum#2519: stamp the durable write-back copy
                     # (compiled page + conflicting claims) BEFORE this

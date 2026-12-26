@@ -356,7 +356,10 @@ class TestTruncatedCreateEscalationShape:
         action.observations = "x" * (MAX_PARKED_OBSERVATION_CHARS + 500)
         esc = truncated_create_escalation(action, "sessions/ref")
         _head, _blank, tail = esc.description.partition("\n\n")
-        assert len(tail.strip()) == MAX_PARKED_OBSERVATION_CHARS
+        # athenaeum#4292: cut at the limit, saying so and naming the note.
+        kept, _cut, said = tail.strip().partition("\n\n")
+        assert len(kept) == MAX_PARKED_OBSERVATION_CHARS
+        assert said == "[cut here; the whole note was raw/sessions/ref]"
 
 
 # ---------------------------------------------------------------------------
