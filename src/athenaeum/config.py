@@ -483,6 +483,7 @@ from athenaeum.storage_settings import (  # noqa: F401
     resolve_sensitivity_classes,
     resolve_sensitivity_routing,
     resolve_storage_adapters,
+    resolve_storage_config_with_adapter,
     resolve_storage_git_hooks_and_signing,
     resolve_storage_history,
     resolve_storage_intake_roots,
@@ -1627,6 +1628,14 @@ def _resolve_access_ledger_number(
     value = block.get(key, default) if isinstance(block, dict) else default
     valid = isinstance(value, (int, float)) and not isinstance(value, bool)
     return value if valid and (value == 0 or value >= floor) else default
+
+
+def resolve_access_declared(config: dict[str, Any] | None = None) -> bool:
+    """Whether the configuration declares an access policy.
+
+    Reads ``access``: present (with any value) or absent.
+    """
+    return (config or {}).get("access") is not None
 
 
 def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:

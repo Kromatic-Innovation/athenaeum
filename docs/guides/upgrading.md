@@ -72,6 +72,17 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
+## I want to upgrade to 0.37.0
+
+**If you pass `--wiki-root`.** It must name the store's `wiki/` folder or the root of a
+surface declared in `athenaeum.yaml`. Every command refuses any other folder before it
+does anything. `dedupe persons` and `pii-restore` act on the store's own wiki, so they
+accept only `wiki/`. A folder
+that is a link to somewhere else is refused; make it a real folder. That goes for the
+default `wiki/` as well: `run` and `drain` refuse it when it is a link, with or without
+`--wiki-root`. `run` and `drain` also
+need a surface to sit directly under the knowledge directory.
+
 ## I want to upgrade to 0.36.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that

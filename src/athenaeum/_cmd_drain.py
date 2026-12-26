@@ -113,13 +113,14 @@ def cmd_drain(args: argparse.Namespace) -> int:
         _acquire_or_exit,
         _refuse_external_raw_root,
         _refuse_external_wiki_root,
+        compile_wiki_location,
+        linked_wiki_refused,
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import (
         content_reader_for,
         facade_for,
         load_config,
-        location_of,
         resolve_store_arg,
     )
 
@@ -135,6 +136,8 @@ def cmd_drain(args: argparse.Namespace) -> int:
     refused_raw = _refuse_external_raw_root("drain", args.raw_root, knowledge_root)
     if refused_raw is not None:
         return refused_raw
+    if args.wiki_root is None and linked_wiki_refused("drain", knowledge_root / "wiki"):
+        return 1
 
     if not _local_storage.probe(knowledge_root).exists:
         print(f"Knowledge directory not found: {knowledge_root}", file=sys.stderr)
@@ -145,6 +148,15 @@ def cmd_drain(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
+    # athenaeum#3919: a --wiki-root names a location of the knowledge store, checked
+    # before anything is spent.
+    wiki_location: str | None = None
+    if args.wiki_root is not None:
+        wiki_location = compile_wiki_location(
+            "drain", facade_for(knowledge_root, config), wiki_root
+        )
+        if wiki_location is None:
+            return 1
 
     # Pre-flight guard 1: the API key is required — athenaeum handles no creds.
     err = drain.check_api_key()
@@ -158,16 +170,6 @@ def cmd_drain(args: argparse.Namespace) -> int:
     if err:
         print(f"error: {err}", file=sys.stderr)
         return 1
-
-    # athenaeum#3919: a --wiki-root names a location of the knowledge store: its wiki/
-    # folder or a surface root. Any other folder is refused before anything is spent.
-    wiki_location: str | None = None
-    if wiki_root != knowledge_root / "wiki":
-        try:
-            wiki_location = location_of(facade_for(knowledge_root, config), wiki_root, "wiki")
-        except TypeError as exc:
-            print(f"error: `drain` --wiki-root: {exc}", file=sys.stderr)
-            return 1
 
     # Backlog + up-front cost estimate.
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.

@@ -257,7 +257,7 @@ wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
 wb22-subjects-owner,tests/test_bounce_join.py
 wb22-subjects-owner,tests/test_bounce_join_public_api.py
-wa2-models,tests/test_bounce_mark.py
+wl1-wl3-librarian,tests/test_bounce_mark.py
 wa2-models,tests/test_bounce_verdict_mark.py
 wb07-decisions-verdicts,tests/test_bound_merge_read_path.py
 wb07-decisions-verdicts,tests/test_budget_deferred.py
@@ -476,6 +476,7 @@ wa2-models,tests/test_fold_target_identity.py
 wb11-fold-repair,tests/test_fold_target_repair.py
 wb24-metrics,tests/test_follow_through.py
 wa2-models,tests/test_freetext_writeback.py
+wa2-models,tests/test_frontmatter_depth.py
 wa2-models,tests/test_frontmatter_edit.py
 wb19-sync-federation,tests/test_frontmatter_one_definition_4151.py
 wb16-search-index,tests/test_fts5_schema_version.py
@@ -670,6 +671,7 @@ wb07-decisions-verdicts,tests/test_precedence.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
 wx-shared,tests/test_privacy_seam_inventory.py
+wa1-config,tests/test_process_cache_dir.py
 wa1-config,tests/test_progress.py
 wb01-tiers,tests/test_prompt_fragments.py
 wb25-ops-host,tests/test_prompt_goldens.py
@@ -849,6 +851,7 @@ wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py
 wb23-spend-batch,tests/test_spend_account.py
 wb23-spend-batch,tests/test_spend_accounting_timezone.py
+wa2-models,tests/test_stale_description_4290.py
 wb26-ops-health,tests/test_status.py
 wb26-ops-health,tests/test_status_cost_4255.py
 wa1-config,tests/test_storage.py

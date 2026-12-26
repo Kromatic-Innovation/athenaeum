@@ -937,7 +937,7 @@ Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). De
 | `--knowledge-root`, `--path` | — | — | Knowledge root the wiki must live inside. Required with --wiki-root (one store owns one wiki). |
 | `--out` | — | — | Path to write the YAML report (default: stdout). --find only. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
+| `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
 
 ## `athenaeum dedupe wiki-pages`
 
@@ -989,8 +989,11 @@ Write description: onto pages that lack it — batched LLM summaries through the
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | — | — | Decide at most N pages this pass (the rest are reported 'undecided'). Re-run to continue — already-described pages are skipped, so successive runs drain the backlog. |
 | `--mechanical` | off (flag absent) | — | Derive each description from the page's opening paragraph instead of an LLM call. Free and instant; lower quality on pages whose first paragraph is not a summary. |
+| `--needs-person` | off (flag absent) | — | With --stale, also list each page that names an ended employer but is not changed, with the reason and the held jobs. |
+| `--only` | — | — | With --stale, change only the pages named in FILE, one path below wiki/ per line. A tab and a new text after it allows that text only. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--sample` | `0` | — | Print the first N decided descriptions (dry-run review aid). |
+| `--stale` | off (flag absent) | — | Instead of filling empty descriptions, replace one that says no more than a job the history says has ended with the jobs it says are held, keeping the first old text in description_previous. No LLM call. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum dimensions`

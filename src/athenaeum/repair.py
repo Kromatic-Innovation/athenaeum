@@ -49,6 +49,7 @@ from athenaeum.frontmatter_edit import (
     witnessed_source_fields,
     yaml_scalar_literal,
 )
+from athenaeum.models import _safe_load_frontmatter
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -279,7 +280,7 @@ def repair_tag_indent(
             return None
         # Validate the rewrite parses before recording / writing
         try:
-            meta = yaml.safe_load(new_fm)
+            meta = _safe_load_frontmatter(new_fm)
         except yaml.YAMLError as exc:
             report.errors.append((path, f"still_broken: {str(exc)[:80]}"))
             return None
@@ -308,7 +309,7 @@ _VALUE_QUOTING_RE = re.compile(
 
 def _yaml_parses(fm: str) -> bool:
     try:
-        yaml.safe_load(fm)
+        _safe_load_frontmatter(fm)
         return True
     except yaml.YAMLError:
         return False
@@ -742,7 +743,7 @@ def backfill_sources(
             return "skip"
         fm, body = parts
         try:
-            meta = yaml.safe_load(fm)
+            meta = _safe_load_frontmatter(fm)
         except yaml.YAMLError as exc:
             report.errors.append((path, f"unparseable_frontmatter: {str(exc)[:80]}"))
             return "skip"
@@ -840,7 +841,7 @@ def backfill_sources(
         # Validate the rewrite parses (and the new source scalar is legal)
         # before recording/writing — mirror the legacy-slug safeguard.
         try:
-            reparsed = yaml.safe_load(new_fm)
+            reparsed = _safe_load_frontmatter(new_fm)
             if not isinstance(reparsed, dict):
                 raise ValueError("frontmatter no longer a mapping")
             if new_source is not None and parse_source(new_source) is None:

@@ -73,12 +73,15 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _refuse_external_wiki_root, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _refuse_external_wiki_root,
+    _resolve_knowledge_root,
+    wiki_root_location,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import (
     facade_for,
     load_config,
-    location_of,
     records_root_for_read,
 )
 
@@ -112,10 +115,8 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     store = facade_for(knowledge_root, config)
     location: str | None = None
     if args.wiki_root is not None:
-        try:
-            location = location_of(store, args.wiki_root, "wiki")
-        except TypeError as exc:  # the folder is not a wiki location of the store
-            sys.stderr.write(f"error: wiki surface is not a wiki root: {exc}\n")
+        location = wiki_root_location("surface-divergence", store, args.wiki_root)
+        if location is None:
             return EXIT_SURFACE_UNREADABLE
     report = spec.compute(store, contacts_root, None, location)
 
