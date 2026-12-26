@@ -293,6 +293,40 @@ class TestPhase2aStrictness:
         with pytest.raises(ValidationError):
             llm_schemas.Tier2ClassifyResponse.model_validate([{"entity_type": "org"}])
 
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {"candidate_uid": "abc123", "observations": "Leads the project."},
+            {"candidate_uid": 19052, "observations": "x", "category": None, "confidence": "low"},
+        ],
+        ids=["hint", "hint-with-category"],
+    )
+    def test_tier2_accepts_the_person_hint_shape(
+        self, item: dict[str, object], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger=_SCHEMA_LOGGER):
+            llm_schemas.observe_tier2_classify(
+                [{"name": "Acme", "entity_type": "org"}, item], call_site="t"
+            )
+        assert _mismatch_records(caplog) == []
+
+    @pytest.mark.parametrize(
+        ("item", "cls"),
+        [
+            ({"candidate_uid": None, "observations": "x"}, "MISMATCH_MISSING_REQUIRED"),
+            ({"observations": "x"}, "MISMATCH_MISSING_REQUIRED"),
+            ({"candidate_uid": "a", "surprise": 1}, "MISMATCH_EXTRA_KEYS"),
+        ],
+        ids=["null-uid", "neither", "hint-extra-key"],
+    )
+    def test_tier2_still_reports_a_wrong_item(
+        self, item: dict[str, object], cls: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger=_SCHEMA_LOGGER):
+            llm_schemas.observe_tier2_classify([item], call_site="t")
+        (record,) = _mismatch_records(caplog)
+        assert f"classes={getattr(llm_schemas, cls)}" in record.getMessage()
+
     def test_tier2_pipeline_stays_behavior_neutral_under_the_tightened_schema(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

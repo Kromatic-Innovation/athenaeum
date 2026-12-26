@@ -188,6 +188,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
+- A `## ` heading from page text left unfenced in an old pending question is no longer reported as a malformed header, once per heading: the file gets one warning with a count, and a rewrite keeps the text under its question instead of dividing it off (athenaeum#4248).
 - An older process that keeps writing after `access log archive` drops the head record's archive note. `verify` now names that case (exit 4), `status` and `doctor` no longer report it sealed, and `access log reseal --apply` restores the note (athenaeum#4253).
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - `athenaeum repair --wiki-root <surface> --apply` writes to that surface; it used to rewrite the default `wiki/` (athenaeum#3919).
@@ -259,6 +261,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- An `ESCALATE:` reply to a section-level merge could replace a whole page with
+  whatever the model put after a `---` line. That reply now never writes to the
+  page; the returned text is kept in the queued question. As a last guard, any
+  merge that would cut a page's text (footnote definitions not counted) from 200
+  characters or more to under half is left unwritten and queued, with the raw
+  note and the refused text.
+- An answer's page edit that would cut the page to under half its text is now
+  added to the page as a note instead.
+- Text from a note or a model reply could be read as part of the decision
+  queue's own structure. It is now escaped as it is written, and text quoted in
+  a question can no longer be read as the question's own fields.
 - Two lists of the same items in different orders no longer raise a
   contradiction question when the order carries no conflict (athenaeum#4158).
   The comparator reads both lists from the pages, at the place the model
