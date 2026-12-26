@@ -287,7 +287,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "spend, runs the normal incremental ingest exactly as without this flag, with the "
         "firing trigger's name in the summary, and — on a clean non-dry-run completion — "
         "advances the reasoning-trigger last-run stamp used by the elapsed-interval and "
-        "nightly-backstop checks. A batch due for a poll fires too (batch-poll). "
+        "nightly-backstop checks. A batch due for a poll fires too (batch-poll), as does "
+        "a file whose batch error wait has ended (retry-due). "
         "This adds a control signal to the existing on-demand poke; "
         "it is not a second way for data to enter, and it never forces a full recompile "
         "(always --incremental's budgeted, resumable path).",
@@ -1096,19 +1097,17 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         summary["trigger"] = trigger_reason
         # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp,
         # which resets BOTH the elapsed-interval and nightly-backstop clocks, on
-        # a real (non-dry-run) run that compiled something, cleanly or up to its
-        # deadline (75), or that ended cleanly with nothing a tick could take now
+        # a real (non-dry-run) run that ended cleanly or at its deadline (75) and
+        # either compiled something or left nothing a tick could take now
         # (athenaeum#4192). A run that compiled nothing while such files wait
-        # never stamps, whatever its exit code, so it stays overdue. Neither does
-        # a poll-only tick: it ran no full compile. The backlog-size triggers are
+        # never stamps, so it stays overdue. Neither does a poll-only tick: it
+        # ran no full compile. The backlog-size triggers and the batch poll are
         # unaffected either way.
         if (
             not args.dry_run
             and not result.poll_only
-            and (
-                (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
-                or (result.exit_code == 0 and not result.takeable)
-            )
+            and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+            and (result.did_work or not result.takeable)
         ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))
@@ -1147,12 +1146,14 @@ def _evaluate_ingest_trigger(
     """
     from datetime import datetime, timezone
 
+    from athenaeum import batch_state
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
     from athenaeum.intake_waiting import held_raw_refs
     from athenaeum.librarian import (
         REASONING_TRIGGER_STAMP_NAME,
         _load_timestamp_stamp,
         librarian_stuck_file_threshold,
+        request_error_waits,
     )
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
@@ -1168,6 +1169,12 @@ def _evaluate_ingest_trigger(
     # athenaeum#4159: a raw the entity tier holds out for good (stuck, or refused
     # by a never-ingest class) is not backlog; a tick can never drain it.
     held = held_raw_refs(store, raws, stuck_threshold=librarian_stuck_file_threshold(config))
+    # athenaeum#4222: nor is one waiting after a batch request error.
+    waiting, due = request_error_waits(store, raws, config)
+    held = {**held, **dict.fromkeys(waiting, "request-error")}
+    # athenaeum#4192: nor is one already leased to a batch; the batch poll has it.
+    leased = batch_state.leased_refs(batch_state.resolve_cache_dir())
+    held = {**held, **dict.fromkeys(leased, "leased")}
     backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location
@@ -1185,7 +1192,12 @@ def _evaluate_ingest_trigger(
         config=config,
         quiesce=quiesce_state,
     )
-    if not decision.fired and decision.reason == "none" and _batch_poll_due(config):
+    # athenaeum#4222: a finished wait fires, or it would last until the next
+    # interval. A file already back in a batch is that batch's to poll.
+    idle = not decision.fired and decision.reason == "none"
+    if idle and due - set(held):
+        decision = TriggerDecision(fired=True, reason="retry-due")
+    elif idle and _batch_poll_due(config):
         decision = TriggerDecision(fired=True, reason="batch-poll")
     facts = {
         "backlog_files": backlog_files,
