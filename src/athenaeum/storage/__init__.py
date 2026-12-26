@@ -281,8 +281,6 @@ __all__ = [
     "as_store",
     "as_ref",
     "Resolved",
-    "StoreArg",
-    "resolve_store_arg",
     "IntakeRoot",
     "extra_intake_name",
     "intake_root_containing",
@@ -547,24 +545,11 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "refuse_if_any_moved": ("athenaeum.storage.facade", "refuse_if_any_moved"),
     "roots_more_private_than": ("athenaeum.storage.facade", "roots_more_private_than"),
     "as_ref": ("athenaeum.storage.facade", "as_ref"),
-    # athenaeum#3940: the transitional store-argument seam.
-    **dict.fromkeys(
-        (
-            "Resolved",
-            "as_store",
-            "resolve_store_arg",
-        ),
-        ("athenaeum.storage.transition", ""),
-    ),
+    "as_store": ("athenaeum.storage.facade", "as_store"),
+    "Resolved": ("athenaeum.storage.facade", "Resolved"),
     "StoreLease": ("athenaeum.storage.filestore", "Lease"),
     "StoreLeaseHeldError": ("athenaeum.storage.filestore", "LeaseHeldError"),
 }
-
-#: The type aliases of the transitional seam (athenaeum#3940). They are typing objects,
-#: not classes or functions, so they carry no ``__module__`` of their own and are kept
-#: out of the tables above, which pin each name to the module that defines it.
-_TRANSITION = "athenaeum.storage.transition"
-_TYPE_ALIASES = frozenset({"StoreArg"})
 
 _GIT = "athenaeum.storage.backends.git"
 #: Named by a variable, like every facade name above: the package itself has no import
@@ -653,8 +638,6 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.local")
     if name == "paths":
         return importlib.import_module("athenaeum.storage.paths")
-    if name in _TYPE_ALIASES:
-        return getattr(importlib.import_module(_TRANSITION), name)
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
         return getattr(importlib.import_module(module), attr or name)

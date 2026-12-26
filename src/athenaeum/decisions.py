@@ -1554,22 +1554,6 @@ def list_pending_decisions(
     return page
 
 
-def _wiki_arg(
-    store: storage.StorageFacade, location: str | None, wiki_dir: Path
-) -> storage.StoreArg | Path:
-    """What a caller that works on *store*'s wiki at *location* hands a receiver that still
-    takes a path or a store (athenaeum#3919).
-
-    The store, when *location* is its default wiki: the callee reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return store
-    return wiki_dir
-
-
 def _list_pending_decisions_unresolved(
     store: storage.StorageFacade | None = None,
     *,
@@ -1665,11 +1649,7 @@ def _resolve_value_refs(
 
     knowledge_root = store.directory("wiki", location=location).parent
     # The values are read through *store*: the store is the knowledge root, for its
-    # default wiki and for a surface's wiki alike (athenaeum#3919). A store over a
-    # bare wiki folder (a wiki path resolved while no store owned it) has no knowledge
-    # root and so no vault to read from: its listing shows the redaction marker.
-    if store.directory("wiki") == store.directory():
-        include_sensitive = False
+    # default wiki and for a surface's wiki alike (athenaeum#3919).
     config = None
     for position, item in enumerate(items):
         payload = item.get("payload")
@@ -1711,7 +1691,8 @@ def collect_unframed_decisions(
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_root = store.directory("wiki", location=location)
-    wiki_arg = _wiki_arg(store, location, wiki_root)
+    # Whether the queue is the store's own default wiki, not a surface of it.
+    default_wiki = location in (None, storage.DEFAULT_ADAPTER_NAME)
     resolver = SubjectResolver(store, location=location)
 
     # Issue athenaeum#1992: sync the unified store to the CURRENT legacy-file
@@ -1805,7 +1786,7 @@ def collect_unframed_decisions(
                 # A surface's ledger sits at that surface's root, not in the store's own wiki.
                 ledger_path=(
                     None
-                    if wiki_arg is store
+                    if default_wiki
                     else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
                 ),
             )
@@ -1817,7 +1798,7 @@ def collect_unframed_decisions(
             # A surface's ledger sits at that surface's root, not in the store's own wiki.
             ledger_path=(
                 None
-                if wiki_arg is store
+                if default_wiki
                 else wiki_root / POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME
             ),
         )
@@ -1856,14 +1837,8 @@ def collect_unframed_decisions(
     # (a store without it contributes nothing). Owner-only like the
     # proposal types above: a restricted caller sees no store's queue.
     # athenaeum#3919: *store*'s own configuration names the other stores, so they are
-    # joined through *store*, for its default wiki and for a surface alike. A store made
-    # over a bare wiki folder (its default wiki folder is its root; it has no surface) has
-    # no knowledge root whose configuration could name any, so it contributes nothing.
-    bare_wiki_store = (
-        location in (None, storage.DEFAULT_ADAPTER_NAME) and wiki_root == store.directory()
-    )
-    if not bare_wiki_store:
-        decisions += _store_decisions(store)
+    # joined through *store*, for its default wiki and for a surface alike.
+    decisions += _store_decisions(store)
     decisions = _list_held_fold_once(decisions)
     if include_held:
         return decisions

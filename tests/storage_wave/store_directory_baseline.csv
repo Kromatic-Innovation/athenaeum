@@ -109,10 +109,8 @@ decision_answers,_acquire_answer_run_lock,1
 decision_answers,_answers_dir_of,1
 decision_answers,_apply_dimension_proposal_answer,1
 decision_answers,_apply_loaded_answer,1
-decision_answers,_apply_quarantine_answer,2
 decision_answers,_decision_is_open,1
 decision_answers,_find_page_path_by_id,1
-decision_answers,_recorded_actor_refusal,2
 decision_answers,_resolve_auto_apply_effort_budget_breach,1
 decision_answers,check_pending_conflicts,1
 decision_answers,scan_overlapping_merge_proposals,1
@@ -125,9 +123,9 @@ decision_notify,maybe_notify,1
 decision_presentations,load_presentations,1
 decision_presentations,save_presentations,1
 decisions,SubjectResolver.__init__,1
-decisions,_resolve_value_refs,3
+decisions,_resolve_value_refs,1
 decisions,_store_decisions,1
-decisions,collect_unframed_decisions,2
+decisions,collect_unframed_decisions,1
 decisions,load_migrated_queue,1
 decisions,migrate_legacy_queues,1
 dedupe,_load_persons,1
@@ -186,8 +184,8 @@ intake,_raise_if_raw_root_is_actually_knowledge_root,1
 intake,_raw_view,1
 intake,check_raw_retention,1
 intake,discover_auto_memory_files,1
-intake,discover_raw_files,2
-intake,discover_shape_rule_extra_intake_files,2
+intake,discover_raw_files,1
+intake,discover_shape_rule_extra_intake_files,1
 intake,discover_store_raw_dirs,1
 intake,store_raw_dir,1
 intake,tier0_passthrough,1
@@ -244,7 +242,7 @@ page_recompile,find_recompile_candidates,1
 page_recompile_apply,_archive_oversize_notices_for_applied_plan,1
 page_recompile_apply,_remove_journal,1
 page_recompile_apply,_write_journal,1
-page_recompile_apply,compute_apply,3
+page_recompile_apply,compute_apply,1
 page_recompile_apply,rollback_stale_journal,1
 page_recompile_apply,write_apply,1
 page_recompile_nightly,run_nightly_page_recompile,1
@@ -261,7 +259,7 @@ page_relations,set_relation,1
 parked_recovery,_history,1
 parked_recovery,_raw_present,1
 parked_recovery,_write_raw,1
-pending_merges,_apply_fold_into_existing,3
+pending_merges,_apply_fold_into_existing,1
 pending_merges,_find_git_repo,1
 pending_merges,_rewrite_inbound_wikilinks,1
 pending_merges,find_identity_pages,1
@@ -297,7 +295,6 @@ raw_screening,committed_raw_with_values,1
 raw_screening,emit_hold_messages,1
 raw_screening,install_raw_hold,1
 raw_screening,knowledge_dir_is_git_repo,1
-raw_screening,make_raw_hold,1
 raw_screening,mark_processed,1
 raw_screening,raw_in_git_tree,1
 raw_screening,register_raw_root,2
@@ -428,7 +425,6 @@ sync_integrate,plan_repo_syncs,1
 tier_movement_proposals,default_tier_movement_proposals_ledger_path,1
 tier_movement_proposals,run_tier_movement_proposal_drafting,1
 tiers,_find_short_name_matches,1
-tiers,_perform_oversize_log_demote,2
 tiers,_retired_names_path,1
 tiers,attach_contradiction_writeback_copy,1
 tiers,schema_fragment_state,1

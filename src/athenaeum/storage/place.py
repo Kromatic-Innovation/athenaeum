@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.config import StorageConfigError
+from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import probe
 from athenaeum.storage.routing import (
     available_adapters,
@@ -54,7 +55,6 @@ from athenaeum.storage.routing import (
     resolve_adapter_for_class,
     vault_for_path,
 )
-from athenaeum.storage.transition import StoreArg, resolve_store_arg
 from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
@@ -148,10 +148,10 @@ def _issue(location: str, root: Path) -> Destination:
     return dest
 
 
-def _knowledge_path(store: StoreArg | None) -> Path:
+def _knowledge_path(store: StorageFacade | None) -> Path:
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    return resolve_store_arg(store, "knowledge_root").store.directory()
+    return as_store(store).directory()
 
 
 def _adapter_root(location: str, config: dict[str, Any] | None, knowledge_path: Path) -> Path:
@@ -165,7 +165,7 @@ def _adapter_root(location: str, config: dict[str, Any] | None, knowledge_path: 
 
 
 def record_destination(
-    store: StoreArg | None, config: dict[str, Any] | None, *, page_type: str
+    store: StorageFacade | None, config: dict[str, Any] | None, *, page_type: str
 ) -> Destination:
     """Where a whole record of *page_type* is kept.
 
@@ -183,7 +183,7 @@ def record_destination(
 
 
 def location_destination(
-    store: StoreArg | None, config: dict[str, Any] | None, *, location: str
+    store: StorageFacade | None, config: dict[str, Any] | None, *, location: str
 ) -> Destination:
     """The destination of the location called *location*, which an answer or an operator named.
 
@@ -202,7 +202,7 @@ def location_destination(
 
 
 def records_root_for_read(
-    store: StoreArg | None, config: dict[str, Any] | None, *, surface_class: str
+    store: StorageFacade | None, config: dict[str, Any] | None, *, surface_class: str
 ) -> Path:
     """The directory a reader opens to find the records of *surface_class* (athenaeum#3526).
 
@@ -219,7 +219,9 @@ def records_root_for_read(
     return record_destination(store, config, page_type=surface_class).root
 
 
-def vault_of_page(store: StoreArg | None, config: dict[str, Any] | None, page: Path) -> str | None:
+def vault_of_page(
+    store: StorageFacade | None, config: dict[str, Any] | None, page: Path
+) -> str | None:
     """The vault the whole page file *page* is under, ``None`` when no vault route holds it.
 
     Fails closed as :func:`athenaeum.storage.vault_for_path` does: a path the kernel
@@ -229,7 +231,7 @@ def vault_of_page(store: StoreArg | None, config: dict[str, Any] | None, page: P
 
 
 def field_destination(
-    store: StoreArg | None,
+    store: StorageFacade | None,
     config: dict[str, Any] | None,
     *,
     uid: str,
@@ -258,7 +260,7 @@ def field_destination(
 
 
 def value_class_destination(
-    store: StoreArg | None, config: dict[str, Any] | None, *, value_class: str
+    store: StorageFacade | None, config: dict[str, Any] | None, *, value_class: str
 ) -> Destination | None:
     """Where values of *value_class* found in text are kept; ``None`` when nothing places it.
 
@@ -279,21 +281,21 @@ def value_class_destination(
     return _issue(placed.location, root)
 
 
-def _page_type_of(store: StoreArg | None, config: dict[str, Any] | None, uid: str) -> str | None:
+def _page_type_of(
+    store: StorageFacade | None, config: dict[str, Any] | None, uid: str
+) -> str | None:
     """The ``type:`` of *uid*'s page, ``None`` when there is no page (or no type)."""
     # The module that resolves a uid to its page imports this package, so it is reached
     # through the resolver in routing that already names it (the import graph is acyclic).
     entity = importlib.import_module("athenaeum.storage.routing")._field_policy()
-    # athenaeum#3919: the reader takes a store; a path is resolved here, in storage. No
-    # store was always refused (resolving ``None`` raised the same ``TypeError``).
     if store is None:
         raise TypeError("a store is required to read a page type (athenaeum#3919)")
-    facade = resolve_store_arg(store, "knowledge_root").store
+    facade = as_store(store)
     return entity.entity_page_type(facade, config, uid) or None
 
 
 def remove_record_entry(
-    store: StoreArg | None,
+    store: StorageFacade | None,
     config: dict[str, Any] | None,
     *,
     uid: str,
@@ -319,10 +321,10 @@ def remove_record_entry(
     records = importlib.import_module("athenaeum.storage.routing")._field_policy()
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = resolve_store_arg(store, "knowledge_root")
-    knowledge_path = res.store.directory()
+    facade = as_store(store)
+    knowledge_path = facade.directory()
     placed = records.record_placement(
-        res.store, config, uid, field=field, reader=res.store.content_reader()
+        facade, config, uid, field=field, reader=facade.content_reader()
     )
     if placed.kind == "vault":
         names: list[str] = list(placed.targets)
@@ -335,7 +337,7 @@ def remove_record_entry(
     changed = False
     for name in names:
         changed |= records.delete_record_section(
-            res.store, config, uid, section, key, targets=(name,)
+            facade, config, uid, section, key, targets=(name,)
         )
     return changed
 

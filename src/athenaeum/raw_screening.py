@@ -217,7 +217,11 @@ def _ledger_object(
     cache_dir: Path | None,
 ) -> tuple[local.Area, str]:
     """The ``raw_screened`` area and the object name of the store's ledger."""
-    knowledge_dir = store.directory()
+    return _ledger_object_at(store.directory(), cache_dir)
+
+
+def _ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local.Area, str]:
+    """:func:`_ledger_object` for the store whose folder is *knowledge_dir*."""
     key = hashlib.sha256(
         str(local.probe(Path(knowledge_dir)).resolved).encode("utf-8")
     ).hexdigest()[:16]
@@ -237,7 +241,10 @@ def _load_ledger(
     store: storage.StorageFacade,
     cache_dir: Path | None = None,
 ) -> dict[str, dict[str, str]]:
-    area, name = _ledger_object(store, cache_dir)
+    return _ledger_entries(*_ledger_object(store, cache_dir))
+
+
+def _ledger_entries(area: local.Area, name: str) -> dict[str, dict[str, str]]:
     try:
         raw = _read_ledger_bytes(area, name)
     except (OSError, local.LocalRefusal):
@@ -344,8 +351,8 @@ def register_raw_root(
 ) -> None:
     """Record a run's own raw root so it is screened and held like ``raw/``.
 
-    *raw* is the run's raw directory as a store and the location in it (what
-    ``storage.resolve_store_arg(<raw root>, "raw_root")`` returns). Ignored when it is
+    *raw* is the run's raw directory as a store and the location in it
+    (``storage.Resolved(store, location)``). Ignored when it is
     the default ``raw/`` or lies outside the knowledge root (nothing there is in the
     repository a commit would capture).
     """
@@ -366,7 +373,11 @@ def _prefixes(
     store: storage.StorageFacade,
 ) -> list[str]:
     """Repository-relative raw roots: ``raw`` and any registered extra one."""
-    knowledge_dir = store.directory()
+    return _prefixes_at(store.directory())
+
+
+def _prefixes_at(knowledge_dir: Path) -> list[str]:
+    """:func:`_prefixes` for the store whose folder is *knowledge_dir*."""
     return [
         RAW_DIRNAME,
         *sorted(_EXTRA_RAW_ROOTS.get(local.probe(Path(knowledge_dir)).resolved, ())),
@@ -711,7 +722,7 @@ def mark_processed(
 
 
 def make_raw_hold(
-    store: storage.StorageFacade,
+    root_view: Callable[[], storage.DirView],
     config: dict[str, Any] | None,
 ) -> RawHold:
     """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
@@ -719,22 +730,23 @@ def make_raw_hold(
     Given the repository root and the changed paths under ``raw/``, returns those
     that are in scope and whose current bytes are neither marked screened nor
     marked processed. Reads only the files git reports as changed.
+
+    *root_view* gives a directory view of the knowledge root. It is called on every
+    commit: the hold is registered with the storage layer while a store is being built,
+    and outlives every store of that root, so it holds none (athenaeum#3919).
     """
-    knowledge_dir = store.directory()
     excluded = _out_of_scope_sources(config)
 
     def hold(repo: Path, rel_paths: list[str]) -> list[str]:
-        # Resolved again per call: the hold is registered with the storage layer and
-        # outlives the store it was built for (athenaeum#3919).
-        held_store = storage.as_store(knowledge_dir)
-        ledger = _load_ledger(held_store)
         # *repo* is the place this hold is registered for (the git backend looks a hold
-        # up by directory identity), so it is this store's directory: read it through
-        # the store's folder rather than the path the backend handed in (athenaeum#3919).
-        view = dir_view(knowledge_dir)
+        # up by directory identity), so it is the view's folder: read it through the view
+        # rather than the path the backend handed in (athenaeum#3919).
+        view = root_view()
+        ledger = _ledger_entries(*_ledger_object_at(view.root, None))
+        prefixes = _prefixes_at(view.root)
         held: list[str] = []
         for rel in rel_paths:
-            if not _in_scope(rel, excluded, _prefixes(held_store)):
+            if not _in_scope(rel, excluded, prefixes):
                 continue
             here = local.probe(Path(repo) / rel)
             if here.is_symlink or not here.is_file:
@@ -881,21 +893,26 @@ def emit_hold_messages(
     return messages
 
 
+def raw_hold_for(
+    root_view: Callable[[], storage.DirView], config: dict[str, Any] | None
+) -> RawHold | None:
+    """The hold *config* asks for over *root_view* (see :func:`make_raw_hold`), or ``None``."""
+    return make_raw_hold(root_view, config) if hold_active(config) else None
+
+
 def install_raw_hold(
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
 ) -> None:
-    """Register the hold with the store when it is active, clear it when it is not.
+    """Register the hold for *store*'s root when it is active, clear it when it is not.
 
-    *store* is the store, or the knowledge root's path: ``storage/routing.py`` calls this
-    while it builds the store, before any store is registered for the root.
+    ``storage/routing.py`` does the same while it builds a store, when there is no store
+    to pass here yet.
 
     A ``config`` of ``None`` leaves whatever is registered alone: a caller with no
     configuration to hand must not undo a hold the run installed.
     """
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    knowledge_dir = res.store.directory()
     if config is None:
         return
-    hold = make_raw_hold(res.store, config) if hold_active(config) else None
-    set_raw_hold(knowledge_dir, hold)
+    knowledge_dir = store.directory()
+    set_raw_hold(knowledge_dir, raw_hold_for(lambda: dir_view(knowledge_dir), config))
