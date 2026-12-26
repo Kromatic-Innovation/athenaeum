@@ -4671,15 +4671,82 @@ def join_claims(
     return first
 
 
+def past_cap_updates(
+    actions: Sequence[EntityAction], past_cap: Sequence[tuple[str, str]]
+) -> list[EntityAction]:
+    """An update for each person past the hint cap that *actions* has none for.
+
+    athenaeum#4307: a person the name match missed is asked about too. Added
+    before the relevance gate, which judges them like any update; none is written,
+    since :func:`hold_past_cap` takes them all out.
+    """
+    have = {a.existing_uid for a in actions if a.kind == "update"}
+    return [
+        EntityAction(
+            kind="update",
+            name=name,
+            entity_type="",
+            tags=[],
+            access="",
+            existing_uid=uid,
+            observations="",
+        )
+        for uid, name in past_cap
+        if uid not in have
+    ]
+
+
+def hold_past_cap(
+    actions: Sequence[EntityAction],
+    content: str,
+    past_cap: Sequence[tuple[str, str]],
+    aliases: Mapping[str, Sequence[str]],
+) -> tuple[list[EntityAction], dict[str, list[tuple[int, str]]]]:
+    """``(actions to write, passages by name to ask about)`` (athenaeum#4307).
+
+    A person past the hint cap is matched by name only, so the note was never
+    checked for what it says about them. Their update is not written; the
+    passages naming them go into a question instead.
+    """
+    names = dict(past_cap)
+    held = [a for a in actions if a.kind == "update" and a.existing_uid in names]
+    if not held:
+        return list(actions), {}
+    content = unicodedata.normalize("NFC", content)
+    pieces = _note_pieces(content)
+    firsts = Counter(name.split()[0].lower() for _uid, name in past_cap if name.split())
+    asked: dict[str, list[tuple[int, str]]] = {}
+    for action in held:
+        name = names[str(action.existing_uid)]
+        words = name.split()
+        first = words[0] if len(words) > 1 and firsts[words[0].lower()] == 1 else ""
+        found: set[int] = set()
+        others = (a for a in aliases.get(str(action.existing_uid), ()) if len(a) >= 3)
+        for called in (name, *others):
+            mentions, sections = _naming_pieces(
+                content, pieces, called, first if called == name else ""
+            )
+            found |= mentions | sections
+        # Matched some other way: the whole note, so that nothing is lost.
+        asked[name] = [
+            (pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(found)
+        ] or [(0, content)]
+    return [a for a in actions if a not in held], asked
+
+
 def left_out_escalations(
     actions: Sequence[EntityAction],
     left_out: Mapping[str, list[tuple[int, str]]],
     source_ref: str,
     people: Mapping[str, list[tuple[int, str]]] | None = None,
+    unchecked: Mapping[str, list[tuple[int, str]]] | None = None,
 ) -> list[EscalationItem]:
     """At most one question for a note, when passages naming its pages did not fit.
 
-    It lists the pages and carries each left-out passage once.
+    It lists the pages and carries each left-out passage once. *unchecked* is the
+    passages about people past the hint cap (athenaeum#4307): nothing of them was
+    written, so they are asked about in full, in more than one question if one
+    cannot hold them.
     """
     pages: list[str] = []
     passages: dict[int, str] = {}
@@ -4693,23 +4760,54 @@ def left_out_escalations(
         if name not in pages:
             pages.append(name)
         passages.update(rest)
-    if not pages:
+    for rest in (unchecked or {}).values():
+        passages.update(rest)
+    if not pages and not unchecked:
         return []
     note_discard("long_note_passages_left_out")
     text = "\n\n".join(passages[at].strip() for at in sorted(passages))
+    asked = []
+    if unchecked:
+        asked.append(
+            "A note names more people than are checked at once. Nothing from it was "
+            f"written to the pages of: {', '.join(unchecked)}."
+        )
+    if pages:
+        asked.append(
+            "A long note names these pages in more places than a merge is given: "
+            f"{', '.join(pages)}. Each got the rest; the passages below did not all "
+            "reach them."
+        )
+    asked.append(
+        "Answering this question writes nothing to a page: a person must add what "
+        "matters by hand."
+    )
+    parts = _in_parts(text) if unchecked else [parked(text, source_ref)]
+    entity = pages[0] if pages else next(iter(unchecked or {}))
     return [
         EscalationItem(
             raw_ref=source_ref,
-            entity_name=pages[0],
+            entity_name=entity,
             conflict_type="principled",
             description=(
-                "A long note names these pages in more places than a merge is given: "
-                f"{', '.join(pages)}. Each got the rest; the passages below did not all "
-                "reach them. Answering this question writes nothing to a page: a person "
-                f"must add what matters by hand.\n\n{parked(text, source_ref)}"
+                " ".join(asked)
+                + (f" (part {n} of {len(parts)})" if len(parts) > 1 else "")
+                + f"\n\n{part}"
             ),
         )
+        for n, part in enumerate(parts, 1)
     ]
+
+
+def _in_parts(text: str) -> list[str]:
+    """*text* in pieces a question can hold, cut at a space where there is one."""
+    parts: list[str] = []
+    while len(text) > MAX_PARKED_OBSERVATION_CHARS:
+        at = text.rfind(" ", 1, MAX_PARKED_OBSERVATION_CHARS + 1)
+        at = at if at > 0 else MAX_PARKED_OBSERVATION_CHARS
+        parts.append(text[:at])
+        text = text[at:].lstrip()
+    return [*parts, text]
 
 
 #: Stable, greppable marker logged (WARNING) whenever a Tier-3 create

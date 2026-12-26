@@ -169,6 +169,7 @@ from athenaeum.tiers import (
     first_names,
     gate_create_name_classifications,
     hint_claim_cap,
+    hold_past_cap,
     join_claims,
     late_person_claims,
     late_person_passages,
@@ -178,6 +179,7 @@ from athenaeum.tiers import (
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
+    past_cap_updates,
     person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
@@ -2741,6 +2743,8 @@ def process_batch_run(
                     observations=excerpt,
                 )
             )
+        if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
+            st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``librarian.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
@@ -2754,8 +2758,14 @@ def process_batch_run(
                 discarded=_discarded_types,
             )
             _rel_drops.extend(_rel_update_drops)
+        st.actions, unchecked = hold_past_cap(
+            st.actions,
+            st.raw.content,
+            st.hint_set.past_cap,
+            person_aliases(person_registry, [uid for uid, _name in st.hint_set.past_cap]),
+        )
         st.address_escalations.extend(
-            left_out_escalations(st.actions, left_out, st.raw.ref, late_left)
+            left_out_escalations(st.actions, left_out, st.raw.ref, late_left, unchecked)
         )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything

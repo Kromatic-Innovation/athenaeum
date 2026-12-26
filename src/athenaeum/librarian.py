@@ -432,12 +432,14 @@ from athenaeum.tiers import (
     first_names,
     gate_create_name_classifications,
     hint_claim_cap,
+    hold_past_cap,
     join_claims,
     late_person_claims,
     left_out_escalations,
     note_excerpt,
     parked,
     partition_code_artifact_classifications,
+    past_cap_updates,
     person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
@@ -4618,6 +4620,9 @@ def process_one(
                 )
             )
 
+        if not _owner_only:
+            actions.extend(past_cap_updates(actions, hint_set.past_cap))
+
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by
         # that page's own type/tags/uid -- the Tier-3 relevance gate, shared
         # with ``batch.process_batch_run`` and run before any Tier-3 call.
@@ -4636,7 +4641,16 @@ def process_one(
                 if _rd.existing_uid in hint_decisions:
                     hint_decisions[_rd.existing_uid] = ("classify", "dropped")
 
-        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref, late_left))
+        # athenaeum#4307: after the relevance gate, so what it drops is not asked about.
+        actions, unchecked = hold_past_cap(
+            actions,
+            raw.content,
+            hint_set.past_cap,
+            person_aliases(person_registry, [uid for uid, _name in hint_set.past_cap]),
+        )
+        address_escalations.extend(
+            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked)
+        )
 
         if not actions:
             log.info("  No actions needed for %s", raw.ref)

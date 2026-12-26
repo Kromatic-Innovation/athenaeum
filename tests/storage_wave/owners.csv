@@ -185,6 +185,7 @@ wa2-models,tests/test_4282_update_without_uid.py
 wa2-models,tests/test_4292_long_notes.py
 wl1-wl3-librarian,tests/test_4298_batch_tier0.py
 wb23-spend-batch,tests/test_4303_late_people.py
+wa2-models,tests/test_4307_past_cap.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
