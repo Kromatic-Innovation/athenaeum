@@ -262,7 +262,12 @@ from athenaeum.models import (
     render_frontmatter,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
-from athenaeum.name_embeddings import NameCheckStopped, NameVectorCache
+from athenaeum.name_embeddings import (
+    NameCheckStopped,
+    NameModelUnavailable,
+    NameVectorCache,
+    embedder_installed,
+)
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import (
     NEVER_INGEST_TIER_ENTITY,
@@ -5591,9 +5596,13 @@ def _stuck_backoff_window_open(
     withholding a file forever on a ledger read the caller has no way to
     fix.
     """
-    window = _stuck_backoff_seconds(
-        int(entry.get("failures", 0)), base_seconds=base_seconds
-    )
+    if "waits" in entry:  # athenaeum#4222: a batch request error
+        waits = batch_state.backoff_seconds(int(entry["waits"]) + 1)
+        window = waits if base_seconds > 0 else 0
+    else:
+        window = _stuck_backoff_seconds(
+            int(entry.get("failures", 0)), base_seconds=base_seconds
+        )
     if window <= 0:
         return False
     last_failed = entry.get("last_failed")
@@ -5826,7 +5835,14 @@ def _record_stuck_failure(
             "first_failed": now_str,
             "escalated": False,
         }
+    if error == "NameCheckStopped":
+        # athenaeum#4190: what a release may take back, and what it must not.
+        entry["cache_failures"] = _cache_failures(entry) + 1
+        if entry.get("last_error") not in (None, error):
+            entry["other_error"] = entry["last_error"]
     entry["failures"] = int(entry.get("failures", 0)) + 1
+    entry.pop("waits", None)
+    entry.pop("faults", None)
     entry["last_failed"] = now_str
     entry["last_error"] = error
     if error_detail is not None:
@@ -5840,6 +5856,90 @@ def _record_stuck_failure(
         entry["escalated"] = True
         return entry
     return None
+
+
+#: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.
+_BATCH_REQUEST_ERROR = "BatchRequestError:"
+
+
+def _record_request_errors(
+    ctx: "RunContext",
+    errors: dict[str, tuple[Any, str, str, bool]],
+    done_refs: Iterable[str],
+) -> None:
+    """Put the files a batch errored into the stuck ledger (athenaeum#4222).
+
+    Every error makes the file wait, longer each time in a row. Only one about
+    the request itself counts toward setting it aside, and none does when every
+    request of its batch errored alike: those are counted in ``faults``, for a
+    person to look at. A file that compiled loses its entry.
+    """
+    from athenaeum.batch import is_about_the_request
+
+    ledger_wiki = _wiki_res_or_none(ctx)
+    if ctx.dry_run or ledger_wiki is None:
+        return
+    ledger = _load_stuck_ledger(*ledger_wiki)
+    cleared = [ref for ref in done_refs if ledger.pop(ref, None) is not None]
+    if not errors and not cleared:
+        return
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for ref, (raw, error_type, message, fault) in errors.items():
+        previous = dict(ledger.get(ref) or {})  # a copy: the call below mutates
+        if not previous or previous.get("hash") != _stuck_content_hash(raw):
+            previous = {}
+        about = not fault and is_about_the_request(error_type, message)
+        crossed = _record_stuck_failure(
+            ledger,
+            raw,
+            error=_BATCH_REQUEST_ERROR + error_type,
+            action="batch request",
+            threshold=threshold if about else sys.maxsize,
+            now=ctx.now,
+            error_detail=message[:500] or None,
+        )
+        entry = ledger[ref]
+        if not about:
+            entry["failures"] = int(previous.get("failures", 0))
+        entry["waits"] = int(previous.get("waits", 0)) + 1
+        entry.pop("faults", None)
+        if fault:
+            entry["faults"] = int(previous.get("faults", 0)) + 1
+        if entry["failures"] < threshold:
+            ctx.request_error_waiting.add(ref)
+        if crossed is not None:
+            _surface_newly_stuck(ctx, raw, crossed)
+    _write_stuck_ledger(
+        ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location
+    )
+
+
+def request_error_waits(
+    store: _storage.StorageFacade, raws: list[Any], config: dict[str, object]
+) -> tuple[set[str], set[str]]:
+    """``(waiting, due)`` refs of files a batch request errored (athenaeum#4222).
+
+    *waiting* cannot be taken yet; *due* have finished their wait. A file set
+    aside, or edited since, is in neither.
+    """
+    ledger = _load_stuck_ledger(store)
+    threshold = librarian_stuck_file_threshold(config)
+    base = librarian_stuck_file_backoff_base_seconds(config)
+    now = datetime.now(timezone.utc)
+    waiting: set[str] = set()
+    due: set[str] = set()
+    for raw in raws:
+        entry = ledger.get(raw.ref)
+        if (
+            entry is None
+            or "waits" not in entry
+            or int(entry.get("failures", 0)) >= threshold
+            or entry.get("hash") != _stuck_content_hash(raw)
+        ):
+            continue
+        busy = _stuck_backoff_window_open(entry, base_seconds=base, now=now)
+        (waiting if busy else due).add(raw.ref)
+    return waiting, due
 
 
 def _surface_newly_stuck(ctx: "RunContext", raw: Any, entry: dict[str, Any]) -> None:
@@ -6283,24 +6383,152 @@ def _name_vector_cache(ctx: "RunContext") -> NameVectorCache:
     )
 
 
+#: Times one file's content is retried because the name cache works again; a cache
+#: that passes the test write and then fails each run would otherwise retry for ever.
+_NAME_CHECK_RELEASES = 2
+
+#: Runs a file waits for an installed embedding model that does not answer, before
+#: it is compiled with the documented no-match instead.
+_NAME_MODEL_WAITS = 3
+
+
+def _cache_failures(entry: dict[str, Any]) -> int:
+    """How many of a stuck-ledger entry's failures an unusable name cache caused."""
+    counted = entry.get("cache_failures")
+    if isinstance(counted, int):
+        return counted
+    # An entry from before the count was kept: only its last failure is known.
+    return 1 if entry.get("last_error") == "NameCheckStopped" else 0
+
+
+def _releases(entry: dict[str, Any]) -> int:
+    """Times a stuck-ledger entry has been released; 0 for anything but a number."""
+    count = entry.get("releases")
+    return count if isinstance(count, int) else 0
+
+
 def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any]]) -> int:
-    """Forget failures recorded only because the name cache could not be used.
+    """Take back the failures recorded only because the name cache could not be used.
 
     athenaeum#4190: once the cache takes writes again the file can get through,
-    so it is tried again. Returns the number of entries dropped from *ledger*.
+    so it is tried again, at most :data:`_NAME_CHECK_RELEASES` times. Failures of
+    any other kind stay counted. Returns the number of entries changed.
     """
     held = [
-        ref for ref, entry in ledger.items() if entry.get("last_error") == "NameCheckStopped"
+        entry
+        for entry in ledger.values()
+        if _cache_failures(entry) > 0 and _releases(entry) < _NAME_CHECK_RELEASES
     ]
     if not held or not _name_vector_cache(ctx).usable():
         return 0
-    for ref in held:
-        del ledger[ref]
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for entry in held:
+        entry["releases"] = _releases(entry) + 1
+        entry["failures"] = max(0, int(entry.get("failures", 0)) - _cache_failures(entry))
+        entry["cache_failures"] = 0
+        entry["escalated"] = bool(entry.get("escalated")) and entry["failures"] >= threshold
+        other = entry.pop("other_error", None)
+        if not entry["failures"]:
+            for key in ("last_failed", "last_error", "last_error_detail", "last_action"):
+                entry.pop(key, None)
+        elif entry.get("last_error") == "NameCheckStopped" and other:
+            entry["last_error"] = other
+            entry.pop("last_error_detail", None)
     log.info(
-        "librarian: name embedding cache usable again; retrying %d file(s) held for it",
+        "librarian: name embedding cache usable again; %d file(s) no longer held for it",
         len(held),
     )
     return len(held)
+
+
+def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
+    """Runs the file at *raw*'s path has already waited for the embedding model.
+
+    Counted by path, not content, so a file edited before every run still gets
+    through.
+    """
+    count = ledger.get(raw.ref, {}).get("model_waits")
+    return count if isinstance(count, int) else 0
+
+
+def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
+    """The embedding model answered: no file is waiting for it any more."""
+    for ref, entry in list(ledger.items()):
+        if entry.pop("model_waits", None) and set(entry) <= {"hash", "failures", "escalated"}:
+            if not entry.get("failures"):
+                del ledger[ref]
+
+
+def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
+    """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
+    for entity in created:
+        ctx.uncompared_unsaved[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
+    ctx.names_not_compared += len(created)
+    _save_uncompared(ctx)
+
+
+def _save_uncompared(ctx: "RunContext") -> None:
+    """Write the noted pages down. A failed write keeps them for a later attempt."""
+    if not ctx.uncompared_unsaved:
+        return
+    wiki = _wiki_res(ctx)
+    try:
+        waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
+        waiting.update(ctx.uncompared_unsaved)
+        written = stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
+    except Exception:
+        # The pages are already written: stopping here would compile their raw again.
+        log.exception("could not note the pages created without a name comparison")
+        return
+    if written:
+        ctx.uncompared_unsaved.clear()
+
+
+def _queue_uncompared_pages(ctx: "RunContext") -> None:
+    """Compare the pages left uncompared, once the embedding model answers."""
+    if ctx.dry_run:
+        return
+    _save_uncompared(ctx)
+    if ctx.deadline_exceeded():
+        return
+    wiki = _wiki_res(ctx)
+    try:
+        from athenaeum.name_collisions import queue_uncompared_names
+
+        if not stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location):
+            return
+        names = _name_vector_cache(ctx)
+        names.stop_at(run=ctx.run_deadline)
+        cached = names.embedder(entity_resolution.embed_texts)
+
+        def within_deadline(texts: list[str]) -> Any:
+            try:
+                return cached(texts)
+            except NameCheckStopped as exc:
+                # What was embedded is stored; a later run carries on.
+                log.info("librarian: late duplicate-name check: %s", exc)
+                return None
+
+        counts = queue_uncompared_names(
+            wiki.store,
+            location=wiki.location,
+            embedder=within_deadline,
+            config=ctx.config,
+            should_stop=ctx.deadline_exceeded,
+        )
+        log.info("librarian: late duplicate-name check %s", counts)
+    except Exception:
+        log.exception("late duplicate-name check failed; continuing run")
+
+
+def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
+    """Count one wait. It is not a failure: it never makes a file stuck."""
+    entry = ledger.get(raw.ref)
+    waits = _model_waits(ledger, raw)
+    content_hash = _stuck_content_hash(raw)
+    if not entry or entry.get("hash") != content_hash:
+        entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
+    entry["model_waits"] = waits + 1
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
@@ -6449,7 +6677,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
                 )
                 n_stuck += 1
                 held = True
-            elif failures > 0 and _stuck_backoff_window_open(
+            elif _stuck_backoff_window_open(
                 entry, base_seconds=backoff_base, now=now
             ):
                 ctx.backoff_skipped_files.append(raw.ref)
@@ -6465,6 +6693,12 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             # Content unchanged but not (yet) stuck/in-backoff falls through
             # to the never-ingest check below, same as a file with no stuck
             # entry at all -- a file is never held out twice.
+        if (
+            held
+            and str((entry or {}).get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
+            and int((entry or {}).get("failures", 0)) < threshold  # not set aside
+        ):
+            ctx.request_error_waiting.add(raw.ref)
         if not held:
             ni_entry = ni_ledger.get(raw.ref)
             if ni_entry is not None and ni_entry.get("hash") == _stuck_content_hash(raw):
@@ -7185,6 +7419,12 @@ class RunContext:
     name_cut_refs: list[str] = field(default_factory=list)
     name_fill_progress: tuple[int, int] | None = None
     name_cache_unavailable: str | None = None
+    #: athenaeum#4190: of ``deferred_refs``, the files held for the embedding model.
+    name_model_refs: list[str] = field(default_factory=list)
+    #: athenaeum#4190: pages this run created without a name comparison.
+    names_not_compared: int = 0
+    #: Such pages not yet written to the waiting list (a failed write).
+    uncompared_unsaved: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Issue athenaeum#1144: refs whose Batch API submission was still running when
     # the run's wall-clock deadline arrived. Batch transport only. Distinct
     # from BOTH neighbours above: ``failed_files`` means "retry from scratch",
@@ -7225,6 +7465,8 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4222: refs waiting because a batch request errored.
+    request_error_waiting: set[str] = field(default_factory=set)
     #: athenaeum#4192: collect pending batches and compile nothing else.
     poll_only: bool = False
     #: athenaeum#4189: batches this run did not poll because they are backing off.
@@ -10973,6 +11215,8 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     """
     if not _path_is_dir(ctx.wiki_root):
         return
+    # athenaeum#4190: not gated on changed pages; it waits on the model.
+    _queue_uncompared_pages(ctx)
     if _skip_maintenance_scan(ctx, "name-collisions"):
         return
     _start = time.monotonic()
@@ -11731,6 +11975,16 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
     # athenaeum#4188: files of a batch whose handle could not be restored.
     if ctx.orphaned_refs:
         fields["orphan_held"] = len(ctx.orphaned_refs)
+    if ctx.request_error_waiting:
+        fields["request_error_waiting"] = len(ctx.request_error_waiting)
+    ledger_wiki = _wiki_res_or_none(ctx)
+    if ledger_wiki is not None:
+        stalled = stuck_ledger_mod.request_errors_needing_a_person(
+            _load_stuck_ledger(*ledger_wiki),
+            resolve_batch_failure_report_after(ctx.config),
+        )
+        if stalled:
+            fields["request_error_needs_person"] = len(stalled)
     handles = batch_state.load(batch_state.resolve_cache_dir()).values()
     held = ",".join(
         f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
@@ -11759,6 +12013,10 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
     if ctx.name_fill_progress is not None:
         stored, total = ctx.name_fill_progress
         fields["names_stored"] = f"{stored}/{total}"
+    if ctx.name_model_refs:
+        fields["name_model_down"] = str(len(ctx.name_model_refs))
+    if ctx.names_not_compared:
+        fields["names_not_compared"] = str(ctx.names_not_compared)
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields
@@ -11878,6 +12136,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
+    _record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -12031,6 +12290,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # there IS intake to schedule.
         pending_by_source: Counter = Counter()
         selected_by_source: Counter = Counter()
+        # athenaeum#4190: files beyond the window, to take when one in it has to
+        # wait for the embedding model and so does no work.
+        spare_raw: list[RawFile] = []
         if not ctx.raw_files:
             # An empty entity intake is no longer a whole-run early return
             # (issue athenaeum#461): auto-memory compiles independently of raw
@@ -12162,6 +12424,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # budget trip so the manifest reports the TRUE backlog, not just
             # the in-window remainder.
             ctx.beyond_window = n_candidates - len(ctx.raw_files)
+            if not ctx.targeted and not ctx.poll_only:
+                _taken = {r.ref for r in ctx.raw_files}
+                spare_raw = [r for r in _pre_window if r.ref not in _taken]
             if ctx.targeted:
                 # Issue athenaeum#3223: a named file the max_files window left out
                 # is deferred, never dropped silently.
@@ -12355,6 +12620,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
                     )
+                    _record_request_errors(
+                        ctx,
+                        outcome.request_errors,
+                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
+                    )
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -12466,6 +12736,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # athenaeum#3661: the drop ledger and quarantine live in the store.
                     _drops_store = _storage.facade_for(ctx.knowledge_root, ctx.config)
                     _names_prefilled = False
+                    _name_model_down = False
+                    #: Refs of the files being compiled without a name comparison.
+                    _unchecked: set[str] = set()
+                    _spare = iter(spare_raw)
+                    # The list grows while files wait for the model (below).
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -12523,7 +12798,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             not ctx.dry_run
                             and _stuck is not None
                             and _stuck.get("hash") == _raw_content_hash
-                            and 0 < int(_stuck.get("failures", 0)) < stuck_threshold
+                            and int(_stuck.get("failures", 0)) < stuck_threshold
                             and _stuck_backoff_window_open(
                                 _stuck,
                                 base_seconds=stuck_backoff_base_seconds,
@@ -12713,6 +12988,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
+                        _failed_before = getattr(index.name_vectors, "failed", False)
                         try:
                             # A deadline cuts the name fill at the entity
                             # phase's own end (athenaeum#4190).
@@ -12733,15 +13009,37 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 """Embed the page names before the run's first
                                 classify call, so a cut fill does not pay for
                                 classifying again; then arm this file's limit."""
-                                nonlocal _names_prefilled
+                                nonlocal _names_prefilled, _name_model_down
                                 names = index.name_vectors
                                 filled = names.fill_seconds
                                 if not _names_prefilled:
                                     _names_prefilled = True
                                     names.stop_at(run=run_deadline)
-                                    names.prefill(
+                                    answered = names.prefill(
                                         entity_resolution.embed_texts,
                                         _create_name_texts(index, valid_types),
+                                    )
+                                    # athenaeum#4190: a model that is down would
+                                    # make every new name look new.
+                                    _name_model_down = (
+                                        answered is False and embedder_installed()
+                                    )
+                                    if answered:
+                                        _clear_model_waits(stuck_ledger)
+                                # A model that stopped answering during an
+                                # earlier file is down too (athenaeum#4190).
+                                if names.failed and embedder_installed():
+                                    _name_model_down = True
+                                if _name_model_down:
+                                    _unchecked.add(raw.ref)
+                                    if _model_waits(stuck_ledger, raw) < _NAME_MODEL_WAITS:
+                                        raise NameModelUnavailable
+                                    log.warning(
+                                        "librarian: %s waited %d runs for the embedding "
+                                        "model; compiling it without the duplicate-name "
+                                        "comparison",
+                                        raw.ref,
+                                        _NAME_MODEL_WAITS,
                                     )
                                 names.stop_at(
                                     run=run_deadline,
@@ -12873,6 +13171,25 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     used=exc.used,
                                     limit=exc.limit,
                                 )
+                            continue
+                        except NameModelUnavailable:
+                            log.warning(
+                                "librarian: embedding model unavailable; deferring %s "
+                                "before any model call",
+                                raw.ref,
+                            )
+                            entity_heartbeat.tick(raw.ref)
+                            _record_model_wait(stuck_ledger, raw)
+                            ctx.deferred_refs.append(raw.ref)
+                            ctx.name_model_refs.append(raw.ref)
+                            ctx.note_outcome(raw, "deferred", "name-model-unavailable")
+                            # It cost no model call, so it does not use up a
+                            # place: the next file beyond the window gets it, and
+                            # a backlog uses up its waits together.
+                            _next = next(_spare, None)
+                            if _next is not None:
+                                ctx.raw_files.append(_next)
+                                ctx.beyond_window -= 1
                             continue
                         except NameCheckStopped as exc:
                             # athenaeum#4190: the check had no result, so nothing of
@@ -13038,6 +13355,22 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # (a lesson from the pre-review shape of this code —
                         # see RawFileOverBudgetError's docstring).
                         ctx.total_created += len(result.created)
+                        # The model may also have stopped during this file.
+                        # A file that needed no check (a structured record) is
+                        # not one of them, however long the model stays down.
+                        if (
+                            not ctx.dry_run
+                            and result.created
+                            and (
+                                raw.ref in _unchecked
+                                or (
+                                    not _failed_before
+                                    and getattr(index.name_vectors, "failed", False)
+                                    and embedder_installed()
+                                )
+                            )
+                        ):
+                            _record_uncompared(ctx, result.created)
                         ctx.total_updated += len(result.updated)
                         ctx.total_escalated += len(result.escalated)
                         ctx.total_skipped += len(result.skipped)
@@ -13398,6 +13731,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # ordinary call-count trip in the run summary.
                         degraded_reason = "spend ceiling exhausted"
                         manifest_reason = "spend-ceiling"
+                    elif len(ctx.name_model_refs) == len(ctx.deferred_refs):
+                        degraded_reason = "embedding model unavailable"
+                        manifest_reason = "name-model"
                     elif len(ctx.name_cut_refs) == len(ctx.deferred_refs):
                         degraded_reason = "create-name check time limit"
                         manifest_reason = "name-check"
@@ -15077,6 +15413,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     """
     # Resolved to a concrete bool by ``_resolve_run_config`` before any phase
     # runs (athenaeum#546: narrows ``bool | None`` — never fires for a valid run).
+    # A targeted run runs no wiki scan, so a failed note is retried here.
+    _save_uncompared(ctx)
     assert ctx.push_after_run is not None
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
