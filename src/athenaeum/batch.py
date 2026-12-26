@@ -171,6 +171,7 @@ from athenaeum.tiers import (
     hint_claim_cap,
     join_claims,
     late_person_claims,
+    late_person_passages,
     left_out_escalations,
     note_excerpt,
     parked,
@@ -2337,6 +2338,25 @@ def process_batch_run(
     # process_one: creates from tier-2, updates from tier-1 matches).
     parsed_any = False
     parse_tripped = False
+    def _defer_live_call(st: _FileState) -> bool:
+        """Defer *st*, with no call, when a limit is already reached (athenaeum#4303)."""
+        reason = (
+            f"API call budget {usage.api_calls}/{max_api_calls}"
+            if usage.api_calls >= max_api_calls
+            else spend.ceiling_tripped(
+                usage,
+                provider=provider,
+                config=config,
+                store=store,
+                cache_dir=effective_cache_dir,
+            )
+        )
+        if reason is None:
+            return False
+        log.warning("batch: %s before a live classify call — deferring %s", reason, st.raw.ref)
+        st.deferred = True
+        return True
+
     for st in [] if _t3_seeded else states:
         late_left: dict[str, list[tuple[int, str]]] = {}
         if st.failed or st.done or st.deferred or st.in_flight:
@@ -2417,6 +2437,8 @@ def process_batch_run(
             # truncation; one that still truncates leaves the file preserved
             # (never unlinked) for the next run.
             if t2_stats.truncated:
+                if _defer_live_call(st):
+                    continue
                 retry_names = [name for name, _, _ in st.matched]
                 try:
                     retry_entities, retry_stats = tier2_reclassify_larger_budget(
@@ -2467,12 +2489,20 @@ def process_batch_run(
             if st.hint_set.candidates:
                 # athenaeum#4303: as the sync transport, one live call, like the
                 # truncation retry above.
+                aliases = person_aliases(person_registry, st.hint_set.uids)
+                people = [
+                    (c["uid"], c["name"], aliases.get(c["uid"], ()))
+                    for c in st.hint_set.candidates
+                ]
+                # A call is made only for a person named past what was read.
+                if late_person_passages(st.raw.content, people)[1] and _defer_live_call(st):
+                    continue
                 late_stats = Tier2ParseStats()
                 try:
                     late, late_left = late_person_claims(
                         st.raw,
                         st.hint_set.candidates,
-                        person_aliases(person_registry, st.hint_set.uids),
+                        aliases,
                         [matched for matched, _, _ in st.matched],
                         valid_types,
                         valid_tags,

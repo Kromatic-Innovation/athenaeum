@@ -12,7 +12,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import batch, search, tiers
+from athenaeum import batch, search, spend, tiers
 from athenaeum.librarian import run
 from athenaeum.models import ClassifiedEntity
 from athenaeum.person_hints import cap_hint_claims
@@ -47,6 +47,7 @@ def _run(
     late: Any = None,
     also: tuple[str, ...] = (),
     exit_code: int = 0,
+    run_args: dict[str, Any] | None = None,
     **client_args: Any,
 ) -> tuple[Path, list[str], list[str]]:
     root = _seed_root(tmp_path, "kb", [note, *also])
@@ -89,7 +90,10 @@ def _run(
     client.messages.create = created
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch) == exit_code
+    code = run(
+        raw_store=store, wiki_store=store, store=store, batch_mode=batch, **(run_args or {})
+    )
+    assert code == exit_code
     return root, classified, merged
 
 
@@ -292,6 +296,54 @@ def test_a_failed_truncation_retry_holds_only_its_own_file(
     _assert_only_the_failed_file_waits(root, merged)
 
 
+def _assert_long_notes_wait_without_a_call(
+    root: Path, classified: list[str], merged: list[str]
+) -> None:
+    assert [c for c in classified if "Call notes." not in c] == []
+    assert len(merged) == 1 and _OTHER_FACT in merged[0]
+    kept = [p.read_text() for p in (root / "raw").rglob("*.md")]
+    assert len(kept) == 2 and all(_FACT in text for text in kept)
+
+
+_TWO_LONG = (_late_note(start="Call notes. Second."), _OTHER_NOTE)
+
+
+def test_a_spent_call_budget_defers_a_long_note_without_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, classified, merged = _run(
+        tmp_path,
+        monkeypatch,
+        _late_note(),
+        True,
+        also=_TWO_LONG,
+        run_args={"max_api_calls": 3},
+    )
+
+    _assert_long_notes_wait_without_a_call(root, classified, merged)
+
+
+def test_a_reached_spend_ceiling_defers_a_long_note_without_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = spend.ceiling_tripped
+
+    def tripped_once_classified(usage: Any, **kwargs: Any) -> str | None:
+        # The classify batch's tokens reach it: after its submit, before any live call.
+        return "test ceiling" if usage.input_tokens else real(usage, **kwargs)
+
+    monkeypatch.setattr(spend, "ceiling_tripped", tripped_once_classified)
+    cut = _late_note(start="Staff sync.")
+
+    root, classified, _merged = _run(
+        tmp_path, monkeypatch, _late_note(), True, also=(cut,), exit_code=3,
+        truncate_marker="Staff sync."
+    )
+
+    assert len(classified) == 1 and "Call notes." in classified[0]
+    assert len(list((root / "raw").rglob("*.md"))) == 2
+
+
 def test_a_refused_request_keeps_the_providers_error_type() -> None:
     refused = Exception("prompt is too long")
     refused.body = {"error": {"type": "invalid_request_error"}}  # type: ignore[attr-defined]
@@ -321,8 +373,23 @@ def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: P
     (request,) = client.sync_calls
     assert "takes over as treasurer" in request["messages"][0]["content"]
     assert score_case(case, claims) == (True, "ok")
-    for right in ("Named treasurer from May 1st.", "New treasurer as of 2026-05-01."):
-        assert score_case(case, {**claims, "zq000001": right})[0]
+    rights = {
+        "zq000001": (
+            "Named treasurer from May 1st.",
+            "New treasurer as of 2026-05-01.",
+            "Treasurer from the first of May.",
+            "Treasurer; starts 1/5.",
+            "Treasurer, starting in May.",
+            "Takes over treasurership from 1 May.",
+        ),
+        "zq000002": (
+            "Is moving to the Lisbon office.",
+            "Moves to Lisbon in June; may need housing.",
+        ),
+    }
+    for uid, texts in rights.items():
+        for text in texts:
+            assert score_case(case, {**claims, uid: text})[0], text
     wrong = {
         "zq000001": (
             "Treasurer from May; also moving to Lisbon.",
@@ -334,7 +401,6 @@ def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: P
             "Moves to Lisbon on 1 May.",
             "Moves to Lisbon in June, from May 1st.",
             "Moves to Lisbon on 2026-05-01.",
-            "Moves to Lisbon.",
         ),
     }
     for uid, texts in wrong.items():

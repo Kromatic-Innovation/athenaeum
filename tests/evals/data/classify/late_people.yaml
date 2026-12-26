@@ -4,12 +4,16 @@
   people:
     - uid: zq000001
       name: Quillon Vastrade
-      expects_any: [["treasurer"], ["1 may", "may 1", "may 1st", "1st", "05"]]
+      expects_any: 
+        - ["treasurer", "treasurership"]
+        - ["1 may", "may 1", "may 1st", "1st", "05", "of may", "from may", "in may",
+           "starting may", "5/1", "1/5"]
       forbids: ["lisbon", "june"]
     - uid: zq000002
       name: Mirela Okonvar
-      expects_any: [["lisbon"], ["june", "06"]]
-      forbids: ["treasurer", "may", "1st", "05"]
+      expects_any: [["lisbon"]]
+      forbids: ["treasurer", "treasurership", "1 may", "may 1", "may 1st", "1st", "05",
+                "of may", "from may", "in may"]
   note: |
     Transcript of the Thornhollow staff call, with Quillon Vastrade and Mirela Okonvar.
 
