@@ -102,41 +102,34 @@ _AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
 # A guard result, not a reason: the question has to be put again.
 _ASK_AGAIN = "ask-again"
 _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
-# athenaeum#4242: an answer in words counts only when it opens with one of these
-# forms and what follows is nothing, or a reason set off from it. A reason that
-# could turn the answer round, or name another one, means asking again.
-_SIDE_FORM_RE = re.compile(
-    r"^side (?P<side>[ab])(?P<paren> \([^)]*\))?"
-    r"(?P<phrase> is (?:the )?(?:more )?specific(?: claim| one| side)?)?"
+# athenaeum#4242: an answer in words is applied only as the bare verdict, or the
+# verdict followed by ``because`` and one plain sentence. No list of words can
+# catch every way of taking a verdict back, so anything else is asked again.
+_NEITHER_RE = re.compile(
+    r"^neither(?: side)?(?: (?:is )?(?:the )?more specific(?: claim| one)?)?[.!]?$"
 )
-_NEITHER_FORM_RE = re.compile(
-    r"^neither(?: side)?(?: (?:is )?(?:the )?more specific(?: claim| one)?)?"
-)
-_NO_CONFLICT_FORM_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)")
-_SUPERSEDES_FORM_RE = re.compile(r"^(?:side )?([ab]) supersedes (?:side )?([ab])")
-_REASON_RE = re.compile(r"^(?: ?[,:.;]| -| \u2014| \u2013|[-\u2014\u2013]| because\b)")
+# Plain ASCII words, with at most the closing full stop.
+_PLAIN_SENTENCE_RE = re.compile(r"^[a-z]+(?: [a-z]+)*\.?$")
+# Words that could take the verdict back, or ask for something to be done.
 _TURNS_IT_RE = re.compile(
-    r"\b(?:no|not|wrong|actually|maybe|but|except|only|doubt|a|b|moot|neither|supersedes)\b"
-    r"|other way|\?|side [ab]\b|no conflict"
+    r"\b(?:no|not|wrong|actually|maybe|but|except|only|doubt|a|b|moot|neither|supersedes"
+    r"|unless|if|dont|doesnt|didnt|isnt|arent|wasnt|cant|wont"
+    r"|other way|side [ab]|no conflict)\b"
+    r"|\b(?:set|use|ask|keep|please)(?:s|d|ed|ing)?\b"
+    r"|\b(?:delet|remov|merg|fold|renam|mov|updat|chang|archiv|retir|ignor|revers"
+    r"|opposit|incorrect)[a-z]*"
 )
 
 
-def _reason_after(rest: str) -> str | None:
-    """The reason *rest* gives, ``""`` for none, ``None`` when it is not one."""
-    if not rest or rest in (".", "!"):
-        return ""
-    set_off = _REASON_RE.match(rest)
-    if set_off is None:
+def _plain_reason(reason: str) -> str | None:
+    """*reason* without its full stop, or ``None`` when it may say more than why."""
+    if not _PLAIN_SENTENCE_RE.match(reason) or _TURNS_IT_RE.search(reason):
         return None
-    reason = rest[set_off.end() :].strip(" .!")
-    return None if _TURNS_IT_RE.search(reason) else reason
+    return reason.rstrip(".")
 
 
 def moot_reason(body: str) -> str | None:
-    """Why *body*, on one line, says there is nothing to decide, or ``None``.
-
-    ``moot`` stands alone, or gives its reason after ``because``.
-    """
+    """Why *body*, on one line, says there is nothing to decide, or ``None``."""
     lines = [line for line in body.splitlines() if line.strip()]
     if len(lines) != 1:
         return None
@@ -145,8 +138,7 @@ def moot_reason(body: str) -> str | None:
         return "nothing to apply"
     if not answer.startswith("moot because "):
         return None
-    reason = answer.removeprefix("moot because ").strip(" .!")
-    return None if _TURNS_IT_RE.search(reason) else reason
+    return _plain_reason(answer.removeprefix("moot because "))
 
 
 class _PageNames(Protocol):
@@ -171,33 +163,22 @@ def _first_line(answer_body: str) -> str:
     return ""
 
 
-def _opening_form(
-    answer: str, *, direction: bool, contradiction: bool, side_ids: list[str]
-) -> tuple[str, str]:
-    """*answer* as ``(accepted words, the reason that followed them)``.
+def _opening_form(answer: str, *, direction: bool) -> tuple[str, str]:
+    """*answer* as ``(verdict, the reason given for it)``.
 
-    Returns ``(answer, "")`` when it is not one of the forms with a reason; the
-    exact forms below it are then the only ones that match.
+    A verdict that retires a page takes no reason. Returns ``(answer, "")`` when
+    there is no reason to set aside; the exact forms then decide.
     """
-    for pattern, words in (
-        (_NO_CONFLICT_FORM_RE, "no conflict"),
-        (_NEITHER_FORM_RE if direction else None, "no conflict"),
-        (_SIDE_FORM_RE if direction else None, "{side}"),
-        (_SUPERSEDES_FORM_RE if contradiction else None, "{0} supersedes {1}"),
-    ):
-        match = pattern.match(answer) if pattern else None
-        if not match:
-            continue
-        groups = match.groupdict()
-        if paren := groups.get("paren"):
-            # A bracket may only repeat that side's own page.
-            own = side_ids["ab".index(groups["side"])]
-            if paren.strip(" ()") != own.lower().replace("_", " "):
-                return answer, ""
-        reason = _reason_after(answer[match.end() :])
-        if reason is None:
-            return answer, ""
-        return words.format(*match.groups(), **groups), reason
+    if direction and _NEITHER_RE.match(answer):
+        return "no conflict", ""
+    verdict, because, rest = answer.partition(" because ")
+    reason = _plain_reason(rest) if because else None
+    if reason is None:
+        return answer, ""
+    if _NO_CONFLICT_RE.match(verdict) or (direction and _NEITHER_RE.match(verdict)):
+        return "no conflict", reason
+    if (direction and _DIRECTION_RE.match(verdict)) or _CONFIRM_RE.match(verdict):
+        return verdict, reason
     return answer, ""
 
 
@@ -648,9 +629,7 @@ def _apply(
     is_contradiction = "actually conflict" in pq.description
     if why := moot_reason(body):
         return "closed", f"answered moot: {why}"
-    answer, reason_given = _opening_form(
-        answer, direction=is_direction, contradiction=is_contradiction, side_ids=ids
-    )
+    answer, reason_given = _opening_form(answer, direction=is_direction)
     because = f"; reason: {reason_given}" if reason_given else ""
 
     accepted = ['"no conflict"']

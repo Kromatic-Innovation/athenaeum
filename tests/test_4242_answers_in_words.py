@@ -31,8 +31,8 @@ def _open(kb: Path) -> list:
 @pytest.mark.parametrize(
     "said",
     [
-        "Side B (alpha-page) is the more specific claim: it covers more.",
-        "side b: it covers more.",
+        "Side B is the more specific claim because it covers more.",
+        "side b because it covers more",
     ],
 )
 def test_a_sentence_opening_with_a_side_is_applied_with_its_reason(
@@ -49,7 +49,9 @@ def test_a_sentence_opening_with_a_side_is_applied_with_its_reason(
     assert "it covers more" in _archive(kb)
 
 
-@pytest.mark.parametrize("said", ["Neither side is more specific: two things.", "no conflict"])
+@pytest.mark.parametrize(
+    "said", ["Neither side is more specific because they are two things.", "no conflict"]
+)
 def test_neither_records_no_refinement(
     kb: Path, capsys: pytest.CaptureFixture[str], said: str
 ) -> None:

@@ -1301,7 +1301,7 @@ def _evaluate_ingest_trigger(
 
 
 # athenaeum#4242: bump when a pass would settle a block an earlier one held.
-_ANSWER_PASS_RULES = "3"
+_ANSWER_PASS_RULES = "4"
 #: How long held answers go untried while nothing about them changes.
 _ANSWER_RETRY_HOURS = 24
 #: The share of a tick's time limit the answer pass may use.
@@ -1415,11 +1415,17 @@ def _apply_answers(
     before = _answers_to_apply(target, cache_dir)
     if not before.present or not (every_time or before.waiting or before.stale):
         return None
-    # A pass for new answers leaves alone what an earlier one dealt with, so a
-    # limited one gets on; the daily pass tries everything again.
+    # A pass leaves alone what an earlier one dealt with: a block while that one
+    # ran out of time or this one is only for new answers, an answer file until
+    # the daily retry of everything. So a limited pass always gets on.
     current = before.stamp.get("rules") == _ANSWER_PASS_RULES
-    skip = before.stamp.get("blocks") or [] if current and not (every_time or before.stale) else []
-    skip_files = before.stamp.get("files") or [] if skip else []
+    unfinished = current and bool(before.stamp.get("unfinished"))
+    skip = before.stamp.get("blocks") or [] if current else []
+    if not unfinished and (every_time or before.stale):
+        skip = []
+    skip_files = before.stamp.get("files") or [] if current else []
+    if not unfinished and before.stale:
+        skip_files = []
     stopped: list[bool] = []
     asked: set[str] = set()
 
@@ -1451,6 +1457,7 @@ def _apply_answers(
             skip_blocks=frozenset(skip),
             should_stop_files=_files_out_of_time,
             skip_files=frozenset(skip_files),
+            cache_dir=cache_dir,
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
@@ -1461,11 +1468,12 @@ def _apply_answers(
     files = [n for n in after if n not in arrived]
     if decisions.stopped:
         handled = {o.path.name for o in decisions.outcomes}
-        files = sorted(handled.union(before.stamp.get("files") or []).intersection(after))
+        files = sorted(handled.union(skip_files).intersection(after))
     stamp = {
         "rules": _ANSWER_PASS_RULES,
         "blocks": sorted(report.seen_blocks),
         "files": files,
+        "unfinished": bool(stopped),
         "present": before.present,
         # A skipped block was not tried: its daily retry stays due from before.
         "at": before.stamp.get("at") if skip else now_iso(),

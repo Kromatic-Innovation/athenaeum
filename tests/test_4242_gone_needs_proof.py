@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum import answers
+from athenaeum import answers, storage
+from athenaeum.answer_targets import Places
 from athenaeum.answers import IngestAnswersReport, parse_pending_questions
 from athenaeum.cli import main
 from tests.test_4242_answers_get_applied import (
@@ -416,3 +417,133 @@ def test_a_second_pass_that_finds_nothing_new_writes_nothing(
 
     assert _snapshot(root) == before
 
+
+
+# --- records on a sensitive surface ---------------------------------------------
+
+
+def _fold_with_excluded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: dict[str, bytes]
+) -> None:
+    root, wiki = _root(tmp_path)
+    _page(wiki / "aaaaaaaa-acme.md", "aaaaaaaa", "Acme")
+    excluded = root / "excluded"
+    excluded.mkdir()
+    for name, data in records.items():
+        (excluded / name).write_bytes(data)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    _pending(wiki, [_fold_block()])
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+    _later(monkeypatch, 25)
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+
+
+CONTACT = b"---\nidentifier: ada@example.org\n---\n"
+
+
+def _closed_fold(wiki_parent: Path) -> bool:
+    archive = wiki_parent / "knowledge" / "wiki" / "_pending_questions_archive.md"
+    return archive.exists() and "**Write-back**: closed" in archive.read_text("utf-8")
+
+
+def test_records_without_an_id_do_not_keep_everything_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fold_with_excluded(tmp_path, monkeypatch, {"contact-ada.md": CONTACT})
+
+    assert _closed_fold(tmp_path)
+
+
+SENSITIVE_HELD = {
+    "the page is there, renamed": {"other.md": b"---\nuid: bbbbbbbb\n---\n"},
+    "a file of that id": {"bbbbbbbb-x.md": CONTACT},
+    "a record that does not parse": {"c.md": b"---\nuid: bbbbbbbb\nx: [\n---\n"},
+    "a record that is not text": {"c.md": b"---\nuid: cccccccc\n---\n\xff\n"},
+}
+
+
+@pytest.mark.parametrize("case", SENSITIVE_HELD)
+def test_a_record_that_may_be_the_page_keeps_it_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _fold_with_excluded(tmp_path, monkeypatch, SENSITIVE_HELD[case])
+
+    assert not _closed_fold(tmp_path)
+
+
+def test_an_unreadable_record_keeps_it_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(tmp_path)
+    _page(wiki / "aaaaaaaa-acme.md", "aaaaaaaa", "Acme")
+    (root / "excluded").mkdir()
+    record = root / "excluded" / "locked.md"
+    record.write_bytes(CONTACT)
+    record.chmod(0)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    _pending(wiki, [_fold_block()])
+
+    try:
+        assert main(["ingest-answers", "--path", str(root)]) == 0
+        _later(monkeypatch, 25)
+        assert main(["ingest-answers", "--path", str(root)]) == 0
+    finally:
+        record.chmod(0o644)
+
+    assert not _closed_fold(tmp_path)
+
+
+def test_a_uid_with_a_leading_zero_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(tmp_path)
+    (wiki / "p1-person-1.md").unlink()
+    (wiki / "other-title.md").write_text(
+        "---\nuid: 01234567\ntype: person\nname: Other\n---\nB.\n", encoding="utf-8"
+    )
+    places = Places(storage.facade_for(root), None, raw=root / "raw", wiki=wiki)
+
+    assert "01234567" in places.page_state("01234567")
+
+
+def test_a_leading_zero_uid_on_a_record_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(tmp_path)
+    (root / "excluded").mkdir()
+    (root / "excluded" / "r.md").write_bytes(b"---\nuid: 01234567\n---\n")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    places = Places(storage.facade_for(root), None, raw=root / "raw", wiki=wiki)
+
+    assert "01234567" in places.page_state("01234567")
+
+
+@pytest.mark.parametrize(
+    ("since", "gone", "restarted"),
+    [("1970-01-01T00:05:00Z", False, True), ("2026-12-24T00:00:00Z", True, False)],
+)
+def test_a_first_sighting_over_a_year_old_starts_again(
+    tmp_path: Path, since: str, gone: bool, restarted: bool
+) -> None:
+    root, wiki = _root(tmp_path)
+    places = Places(storage.facade_for(root), None, raw=root / "raw", wiki=wiki)
+    block = f"**Write-back**: held \u2014 x is not found; seen missing since {since} (files wiki=1)"
+    now = "2026-12-26T00:00:00Z"
+
+    said, reason = places.judge(block, "x", lambda: "", now, pages=True)
+
+    assert (said, f"since {now}" in reason) == (gone, restarted)
+
+
+def test_within_a_day_of_the_first_sighting_nothing_is_searched(tmp_path: Path) -> None:
+    root, wiki = _root(tmp_path)
+    places = Places(storage.facade_for(root), None, raw=root / "raw", wiki=wiki)
+    block = (
+        "**Write-back**: held \u2014 x is not found; "
+        "seen missing since 2026-12-26T00:00:00Z (files wiki=1)"
+    )
+
+    def searched() -> str:
+        raise AssertionError("searched")
+
+    assert places.judge(block, "x", searched, "2026-12-26T23:00:00Z", pages=True)[0] is False
