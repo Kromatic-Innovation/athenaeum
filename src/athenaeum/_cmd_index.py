@@ -881,7 +881,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     knowledge_root = (
         local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
     )
-    raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
 
     # Issue athenaeum#1001: --evaluate-only is a SEPARATE lock-free public
@@ -1068,6 +1067,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
+        # athenaeum#3919: the one store the compile and the refresh run under. Opened
+        # here so a storage configuration that cannot be opened is reported as below.
+        store = facade_for(knowledge_root, cfg)
         # athenaeum#4046: an upgraded machine gets its body-address index from a run
         # that compiles. A store is opened only when the index has to be built.
         if not args.dry_run:
@@ -1078,14 +1080,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
             try:
                 if body_email_index_needs_build(wiki_root):
-                    upgrade_body_email_index(facade_for(knowledge_root, cfg), wiki_root)
+                    upgrade_body_email_index(store, wiki_root)
             except Exception as exc:  # noqa: BLE001 - never stop or fail a tick
                 logging.getLogger(__name__).warning(
                     "body-address index was not built: %s", type(exc).__name__
                 )
         # athenaeum#4242: answered questions first, under this lock, and before
         # the unchanged-intake shortcut inside ``ingest``.
-        run_limit: dict[str, int] = {}
+        run_limit: dict[str, Any] = {}  # run() keywords (max_runtime)
         if lock is not None and not isinstance(lock, int) and raw_targets is None:
             from athenaeum.librarian import librarian_max_runtime
 
@@ -1117,9 +1119,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         result = ingest(
             **clock,
             poll_due=trigger_reason == "batch-poll",
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            store=store,
             incremental=incremental,
             session=args.session,
             cache_dir=args.cache_dir,
@@ -1144,7 +1144,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
             # this run wrote is recallable without another command. Inside the
             # lock, as `run` does it; a dry run writes no index.
-            refresh_index_after_run(storage.facade_for(knowledge_root), args.cache_dir)
+            refresh_index_after_run(store, args.cache_dir)
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1881,9 +1881,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # nightly-run defaults (see the constants' docstrings in librarian.py).
     try:
         result = session_end(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             incremental=incremental,
             session=args.session,
             cache_dir=args.cache_dir,

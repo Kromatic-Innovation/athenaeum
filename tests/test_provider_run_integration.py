@@ -56,9 +56,7 @@ class TestBatchCliConflict:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             batch_mode=True,
         )
 
@@ -86,9 +84,7 @@ class TestClaudeCliWaivesApiKey:
         # No raw files to process → the run completes cleanly (rc 0) WITHOUT
         # tripping the api-key guard that would fire for the ``api`` backend.
         rc = run(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
         )
         assert rc == 0
 
@@ -113,9 +109,7 @@ class TestClaudeCliMissingBinaryPreflight:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
         )
         assert rc == 1
         assert any("not found" in r.getMessage().lower() for r in caplog.records)

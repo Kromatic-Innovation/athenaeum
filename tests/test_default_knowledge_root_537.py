@@ -54,5 +54,3 @@ def test_librarian_default_is_the_expanded_form_of_the_template() -> None:
     """librarian's runtime default is the pre-expanded config template."""
     # Byte-for-byte identical to the former ``Path.home() / "knowledge"`` literal.
     assert librarian.DEFAULT_KNOWLEDGE_ROOT == IMPORT_HOME / "knowledge"
-    assert librarian.DEFAULT_RAW_ROOT == IMPORT_HOME / "knowledge" / "raw"
-    assert librarian.DEFAULT_WIKI_ROOT == IMPORT_HOME / "knowledge" / "wiki"

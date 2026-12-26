@@ -58,7 +58,7 @@ def _merge_requests(
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch) == 0
+    assert run(store, batch_mode=batch) == 0
     return asked, root
 
 
@@ -224,7 +224,7 @@ def _whole_run(
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
     for _run_number in range(runs):
-        run(raw_store=store, wiki_store=store, store=store, batch_mode=batch)
+        run(store, batch_mode=batch)
     return root, asked
 
 
@@ -246,7 +246,7 @@ def test_an_unreadable_classification_keeps_the_note_and_is_not_paid_for_for_eve
     store = _store_over(root)
     before = len(asked)
     for _again in range(8):
-        run(raw_store=store, wiki_store=store, store=store, batch_mode=batch)
+        run(store, batch_mode=batch)
 
     assert _raws(root)
     # Backed off: eight more runs straight after do not each pay again.

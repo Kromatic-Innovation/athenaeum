@@ -706,7 +706,7 @@ def _run_loop(root: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     with _store_over(root) as st:
-        run(raw_store=st, wiki_store=st, store=st)
+        run(st)
     return client
 
 
@@ -914,9 +914,7 @@ def _loop_run(root: Path) -> dict:
     stats: dict = {}
     with _store_over(root) as st:
         run(
-            raw_store=st,
-            wiki_store=st,
-            store=st,
+            st,
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,

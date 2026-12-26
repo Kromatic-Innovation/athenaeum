@@ -58,7 +58,7 @@ def _run(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool) -> int:
     client = _FakeClient(_RESPONDER)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
-    return run(raw_store=store, wiki_store=store, store=store, batch_mode=batch, max_api_calls=20)
+    return run(store, batch_mode=batch, max_api_calls=20)
 
 
 def _root(tmp_path: Path, pages: list[tuple[str, str, str, str]]) -> Path:

@@ -390,14 +390,12 @@ class TestDrain:
             ks = open_test_store(kr)
             rc = drain.run_drain(
                 store=ks,
-                raw_store=ks,
-                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},
                 ledger_path=ledger,
                 backlog_fn=lambda _root: 5,
-                run_fn=lambda **_kw: 0,
+                run_fn=lambda *_a, **_kw: 0,
             )
         assert rc == 1
         text = " ".join(r.getMessage() for r in caplog.records)
@@ -413,14 +411,12 @@ class TestDrain:
             ks = open_test_store(tmp_path / "knowledge")
             rc = drain.run_drain(
                 store=ks,
-                raw_store=ks,
-                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},
                 ledger_path=tmp_path / "ledger.jsonl",
                 backlog_fn=lambda _root: 5,
-                run_fn=lambda **_kw: 0,
+                run_fn=lambda *_a, **_kw: 0,
             )
         assert rc == 1
         text = " ".join(r.getMessage() for r in caplog.records)
@@ -540,7 +536,7 @@ class TestHintFollowsTheSource:
         seen: list[tuple[object, object]] = []
         backlog = iter([5, 5, 0, 0])
 
-        def run_fn(**kw: object) -> int:
+        def run_fn(*args: object, **kw: object) -> int:
             seen.append(
                 (kw.get("spend_drain_budget"), kw.get("spend_max_usd_per_run_override"))
             )
@@ -549,8 +545,6 @@ class TestHintFollowsTheSource:
         ks = open_test_store(tmp_path / "knowledge")
         drain.run_drain(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_usd=7.0,
             max_files=None,
             config={},
@@ -639,14 +633,12 @@ class TestDrainStopNoteGuard:
             ks = open_test_store(tmp_path / "knowledge")
             rc = drain.run_drain(
                 store=ks,
-                raw_store=ks,
-                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},
                 ledger_path=ledger,
                 backlog_fn=lambda _root: 5,
-                run_fn=lambda **_kw: 0,
+                run_fn=lambda *_a, **_kw: 0,
             )
         assert rc == 1
         assert "Inspect wiki/_deferred_work.md" in " ".join(

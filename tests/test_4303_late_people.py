@@ -91,7 +91,7 @@ def _run(
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
     code = run(
-        raw_store=store, wiki_store=store, store=store, batch_mode=batch, **(run_args or {})
+        store, batch_mode=batch, **(run_args or {})
     )
     assert code == exit_code
     return root, classified, merged

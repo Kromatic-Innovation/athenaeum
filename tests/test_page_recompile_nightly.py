@@ -99,6 +99,7 @@ from athenaeum.page_recompile_queue import (
     plans_awaiting_approval,
     rejected_page_skip_reason,
 )
+from athenaeum.storage import facade_for
 from tests.test_page_recompile_apply import _BODY, _SUMMARY, _unit_ids, _write_page
 
 
@@ -368,9 +369,7 @@ class TestAC1PhasePlacementAndSkips:
             patch.object(librarian, "_run_page_recompile_phase") as spy,
         ):
             librarian.run(
-                raw_store=run_root / "raw",
-                wiki_store=run_root / "wiki",
-                store=run_root,
+                facade_for(run_root),
             )
         assert spy.call_count == 1
 
@@ -379,9 +378,7 @@ class TestAC1PhasePlacementAndSkips:
 
         with patch.object(librarian, "_run_page_recompile_phase") as spy:
             librarian.run(
-                raw_store=run_root / "raw",
-                wiki_store=run_root / "wiki",
-                store=run_root,
+                facade_for(run_root),
                 merge_only=True,
             )
         spy.assert_not_called()
@@ -391,9 +388,7 @@ class TestAC1PhasePlacementAndSkips:
 
         with patch.object(librarian, "_run_page_recompile_phase") as spy:
             librarian.run(
-                raw_store=run_root / "raw",
-                wiki_store=run_root / "wiki",
-                store=run_root,
+                facade_for(run_root),
                 cluster_only=True,
             )
         spy.assert_not_called()
@@ -419,9 +414,7 @@ class TestAC1PhasePlacementAndSkips:
             patch.object(librarian, "_run_finalize_phase", _spy("finalize", 0)),
         ):
             librarian.run(
-                raw_store=run_root / "raw",
-                wiki_store=run_root / "wiki",
-                store=run_root,
+                facade_for(run_root),
             )
         assert order.index("entity") < order.index("page-recompile")
         assert order.index("auto-memory") < order.index("page-recompile")

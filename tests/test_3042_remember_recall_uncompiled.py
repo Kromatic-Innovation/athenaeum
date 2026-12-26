@@ -114,9 +114,7 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         monkeypatch.setattr(lib, "run", lambda *a, **k: 1)  # compile fails
 
         result = lib.session_end(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             cache_dir=cache,
             backend="fts5",
         )
@@ -144,15 +142,13 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
 
         def pending() -> int | None:
             return lib._reindex_would_change(
-                store, store, cache_dir=cache, config=lib.load_config(knowledge), backend="fts5"
+                store, cache_dir=cache, config=lib.load_config(knowledge), backend="fts5"
             )
 
         assert pending()  # the raw note is not indexed yet
         monkeypatch.setattr(lib, "run", lambda *a, **k: 1)
         result = lib.session_end(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             cache_dir=cache,
             backend="fts5",
         )

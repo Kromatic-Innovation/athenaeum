@@ -104,50 +104,28 @@ def test_session_end_forwards_the_stores_it_was_given(
 
     def fake_ingest(*args: Any, **kwargs: Any) -> Any:
         seen["ingest"] = kwargs
+        seen["ingest_args"] = args
         return _Ingested()
 
     def fake_reindex(*args: Any, **kwargs: Any) -> tuple[str, int]:
         seen["reindex"] = kwargs
+        seen["reindex_args"] = args
         return ("fts5", 0)
 
     monkeypatch.setattr(librarian, "ingest", fake_ingest)
     monkeypatch.setattr(librarian, "reindex", fake_reindex)
-    librarian.session_end(raw_store=store, wiki_store=store, store=store, config={})
-    assert seen["ingest"]["store"] is store
-    assert seen["ingest"]["raw_store"] is store
-    assert seen["ingest"]["wiki_store"] is store
-    assert seen["reindex"]["store"] is store
-    assert seen["reindex"]["wiki_store"] is store
-    assert not {"raw_root", "wiki_root", "knowledge_root"} & set(seen["ingest"])
-    assert not {"wiki_root", "knowledge_root"} & set(seen["reindex"])
+    librarian.session_end(store, config={})
+    assert seen["ingest_args"] == (store,)
+    assert seen["ingest"]["wiki_location"] is None
+    assert seen["reindex_args"] == (store,)
+    assert seen["reindex"]["wiki_location"] is None
+    assert not {"raw_store", "wiki_store", "raw_root", "wiki_root"} & set(seen["ingest"])
     assert strict == []
 
 
-def test_session_end_still_forwards_paths_for_a_path_caller(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: dict[str, dict[str, Any]] = {}
-
-    class _Ingested:
-        exit_code = 0
-        noop = False
-        new_or_changed = 1
-        compiled = 1
-
-    monkeypatch.setattr(
-        librarian, "ingest", lambda *a, **k: seen.setdefault("ingest", k) and _Ingested()
-    )
-    monkeypatch.setattr(
-        librarian, "reindex", lambda *a, **k: seen.setdefault("reindex", k) and ("fts5", 0)
-    )
-    librarian.session_end(
-        raw_store=tmp_path / "raw",
-        wiki_store=tmp_path / "wiki",
-        store=tmp_path,
-        config={},
-    )
-    assert set(seen["ingest"]) >= {"raw_store", "wiki_store", "store"}
-    assert set(seen["reindex"]) >= {"wiki_store", "store"}
+def test_session_end_refuses_a_path(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="StorageFacade"):
+        librarian.session_end(tmp_path, config={})
 
 
 class _Idle:
@@ -172,33 +150,10 @@ def test_session_end_hands_the_staleness_preview_the_stores(
 
     monkeypatch.setattr(librarian, "_reindex_would_change", preview)
     librarian.session_end(
-        raw_store=store, wiki_store=store, store=store, config={}, dry_run=dry_run
+        store, config={}, dry_run=dry_run
     )
-    assert previews == [(store, store)]
+    assert previews == [(store,)]
     assert strict == []
-
-
-def test_session_end_hands_the_staleness_preview_paths_to_a_path_caller(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    previews: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(librarian, "ingest", lambda *a, **k: _Idle())
-
-    def preview(*args: Any, **kwargs: Any) -> int:
-        previews.append(args)
-        return 0
-
-    monkeypatch.setattr(librarian, "_reindex_would_change", preview)
-    librarian.session_end(
-        raw_store=tmp_path / "raw",
-        wiki_store=tmp_path / "wiki",
-        store=tmp_path,
-        config={},
-        dry_run=True,
-    )
-    assert [tuple(Path(each) for each in args) for args in previews] == [
-        (tmp_path, tmp_path / "wiki")
-    ]
 
 
 def _reindex_fixture(tmp_path: Path) -> tuple[Path, Path]:

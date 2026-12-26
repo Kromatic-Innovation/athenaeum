@@ -581,9 +581,7 @@ def test_a_sync_run_leaves_an_orphaned_batchs_files_claimed(
     assert _run(root) == 1
 
     run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         batch_mode=False,
     )
 

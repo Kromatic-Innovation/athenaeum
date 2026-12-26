@@ -44,6 +44,7 @@ import pytest
 
 from athenaeum.librarian import _stuck_content_hash, run
 from athenaeum.models import RawFile
+from athenaeum.storage import facade_for
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     load_stuck_ledger,
@@ -185,9 +186,7 @@ class TestOrphanReapedOnLibrarianRun:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=10,
             max_api_calls=100,
         )
@@ -254,9 +253,7 @@ class TestOrphanReapedOnLibrarianRun:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=10,
             max_api_calls=100,
         )

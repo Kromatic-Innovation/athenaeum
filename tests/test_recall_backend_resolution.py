@@ -54,6 +54,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_search_backend
+from athenaeum.storage import facade_for
 
 #: The resolver's own answer for "no yaml at all". Never typed as a literal
 #: here -- the issue puts changing the resolver's default explicitly out of
@@ -393,12 +394,12 @@ class TestHandBuiltConfigGetsResolverDefault:
         from athenaeum import librarian
 
         root = tmp_path / "kb"
-        wiki = _write_wiki(root)
+        _write_wiki(root)
         monkeypatch.setattr(search_mod, "build_vector_index", lambda *a, **k: 1)
         monkeypatch.setattr(search_mod, "build_fts5_index", lambda *a, **k: 1)
 
         backend_name, _pages = librarian.reindex(
-            root, wiki, cache_dir=tmp_path / "cache2", config={"auto_recall": True}
+            facade_for(root), cache_dir=tmp_path / "cache2", config={"auto_recall": True}
         )
 
         assert backend_name == SHIPPED_BACKEND

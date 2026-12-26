@@ -36,7 +36,7 @@ class TestNoLiveSessionGuardFlagReachesRun:
 
         captured: dict[str, object] = {}
 
-        def _fake_run(**kwargs: object) -> int:
+        def _fake_run(*args: object, **kwargs: object) -> int:
             captured.update(kwargs)
             return 0
 
@@ -67,7 +67,7 @@ class TestNoLiveSessionGuardFlagReachesRun:
 
         captured: dict[str, object] = {}
 
-        def _fake_run(**kwargs: object) -> int:
+        def _fake_run(*args: object, **kwargs: object) -> int:
             captured.update(kwargs)
             return 0
 
@@ -90,7 +90,7 @@ class TestNoLiveSessionGuardFlagReachesRun:
 
         captured: dict[str, object] = {}
 
-        def _fake_run(**kwargs: object) -> int:
+        def _fake_run(*args: object, **kwargs: object) -> int:
             captured.update(kwargs)
             return 0
 

@@ -41,7 +41,7 @@ from athenaeum.models import (
     WikiEntity,
 )
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import wiki_dir
+from athenaeum.storage import facade_for, wiki_dir
 from tests.reader_support import facade_over
 from tests.store_support import wiki_index, wiki_store
 from tests.test_batch_mode import (
@@ -392,9 +392,7 @@ def _entity_phase_batch(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def run_() -> None:
         code = run(  # batch.process_batch_run: put (page) + delete (raw)
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             batch_mode=True,
         )
         assert code == 0
@@ -419,9 +417,7 @@ def _collect_phase(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def run_() -> None:
         code = run(  # collected batch: process_batch_run-style put + raw delete
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             batch_mode=True,
         )
         assert code == 0

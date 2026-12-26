@@ -24,6 +24,7 @@ import pytest
 
 from athenaeum.librarian import _prioritize_caller_scoped_raw, ingest, run, session_end
 from athenaeum.models import RawFile
+from athenaeum.storage import facade_for
 
 
 def _raw(path: Path, ts: str = "20240410T120000Z", *, content_reader) -> RawFile:
@@ -161,9 +162,7 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=2,
             max_api_calls=100,
             entity_changed_paths={mine},
@@ -196,9 +195,7 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=2,
             max_api_calls=100,
         )
@@ -222,16 +219,14 @@ class TestEntryPointsThreadTheDelta:
 
         captured: dict = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 
         monkeypatch.setattr("athenaeum.librarian.run", fake_run)
 
         ingest(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             cache_dir=tmp_path / "cache",
         )
 
@@ -248,7 +243,7 @@ class TestEntryPointsThreadTheDelta:
 
         captured: dict = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 
@@ -256,9 +251,7 @@ class TestEntryPointsThreadTheDelta:
         monkeypatch.setattr("athenaeum.librarian.reindex", lambda *a, **k: ("kw", 0))
 
         session_end(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             cache_dir=tmp_path / "cache",
         )
 

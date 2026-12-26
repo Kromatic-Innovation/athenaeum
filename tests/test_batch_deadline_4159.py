@@ -360,9 +360,7 @@ def _run_setup(
 
 def _run(root: Path, **kwargs: Any) -> int:
     return run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         batch_mode=True,
         **kwargs,
     )

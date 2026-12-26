@@ -468,9 +468,7 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
         )
 
@@ -519,9 +517,7 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             allow_degraded=True,
         )
@@ -552,7 +548,7 @@ class TestDrainUnaffected:
         (root / "wiki").mkdir(parents=True)
         ledger = tmp_path / "spend.jsonl"
 
-        def _stub_run(**kwargs) -> int:
+        def _stub_run(*args: object, **kwargs) -> int:
             return 0
 
         def _stub_backlog(_root: Path) -> int:
@@ -563,8 +559,6 @@ class TestDrainUnaffected:
         ks = _store_over(root)
         rc = run_drain(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_usd=100.0,
             max_files=None,
             ledger_path=ledger,

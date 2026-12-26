@@ -226,9 +226,7 @@ class TestRunEndToEndLockThreading:
         lock = RunLock(root)
         with lock:
             rc = run(
-                raw_store=kstore,
-                wiki_store=kstore,
-                store=kstore,
+                kstore,
                 max_runtime=30,
                 lock=lock,
             )
@@ -250,9 +248,7 @@ class TestRunEndToEndLockThreading:
         lock = RunLock(root)
         with lock:
             rc = run(
-                raw_store=kstore,
-                wiki_store=kstore,
-                store=kstore,
+                kstore,
                 max_runtime=30,
                 lock=lock,
             )

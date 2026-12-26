@@ -83,6 +83,51 @@ default `wiki/` as well: `run` and `drain` refuse it when it is a link, with or 
 `--wiki-root`. `run` and `drain` also
 need a surface to sit directly under the knowledge directory.
 
+## I call `athenaeum.run` from my own code
+
+From 0.37.0 `run` takes the open store of the knowledge directory, not three folders.
+It has no default root, everything after the store is keyword-only, and a folder
+raises `TypeError`.
+
+Before:
+
+```python
+from pathlib import Path
+
+import athenaeum
+
+root = Path("~/knowledge").expanduser()
+athenaeum.run(
+    raw_store=root / "raw",
+    wiki_store=root / "wiki",
+    store=root,
+    dry_run=True,
+)
+```
+
+After:
+
+```python
+from pathlib import Path
+
+import athenaeum
+from athenaeum import storage
+
+root = Path("~/knowledge").expanduser()
+store = storage.facade_for(root)
+athenaeum.run(store, dry_run=True)
+```
+
+| You passed | Pass now |
+| --- | --- |
+| `raw_store=root / "raw" / "notes"` (a folder inside `raw/`) | `raw_folder="notes"` |
+| `wiki_store=root / "team"` (a declared surface) | `wiki_location=storage.location_of(store, root / "team", "wiki")` |
+| A raw or wiki folder outside the knowledge directory | Nothing: a store owns its raw intake and its wiki |
+
+`athenaeum run`, `drain` and `import-memory` do this for you. `athenaeum run
+--wiki-root` must name the `wiki/` folder or the root of a declared surface; any
+other folder exits 1 before the run lock.
+
 ## I want to upgrade to 0.36.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that
