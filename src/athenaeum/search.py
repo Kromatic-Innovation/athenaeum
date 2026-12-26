@@ -55,6 +55,7 @@ Shell hook scripts can call the module-level convenience functions
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import os
@@ -4367,16 +4368,94 @@ _EF_LOADED: bool = False  # True once we have tried to load (even if None)
 _EMBED_TEXTS_NONE_WARNED: bool = False
 
 
+#: Threads one embedding call may use. The embedder runs in the background on a
+#: machine someone is working on, so it takes a few cores, not all of them.
+_EMBED_THREADS = 2
+
+
+def _kept_model(base: type) -> Any:
+    """An instance of chromadb's model class *base*, held to :data:`_EMBED_THREADS`."""
+
+    class _Kept(base):
+        @functools.cached_property
+        def model(self) -> Any:
+            options = self.ort.SessionOptions()
+            options.log_severity_level = 3
+            options.graph_optimization_level = self.ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            options.intra_op_num_threads = _EMBED_THREADS
+            options.inter_op_num_threads = 1
+            return self.ort.InferenceSession(
+                os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME, "model.onnx"),
+                # As chromadb chooses: everything available except CoreML.
+                providers=[
+                    p for p in self.ort.get_available_providers() if p != "CoreMLExecutionProvider"
+                ],
+                sess_options=options,
+            )
+
+    return _Kept()
+
+
+def _pad_to_longest(model: Any, texts: list[str]) -> None:
+    """Pad *texts* to the longest of them, not to the model's 256 tokens.
+
+    chromadb pads every text to 256, so a page name costs as much as a page.
+    Padding is masked out of the vector, which differs only in float rounding.
+    """
+    if not texts or not hasattr(type(model), "tokenizer"):
+        return
+    model._download_model_if_not_exists()
+    tokenizer = model.tokenizer
+    tokenizer.no_padding()
+    longest = max(len(encoded.ids) for encoded in tokenizer.encode_batch(list(texts)))
+    tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=longest)
+
+
+class _KeptEmbedder:
+    """chromadb's default model, loaded once and used by one call at a time.
+
+    ``DefaultEmbeddingFunction`` builds a new tokenizer and ONNX session on every
+    call (athenaeum#4190). This keeps one instance of the same model class, so the
+    vectors are the same. The class is looked up on every call, as chromadb does,
+    so a replaced class is picked up.
+    """
+
+    def __init__(self, module: Any) -> None:
+        self._module = module
+        self._built: tuple[type, Any] | None = None
+        # The first call builds the session and tokenizer lazily, unguarded.
+        self._lock = threading.Lock()
+
+    def __call__(self, texts: list[str]) -> Any:
+        with self._lock:
+            base = self._module.ONNXMiniLM_L6_V2
+            if self._built is None or self._built[0] is not base:
+                self._built = (base, _kept_model(base))
+            model = self._built[1]
+            _pad_to_longest(model, texts)
+            return model(texts)
+
+
+def _kept_embedder(embedding_functions: Any) -> Any:
+    """The embedder to memoize; a chromadb laid out differently gets its default."""
+    try:
+        from chromadb.utils.embedding_functions import onnx_mini_lm_l6_v2 as minilm
+
+        minilm.ONNXMiniLM_L6_V2
+    except (ImportError, AttributeError):
+        return embedding_functions.DefaultEmbeddingFunction()
+    return _KeptEmbedder(minilm)
+
+
 def _get_ef() -> Any | None:
-    """Return a memoized chromadb DefaultEmbeddingFunction, or None."""
+    """Return the memoized embedding function (chromadb's default model), or None."""
     global _EF, _EF_LOADED
     if _EF_LOADED:
         return _EF
-    _EF_LOADED = True
     try:
         from chromadb.utils import embedding_functions
 
-        _EF = embedding_functions.DefaultEmbeddingFunction()
+        _EF = _kept_embedder(embedding_functions)
     except Exception as exc:  # noqa: BLE001 — ImportError, any chromadb init error: degrade to None
         _EF = None
         # Issue athenaeum#1032: one-time WARNING (the ``_EF_LOADED`` memo above already
@@ -4394,6 +4473,7 @@ def _get_ef() -> Any | None:
             type(exc).__name__,
             exc,
         )
+    _EF_LOADED = True
     return _EF
 
 
