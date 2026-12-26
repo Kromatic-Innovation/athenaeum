@@ -3982,16 +3982,16 @@ class EntityIndex:
             if existing is None or existing.type in GENERATED_PAGE_TYPES:
                 self._by_name[key] = entry
             return
-        self._pages_named.setdefault(key, set()).add(entry.path)
-        if uidless:
-            self._uidless_keys.add(key)
         if (
             self.locator.surfaces
             and existing is not None
             and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
             and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
         ):
-            entry = existing
+            return  # athenaeum#2617: nothing on a surface changes what the wiki holds
+        self._pages_named.setdefault(key, set()).add(entry.path)
+        if uidless:
+            self._uidless_keys.add(key)
         if key in self._uidless_keys and len(self._pages_named[key]) > 1:
             entry = IndexEntry(key, entry.path, entry.type)
         self._by_name[key] = entry
