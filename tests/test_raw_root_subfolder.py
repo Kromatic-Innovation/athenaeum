@@ -508,3 +508,31 @@ def test_a_raw_root_that_cannot_be_walked_never_means_all_of_raw(
     extra = ["--max-usd", "1", "--yes"] if command == "drain" else []
     main([command, "--knowledge-root", str(root), "--raw-root", str(odd), *extra])
     assert seen == []
+
+
+@pytest.mark.parametrize("command", ["run", "drain"])
+def test_a_raw_root_that_is_another_raw_location_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Only the default raw/ means all of the intake (athenaeum#3919).
+
+    If ``storage.location_of`` ever names a location other than the default for the
+    ``--raw-root`` folder, the command exits 1 before any work rather than running
+    over the store's default raw/ in that location's place.
+    """
+    root = _knowledge_root(tmp_path)
+    real_location_of = storage.location_of
+
+    def location_of(store, folder, namespace):
+        if namespace == "raw" and Path(folder) == root / "raw":
+            return "team-raw"
+        return real_location_of(store, folder, namespace)
+
+    monkeypatch.setattr("athenaeum.storage.location_of", location_of)
+    seen: list[str] = []
+    monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: seen.append("run") or 0)
+    monkeypatch.setattr(drain, "run_drain", lambda **_kw: seen.append("drain") or 0)
+    extra = ["--max-usd", "1", "--yes"] if command == "drain" else ["--dry-run"]
+    args = [command, "--knowledge-root", str(root), "--raw-root", str(root / "raw")]
+    assert main([*args, *extra]) == 1
+    assert seen == []

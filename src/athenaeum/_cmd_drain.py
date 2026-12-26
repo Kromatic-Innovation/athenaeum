@@ -118,6 +118,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import (
+        DEFAULT_ADAPTER_NAME,
         content_reader_for,
         facade_for,
         load_config,
@@ -177,10 +178,19 @@ def cmd_drain(args: argparse.Namespace) -> int:
     raw_folder = _local_storage.subfolder_of(raw_root, knowledge_root / "raw")
     if raw_folder is None:
         # Not a folder inside raw/: only raw/ itself may mean all of the intake.
+        # _refuse_external_raw_root above already refused any folder outside raw/, so
+        # another location of the store is refused here too, never drained as raw/.
         try:
-            location_of(facade_for(knowledge_root, config), raw_root, "raw")
+            location = location_of(facade_for(knowledge_root, config), raw_root, "raw")
         except TypeError as exc:
             print(f"error: `drain` --raw-root: {exc}", file=sys.stderr)
+            return 1
+        if location != DEFAULT_ADAPTER_NAME:
+            print(
+                f"error: `drain` --raw-root {raw_root} is raw location {location!r}, "
+                "not the store's raw/ folder or a folder inside it",
+                file=sys.stderr,
+            )
             return 1
     backlog = len(
         discover_raw_files(

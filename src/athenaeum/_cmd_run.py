@@ -417,10 +417,20 @@ def cmd_run(args: argparse.Namespace) -> int:
         raw_folder = local_storage.subfolder_of(raw_root, knowledge_root / "raw")
         if raw_folder is None:
             # Not a folder inside raw/: only raw/ itself may mean all of the intake.
+            # _refuse_external_raw_root above already refused any folder outside raw/,
+            # so another location of the store is refused here too, never run over
+            # the default raw/ in its place.
             try:
-                storage.location_of(store, raw_root, "raw")
+                location = storage.location_of(store, raw_root, "raw")
             except TypeError as exc:
                 print(f"error: `run` --raw-root: {exc}", file=sys.stderr)
+                return 1
+            if location != storage.DEFAULT_ADAPTER_NAME:
+                print(
+                    f"error: `run` --raw-root {raw_root} is raw location {location!r}, "
+                    "not the store's raw/ folder or a folder inside it",
+                    file=sys.stderr,
+                )
                 return 1
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
 
