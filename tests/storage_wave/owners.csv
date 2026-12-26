@@ -235,6 +235,7 @@ wb24-metrics,tests/test_backlog_price_sheet.py
 wb23-spend-batch,tests/test_batch_deadline_4159.py
 wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
+wb09-retire-erasure,tests/test_body_email_index_removal_4241.py
 wb03-pii-attribution,tests/test_body_email_index_roots_4046.py
 wb02-pii,tests/test_bounce_contract.py
 wb22-subjects-owner,tests/test_bounce_divergence.py
