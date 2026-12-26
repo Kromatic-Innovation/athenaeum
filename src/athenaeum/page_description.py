@@ -43,6 +43,7 @@ imports of the provider seam and the spend ledger, the convention
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -253,12 +254,15 @@ class PageOutcome:
     for every skip. ``reason`` is a closed vocabulary the report groups by:
     ``mechanical`` / ``llm`` (assignments) and ``already-described`` /
     ``no-frontmatter`` / ``empty-frontmatter`` / ``unparseable-frontmatter`` /
-    ``retired`` / ``thin-body`` / ``undecided`` (skips).
+    ``retired`` / ``thin-body`` / ``undecided`` (skips). The stale pass assigns
+    ``stale`` and skips ``unsafe-edit``.
     """
 
     path: Path
     description: str | None
     reason: str
+    #: The value being replaced (:func:`build_stale_description_report` only).
+    previous: str | None = None
 
     @property
     def assigned(self) -> bool:
@@ -576,6 +580,154 @@ def insert_description(text: str, description: str) -> str | None:
     return f'{text[:end]}{newline}description: "{value}"{text[end:]}'
 
 
+# --------------------------------------------------------------------------- #
+# A description that names a job the page's own data has ended (athenaeum#4290)
+# --------------------------------------------------------------------------- #
+
+#: Where a replaced description is kept, so it can be restored.
+PREVIOUS_FIELD = "description_previous"
+
+
+def _text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _names(description: str, organisation: str) -> bool:
+    """Whether *description* names *organisation*, as whole words, in any case."""
+    pattern = rf"(?<!\w){re.escape(organisation.casefold())}(?!\w)"
+    return re.search(pattern, " ".join(description.split()).casefold()) is not None
+
+
+def _is_stale(description: str, company: str, history: object) -> bool:
+    """Whether *description* names an ended employer and not the current one."""
+    if not company or _names(description, company) or not isinstance(history, list):
+        return False
+    held: dict[str, bool] = {}
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        organisation = _text(entry.get("organization_name"))
+        if organisation:
+            # Only an explicit ``current: false`` says a job ended.
+            key = organisation.casefold()
+            held[key] = held.get(key, False) or entry.get("current") is not False
+    named = [held[name] for name in held if _names(description, name)]
+    return bool(named) and not any(named)
+
+
+def current_role_description(meta: dict[str, Any]) -> str | None:
+    """The description that should replace *meta*'s stale one, or ``None``.
+
+    Stale means: the page has ``current_company``, the description names an
+    organisation whose history entries all say ``current: false``, and it names
+    neither ``current_company`` nor another organisation still held. No model is
+    asked. A page without ``current_title`` is left as it is.
+    """
+    description = meta.get("description")
+    company = _text(meta.get("current_company"))
+    title = _text(meta.get("current_title"))
+    history = meta.get("apollo_employment_history")
+    if not isinstance(description, str) or not title:
+        return None
+    if not _is_stale(description, company, history):
+        return None
+    value = normalize_description(f"{title} at {company.rstrip('.')}.")
+    # A value the shape rules change out of recognition would be rewritten again.
+    if value is None or _is_stale(value, company, history):
+        return None
+    return value
+
+
+def replace_description(text: str, new: str) -> str | None:
+    """Return *text* with its description replaced by *new*, the old one kept.
+
+    ``None`` unless the result reads back as the same frontmatter with only
+    ``description`` and :data:`PREVIOUS_FIELD` changed.
+    """
+    match = _FM_RE.match(text)
+    if match is None:
+        return None
+    before, _ = parse_frontmatter(text)
+    old = before.get("description") if before else None
+    if not isinstance(old, str):
+        return None
+    newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
+    lines = match.group(1).split("\n")
+    kept: list[str] = []
+    at: int | None = None
+    skipping = False
+    for line in lines:
+        bare = line.rstrip("\r")
+        if skipping and (not bare.strip() or bare[:1] in (" ", "\t")):
+            continue  # the rest of a folded or block value
+        skipping = bare.startswith(("description:", f"{PREVIOUS_FIELD}:"))
+        if bare.startswith("description:"):
+            at = len(kept)
+        if not skipping:
+            kept.append(bare)
+    if at is None:
+        return None
+    kept[at:at] = [
+        f'description: "{new}"',
+        f"{PREVIOUS_FIELD}: {json.dumps(old, ensure_ascii=False)}",
+    ]
+    updated = text[: match.start(1)] + newline.join(kept) + text[match.end(1) :]
+    after, _ = parse_frontmatter(updated)
+    if after != {**before, "description": new, PREVIOUS_FIELD: old}:
+        return None
+    return updated
+
+
+def build_stale_description_report(
+    store: StorageFacade, *, include_retired: bool = False, limit: int | None = None
+) -> DescriptionReport:
+    """Scan the wiki for descriptions :func:`current_role_description` replaces.
+
+    Only pages with a finding, or one that cannot be edited safely, are
+    recorded. Writes nothing.
+    """
+    report = DescriptionReport()
+    for path in discover_wiki_pages(store):
+        text = _read(path)
+        if text is None:
+            continue
+        report.scanned += 1
+        meta, _body = parse_frontmatter(text)
+        if not meta or (not include_retired and bool(meta.get("retired"))):
+            continue
+        value = current_role_description(meta)
+        if value is None:
+            continue
+        if replace_description(text, value) is None:
+            report.record(PageOutcome(path, None, "unsafe-edit"))
+        elif limit is not None and len(report.assignments) >= limit:
+            report.record(PageOutcome(path, None, "undecided"))
+        else:
+            report.record(PageOutcome(path, value, "stale", previous=meta["description"]))
+    return report
+
+
+def apply_stale_descriptions(report: DescriptionReport) -> int:
+    """Write every replacement in *report*. Returns the number of files changed.
+
+    Each page is checked again as it is now, so one that changed since the scan
+    and is no longer stale stays as it is.
+    """
+    changed = 0
+    for outcome in report.assignments:
+        text = _read(outcome.path)
+        if text is None:
+            continue
+        meta, _body = parse_frontmatter(text)
+        value = current_role_description(meta) if meta else None
+        updated = replace_description(text, value) if value else None
+        if updated is None:
+            continue
+        dir_view(outcome.path.parent).pages.put(outcome.path.name, updated.encode("utf-8"))
+        changed += 1
+    return changed
+
+
 def apply_description_backfill(report: DescriptionReport) -> int:
     """Write every assignment in *report*. Returns the number of files changed.
 
@@ -605,7 +757,12 @@ __all__ = [
     "DESCRIPTION_MAX_CHARS",
     "DescriptionReport",
     "PageOutcome",
+    "PREVIOUS_FIELD",
     "apply_description_backfill",
+    "apply_stale_descriptions",
+    "build_stale_description_report",
+    "current_role_description",
+    "replace_description",
     "build_description_report",
     "derive_description_from_body",
     "describe_pages",

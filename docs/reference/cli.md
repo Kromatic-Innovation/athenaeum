@@ -991,6 +991,7 @@ Write description: onto pages that lack it — batched LLM summaries through the
 | `--mechanical` | off (flag absent) | — | Derive each description from the page's opening paragraph instead of an LLM call. Free and instant; lower quality on pages whose first paragraph is not a summary. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--sample` | `0` | — | Print the first N decided descriptions (dry-run review aid). |
+| `--stale` | off (flag absent) | — | Instead of filling empty descriptions, replace one that names only an ended employer with the current title and company, keeping the old text in description_previous. No LLM call. Lists every page. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum dimensions`

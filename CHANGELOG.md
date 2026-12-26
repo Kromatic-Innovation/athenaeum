@@ -267,6 +267,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The person registry takes its pages from the scan that builds the entity index instead of reading every page a second time, and `reference` page names are embedded ahead even where the schema does not declare that type (athenaeum#4190).
 - A run logs how long each finalize step took, and the slow first builds of the contact-attribution context, contact index and related-page index (athenaeum#4190).
 - A run with no field correction pending no longer reads every page for the correction phase (athenaeum#4190).
+- A page `description` that names only an employer the page's own history says has ended can be replaced with the current title and company: `athenaeum description backfill --stale` lists the pages, `--apply` writes them, the old text is kept in `description_previous`, and no model is called (athenaeum#4290).
 - The default embedding model is loaded once per process and held to two threads, instead of being loaded again for every batch of names, and a batch is padded to its longest text instead of 256 tokens, which makes embedding page names many times faster; vectors differ only in float rounding (athenaeum#4190).
 - `athenaeum run --raw-root <knowledge-root>/raw/<folder>` no longer exits 1 with a `TypeError`
   (broken since 0.36.0, athenaeum#3919). A folder inside `raw/` now limits entity intake, shape

@@ -830,6 +830,7 @@ wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py
 wb23-spend-batch,tests/test_spend_account.py
 wb23-spend-batch,tests/test_spend_accounting_timezone.py
+wa2-models,tests/test_stale_description_4290.py
 wb26-ops-health,tests/test_status.py
 wa1-config,tests/test_storage.py
 wa2-models,tests/test_storage_discard.py

@@ -51,6 +51,9 @@ def cmd_description(args: argparse.Namespace) -> int:
 
     client: Any = None
     config: dict[str, Any] | None = None
+    if args.stale:
+        return _cmd_stale(args, knowledge_root, should_write)
+
     if not args.mechanical:
         from athenaeum.provider import build_llm_client
         from athenaeum.provider_gate import store_allowed_providers
@@ -139,6 +142,54 @@ def cmd_description(args: argparse.Namespace) -> int:
             lock.release()
 
 
+def _cmd_stale(args: argparse.Namespace, knowledge_root: Path, should_write: bool) -> int:
+    """``description backfill --stale`` (athenaeum#4290). No model is asked."""
+    from athenaeum.page_description import (
+        apply_stale_descriptions,
+        build_stale_description_report,
+    )
+    from athenaeum.storage import facade_for, load_config
+
+    store = facade_for(knowledge_root, None)
+    report = build_stale_description_report(
+        store, include_retired=args.include_retired, limit=args.limit
+    )
+    lock: "RunLock | int | None" = None
+    if should_write:
+        lock = _acquire_or_exit(store, args, load_config(knowledge_root))
+        if isinstance(lock, int):
+            return lock
+
+    try:
+        changed = apply_stale_descriptions(report) if should_write else 0
+        if args.json:
+            payload = report.to_dict()
+            payload["applied"] = should_write
+            payload["files_changed"] = changed
+            payload["pages"] = [
+                {"page": o.path.name, "from": o.previous, "to": o.description}
+                for o in report.assignments
+            ]
+            sys.stdout.write(json.dumps(payload) + "\n")
+            return 0
+        print(f"scanned: {report.scanned} page(s) under {knowledge_root / 'wiki'}")
+        print(f"stale descriptions: {len(report.assignments)}")
+        for reason, count in report.counts_by_reason().items():
+            if reason != "stale":
+                print(f"  {reason}: {count}")
+        for o in report.assignments:
+            print(f"  {o.path.name}: {' '.join((o.previous or '').split())!r} -> {o.description!r}")
+        print(
+            f"applied: {changed} file(s) written"
+            if should_write
+            else "dry run: nothing written (pass --apply to write)"
+        )
+        return 0
+    finally:
+        if lock is not None and not isinstance(lock, int):
+            lock.release()
+
+
 def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum description`` and its ``backfill`` mode."""
     parser = subparsers.add_parser(
@@ -175,6 +226,13 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Report without writing. Already the default; OVERRIDES --apply "
         "when both are given (safe mode wins).",
+    )
+    backfill.add_argument(
+        "--stale",
+        action="store_true",
+        help="Instead of filling empty descriptions, replace one that names only "
+        "an ended employer with the current title and company, keeping the old "
+        "text in description_previous. No LLM call. Lists every page.",
     )
     backfill.add_argument(
         "--mechanical",
