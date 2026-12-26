@@ -202,15 +202,18 @@ def test_serve_refuses_a_knowledge_raw_path_not_under_raw(
     assert captured == {}
 
 
-def test_serve_accepts_a_knowledge_raw_path_inside_raw(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_serve_refuses_a_knowledge_raw_path_below_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """``serve`` files into its store's ``raw/`` only (athenaeum#3919)."""
     root, raw, _outside = _layout(tmp_path)
     monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(raw / "sub"))
     captured = _fake_server(monkeypatch)
 
-    assert main(["serve", "--path", str(root)]) == 0
-    assert captured["store"] == (raw / "sub").resolve()
+    assert main(["serve", "--path", str(root)]) == 1
+
+    assert "[storage] cannot serve" in capsys.readouterr().err
+    assert captured == {}
 
 
 @pytest.mark.parametrize("where", ["outside", "wiki", "root"])

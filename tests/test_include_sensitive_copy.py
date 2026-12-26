@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from athenaeum.storage import facade_for
+
 FLAG = "include_sensitive"
 
 
@@ -36,7 +38,7 @@ def _served(tmp_path: Path, profile: str) -> tuple[str, list[Any]]:
         kwargs["remote_policy"] = build_remote_policy(profile="remote")
     with acting_as(RequestContext.system("cli")):
         server = create_server(
-            store=root / "raw", wiki_store=root / "wiki", cache_dir=root / "cache", **kwargs
+            facade_for(root), cache_dir=root / "cache", **kwargs
         )
         tools = asyncio.run(server.list_tools())
     return server.instructions or "", tools

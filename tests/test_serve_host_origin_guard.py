@@ -21,6 +21,7 @@ from athenaeum._cmd_serve import http_host_origin_kwargs
 from athenaeum.cli import main
 from athenaeum.mcp_server import create_server
 from athenaeum.serve_auth import build_serve_auth
+from athenaeum.storage import facade_for
 
 MCP_PATH = "/mcp"
 PUBLIC_HOST = "memory.example.invalid"
@@ -74,8 +75,7 @@ def _post(corpus: Path, *, authenticated: bool, headers: dict[str, str]) -> int:
         else None
     )
     server = create_server(
-        store=corpus / "raw",
-        wiki_store=corpus / "wiki",
+        facade_for(corpus),
         cache_dir=corpus.parent / "cache",
         serve_auth=serve_auth,
     )

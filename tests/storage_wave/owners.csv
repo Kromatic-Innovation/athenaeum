@@ -559,11 +559,13 @@ wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_logconf.py
 wa2-models,tests/test_mcp_caller_authz_e2e.py
+wb05-mcp-memory,tests/test_mcp_gate_store_3919.py
 wa1-config,tests/test_mcp_handshake_latency.py
 wa1-config,tests/test_mcp_oauth_resource_server.py
 wb05-mcp-memory,tests/test_mcp_remote_mode_safety.py
 wb05-mcp-memory,tests/test_mcp_remote_profile.py
 wb05-mcp-memory,tests/test_mcp_server.py
+wb05-mcp-memory,tests/test_mcp_server_store_3919.py
 wb05-mcp-memory,tests/test_mcp_steered_recall.py
 wb05-mcp-memory,tests/test_mcp_types_not_utf8.py
 wb24-metrics,tests/test_measure_cli.py
@@ -819,6 +821,7 @@ wa1-config,tests/test_serve_auth_allowed_clients.py
 wb05-mcp-memory,tests/test_serve_host_origin_guard.py
 wb05-mcp-memory,tests/test_serve_transport.py
 wb05-mcp-memory,tests/test_serve_unknown_session.py
+wb05-mcp-memory,tests/test_serve_vault_read_4276.py
 wl1-wl3-librarian,tests/test_session_end.py
 wb20-raise-witness,tests/test_shadow_linkage.py
 wb24-metrics,tests/test_shadow_parity.py

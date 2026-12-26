@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage import facade_for
 from tests.public_surface import (
     BASELINE_PATH,
     bump_is_at_least_minor,
@@ -283,7 +284,7 @@ class TestExtractorFidelity:
 
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
-        server = create_server(store=tmp_path / "raw", wiki_store=tmp_path / "wiki")
+        server = create_server(facade_for(tmp_path))
 
         listed = server.list_tools()
         if inspect.isawaitable(listed):

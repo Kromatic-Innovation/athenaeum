@@ -17,6 +17,7 @@ from athenaeum.storage import (
     StorageConfigError,
     compile_placement,
     configured_routes,
+    facade_for,
     placement_for,
     resolve_adapter_for_class,
     route_for,
@@ -370,8 +371,8 @@ def test_remember_refuses_an_untyped_conflict_and_writes_nothing(tmp_path: Path)
     }
     before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
     result = remember_write(
-        kb / "raw", _NOTES["untyped"], "sessions", wiki_store=kb / "wiki",
-        sources="user-stated:test", config=cfg, knowledge_store=kb,
+        facade_for(kb, cfg), _NOTES["untyped"], "sessions",
+        sources="user-stated:test", config=cfg,
     )  # fmt: skip
     assert not result.startswith("Saved to") and "Nothing was moved" in result
     assert "a@example.com" not in result

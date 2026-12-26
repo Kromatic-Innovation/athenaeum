@@ -29,13 +29,6 @@ librarian,session_end,param:raw_store,1
 librarian,session_end,param:store,1
 librarian,session_end,param:wiki_store,1
 librarian,session_end,resolve_store_arg,2
-mcp_server,create_server,param:store,1
-mcp_server,create_server,param:wiki_store,1
-mcp_server,create_server,resolve_store_arg,3
-mcp_server,remember_write,param:knowledge_store,1
-mcp_server,remember_write,param:store,1
-mcp_server,remember_write,param:wiki_store,1
-mcp_server,remember_write,resolve_store_arg,4
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1

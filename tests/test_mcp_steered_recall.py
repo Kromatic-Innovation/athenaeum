@@ -60,6 +60,7 @@ from athenaeum.mcp_server import (
     remote_server_instructions,
 )
 from athenaeum.remote_policy import REMOTE_PROFILE, build_remote_policy
+from athenaeum.storage import facade_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -189,8 +190,7 @@ def _capture_served_text(knowledge: Path, cache_dir: Path) -> dict[str, str]:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        store=knowledge / "raw",
-        wiki_store=knowledge / "wiki",
+        facade_for(knowledge),
         cache_dir=cache_dir,
     )
     return {
@@ -221,8 +221,7 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        store=corpus_root / "raw",
-        wiki_store=corpus_root / "wiki",
+        facade_for(corpus_root),
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )
