@@ -11,11 +11,12 @@ from typing import Any
 
 import pytest
 
-from athenaeum import decision_framing, storage, tier_movement_proposals
+from athenaeum import decision_framing, decision_notify, storage, tier_movement_proposals
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_tier_movement_proposals_phase
+from athenaeum.pending_merges import render_block
 from athenaeum.tier_movement_proposals import (
     default_tier_movement_proposals_ledger_path,
     list_pending_tier_movement_proposals,
@@ -286,3 +287,78 @@ def test_a_surface_keeps_its_own_ledger_and_report(tmp_path: Path) -> None:
     assert count == 1
     assert (other / "_tier_movement_report.json").exists()
     assert not (tmp_path / "knowledge" / "wiki" / "_tier_movement_report.json").exists()
+
+
+def test_every_surface_counts_the_same_open_held_and_not_offered_items(
+    kb: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _held_approve(kb, capsys)
+    pending = kb / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        pending.read_text(encoding="utf-8")
+        + "\n---\n\n"
+        + '## [2026-07-01] Entity: "Acme Corp" (from sessions/x.md)\n'
+        "- [ ] Is Acme still Series A?\n"
+        "**Conflict type**: principled\n"
+        "**Description**: two conflicting statements\n",
+        encoding="utf-8",
+    )
+    hexes = ["0a1b2c3d4e5f6071", "9f8e7d6c5b4a3021"]
+    for name in hexes:
+        (kb / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n---\n", encoding="utf-8"
+        )
+    merges = kb / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="acme",
+            sources=[str(kb / "wiki" / f"{name}.md") for name in hexes],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-01",
+        ),
+        encoding="utf-8",
+    )
+    sent: list[dict] = []
+    store = storage.facade_for(kb)
+
+    def run_command(_argv: list[str], payload: dict) -> bool:
+        sent.append(payload)
+        return True
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_notify, "run_command", run_command)
+        result = decision_notify.maybe_notify(
+            store,
+            settings=decision_notify.NotifySettings(
+                attention="push", commands=[["/bin/true"]], min_interval_minutes=0
+            ),
+        )
+    assert result.status == "sent"
+    (payload,) = sent
+    digest = queue_digest(store)
+    main(["decisions", "count", "--json", "--path", str(kb)])
+    counted = json.loads(capsys.readouterr().out)
+    main(["decisions", "next", "--json", "--path", str(kb)])
+    following = json.loads(capsys.readouterr().out)
+
+    open_items, held, left_out = 2, 1, 1
+    assert [digest["pending_total"], payload["pending_total"], counted["count"]] == [
+        open_items
+    ] * 3
+    assert [
+        digest["held_total"],
+        payload["held_total"],
+        counted["held"],
+        following["held"],
+    ] == [held] * 4
+    assert [
+        digest["not_offered_total"],
+        payload["not_offered_total"],
+        counted["not_offered"],
+    ] == [left_out] * 3
+    assert digest["headline"] == payload["headline"]
+    assert "1 held answer needs a correction" in digest["headline"]
+    assert "1 not offered" in digest["headline"]

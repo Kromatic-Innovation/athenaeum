@@ -47,13 +47,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from athenaeum import pii, pii_attribution
-from athenaeum.calibration import ATTRIBUTION_TIER_NAME, read_calibration_ledger
+from athenaeum.calibration import (
+    ATTRIBUTION_TIER_NAME,
+    read_calibration_ledger,
+    sample_tier_decision,
+)
+from athenaeum.cli import main
 from athenaeum.config import (
     DEFAULT_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN,
     DEFAULT_ATTRIBUTION_MODE,
@@ -67,6 +74,7 @@ from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import TokenUsage, parse_frontmatter, render_frontmatter
 from athenaeum.tiers import tier4_escalate
 from tests.conftest import FakeLLMClient
+from tests.store_support import queue_store
 
 EXCLUDED_CONFIG: dict[str, Any] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -1495,7 +1503,7 @@ class TestRawValueNeverReachesPendingQuestions:
         )
         assert outcome.queue_items
         pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
-        tier4_escalate(list(outcome.queue_items), pending)
+        tier4_escalate(list(outcome.queue_items), pending, store=queue_store(pending))
         return pending.read_text(encoding="utf-8")
 
     def test_the_raw_value_is_absent(
@@ -3609,6 +3617,390 @@ class TestAttributionAuditReview:
         )
         assert review["overturned"] is True
 
+    # --- the two review routes re-file too (athenaeum#4044) -------------------
+
+    def _sample_a_filed_alias(
+        self, context: pii_attribution.AttributionContext, monkeypatch: pytest.MonkeyPatch
+    ) -> pii_attribution.EscalationOutcome:
+        _patch_record(monkeypatch, _entry(threshold=0.5))
+        verdict = _suspect_verdict(context)
+        pii_attribution.park_suspect(
+            context,
+            _VALUE,
+            verdict,
+            target_uid=_TARGET_UID,
+            target_name=_TARGET_NAME,
+            writer=pii_attribution.WRITER_OBSERVED_CONTACT,
+            source_ref="raw/intake/note.md",
+            shadow=False,
+        )
+        return _escalate(
+            context,
+            verdict,
+            client=_judge_client(verdict="alias", score=0.95, alias_relation="role-inbox"),
+            apply=True,
+            config=_FULL_SAMPLE_ATTRIBUTION_CONFIG,
+        )
+
+    @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
+    def test_an_overturn_by_either_route_refiles_the_value(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        route: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        record = outcome.placement.path
+        assert _VALUE not in (parse_frontmatter(record.read_text("utf-8"))[0].get("emails") or [])
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+
+        argv = _review_argv(route, audit_id, "own", tmp_path / "knowledge")
+        assert main(argv) == 0, capsys.readouterr()
+
+        assert _VALUE in str(parse_frontmatter(record.read_text("utf-8"))[0].get("emails"))
+
+    @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
+    def test_an_overturn_that_cannot_refile_says_what_to_run(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        route: str,
+    ) -> None:
+        """``other-known`` needs an owner, which neither route takes."""
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+
+        argv = _review_argv(route, audit_id, "other-known", tmp_path / "knowledge")
+        assert main(argv) == 0
+
+        output = capsys.readouterr()
+        assert f"athenaeum attribution place {outcome.suspect_id}" in output.out + output.err
+        assert [r["kind"] for r in read_calibration_ledger(_wiki_store(context))].count(
+            "review"
+        ) == 1
+
+    @pytest.mark.parametrize("kind", ["agent", "unknown"])
+    def test_an_overturn_by_a_non_person_leaves_the_item_for_a_person(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        kind: str,
+    ) -> None:
+        from athenaeum.calibration import calibration_summary
+        from athenaeum.decisions import list_pending_decisions
+
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        record = outcome.placement.path
+        before = record.read_bytes()
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+
+        argv = _review_argv("decisions answer", audit_id, "own", knowledge)
+        assert main([*argv, "--answerer-id", "bot", "--answerer-kind", kind]) == 0
+
+        output = capsys.readouterr()
+        assert record.read_bytes() == before
+        assert f"athenaeum attribution place {outcome.suspect_id}" in output.out + output.err
+        assert "not a person" in output.out + output.err
+        store = _wiki_store(context)
+        summary = calibration_summary(store)[ATTRIBUTION_TIER_NAME]
+        assert (summary["reviewed"], summary["overturned"]) == (0, 0)
+        [item] = [d for d in list_pending_decisions(store) if d["id"] == audit_id]
+        stamp = "agent:bot" if kind == "agent" else "unknown:unattributed"
+        assert item["payload"]["recommended"] == {"by": stamp, "verdict": "own"}
+
+        assert main(_review_argv("calibration review", audit_id, "own", knowledge)) == 0
+        assert _VALUE in str(parse_frontmatter(record.read_text("utf-8"))[0].get("emails"))
+
+    @pytest.mark.parametrize("kind", ["agent", "unknown"])
+    def test_a_non_person_never_supersedes_a_persons_answer(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        kind: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+        argv = _review_argv("decisions answer", audit_id, "own", knowledge)
+        argv += ["--apply", "deferred", "--answerer-id"]
+        assert main([*argv, "sam", "--answerer-kind", "human"]) == 0
+        time.sleep(1.1)  # the answer files order by the second
+        assert main([*argv, "bot", "--answerer-kind", kind]) == 0
+
+        assert main(["ingest-answers", "--path", str(knowledge)]) == 0
+
+        record = outcome.placement.path
+        assert _VALUE in str(parse_frontmatter(record.read_text("utf-8"))[0].get("emails"))
+
+    @pytest.mark.parametrize("verdict", ["alias", "own"])
+    def test_a_non_persons_answer_is_recorded_once_and_never_as_a_review(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        verdict: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+        argv = _review_argv("decisions answer", audit_id, verdict, knowledge)
+        assert main([*argv, "--answerer-id", "bot", "--answerer-kind", "agent"]) == 0
+        reply = capsys.readouterr().out
+        assert "\nrecorded as a recommendation: agent:bot" in reply
+        assert "applied:" not in reply
+
+        for _ in range(3):
+            assert main(["ingest-answers", "--path", str(knowledge)]) == 0
+        assert "Applied 1 decision" not in capsys.readouterr().out
+
+        kinds = [r["kind"] for r in read_calibration_ledger(_wiki_store(context))]
+        assert (kinds.count("recommendation"), kinds.count("review")) == (1, 0)
+        assert main(["decisions", "list", "--path", str(knowledge)]) == 0
+        assert f"agent:bot recommends {verdict!r}" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("kind", ["agent", "unknown"])
+    def test_a_recommendation_records_no_decision(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        kind: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+
+        def rows(name: str) -> list[dict]:
+            return [
+                json.loads(line)
+                for path in knowledge.rglob(name)
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ]
+
+        argv = _review_argv("decisions answer", audit_id, "alias", knowledge)
+        assert main([*argv, "--answerer-id", "bot", "--answerer-kind", kind]) == 0
+
+        assert rows("_resolution_claims.jsonl") == []
+        assert rows("_decision_budget_events.jsonl") == []
+
+        argv = _review_argv("decisions answer", audit_id, "own", knowledge)
+        assert main([*argv, "--answerer-id", "sam", "--answerer-kind", "human"]) == 0
+
+        [claim] = rows("_resolution_claims.jsonl")
+        assert (claim["verdict"], claim["decided_by"]) == ("own", "human")
+        assert [r["decision_id"] for r in rows("_decision_budget_events.jsonl")] == [audit_id]
+
+    @pytest.mark.parametrize("verdict", ["other-unknown", "non-personal"])
+    def test_an_overturn_that_leaves_the_address_filed_says_so(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        verdict: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_own(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+
+        argv = _review_argv("calibration review", audit_id, verdict, tmp_path / "knowledge")
+        assert main(argv) == 0
+
+        said = capsys.readouterr().err
+        assert outcome.placement is not None
+        assert f"The address is still on {outcome.placement.path}" in said
+
+    @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
+    def test_a_review_route_refuses_undeclared_vault_data(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        route: str,
+    ) -> None:
+        from athenaeum.storage import UndeclaredVaultDataError
+
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        before = outcome.placement.path.read_bytes()
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+
+        def refuse(*_a: Any, **_k: Any) -> None:
+            raise UndeclaredVaultDataError("Undeclared vault data")
+
+        monkeypatch.setattr(pii_attribution, "require_declared_vault_data", refuse)
+        argv = _review_argv(route, audit_id, "own", tmp_path / "knowledge")
+
+        # `decisions answer` keeps the answer file and reports why it is not applied.
+        assert main(argv) == (2 if route == "calibration review" else 0)
+
+        output = capsys.readouterr()
+        assert "Undeclared vault data" in output.out + output.err
+        assert outcome.placement.path.read_bytes() == before
+        records = read_calibration_ledger(_wiki_store(context))
+        assert [r["kind"] for r in records].count("review") == 0
+
+    @pytest.mark.parametrize(
+        ("placement", "says"),
+        [
+            ((pii.PLACEMENT_DECLINED, "the write declined"), "the write declined"),
+            ((pii.PLACEMENT_LOGGED, "re-check read non-personal"), "read non-personal"),
+        ],
+    )
+    def test_a_placement_that_files_nothing_is_never_silent(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        placement: tuple[str, str],
+        says: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+        monkeypatch.setattr(
+            pii,
+            "place_contact_value",
+            lambda *a, **k: pii.ContactPlacement(
+                outcome=placement[0], verdict="own", detail=placement[1]
+            ),
+        )
+
+        argv = _review_argv("calibration review", audit_id, "own", tmp_path / "knowledge")
+        assert main(argv) == 0
+
+        said = capsys.readouterr().err
+        assert "not re-filed" in said
+        assert says in said
+
+    def test_a_context_that_cannot_be_built_still_records_the_review(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+
+        def broken(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("no index")
+
+        monkeypatch.setattr(pii_attribution, "build_attribution_context", broken)
+
+        record, follow_up = pii_attribution.review_sampled_audit(
+            _wiki_store(context), {}, audit_id=audit_id, human_verdict="own"
+        )
+
+        assert record["overturned"] is True
+        assert "not re-filed (RuntimeError: no index)" in follow_up
+
+    def test_the_refiling_uses_the_reviewed_wiki(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = _context(tmp_path)
+        audit = {"kind": "audit", "id": "a1", "tier": ATTRIBUTION_TIER_NAME, "verdict": "alias"}
+        seen: list[Any] = []
+
+        def refile(ctx: Any, **_k: Any) -> Any:
+            seen.append(ctx.location)
+            return SimpleNamespace(review={"overturned": True}, placement=None)
+
+        monkeypatch.setattr(pii_attribution, "read_calibration_ledger", lambda *a, **k: [audit])
+        monkeypatch.setattr(pii_attribution, "require_declared_vault_data", lambda *a: None)
+        monkeypatch.setattr(
+            pii_attribution, "build_attribution_context", lambda *a, **k: context
+        )
+        monkeypatch.setattr(pii_attribution, "record_attribution_audit_review", refile)
+
+        pii_attribution.review_sampled_audit(
+            _wiki_store(context), {}, audit_id="a1", human_verdict="own", location="team"
+        )
+
+        assert seen == ["team"]
+
+    @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
+    def test_an_overturn_the_recheck_withholds_says_it_was_not_filed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        route: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        record = outcome.placement.path
+        before = record.read_bytes()
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        _write_review_config(tmp_path / "knowledge")
+        monkeypatch.setattr(
+            pii_attribution,
+            "check_contact_attribution",
+            lambda *a, **k: SimpleNamespace(disposition="suspect", checks=()),
+        )
+
+        argv = _review_argv(route, audit_id, "own", tmp_path / "knowledge")
+        assert main(argv) == 0
+
+        output = capsys.readouterr()
+        said = output.out + output.err
+        assert record.read_bytes() == before
+        assert "not re-filed" in said
+        assert "re-check returned suspect" in said
+        assert f"athenaeum attribution place {outcome.suspect_id}" in said
+
+    @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
+    def test_an_overturn_in_another_tier_touches_no_contact_record(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        route: str,
+    ) -> None:
+        context = _context(tmp_path)
+        sampled = sample_tier_decision(
+            _wiki_store(context),
+            tier="T1",
+            proposal_id="proposal-1",
+            verdict="reject",
+            reason="r",
+            config={"librarian": {"audit_sample_rate_t1_rejects": 1.0}},
+        )
+        assert sampled is not None
+        audit_id = sampled["id"]
+        _write_review_config(tmp_path / "knowledge")
+        monkeypatch.setattr(
+            pii_attribution, "build_attribution_context", _refuse_attribution_context
+        )
+
+        argv = _review_argv(route, audit_id, "approve", tmp_path / "knowledge")
+        assert main(argv) == 0, capsys.readouterr()
+
+        assert [r["kind"] for r in read_calibration_ledger(_wiki_store(context))].count(
+            "review"
+        ) == 1
+
 
 def test_audit_review_on_a_surface_wiki_reads_and_writes_that_wikis_ledger(
     tmp_path: Path,
@@ -3647,3 +4039,27 @@ def test_audit_review_on_a_surface_wiki_reads_and_writes_that_wikis_ledger(
     surface_records = read_calibration_ledger(store, location="excluded")
     assert [r.get("kind") for r in surface_records] == [AUDIT_KIND, REVIEW_KIND]
     assert not (store.directory("wiki") / "_calibration.jsonl").exists()
+
+
+def _refuse_attribution_context(*args: Any, **kwargs: Any) -> None:
+    raise AssertionError("another tier must not build an attribution context")
+
+
+def _review_argv(route: str, audit_id: str, verdict: str, knowledge: Path) -> list[str]:
+    flags = (
+        ["--id", audit_id, "--type", "audit", "--answer", json.dumps({"verdict": verdict})]
+        if route == "decisions answer"
+        else ["--id", audit_id, "--verdict", verdict]
+    )
+    return [*route.split(), *flags, "--path", str(knowledge)]
+
+
+def _write_review_config(knowledge: Path) -> None:
+    (knowledge / "athenaeum.yaml").write_text(
+        "storage:\n  mapping:\n    pii: excluded\n  history: none\n"
+        "  routes:\n    - page_type: person\n"
+        "      fields: [emails, phones, former_emails, alt_emails]\n"
+        "      to: [excluded]\n"
+        "librarian:\n  reasoning_tier_auditing_enabled: true\n",
+        encoding="utf-8",
+    )

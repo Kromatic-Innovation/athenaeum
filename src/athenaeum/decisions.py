@@ -121,7 +121,12 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
-from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
+from athenaeum.calibration import (
+    AUDIT_KIND,
+    RECOMMENDATION_KIND,
+    REVIEW_KIND,
+    read_calibration_ledger,
+)
 from athenaeum.decision_framing import (
     STATE_HELD,
     answerable_as,
@@ -832,6 +837,18 @@ def retraction_to_decision(rec: dict, *, resolver: SubjectResolver | None = None
         "summary": summary,
         "confidence": None,
         "payload": payload,
+    }
+
+
+def _with_recommendation(item: dict, suggestion: dict | None) -> dict:
+    """*item* saying what an answerer who is not a person would decide."""
+    if suggestion is None:
+        return item
+    who, verdict = suggestion.get("recommended_by"), suggestion.get("verdict")
+    return {
+        **item,
+        "summary": f"{item['summary']} {who} recommends {verdict!r}; a person decides.",
+        "payload": {**item["payload"], "recommended": {"by": who, "verdict": verdict}},
     }
 
 
@@ -2235,6 +2252,9 @@ def migrate_legacy_queues(
     reviews_by_id = {
         str(r.get("id")): r for r in ledger_records if r.get("kind") == REVIEW_KIND
     }
+    suggestions = {
+        str(r.get("id")): r for r in ledger_records if r.get("kind") == RECOMMENDATION_KIND
+    }
     audit_records = [r for r in ledger_records if r.get("kind") == AUDIT_KIND]
     for rec in audit_records:
         audit_id = str(rec.get("id"))
@@ -2250,7 +2270,9 @@ def migrate_legacy_queues(
                 "decision": "",
                 "created_at": rec.get("created_at"),
                 "answered_at": (review or {}).get("answered_at", ""),
-                "item": audit_to_decision(rec, resolver=resolver),
+                "item": _with_recommendation(
+                    audit_to_decision(rec, resolver=resolver), suggestions.get(audit_id)
+                ),
             }
         )
     audit_count = len(audit_records)

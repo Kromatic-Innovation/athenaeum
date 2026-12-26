@@ -121,18 +121,31 @@ def _page_recompile_backlog(
         return None
 
 
-def _headline(actionable: list[dict[str, Any]], not_offered: int = 0) -> str:
+def held_notice(held_total: int) -> str:
+    """One line saying held answers wait for a correction; ``""`` for none."""
+    if not held_total:
+        return ""
+    noun = "answer needs" if held_total == 1 else "answers need"
+    return f"{held_total} held {noun} a correction (`athenaeum decisions list`)"
+
+
+def _headline(
+    actionable: list[dict[str, Any]], held_total: int = 0, not_offered: int = 0
+) -> str:
     # athenaeum#4239: an item left out of the daily ones is never left out quietly.
-    left_out = f"; {not_offered} not offered (see `decisions list`)" if not_offered else ""
+    left_out = f"{not_offered} not offered (see `decisions list`)" if not_offered else ""
+    notes = [note for note in (held_notice(held_total), left_out) if note]
     if not actionable:
-        return f"No decisions need you{left_out}"
+        if not held_total:
+            notes.insert(0, "No decisions need you")
+        return "; ".join(notes)
     counts = Counter(str(item["type"]) for item in actionable)
     parts = [
         counted(t, n) for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     total = len(actionable)
     noun = "decision needs" if total == 1 else "decisions need"
-    return f"{total} {noun} you — {', '.join(parts)}{left_out}"
+    return "; ".join([f"{total} {noun} you — {', '.join(parts)}", *notes])
 
 
 def queue_digest(
@@ -261,7 +274,7 @@ def queue_digest(
         "budget": {"per_type_daily": per_type_daily, "answered_today": sum(answered.values())},
         "actionable_now": actionable,
         "oldest_age_days": max(ages) if ages else 0,
-        "headline": _headline(actionable, not_offered_total),
+        "headline": _headline(actionable, held_total, not_offered_total),
     }
 
 
