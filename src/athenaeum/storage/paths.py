@@ -57,6 +57,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import PurePath
+from typing import Any
 
 __all__ = [
     "PathRefused",
@@ -1046,6 +1047,102 @@ def names_within(
         return out
     finally:
         os.close(path_dir)
+
+
+def names_within_scanned(
+    path: str | os.PathLike[str],
+    roots: Sequence[str | os.PathLike[str]],
+    memo: dict[Any, Any],
+) -> list[list[str] | None]:
+    """:func:`names_within` for one of many files: a directory is placed once a scan.
+
+    The answer is the same. For a regular file that is not a symlink, *memo* keeps
+    where its directory lies under each root, keyed by what that depends on, all
+    looked up again for every file: the directory the path leads to now, its real
+    path, the identity of every directory on that path, and of every root. Moving
+    or swapping any of them, or re-pointing a symlink on the way, changes the key.
+    Anything else (a symlink or a directory as the leaf, ``..``, a path the kernel
+    does not report) takes :func:`names_within` itself.
+    """
+    head, leaf = os.path.split(os.fspath(path))
+    if leaf in ("", ".", "..") or not head or ".." in head.split(os.sep) or "\x00" in head:
+        return names_within(path, roots)
+    try:
+        dir_fd = _open_search(head)
+    except OSError:
+        return names_within(path, roots)
+    try:
+        key = _scan_key(dir_fd, roots)
+        if key is None:
+            return names_within(path, roots)
+        try:
+            st = os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError:
+            return names_within(path, roots)
+        if not stat_mod.S_ISREG(st.st_mode):
+            return names_within(path, roots)
+        placed = memo.get(key)
+        if placed is None:
+            placed = names_within(head, roots)
+            if _scan_key(dir_fd, roots) != key:  # moved while it was being placed
+                return names_within(path, roots)
+            memo[key] = placed
+        stored = _stored_name(dir_fd, leaf, st)
+        out: list[list[str] | None] = []
+        for root, there, above in zip(roots, key[-1], placed):
+            if there is None:  # planned: judged for this name, as names_within does
+                out.append(_planned_names(root, dir_fd, [stored], {_fold(stored)}))
+            else:
+                out.append(None if above is None else [*above, stored])
+        return out
+    finally:
+        os.close(dir_fd)
+
+
+def _scan_key(
+    dir_fd: int, roots: Sequence[str | os.PathLike[str]]
+) -> tuple[Any, ...] | None:
+    """What the place of the open directory under *roots* depends on, or ``None``."""
+    real = _descriptor_path(dir_fd)
+    if real is None:
+        return None
+    chain: list[tuple[int, int]] = []
+    at = real
+    try:
+        while True:
+            chain.append(_ident(os.stat(at, follow_symlinks=False)))
+            up = os.path.dirname(at)
+            if up == at:
+                break
+            at = up
+    except OSError:
+        return None
+    if chain[0] != identity(dir_fd):
+        return None
+    there: list[tuple[int, int] | None] = []
+    for root in roots:
+        try:
+            st = os.stat(root)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                return None
+            there.append(None)
+            continue
+        there.append(_ident(st) if stat_mod.S_ISDIR(st.st_mode) else (0, 0))
+    names = tuple(os.fspath(root) for root in roots)
+    return (real, tuple(chain), names, tuple(there))
+
+
+def _descriptor_path(fd: int) -> str | None:
+    """The path the kernel reports for an open directory, or ``None``."""
+    try:
+        getpath = getattr(fcntl, "F_GETPATH", None)
+        if getpath is not None:
+            return os.fsdecode(fcntl.fcntl(fd, getpath, bytes(1024)).split(b"\0", 1)[0])
+        found = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+    return found if os.path.isabs(found) and not found.endswith(" (deleted)") else None
 
 
 def chase_leaf(parent_fd: int, leaf: str) -> tuple[int, str, bool]:

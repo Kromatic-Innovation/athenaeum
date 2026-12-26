@@ -910,6 +910,9 @@ def _page_scan(
             prior = memo.get(path)
             if prior is not None and prior[0] == stamp:
                 return prior[1]
+    from athenaeum import relatedness
+
+    read_at = relatedness.page_stamp(path)
     try:
         text = _read_text_at(path)
     except (*_READ_ERRORS, UnicodeDecodeError):
@@ -917,6 +920,7 @@ def _page_scan(
     if text is None:
         return None
     meta, body = parse_frontmatter(text)
+    relatedness.note_page_read(path, read_at, meta, body)
 
     # C1: every email/phone-shaped token in the page BODY (never
     # frontmatter — a page's own declared contact fields are not an
@@ -978,8 +982,10 @@ def _build_child_c_indexes(
         return {}, {}
 
     memo = _PAGE_SCANS.get()
+    once: dict[Any, Any] = {}  # one scan: a location is asked, a directory placed, once
     for uid, path in entity_index._by_uid.items():
-        found = _page_scan(path, value_key_secret, memo)
+        with storage.scan_checks(once):
+            found = _page_scan(path, value_key_secret, memo)
         if found is None:
             continue
         value_keys, name_forms = found

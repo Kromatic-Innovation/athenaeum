@@ -1463,9 +1463,13 @@ class DirView:
         described = [] if facade is None else facade._described()
         tokens = [] if facade is None else facade._forgotten_tokens()
         head = [os.fspath(local.cache_root()), *(text for _f, _l, text in live)]
+        asked = [*head, *known, *(text for text, _d in described), *tokens]
+        scan = _SCAN_CHECKS.get()
         try:
-            found = paths.names_within(
-                target, [*head, *known, *(text for text, _d in described), *tokens]
+            found = (
+                paths.names_within(target, asked)
+                if scan is None
+                else paths.names_within_scanned(target, asked, scan)
             )
         except paths.PathRefused as exc:
             raise local.LocalRefusal(

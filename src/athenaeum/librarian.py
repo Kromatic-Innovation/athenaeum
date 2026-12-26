@@ -316,7 +316,7 @@ from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
-from athenaeum.relatedness import stamp_related_edges
+from athenaeum.relatedness import sharing_page_reads, stamp_related_edges
 from athenaeum.relevance_classify import (
     gate_auto_memory_classes,
     gate_classified_entities,
@@ -16862,7 +16862,10 @@ def _run_pipeline(
     # / budget first (issue athenaeum#461).
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
-    _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
+    # The related-page index takes its text from the pages the contact-attribution
+    # scan reads, instead of reading them all again (athenaeum#4190).
+    with sharing_page_reads():
+        _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4

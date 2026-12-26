@@ -120,7 +120,9 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -425,6 +427,57 @@ def propose_related_edges(
 # ---------------------------------------------------------------------------
 
 
+#: ``path -> (stamp, uid, indexable text)`` of pages another scan of the run read
+#: (athenaeum#4190). In memory, for that run only: it holds page text.
+_PageReads = dict[Path, tuple[tuple[int, ...], str, str]]
+_PAGE_READS: "ContextVar[_PageReads | None]" = ContextVar(
+    "athenaeum_relatedness_page_reads", default=None
+)
+
+
+@contextmanager
+def sharing_page_reads() -> Iterator[None]:
+    """Keep the index text of pages read in the block, so the index need not re-read them."""
+    token = _PAGE_READS.set({})
+    try:
+        yield
+    finally:
+        _PAGE_READS.reset(token)
+
+
+def page_stamp(path: Path) -> tuple[int, ...] | None:
+    """The state of the file at *path*, taken BEFORE a read; ``None`` when not sharing."""
+    from athenaeum.storage import local
+
+    if _PAGE_READS.get() is None:
+        return None
+    found = local.probe(path)
+    if not found.exists:
+        return None
+    return (found.mtime_ns or 0, found.ctime_ns or 0, found.size or 0, found.ino or 0)
+
+
+def note_page_read(
+    path: Path, stamp: tuple[int, ...] | None, meta: dict[str, Any], body: str
+) -> None:
+    """Keep what the index takes from a page just read in the state *stamp*."""
+    reads = _PAGE_READS.get()
+    uid = str(meta.get("uid") or "").strip()
+    if reads is None or stamp is None or not uid:
+        return
+    reads[path] = (stamp, uid, _index_text(meta, body, DEFAULT_MAX_BODY_CHARS))
+
+
+def _index_text(meta: dict[str, Any], body: str, max_body_chars: int) -> str:
+    return page_text(
+        str(meta.get("name") or ""),
+        _as_str_list(meta.get("aliases")),
+        _as_str_list(meta.get("tags")),
+        body,
+        max_body_chars=max_body_chars,
+    )
+
+
 def build_index_from_wiki(
     store: storage.StorageFacade,
     *,
@@ -460,9 +513,17 @@ def build_index_from_wiki(
         return None
 
     index = RelatednessIndex(max_terms=max_terms)
+    shared = _PAGE_READS.get()
+    reads = shared if shared is not None and max_body_chars == DEFAULT_MAX_BODY_CHARS else {}
+    once: dict[Any, Any] = {}  # the pages still to read are one scan of the wiki
     for path in paths:
+        prior = reads.get(path)
+        if prior is not None and prior[0] == page_stamp(path):
+            index.add(prior[1], prior[2])
+            continue
         try:
-            data = read_file(path)
+            with storage.scan_checks(once):
+                data = read_file(path)
             if data is None:
                 continue
             # Text-mode read, as ``Path.read_text`` did: universal newlines.
@@ -473,16 +534,9 @@ def build_index_from_wiki(
         uid = str(meta.get("uid") or "").strip()
         if not uid:
             continue
-        index.add(
-            uid,
-            page_text(
-                str(meta.get("name") or ""),
-                _as_str_list(meta.get("aliases")),
-                _as_str_list(meta.get("tags")),
-                body,
-                max_body_chars=max_body_chars,
-            ),
-        )
+        index.add(uid, _index_text(meta, body, max_body_chars))
+    if shared is not None:
+        shared.clear()  # the index is built once; the texts are not needed again
     return index
 
 
