@@ -142,7 +142,7 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
     before_b = page_b.read_text(encoding="utf-8")
 
     index = MagicMock()
-    index.get_by_uid = lambda uid: {"uid-a": page_a, "uid-b": page_b}[uid]
+    index.page_for_update = lambda uid: {"uid-a": page_a, "uid-b": page_b}[uid]
 
     def fake_merge(action, existing_body, ref, client, **kwargs):
         if action.name == "Bob":
