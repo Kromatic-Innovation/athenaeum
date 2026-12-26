@@ -72,6 +72,8 @@ TriggerReason = Literal[
     "batch-poll",
     #: athenaeum#4242: an answer is waiting that no completed pass has seen.
     "answers",
+    #: athenaeum#4222: a file's wait after a batch request error has ended.
+    "retry-due",
     "quiesced",
     "none",
 ]

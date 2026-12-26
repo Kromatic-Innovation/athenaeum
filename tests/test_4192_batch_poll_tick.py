@@ -68,10 +68,9 @@ def test_a_failing_batch_does_not_make_every_tick_compile(
             _expire_backoff()
         _tick(root, capsys)
 
-    full = runs.count(False)
-    # The first runs, until one has nothing left to take; then only due polls.
-    assert full <= 3, runs
-    assert runs[full:] == [True, True], runs
+    # One full run leaves nothing to take, so it stamps; then only the due polls:
+    # the second failure, and one after each of the two expiries.
+    assert runs == [False, True, True, True], runs
     assert (root.parent / "tick-cache" / _STAMP).exists()
     assert len(_raws(root)) == 5  # still leased, none compiled twice
 
@@ -287,3 +286,37 @@ def test_a_waiting_jsonl_file_keeps_the_triggers_overdue(
     )
 
     assert result.takeable >= 1
+
+
+def test_a_poll_only_tick_that_collects_work_does_not_stamp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, client, real_retrieve, _calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_BATCH_MODE", "1")
+    for _ in range(3):  # until a tick stamps
+        _tick(root, capsys)
+    stamp = root.parent / "tick-cache" / _STAMP
+    stamped = stamp.read_text(encoding="utf-8")
+    submitted = len(client.batches.submitted)
+    waiting = len(_raws(root))
+
+    monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
+    _expire_backoff()
+    runs = _count_compiles(monkeypatch)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert _tick(root, capsys)[1]["trigger"] == "batch-poll"
+
+    assert runs == [True]
+    # It did real work: the classify results were collected, the write batch for
+    # them was submitted and collected too, and all five files were compiled.
+    assert (waiting, submitted) == (5, 1)
+    assert len(client.batches.submitted) == 2
+    assert _raws(root) == []
+    summary = _summary(caplog)
+    for phase in ("wiki-dedup", "auto-memory", "signal-mining", "page-recompile"):
+        assert f"{phase} " not in summary, summary
+    assert stamp.read_text(encoding="utf-8") == stamped

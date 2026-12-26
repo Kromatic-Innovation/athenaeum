@@ -816,6 +816,13 @@ What you get from startup lines, and what you do not:
   best-effort telemetry append — counts and hashes, on your own disk. Useful for
   "is this endpoint being used"; not a substitute for the audit log below.
 
+### A listing is at most 200 rows a call
+
+Over HTTP, `enumerate_entities` returns at most 200 entities in one call, whatever
+`limit` asks for, `0` ("unlimited") included. When that ceiling cuts a result the
+response carries `truncated: true` and `limit_applied: 200`, and `next_cursor`
+fetches the rest. A local (stdio) server and the command line have no ceiling.
+
 ### The per-call audit log
 
 Every scope-gated tool call — and every refusal, including one that never reaches a
@@ -830,7 +837,10 @@ Each line carries: a UTC timestamp; the caller's `sub`, client id (`azp` or
 `client_id`) and `jti` when the token carries one; the tool name (`null` for a
 refusal that never reached a tool); a SHA-256 digest of the call's canonicalised
 arguments; the outcome (`ok`, `refused` or `error`); the result count; and the page
-uids that came back. **No token, no argument text and no page body is ever written —
+uids that came back. `request_id` is the call's id, the same one its rows in the
+access decision log carry, so the two files join; it is `null` for a refusal that
+never reached a tool. A call the access policy refuses is `refused` with the reason
+`not_permitted`, whether it was refused before the tool ran or inside it. **No token, no argument text and no page body is ever written —
 only the digest and the uids.** What this buys you and what it does not:
 
 - **You can tell WHICH pages a caller read, never WHAT was in them.** A `recall` hit

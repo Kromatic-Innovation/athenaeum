@@ -31,7 +31,7 @@ from athenaeum.registry import (
     collect_handles,
     render_registry,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -208,7 +208,7 @@ def _run_seed(wiki: Path, raw: "RawFile", content_reader):  # noqa: F821
     result = process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         client,
         valid_types=["company", "person"],
         valid_tags=["client"],

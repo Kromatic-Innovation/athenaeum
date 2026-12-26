@@ -29,7 +29,7 @@ from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
 from tests.storage.facade_support import _store_locations  # noqa: F401
-from tests.store_support import queue_store, wiki_index
+from tests.store_support import queue_store, wiki_index, wiki_store
 
 CONFIG: dict[str, Any] = {"storage": {"history": "none"}}
 
@@ -130,7 +130,7 @@ def test_tier3_merge_update_files_restorable_undo(tmp_path: Path) -> None:
         ],
         updated_uids=["a1b2c3d4"],
         escalations=[],
-        store=wiki,
+        store=wiki_store(wiki),
         index=index,
         config=None,
     )
