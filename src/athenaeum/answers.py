@@ -1461,12 +1461,12 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
         candidate = Path(ref)
         resolved: Path | None = None
         try:
-            if candidate.is_absolute() and _file_present(candidate):
+            if candidate.is_absolute() and local.probe(candidate).is_file:
                 resolved = candidate
             else:
                 for root in roots:
                     trial = root / ref
-                    if _file_present(trial):
+                    if local.probe(trial).is_file:
                         resolved = trial
                         break
         except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):

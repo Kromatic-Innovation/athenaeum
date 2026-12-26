@@ -816,3 +816,45 @@ def test_a_merge_that_swallowed_the_refusal_is_not_reported_as_done(
         return {"ok": True}
 
     assert swallows()["error_code"] == "source_moved"
+
+
+@pytest.mark.parametrize(
+    "source", ["/", ".", "a\\b.md", "x" * 300 + ".md", "a\x00b.md"]
+)
+def test_a_merge_source_that_names_no_file_can_only_be_rejected(
+    source: str, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "wiki" / "note.md")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="note",
+            sources=[str(own), source],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+    before = own.read_text(encoding="utf-8")
+
+    approved = resolve_merge(merges, pm.id, "approve", store=_open(root))
+    rejected = resolve_merge(merges, pm.id, "reject", store=_open(root))
+
+    assert (approved["ok"], approved["error_code"]) == (False, "source_unusable")
+    assert rejected["ok"]
+    assert parse_pending_merges(merges)[0].resolved
+    assert own.read_text(encoding="utf-8") == before
+
+
+def test_a_source_that_names_a_folder_holds_the_question(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "raw" / "sessions" / "adir.md").mkdir()
+
+    left = _answer(root, "sessions/adir.md/", "deprecate: old")
+
+    assert "**Write-back**: held" in left

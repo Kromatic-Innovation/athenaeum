@@ -595,3 +595,24 @@ def test_a_write_back_line_without_its_note_does_not_count_after_an_open_fence()
 
     assert "waived" not in outside_fences(text)
     assert "waived" in outside_fences(noted)
+
+
+def test_a_third_passage_is_not_hidden_by_a_settled_pair(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    pair = 'Passage 1: "ten"\nPassage 2: "five"'
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint=fingerprint_from_description(pair, "factual"),
+        verdict="not_a_conflict",
+        resolved_by="human",
+    )
+
+    tier4_escalate(
+        [_escalation(description=pair + '\nPassage 3: "seven"', conflict_type="factual")],
+        pending,
+        store=queue_store(pending),
+    )
+
+    assert len(parse_pending_questions(pending)) == 1

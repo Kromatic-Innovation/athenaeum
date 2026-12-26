@@ -8695,14 +8695,18 @@ def tier4_escalate(
         # member-pair key, embedding cosine) instead of the bare set-membership
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
-        record = find_resolved_record(
-            store,
-            fingerprint=item_fingerprint,
-            member_key=item_member_key,
-            pair_text=item_pair_text,
-            threshold=_similarity_threshold,
-            embedder=_embedder,
-        )
+        # A settlement is about one pair: a text holding another number of
+        # passages is asked, or its third would be hidden by the other two.
+        record = None
+        if len(extract_passages(lookup)) == 2:
+            record = find_resolved_record(
+                store,
+                fingerprint=item_fingerprint,
+                member_key=item_member_key,
+                pair_text=item_pair_text,
+                threshold=_similarity_threshold,
+                embedder=_embedder,
+            )
         if record is not None:
             # Issue athenaeum#199 refines athenaeum#198's blanket suppression into three
             # outcomes on a cache hit:

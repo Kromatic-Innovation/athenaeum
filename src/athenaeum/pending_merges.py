@@ -3854,6 +3854,17 @@ CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 _P = ParamSpec("_P")
 
 
+def _usable_name(source: str) -> bool:
+    """Whether *source* can name a file at all."""
+    name = Path(source).name
+    return (
+        name not in ("", "..")
+        and "\\" not in name
+        and "\x00" not in source
+        and all(len(os.fsencode(part)) <= 255 for part in Path(source).parts)
+    )
+
+
 def _holding_sources(fn: Callable[_P, dict]) -> Callable[_P, dict]:
     """Run *fn* holding each file it pins to where it was checked; one that moved
     since refuses the whole decision, and the proposal stays pending."""
@@ -4118,9 +4129,23 @@ def resolve_merge(
             "resolved_block": None,
         }
 
+    # A source no file system can name is never read. Refused, except that a
+    # rejection still closes the proposal, writing nothing to any source.
+    unusable = next((s for s in target_pm.sources if not _usable_name(s)), None)
+    if unusable is not None and decision != "reject":
+        return {
+            "ok": False,
+            "error_code": "source_unusable",
+            "message": (
+                f"{unusable!r} does not name a file, so the proposal cannot be "
+                "applied. Nothing was written; reject it to close it."
+            ),
+            "resolved_block": None,
+        }
+
     # A question acts only on files of its own store. Refused before any write.
     may_act = storage.own_files(store)
-    for src in target_pm.sources:
+    for src in [] if unusable is not None else target_pm.sources:
         named = Path(src).expanduser()
         places = [named if named.is_absolute() else wiki_path / named, named]
         present = [p for p in places if _file_present(p)]
@@ -4603,7 +4628,7 @@ def resolve_merge(
             source_paths=list(target_pm.sources),
             auto_applied=auto_applied,
         )
-    elif decision == "reject" and len(target_pm.sources) >= 2:
+    elif decision == "reject" and len(target_pm.sources) >= 2 and unusable is None:
         # Issue athenaeum#715 (restating athenaeum#658's D3): a rejection means "these
         # two are NOT the same claim" — a completely different assertion
         # from "A refines B", so it must never be recorded as a
