@@ -140,10 +140,14 @@ class TestGitDeclaredStoreWithoutRepoRefuses:
         config = root / "athenaeum.yaml"
         text = config.read_text(encoding="utf-8")
         assert "history: none" in text
+        # Hold the store open across the edit. `facade_for` returns a live facade of
+        # the root, else opens one, and opening one with this value raises: without
+        # this reference the outcome depends on when `init`'s facade is collected.
+        store = facade_for(root)
         config.write_text(text.replace("history: none", "history: sometimes"), encoding="utf-8")
         caplog.set_level(logging.INFO, logger="athenaeum")
 
-        assert _run(root) == 1
+        assert run(store) == 1
         assert any("storage.history" in r.getMessage() for r in caplog.records)
 
 
