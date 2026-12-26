@@ -115,7 +115,14 @@ from athenaeum.session_recovery import (
     default_projects_root,
     written_at_from_frontmatter,
 )
-from athenaeum.storage import STORE_RAW_DIRNAME, RunLock, load_config, local
+from athenaeum.storage import (
+    AUTO_MEMORY_SKIP_NAMES,
+    STORE_RAW_DIRNAME,
+    RunLock,
+    load_config,
+    local,
+    out_of_scope_sources,
+)
 from athenaeum.store_ids import is_store_id
 
 log = logging.getLogger(__name__)
@@ -582,7 +589,7 @@ def auto_memory_type_from_frontmatter(meta: dict[str, Any] | None) -> str | None
 # (mirrors search.py's _INTAKE_SKIP_NAMES contract). Non-.md files are
 # already filtered by the glob, but ``_migration-log.jsonl`` lives at
 # raw/auto-memory/ root — excluded by the directory-only iteration below.
-_AUTO_MEMORY_SKIP_NAMES: frozenset[str] = frozenset({"MEMORY.md"})
+_AUTO_MEMORY_SKIP_NAMES: frozenset[str] = AUTO_MEMORY_SKIP_NAMES
 
 
 def _raise_if_knowledge_root_is_actually_raw_root(
@@ -1421,7 +1428,7 @@ def discover_raw_files(
         return files
     _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", location=location)
 
-    non_intake = resolve_non_intake_sources(config)
+    skipped = out_of_scope_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
     # Issue athenaeum#903: a `retain`-dispositioned file is a long-lived SOURCE
     # DOCUMENT, marked compiled-exempt in the manifest under the knowledge root.
@@ -1448,22 +1455,11 @@ def discover_raw_files(
         # own operational artifacts, not memory content. Skip it at the source
         # level like `answers` below — before any glob/regex work, so a
         # directory of multi-megabyte logs costs one set lookup, not a walk.
-        if source in non_intake:
-            continue
-        # Issue athenaeum#414: answer fragments under raw/answers/ are resolution
-        # OUTPUT, not new intake. Re-discovering them feeds already-settled
-        # rulings back through tier1-2 classification and tier4 contradiction
-        # escalation, so the same ruling re-surfaces as fresh pending
-        # questions on every subsequent run. Skip them at the source level,
-        # before any tier classification can re-escalate them.
-        if source == "answers":
-            continue
-        # Intake routing S15 (athenaeum#2625 §8.1): `raw/_stores/<store_id>/` is a
-        # store's raw intake on its single compiling install. It has its own
-        # deterministic per-store handler (`store_intake_dispatch`) and must
-        # never reach the capture gates, `decide` or the member's personal
-        # classify path -- skip it whole, like `answers`.
-        if source == STORE_RAW_DIRNAME:
+        # Skipped whole: the configured non-intake folders (athenaeum#843);
+        # answer records (athenaeum#414: resolution output, which would re-raise
+        # settled questions); and a store's own raw intake (athenaeum#2625 §8.1),
+        # which has its own handler and never reaches the classify path.
+        if source in skipped:
             continue
         if local.within_folder(source_dir, raw_dir, raw_folder):
             files.extend(
