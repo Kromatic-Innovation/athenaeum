@@ -1069,6 +1069,9 @@ def apply_name_email_rename(
     redact_file(plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8"))
     if plan.new_page_path != plan.page_path:
         erase_file(plan.page_path)
+        from athenaeum.registry import prune_body_email_index
+
+        prune_body_email_index(wiki_path)  # the old file name is the address (athenaeum#4241)
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.

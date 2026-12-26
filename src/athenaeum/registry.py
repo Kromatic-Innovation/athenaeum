@@ -392,39 +392,60 @@ def body_email_index_state(wiki: Path) -> local.State:
     return local.state("body_email_index", key=key)
 
 
-def prune_body_email_index(wiki: Path) -> None:
+def _names_a_page(wiki: Path, entry: object) -> bool:
+    """Whether an index entry is ``[uid, file name]`` and that page is still there."""
+    if not (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], str)):
+        return False
+    return local.probe(wiki / entry[1]).is_file
+
+
+def prune_body_email_index(wiki: Path) -> int | None:
     """Take the pages that are gone from *wiki* out of its body-address index
-    (athenaeum#4241). Call after removing a page.
+    (athenaeum#4241). Call after removing or renaming a page.
 
     An entry holds the uid, the page file name and a hash of the address, so it must
-    not outlive the page. The unkeyed file of an older version is emptied: nothing
-    reads its entries. A failure is logged, never raised: the page is already gone.
+    not outlive the page. A malformed entry goes too. A damaged file is emptied, and
+    the next tick or lookup rebuilds it. The unkeyed file of an older version is
+    emptied: nothing reads its entries. A failure is logged, never raised: the page
+    is already gone. Returns how many addresses the root's index still holds,
+    ``None`` when it has no usable file.
     """
+    remaining = None
     try:
         state = body_email_index_state(wiki)
         if local.probe(state.path).is_file:
-            try:
-                stored = state.get()
-            except ValueError:
-                state.delete()  # unreadable: the next lookup or registry run rebuilds
+            addresses = _stored_addresses(state)[1]
+            if addresses is None:
+                # emptied, and still damaged enough for the next tick to rebuild
+                state.put({"version": REGISTRY_VERSION}, expect=local.ANY)
+                body_email_retry_state(wiki).delete()
             else:
-                value = stored.value if stored is not None else None
-                addresses = value.get("addresses") if isinstance(value, dict) else None
                 kept = {
                     key: live
-                    for key, entries in (addresses or {}).items()
-                    if (live := [e for e in entries if local.probe(wiki / e[1]).is_file])
+                    for key, entries in addresses.items()
+                    if isinstance(entries, list)
+                    and (live := [e for e in entries if _names_a_page(wiki, e)])
                 }
                 if kept != addresses:
-                    state.put({"version": REGISTRY_VERSION, "addresses": kept}, expect=local.ANY)
+                    built = {"version": REGISTRY_VERSION, "addresses": kept}
+                    state.put(built, expect=local.ANY)
+                remaining = len(kept)
+    except Exception as exc:  # noqa: BLE001 - never stop a removal half way
+        _log_unpruned(exc)
+    try:
         unkeyed = local.state("body_email_index_unkeyed")
         if local.probe(unkeyed.path).is_file:
             unkeyed.put({"version": REGISTRY_VERSION, "addresses": {}}, expect=local.ANY)
-    except (OSError, ValueError, TypeError, IndexError, local.LocalRefusal) as exc:
-        log.error(
-            "body-address index still names a removed page (%s); run `athenaeum registry`",
-            type(exc).__name__,
-        )
+    except Exception as exc:  # noqa: BLE001 - never stop a removal half way
+        _log_unpruned(exc)
+    return remaining
+
+
+def _log_unpruned(exc: Exception) -> None:
+    log.error(
+        "body-address index may still name a removed page (%s); run `athenaeum registry`",
+        type(exc).__name__,
+    )
 
 
 _SAVES_BODY_EMAIL_INDEX = ("cli", "hook", "librarian", "scheduled")
@@ -438,30 +459,13 @@ def _stored_addresses(state: local.State) -> tuple[bool, dict[str, Any] | None]:
     """``(present, addresses)``: *addresses* is ``None`` when the file is damaged."""
     try:
         stored = state.get()
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return True, None
     if stored is None:
         return False, None
     value = stored.value
     addresses = value.get("addresses") if isinstance(value, dict) else None
     return True, addresses if isinstance(addresses, dict) else None
-
-
-def drop_gone_body_email_entries(wiki: Path) -> int | None:
-    """Take the pages that are gone from *wiki* out of its index file, keeping the
-    rest of the last build; how many addresses it still holds, ``None`` with no usable file."""
-    state = body_email_index_state(wiki)
-    addresses = _stored_addresses(state)[1]
-    if addresses is None:
-        return None
-    kept = {
-        key: live
-        for key, entries in addresses.items()
-        if (live := [e for e in entries if local.probe(wiki / str(e[1])).is_file])
-    }
-    if kept != addresses:
-        state.put({"version": REGISTRY_VERSION, "addresses": kept}, expect=local.ANY)
-    return len(kept)
 
 
 def body_email_retry_state(wiki: Path) -> local.State:
