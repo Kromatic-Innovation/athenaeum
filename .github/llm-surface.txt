@@ -79,6 +79,8 @@ src/athenaeum/tiers.py::tier2_classify
 src/athenaeum/tiers.py::tier2_reclassify_larger_budget
 src/athenaeum/tiers.py::tier3_create
 src/athenaeum/tiers.py::tier3_merge
+src/athenaeum/tiers.py::tier3_merge_params
+src/athenaeum/tiers.py::note_excerpt
 src/athenaeum/tiers.py::tier3_merge_full
 
 # --- machine-derived D2: every prompt constant registered in

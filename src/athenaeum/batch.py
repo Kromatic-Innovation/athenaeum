@@ -166,6 +166,7 @@ from athenaeum.tiers import (
     capped_claim_escalations,
     check_page_size_gate,
     existing_body_needs_full_echo,
+    first_names,
     gate_create_name_classifications,
     left_out_escalations,
     note_excerpt,
@@ -2408,7 +2409,9 @@ def process_batch_run(
                 st.failed = True
                 continue
             st.address_escalations.extend(
-                unwritten_claim_escalation(name, st.raw.ref, why, text)
+                unwritten_claim_escalation(
+                    name, st.raw.ref, why, text.strip() or st.raw.content
+                )
                 for name, text, why in t2_stats.unwritten
             )
             log.info(
@@ -2581,9 +2584,12 @@ def process_batch_run(
                     observations=c.observations or st.raw.content[:2000],
                 )
             )
-        left_out: dict[str, str] = {}
+        left_out: dict[str, list[tuple[int, str]]] = {}
+        _firsts = first_names(st.matched, index)
         for name, uid_or_name, _fpath in st.matched:
-            excerpt, left_out[name] = note_excerpt(st.raw.content, name)
+            excerpt, left_out[name] = note_excerpt(
+                st.raw.content, name, first_name=_firsts.get(name, "")
+            )
             st.actions.append(
                 EntityAction(
                     kind="update",

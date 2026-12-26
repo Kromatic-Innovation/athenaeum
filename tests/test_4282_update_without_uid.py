@@ -273,7 +273,14 @@ def test_a_damaged_held_batch_entry_keeps_the_raw_file(
     result = _apply(root, client, TokenUsage(), content_reader, deadline=time.monotonic() + 50)
     assert len(result.in_flight_refs) == 1
     left = sorted((root / "raw" / "sessions").glob("*.md"))
-    monkeypatch.setattr(batch, "_action_from_json", lambda _data: None)
+    # Only the merge action is damaged: the create beside it is whole, so the merge
+    # branch alone has to keep the file.
+    real_action = batch._action_from_json
+    monkeypatch.setattr(
+        batch,
+        "_action_from_json",
+        lambda data: None if data.get("kind") == "update" else real_action(data),
+    )
 
     _collect(root, client, TokenUsage(), content_reader)
 

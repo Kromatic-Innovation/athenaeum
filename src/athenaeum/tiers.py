@@ -50,6 +50,7 @@ import logging
 import re
 import textwrap
 import time
+import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -4290,51 +4291,146 @@ MAX_PARKED_OBSERVATION_CHARS = 20_000
 
 #: The most of a note one merge is given (athenaeum#4292).
 NOTE_EXCERPT_CHARS = 6000
-#: The most of the passages left out that a question carries.
-MAX_LEFT_OUT_CHARS = 20_000
 PREAMBLE_ONLY_WHY = "the model answered with planning text and no page"
 _NOTE_BLOCK_CHARS = 1000
+#: How much of the start of a long note a merge is always given.
+_NOTE_HEAD_CHARS = 2000
 _GAP = "[...]"
 
 
-def note_excerpt(content: str, name: str) -> tuple[str, str]:
-    """``(what a merge into the page *name* is given, what it names the page in and lost)``.
+def note_excerpt(
+    content: str, name: str, *, first_name: str = ""
+) -> tuple[str, list[tuple[int, str]]]:
+    """``(what a merge into the page *name* is given, passages naming it that did not fit)``.
 
     A note of at most :data:`NOTE_EXCERPT_CHARS` is given whole. A longer one is
-    given as its start, the passages that name the page and their neighbours, up to
-    that many characters; passages naming the page that did not fit come back second.
+    given as its first :data:`_NOTE_HEAD_CHARS` characters, the passages that name
+    the page (a section under a heading that names it, and, with *first_name*, a
+    passage using it after the name was written in full), then whatever is nearest
+    to them, up to that many characters. Text is cut only at whitespace and shown as
+    the note has it, with ``[...]`` where something is skipped. The second value
+    holds ``(position, text)`` of each naming passage left out.
     """
     if len(content) <= NOTE_EXCERPT_CHARS:
-        return content, ""
-    blocks = [
-        part[at : at + _NOTE_BLOCK_CHARS]
-        for part in re.split(r"\n\s*\n", content)
-        if part.strip()
-        for at in range(0, len(part), _NOTE_BLOCK_CHARS)
-    ]
-    named_re = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
-    named = [i for i, block in enumerate(blocks) if name and named_re.search(block)]
-    if not named:
-        return content[:NOTE_EXCERPT_CHARS], content[NOTE_EXCERPT_CHARS:]
-    near = [j for i in named for j in (i - 1, i + 1) if 0 <= j < len(blocks)]
-    taken: set[int] = set()
-    used = 0
-    for i in [0, *named, *near]:
-        cost = len(blocks[i]) + len(_GAP) + 4
-        if i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
+        return content, []
+    content = unicodedata.normalize("NFC", content)
+    pieces, paragraph = _note_pieces(content)
+    named = _naming_pieces(content, pieces, paragraph, name, first_name)
+    head_end = _cut_after(content, _NOTE_HEAD_CHARS)
+    taken = {i for i, (start, _end) in enumerate(pieces) if start < head_end}
+    used = sum(pieces[i][1] - pieces[i][0] for i in taken)
+
+    def take(i: int) -> None:
+        nonlocal used
+        cost = pieces[i][1] - pieces[i][0] + len(_GAP) + 4
+        if 0 <= i < len(pieces) and i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
             taken.add(i)
             used += cost
+
+    for i in sorted(named):
+        take(i)
+    anchors = sorted(named) or [max(taken)]
+    for distance in range(1, len(pieces)):
+        for i in anchors:
+            for near in (i - distance, i + distance):
+                if 0 <= near < len(pieces):
+                    take(near)
     parts: list[str] = []
     last = -1
     for i in sorted(taken):
         if i != last + 1:
-            parts.append(_GAP)
-        parts.append(blocks[i])
+            parts.append(f"\n\n{_GAP}\n\n")
+        parts.append(content[pieces[i][0] : pieces[i][1]])
         last = i
-    if last != len(blocks) - 1:
-        parts.append(_GAP)
-    return "\n\n".join(parts), "\n\n".join(blocks[i] for i in named if i not in taken)
+    if last != len(pieces) - 1:
+        parts.append(f"\n\n{_GAP}")
+    lost = named - taken if named else {i for i in range(len(pieces)) if i not in taken}
+    left = [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(lost)]
+    return "".join(parts), left
 
+
+def _cut_after(content: str, at: int) -> int:
+    """The first position at or after *at* where a cut falls between words."""
+    space = re.compile(r"\s").search(content, at)
+    return len(content) if space is None else space.end()
+
+
+def _note_pieces(content: str) -> tuple[list[tuple[int, int]], list[int]]:
+    """``(start, end)`` of the pieces of *content*, and the paragraph of each.
+
+    The pieces cover the whole text in order. A paragraph longer than a piece is
+    cut at whitespace, never inside a word or a number.
+    """
+    ends = [m.end() for m in re.finditer(r"\n[ \t]*\n\s*", content)] + [len(content)]
+    pieces: list[tuple[int, int]] = []
+    paragraph: list[int] = []
+    start = 0
+    for number, end in enumerate(ends):
+        while start < end:
+            stop = end
+            if end - start > _NOTE_BLOCK_CHARS:
+                spaces = [
+                    m.end()
+                    for m in re.finditer(r"\s", content[start : start + _NOTE_BLOCK_CHARS])
+                ]
+                stop = start + spaces[-1] if spaces else _cut_after(content, start + 1)
+                stop = min(stop, end)
+            pieces.append((start, stop))
+            paragraph.append(number)
+            start = stop
+    return pieces, paragraph
+
+
+def _naming_pieces(
+    content: str,
+    pieces: list[tuple[int, int]],
+    paragraph: list[int],
+    name: str,
+    first_name: str,
+) -> set[int]:
+    """The pieces that name the page: see :func:`note_excerpt`."""
+    words = unicodedata.normalize("NFC", name).split()
+    if not words:
+        return set()
+    # The name is looked for in the whole note, so a line break or a cut inside it
+    # does not hide it.
+    full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
+    spans = [m.span() for m in re.finditer(full, content, re.IGNORECASE)]
+    if spans and first_name:
+        first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
+        after = spans[0][1]
+        spans += [
+            (after + m.start(), after + m.end())
+            for m in re.finditer(first, content[after:], re.IGNORECASE)
+        ]
+    for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
+        if not re.search(full, heading.group(0), re.IGNORECASE):
+            continue
+        level = len(heading.group(1))
+        following = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
+        spans.append((heading.start(), following.start() if following else len(content)))
+    return {
+        i
+        for i, (start, end) in enumerate(pieces)
+        if any(start < stop and begin < end for begin, stop in spans)
+    }
+
+
+def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
+    """``matched name -> first name``, for person pages whose first name no other shares."""
+    firsts: dict[str, set[Path]] = {}
+    for name, _uid, path in matched:
+        words = name.split()
+        if words:
+            firsts.setdefault(words[0].lower(), set()).add(path)
+    found: dict[str, str] = {}
+    for name, _uid, _path in matched:
+        words = name.split()
+        entry = index.lookup(name)
+        if len(words) > 1 and entry is not None and entry.type == "person":
+            if len(firsts[words[0].lower()]) == 1:
+                found[name] = words[0]
+    return found
 
 def parked(text: str, source_ref: str) -> str:
     """*text* as a question carries it: cut at the limit, saying so and naming the note."""
@@ -4386,32 +4482,40 @@ class UnreadableClassificationError(RuntimeError):
 
 
 def left_out_escalations(
-    actions: Sequence[EntityAction], left_out: Mapping[str, str], source_ref: str
+    actions: Sequence[EntityAction],
+    left_out: Mapping[str, list[tuple[int, str]]],
+    source_ref: str,
 ) -> list[EscalationItem]:
-    """A question for each update whose page did not get every passage naming it."""
-    raised: list[EscalationItem] = []
+    """At most one question for a note, when passages naming its pages did not fit.
+
+    It lists the pages and carries each left-out passage once.
+    """
+    pages: list[str] = []
+    passages: dict[int, str] = {}
     for action in actions:
-        rest = left_out.get(action.name, "") if action.kind == "update" else ""
+        rest = left_out.get(action.name, []) if action.kind == "update" else []
         if not rest:
             continue
-        note_discard("long_note_passages_left_out")
-        cut = len(rest) > MAX_LEFT_OUT_CHARS
-        raised.append(
-            EscalationItem(
-                raw_ref=source_ref,
-                entity_name=action.name,
-                conflict_type="principled",
-                description=(
-                    "A long note names this page in more places than one merge is given. "
-                    "The page got the rest; the passages below were not sent to it. "
-                    "Answering this question writes nothing to a page: a person must add "
-                    "what matters by hand."
-                    + (f" They are cut here; the whole note was raw/{source_ref}." if cut else "")
-                    + f"\n\n{rest[:MAX_LEFT_OUT_CHARS]}"
-                ),
-            )
+        pages.append(action.name)
+        passages.update(rest)
+    if not pages:
+        return []
+    note_discard("long_note_passages_left_out")
+    text = "\n\n".join(passages[at].strip() for at in sorted(passages))
+    return [
+        EscalationItem(
+            raw_ref=source_ref,
+            entity_name=pages[0],
+            conflict_type="principled",
+            description=(
+                "A long note names these pages in more places than a merge is given: "
+                f"{', '.join(pages)}. Each got the rest; the passages below did not all "
+                "reach them. Answering this question writes nothing to a page: a person "
+                f"must add what matters by hand.\n\n{parked(text, source_ref)}"
+            ),
         )
-    return raised
+    ]
+
 
 #: Stable, greppable marker logged (WARNING) whenever a Tier-3 create
 #: response is cut off at ``max_tokens`` before emitting any text block

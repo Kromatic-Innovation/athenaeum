@@ -422,6 +422,7 @@ from athenaeum.tiers import (
     UnreadableClassificationError,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
+    first_names,
     gate_create_name_classifications,
     left_out_escalations,
     note_excerpt,
@@ -4176,8 +4177,11 @@ def process_one(
                 tags=[],
                 access="",
                 existing_uid=uid_bind_value,
-                observations=note_excerpt(raw.content, bound_name or file_name)[0],
+                observations="",
             )
+            _excerpt, _left = note_excerpt(raw.content, bound_name or file_name)
+            uid_bound_action.observations = _excerpt
+            uid_left_out = {uid_bound_action.name: _left}
         else:
             # AC2: the uid names no existing page -- fall back to today's
             # name resolution below, and record the miss so the run summary
@@ -4199,7 +4203,7 @@ def process_one(
     hint_decisions: dict[str, tuple[str, str]]
     if uid_bound_action is not None:
         actions = [uid_bound_action]
-        address_escalations = []
+        address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
         hint_decisions = {}
     else:
         # --- Tier 0 (person-registry consult): resolve a mention of an
@@ -4514,7 +4518,7 @@ def process_one(
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
         address_escalations.extend(
-            unwritten_claim_escalation(name, raw.ref, why, text)
+            unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
             for name, text, why in t2_stats.unwritten
         )
         for _capped_uid in _capped_uids:
@@ -4537,9 +4541,12 @@ def process_one(
 
         # Every match is an update, a page with no uid included: one that cannot
         # be told apart is escalated, never dropped (athenaeum#4282).
-        left_out: dict[str, str] = {}
+        left_out: dict[str, list[tuple[int, str]]] = {}
+        _firsts = first_names(matched, index)
         for name, uid_or_name, _fpath in matched:
-            excerpt, left_out[name] = note_excerpt(raw.content, name)
+            excerpt, left_out[name] = note_excerpt(
+                raw.content, name, first_name=_firsts.get(name, "")
+            )
             actions.append(
                 EntityAction(
                     kind="update",
