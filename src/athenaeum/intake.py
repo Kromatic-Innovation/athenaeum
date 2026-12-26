@@ -165,7 +165,7 @@ def _is_dir(path: Path) -> bool:
 
 
 #: What a store's reader raises for a file behind a link it was not told of.
-_LINK_REFUSALS = (storage.BackendKeyError,)
+_LINK_REFUSALS = (storage.BackendKeyError, PermissionError)
 
 
 def _resolved(path: Path) -> Path:
@@ -911,11 +911,19 @@ def discover_auto_memory_files(
 
     files: list[AutoMemoryFile] = []
     undeclared: set[str] = set()
+    left: dict[Path, bool] = {}  # per linked folder: whether it is left
     held = _held_paths(store, knowledge_dir / "raw", config)
     for root in roots:
         root_view = storage.dir_view(root, external_roots=external_roots)
         if not root_view.present():
             continue
+        home_intake = knowledge_dir / "raw" / "auto-memory"
+        root_is_linked = any(
+            local.probe(p).is_symlink for p in (home_intake.parent, home_intake)
+        ) and _resolved(root) == _resolved(home_intake)
+        # the root's folder under raw/, which is what access: drops: names
+        raw_home, at = _resolved(knowledge_dir / "raw"), _resolved(root)
+        folder = at.relative_to(raw_home).as_posix() if raw_home in at.parents else "auto-memory"
         # Directory-only iteration at the root level. This is how we
         # skip _migration-log.jsonl and any other non-scope sibling
         # files without relying on the .md glob alone.
@@ -1126,14 +1134,36 @@ def discover_auto_memory_files(
                 # Only a linked scope or file is asked: a reader over another store
                 # refuses an ordinary path of this one, which is not this case.
                 kept: str | None = None
-                linked = any(local.probe(p).is_symlink for p in (scope_dir, fpath))
+                # An intake root reached by a link is listed where it leads.
+                linked = root_is_linked or any(
+                    local.probe(p).is_symlink for p in (fpath, scope_dir)
+                )
+                # A file behind a link is never labelled, and the listing of raw files
+                # may not show it, so it is asked by name, once a folder. That it can
+                # be read says nothing: a later run reads links an earlier one recorded.
+                if linked:
+                    if scope_dir not in left:
+                        left[scope_dir] = store.raw.would_hold(
+                            f"{folder}/{scope}/{fpath.name}", config
+                        )
+                        if left[scope_dir]:
+                            log.warning(
+                                "auto-memory: %s is left: it is behind a link, so its "
+                                "files get no label, and access: drops: does not give "
+                                "them to the owner",
+                                scope_dir,
+                            )
+                    if left[scope_dir]:
+                        continue
+                refused = False
                 try:
                     if linked:
                         reader.size(fpath)
+                except storage.AccessDenied:
+                    raise  # the caller's refusal, not the link's
                 except _LINK_REFUSALS:
-                    # The listing of raw files does not show it, so it is asked by name.
-                    if store.raw.would_hold(f"auto-memory/{scope}/{fpath.name}", config):
-                        continue
+                    refused = True
+                if refused:
                     kept = text
                     if scope not in undeclared:
                         undeclared.add(scope)

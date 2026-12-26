@@ -1888,13 +1888,19 @@ class RawSpace(Space):
         return sorted(m.key.name for m in _backend.list_all(backend, "raw", ""))
 
     def would_hold(self, name: str, config: dict[str, Any] | None = None) -> bool:
-        """Whether nobody is named for *name*, for a file the raw listing cannot show."""
+        """Whether to leave *name*, a file behind a link, which nothing can label.
+
+        That is one nobody is named for, and one given to somebody else: taken as it is,
+        it would be compiled without their label.
+        """
         under = self._under(config)
         if under is None or getattr(under._facade._stamper, "holds_drop", None) is None:
             return False
         facade = under._facade
         ref = Ref("raw", name, None, DEFAULT_ADAPTER_NAME)
-        return facade._screening.active and facade._holds_drop(facade._caller(), ref)
+        apart = getattr(facade._stamper, "labels_drop_apart", None)
+        theirs = apart is not None and apart(name)
+        return facade._screening.active and (theirs or facade._holds_drop(facade._caller(), ref))
 
     def settle_drops(self, config: dict[str, Any] | None = None) -> list[str]:
         """Label the dropped files given to somebody else, and return the held ones.

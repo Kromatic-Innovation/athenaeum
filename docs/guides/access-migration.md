@@ -105,6 +105,8 @@ What it says:
   `default`) your own notes from before they were labelled also keep their rank.
   Once one folder is given to somebody else, an unlabelled note cannot be told
   apart from theirs and a `user` claim in it ranks as `claude`.
+  A file behind a linked folder is never labelled, so a linked folder that is not
+  yours is left where it is, whether `storage.intake_roots` lists it or not.
 - `owner` is you on the machine that holds the store: the command line, hooks,
   nightly runs and a local MCP server. It holds every right on the wiki and on
   the `excluded` location, where contact details and other sensitive values live.

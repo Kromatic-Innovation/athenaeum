@@ -12,6 +12,7 @@ import importlib.util
 import json
 import logging
 import re
+import shutil
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -793,3 +794,42 @@ def test_the_held_count_without_a_scan_opens_no_raw_file(
         check_local_drops(store, config, scan=False)
 
     assert opened == []
+
+
+@pytest.mark.parametrize(
+    "drops, linked, compiled",
+    [
+        ("owner", "raw/auto-memory", True),
+        (None, "raw/auto-memory", False),
+        ({"default": "owner", "auto-memory": "service:partner"}, "raw/auto-memory/proj", False),
+    ],
+    ids=["owner-root-link", "unnamed-root-link", "partners-linked-scope"],
+)
+def test_an_undeclared_link_is_judged_like_its_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    drops: Any,
+    linked: str,
+    compiled: bool,
+) -> None:
+    root = _store(tmp_path, _policy(drops))
+    home = tmp_path / "assistant"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    scope = "" if linked.endswith("proj") else "proj/"
+    _put(
+        tmp_path,
+        f"assistant/projects/memory/{scope}feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nIndent with tabs.\n",
+    )
+    link = root / linked
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_dir():
+        shutil.rmtree(link)
+    link.symlink_to(home / "projects" / "memory")
+    _fake(monkeypatch)
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+
+    assert bool(list((root / "wiki").glob("auto-*tabs*.md"))) is compiled
+    assert ("it is behind a link, so its files get no label" in caplog.text) is not compiled
