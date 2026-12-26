@@ -9110,6 +9110,8 @@ def _exists(path: Path) -> bool:
     """Whether a file is at *path*; a name the system cannot hold names none."""
     try:
         return local.probe(path).exists
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
     except (OSError, ValueError):
         return False
 

@@ -1469,6 +1469,8 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
                     if _file_present(trial):
                         resolved = trial
                         break
+        except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+            raise
         except (OSError, ValueError):
             resolved = None  # a name the system cannot hold names no file
         if resolved is None:
