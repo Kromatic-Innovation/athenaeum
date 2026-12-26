@@ -5615,15 +5615,24 @@ def _split_escalation(reply: str) -> tuple[str, str | None]:
     return parts[0], parts[1] if len(parts) > 1 else None
 
 
-def _find_escalation(reply: str, existing_body: str) -> tuple[str, str] | None:
+def _find_escalation(
+    reply: str, existing_body: str, observations: str = ""
+) -> tuple[str, str] | None:
     """``(text before, escalation)`` when a line of *reply* starts ``ESCALATE:``.
 
-    A line the page already has is page text echoed back, not an escalation. A
+    A line the page or the new observation already has is text being written,
+    not an escalation. A
     leading ``ADDS_NEW_CLAIM:`` line is not counted as text before.
     """
-    page_lines = {line.strip() for line in existing_body.splitlines()}
+    # A short heading such as ``## ESCALATE`` counts only as a whole line.
+    known = {line.strip() for line in f"{existing_body}\n{observations}".splitlines()}
     for match in _ESCALATE_LINE_RE.finditer(reply):
-        if reply[match.start() :].partition("\n")[0].strip() in page_lines:
+        line = reply[match.start() :].partition("\n")[0].strip()
+        if line in known:
+            continue
+        # A line whose words the new observation holds is its text being merged.
+        said = _comparable(_BULLET_RE.sub("", line).lstrip("#> "))
+        if len(said) >= _MIN_PART_QUOTE_CHARS and _contains_words(_comparable(observations), said):
             continue
         before = reply[: match.start()].strip()
         first_line, _sep, rest = before.partition("\n")
@@ -5781,7 +5790,7 @@ def parse_tier3_merge_append(
             ),
         )
 
-    found = _find_escalation(text, existing_body)
+    found = _find_escalation(text, existing_body, action.observations)
     if found is not None:
         preamble, tail = found
         head, after = _split_escalation(tail)
@@ -6597,7 +6606,7 @@ def parse_merge_ops_response(
 
     stripped = text.strip()
 
-    found = _find_escalation(stripped, existing_body)
+    found = _find_escalation(stripped, existing_body, action.observations)
     if found is not None:
         preamble, tail = found
         head, after = _split_escalation(tail)
@@ -7349,7 +7358,7 @@ def parse_tier3_merge(
         )
 
     # athenaeum#4227: looked for first, so no other sentinel can swallow it.
-    found = _find_escalation(text, existing_body)
+    found = _find_escalation(text, existing_body, action.observations)
     if found is not None:
         preamble, tail = found
         head, after = _split_escalation(tail)

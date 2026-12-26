@@ -541,3 +541,72 @@ def test_the_same_two_lines_quoted_for_both_sides_are_not_two_sides() -> None:
     escalation = parse_tier3_merge_append(text, _action(observation), "s/x.md", page)[1]
 
     assert escalation.conflict_type == "principled_unverified"
+
+
+_RUNBOOK = [
+    "- Escalate: page the lead after ten minutes.",
+    "## ESCALATE",
+    "## Escalate: who to call",
+    "ESCALATE: the database is read-only.",
+]
+
+
+@pytest.mark.parametrize("line", _RUNBOOK)
+def test_a_runbook_line_from_the_note_is_written(line: str) -> None:
+    observation = f"The runbook says:\n{line}\nKeep it short."
+
+    body, escalation = parse_tier3_merge_append(line, _action(observation), "s/x.md", _PAGE)
+
+    assert escalation is None
+    assert line in body
+
+
+@pytest.mark.parametrize("line", _RUNBOOK)
+def test_a_runbook_line_from_the_note_is_merged_on_a_full_page(line: str) -> None:
+    body, escalation = parse_tier3_merge(
+        f"{_PAGE}\n{line}", _action(line), "s/x.md", _PAGE
+    )
+
+    assert escalation is None
+    assert line in body
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["## ESCALATE: the two release rules disagree.", "- Escalate: these cannot both stand."],
+)
+def test_a_real_escalation_is_still_raised(parse: Any, line: str) -> None:
+    observation = f"{_OBSERVATION}\n- Escalate: page the lead after ten minutes."
+
+    body, escalation = parse(f"{line}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", TokenUsage())
+
+    assert body is None
+    assert escalation.conflict_type == "principled"
+    _, also = parse_tier3_merge_append(
+        f"{line}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", _action(observation), "s/x.md", _PAGE
+    )
+    assert also.conflict_type == "principled"
+
+
+@pytest.mark.parametrize("batch_mode", [False, True], ids=["sync", "batch"])
+def test_the_queue_block_holds_the_whole_raw_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch_mode: bool
+) -> None:
+    note = "Acme Corp conflicting update.\n" + "More of the same note. " * 200 + "The last line.\n"
+
+    def responder(params: dict[str, Any]) -> str:
+        if "## Existing page content" in params["messages"][0]["content"]:
+            return "ESCALATE: Acme facts disagree."
+        return _scripted_responder(params)
+
+    root = _seed_root(tmp_path, "root", [note], with_acme=True)
+    _clean_env(monkeypatch)
+    client = _FakeClient(responder, allow_sync=not batch_mode)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
+    _patch_uids(monkeypatch)
+    store = _store_over(root)
+
+    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch_mode) == 0
+
+    pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
+    assert "The last line." in pending

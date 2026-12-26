@@ -885,14 +885,17 @@ def _joined_lines(body: str) -> list[str]:
     A marker is one only outside a code fence, at the start of a list or after
     another item: a wrapped sentence may start a line with a number."""
     out: list[str] = []
-    fenced = in_list = False
+    fenced = in_list = numbered = False
     before = ""
     for line in body.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
         marker = None if fenced else _LIST_MARKER_RE.match(line)
+        kind = marker is not None and marker.group().strip()[0].isdigit()
+        if marker and in_list and kind != numbered and not line[0].isspace():
+            marker = None  # a wrapped sentence: "10. Above" inside a bullet
         if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
-            line, in_list = line[marker.end() :], True
+            line, in_list, numbered = line[marker.end() :], True, kind
         elif line.strip() and not line.startswith((" ", "\t")):
             in_list = False
         out.append(_normalize_quote(line))

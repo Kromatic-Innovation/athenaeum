@@ -697,3 +697,16 @@ def test_a_quote_that_is_not_on_the_page_is_still_not_shown(quote_a: str) -> Non
 )
 def test_a_joined_quote_the_page_does_not_say_is_not_located(page: str, quote: str) -> None:
     assert not passages_located([quote, "Other page."], page, "Other page.")
+
+
+@pytest.mark.parametrize(
+    "page, quote",
+    [
+        ("- Push.\n- Rebase.\n\n- Push.\n- Rebase.", "Push. Rebase."),
+        ("```\n\n- retries\n- timeout\n```", "retries timeout"),
+        ("- The cost is\n10. Above that, stop.", "The cost is Above that, stop."),
+    ],
+    ids=["appears-twice", "markers-inside-a-fence", "number-wrapped-inside-a-bullet"],
+)
+def test_a_joined_quote_needs_one_place_and_real_markers(page: str, quote: str) -> None:
+    assert not passages_located([quote, "Other page."], page, "Other page.")
