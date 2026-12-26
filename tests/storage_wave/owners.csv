@@ -213,6 +213,7 @@ wb26-ops-health,tests/test_audit.py
 wb26-ops-health,tests/test_audit_1667.py
 wb26-ops-health,tests/test_audit_1869.py
 wb26-ops-health,tests/test_audit_config_env_4046.py
+wb26-ops-health,tests/test_audit_file_on_check.py
 wb26-ops-health,tests/test_audit_on_touch.py
 wb26-ops-health,tests/test_audit_on_touch_run_summary.py
 wb26-ops-health,tests/test_audit_queue.py

@@ -1853,6 +1853,9 @@ class StorageFacade:
         self._authorizer = authorizer
         self._stamper = stamper
         self._cache_dir = cache_dir
+        # The access audit log of this store: fixed now, so a store that outlives a
+        # change of the cache directory never writes into another one (athenaeum#3181).
+        self._audit_cache_dir = local.cache_root(cache_dir)
         self._engine: RecallEngine | None = None
         self._invalidators: list[Callable[[Ref], None]] = []
         self._legacy: Any = None
@@ -2011,7 +2014,7 @@ class StorageFacade:
             and ledger_bounds.is_own_read(caller, op)
             and self._may_summarise(caller, op, location)
         ):
-            log = ledger_bounds.Segments(self._cache_dir)
+            log = ledger_bounds.Segments(self._audit_cache_dir)
             ledger_id, cache_root = log.id, log.id[1]
             # Under a policy the ledger is opened before every counted read, so one
             # that stops opening refuses the read at once, as a row per read did.
@@ -2019,10 +2022,10 @@ class StorageFacade:
 
             def opens() -> bool:
                 if not under_policy:
-                    return log.active().ensure_writable()
+                    return log.active().could_append()
                 # the lock too: a row per read needs both
                 with ledger_bounds.held("access_audit_lock", cache_dir=cache_root):
-                    return log.active().ensure_writable()
+                    return log.active().could_append()
 
             if ledger_bounds.countable(ledger_id, opens, every=under_policy):
 
@@ -2043,7 +2046,7 @@ class StorageFacade:
                 return
         ledger_bounds.append_audit(
             {"at": datetime.now(timezone.utc).isoformat(), **row},
-            cache_dir=self._cache_dir,
+            cache_dir=self._audit_cache_dir,
             bounds=bounds,
         )
 

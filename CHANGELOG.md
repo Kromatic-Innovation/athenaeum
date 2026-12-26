@@ -193,6 +193,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- Checking whether the access audit log can be written no longer creates it, and a store writes its audit rows to the cache it was opened with, so a store left open cannot put a file into another one (athenaeum#3181).
 - A classification reply about a person already on file no longer logs a false `llm-schema-mismatch` warning: the response contract now accepts the `candidate_uid` shape the prompt asks for.
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - `tiers.tier4_escalate` and `tiers.reresolve_open_questions` raised `TypeError` for a proposal in a pending file whose folder is no location of the store. They now apply nothing and leave the question for a person (athenaeum#3919).

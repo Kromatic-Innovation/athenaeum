@@ -1922,6 +1922,13 @@ class Ledger:
         _guard(self._k, self._path)
         self._path.unlink(missing_ok=True)
 
+    def could_append(self) -> bool:
+        """Whether a row could be appended, without creating the ledger or anything else.
+
+        For a check that may never be followed by a write (athenaeum#3181).
+        """
+        return _could_append(self._k, self._path)
+
     def ensure_writable(self) -> bool:
         """Create the ledger if absent (opened for append, then closed); ``False`` on ``OSError``.
 
@@ -1938,6 +1945,32 @@ class Ledger:
         except OSError:
             return False
         return True
+
+
+def _could_append(k: Kind, path: Path) -> bool:
+    """Whether an append to *path* would open it, creating and changing nothing.
+
+    A file that is there is opened for append and closed. For one that is not, the
+    nearest folder that is there must be a folder this process may write in.
+    """
+    _guard(k, path)
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)))
+        return True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    for folder in path.parents:
+        try:
+            if not stat.S_ISDIR(os.stat(folder).st_mode):
+                return False
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        return os.access(folder, os.W_OK | os.X_OK)
+    return False
 
 
 def _open_append(k: Kind, path: Path) -> int:
