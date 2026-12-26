@@ -816,6 +816,31 @@ What you get from startup lines, and what you do not:
   best-effort telemetry append — counts and hashes, on your own disk. Useful for
   "is this endpoint being used"; not a substitute for the audit log below.
 
+### Identifier look-ups follow the contact-details right
+
+What a served caller may learn from contact records is decided by its `read` right on
+the location that holds them, before any record is opened. A server with
+`--sensitive-reads off` treats every remote caller as not holding it.
+
+Without the right:
+
+- `recall` of an exact email address, or of another handle, answers from the wiki
+  alone. An address that only a contact record holds is answered exactly as an
+  unknown one.
+- `read_entity` says `contact_details_withheld: true` and looks up no record: no
+  value, field name, count or record name, and the same work whether or not there
+  is one. A `do_not_email` mark is reported when the page carries it. The nightly
+  run copies a record's mark onto the entity's page (`do_not_email: true`, with no
+  reason, date or source); an entity with no page has no mark to show, and taking a
+  mark off a record does not take it off the page. Send checks that may read the
+  records read them as before.
+
+Page text is not a contact record. An address written in the body of a page the caller
+may read is found as before.
+
+The command line, hooks, nightly runs and the librarian on the machine that holds
+the store are unchanged.
+
 ### A listing is at most 200 rows a call
 
 Over HTTP, `enumerate_entities` returns at most 200 entities in one call, whatever

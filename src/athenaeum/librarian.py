@@ -97,7 +97,10 @@ from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
+    contact_index_cache,
+    entity_index_cache,
     entity_resolution,
+    pii,
     pii_attribution,
     push_state,
     raw_screening,
@@ -211,6 +214,7 @@ from athenaeum.delta import (
     splice_cluster_report,
 )
 from athenaeum.entity_resolution import normalize_name
+from athenaeum.erasure import key_source_from_config
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
@@ -10791,6 +10795,179 @@ def _entity_page_type(entity_path: Path | None) -> str:
     return str(meta.get("type") or "").strip()
 
 
+def _with_do_not_email_line(text: str) -> str | None:
+    """*text* with ``do_not_email: true`` in its front matter and every other byte kept.
+
+    ``None`` when one line cannot say it: no front matter, or the key holds a value
+    over several lines.
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].lstrip("\ufeff").rstrip() != "---":
+        return None
+    newline = lines[0][len(lines[0].rstrip("\r\n")) :] or "\n"
+    mark = f"{pii.DO_NOT_EMAIL_FIELD}: true{newline}"
+    for end in range(1, len(lines)):
+        if lines[end].rstrip() == "---":
+            break
+    else:
+        return None
+    for i in range(1, end):
+        if lines[i].startswith(f"{pii.DO_NOT_EMAIL_FIELD}:"):
+            lines[i] = mark
+            break
+    else:
+        lines.insert(end, mark)
+    marked = "".join(lines)
+    meta, _ = parse_frontmatter(marked.replace("\r\n", "\n"))
+    # A block value can swallow the new line and read as some other text.
+    return marked if meta and meta.get(pii.DO_NOT_EMAIL_FIELD) is True else None
+
+
+def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
+    """Copy the mark to *page*; a page that cannot take it is named and left."""
+    try:
+        text = _read_bytes(page).decode("utf-8")
+        meta, _ = parse_frontmatter(text.replace("\r\n", "\n"))
+        if meta and pii.do_not_email_state(None, meta).marked:
+            return
+        marked = _with_do_not_email_line(text) if meta else None
+        if marked is None:
+            raise ValueError("no front matter that one line can mark")
+        validate_wiki_meta({**meta, pii.DO_NOT_EMAIL_FIELD: True}, config=ctx.config)
+        require_writable_path(page, ctx.knowledge_root, ctx.config, op="do-not-email mark")
+        if ctx.dry_run:
+            log.info("do-not-email: would mark the page of uid %s", uid)
+            return
+        _write_page_text(page, marked)
+        if pii.DO_NOT_EMAIL_FIELD in meta:  # not marked above, so it said no
+            log.warning(
+                "do-not-email: the page %s of uid %s said false; replaced, because the "
+                "record is marked",
+                page.name,
+                uid,
+            )
+    except (_storage.AccessDenied, _storage.NoCallerError):
+        raise
+    except (ReadOnlySurfaceError, OSError, ValueError, RecursionError) as exc:
+        log.warning(
+            "do-not-email: the mark was not copied to the page %s of uid %s: %s",
+            page.name,
+            uid,
+            type(exc).__name__,
+        )
+        return
+    log.info("do-not-email: marked the page of uid %s", uid)
+
+
+def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
+    """Put each record's do-not-email mark on the entity's own pages (athenaeum#4229).
+
+    A served caller with no right to the records reads the mark from the page, so a
+    mark only a record holds is copied there: one line, ``do_not_email: true``, and no
+    reason, date or source. A page already marked is left as it is, so a second run
+    changes nothing. A record with no page has no mark to show. The record keeps its
+    mark, which the send guards read as before; taking a mark off is not copied.
+
+    Only records and pages that changed since the last run are read. A file that cannot
+    be read is named and passed over, only a refusal of the caller stops the phase, and
+    what the deadline leaves is done by a later run.
+    """
+    wiki_at = _wiki_res(ctx)
+    deadline = _held_to_pre_entity(ctx, ctx.run_deadline)
+    stopped: list[bool] = []
+
+    def stop() -> bool:
+        if deadline is not None and time.monotonic() >= deadline:
+            stopped.append(True)
+        return bool(stopped)
+
+    def skipped(path: Path, exc: Exception) -> None:
+        log.warning(
+            "do-not-email: %s could not be read and was passed over: %s",
+            path.name,
+            type(exc).__name__,
+        )
+
+    # Every class of page whose records can carry the mark: each excluded location once.
+    surfaces = [
+        pii.surface_class_for_page_class("person", ctx.config),
+        *_storage.resolve_storage_mapping(ctx.config),
+        *_storage.configured_excluded_read_mapping(ctx.config).values(),
+    ]
+    roots: dict[Path, None] = {}
+    for surface in surfaces:
+        if surface and _storage.is_excluded(surface, ctx.config):
+            root = _storage.records_root_for_read(
+                wiki_at.store, ctx.config, surface_class=surface
+            )
+            roots[root] = None
+    if not roots:
+        return  # the records are the pages
+    cache_dir = _resolve_cache_dir(None)
+    uids: dict[str, None] = {}
+    for root in roots:
+        _, stats = contact_index_cache.load_with_stats(
+            root,
+            cache_dir,
+            key_source=key_source_from_config(ctx.config, wiki_at.store, cache_dir=cache_dir),
+            uid_only=True,
+            stop=stop,
+            skipped=skipped,
+        )
+        uids.update(dict.fromkeys(uid for uid, _record in stats.marked))
+    if not uids:
+        return
+
+    found = entity_index_cache.page_records(
+        wiki_at.store,
+        cache_dir,
+        resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+        reader=ctx.content_reader(),
+        location=wiki_at.location,
+        stop=stop,
+        skipped=skipped,
+    )
+    pages: dict[str, list[Path]] = {}
+    for page, record in found:
+        if record.uid in uids:
+            pages.setdefault(record.uid, []).append(page)
+    for uid in uids:
+        for page in pages.get(uid, ()):
+            if stop():
+                break
+            _mark_page_do_not_email(ctx, page, uid)
+    if stopped:
+        log.info("do-not-email: stopped at the deadline; a later run goes on")
+        return
+    try:
+        listed = wiki_at.store.list("pages", location=wiki_at.location)
+    except _storage.AccessDenied:
+        raise
+    except OSError as exc:  # a folder that cannot be opened: the marks are copied
+        log.warning("do-not-email: unindexed pages were not looked for: %s", type(exc).__name__)
+        return
+    _report_unindexed_pages([str(item.meta.key.name) for item in listed], uids, pages)
+
+
+def _report_unindexed_pages(
+    keys: list[str], uids: dict[str, None], pages: dict[str, list[Path]]
+) -> None:
+    """Name the files that look like a marked entity's page and are not indexed."""
+    known = {page.name for found in pages.values() for page in found}
+    for key in keys:
+        name = key.rsplit("/", 1)[-1]
+        hidden = any(part.startswith(("_", ".")) for part in key.split("/"))
+        if key in known or hidden or not name.endswith(".md"):
+            continue
+        for uid in uids:
+            if name == f"{uid}.md" or name.startswith(f"{uid}-"):
+                log.warning(
+                    "do-not-email: %s is not marked: a page in a subfolder, without a "
+                    "name or with broken front matter is not indexed",
+                    key,
+                )
+
+
 def _run_correction_phase(ctx: RunContext) -> None:
     """Field-correction fast path (issue athenaeum#797, `docs/design/field-corrections.md`).
 
@@ -16859,6 +17036,10 @@ def _run_pipeline(
     # LLM-free; the discovery that feeds classify skips raw/_stores/.
     if not narrow:
         _timed_phase(ctx, "store_intake", _run_store_intake_phase)
+
+    # Phase: athenaeum#4229 -- a record's do-not-email mark onto the entity's page.
+    if not narrow:
+        _timed_phase(ctx, "do_not_email_copy", _run_do_not_email_copy_phase)
 
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
     # phase below (`_run_entity_tier_phase`), not as its own standalone

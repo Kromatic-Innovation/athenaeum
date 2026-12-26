@@ -1049,6 +1049,7 @@ Read-only health check of an athenaeum install — package version, interpreter,
 | `--claude-config-dir` | — | — | Claude Code config directory holding settings.json/.claude.json (default: CLAUDE_CONFIG_DIR env, else ~/.claude) |
 | `--home` | — | — | Home directory to check the `athenaeum schedule` state under, and to search for a home-level.claude.json MCP registration; default: the real home directory. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--scan` | off (flag absent) | — | Also run the checks that read every page. Without it they report their last measurement, with its time. |
 
 ## `athenaeum drain`
 
@@ -2218,7 +2219,8 @@ Show knowledge base status
 | `--cache-dir` | — | — | Cache directory holding the kill-switch state and the ingest stamp (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit the whole status snapshot as JSON on stdout instead of the human-readable report (the kill-switch line is suppressed so the output is parseable). The API dollar limits are under spend_limit_fields.per_run and.per_day, each with amount (dollars, null for no limit), source (environment, config, default, none or skipped) and is_default. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--verbose` | off (flag absent) | — | Also list the page names behind the page-recompile backlog counts. Without it the backlog block is counts only. |
+| `--scan` | off (flag absent) | — | Read every page to measure the entity counts, the page backlog and the uncited pages, and keep the counts. Without it they come from the last measurement, with its time. |
+| `--verbose` | off (flag absent) | — | Implies --scan. Also list the page names behind the page-recompile backlog counts. Without it the backlog block is counts only. |
 
 ## `athenaeum stopwords`
 

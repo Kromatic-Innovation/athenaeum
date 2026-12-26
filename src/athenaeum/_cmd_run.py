@@ -15,6 +15,7 @@ import argparse
 import logging
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,9 +33,10 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.logconf import configure_logging
 from athenaeum.registry import upgrade_body_email_index
+from athenaeum.storage import dir_view
 
 if TYPE_CHECKING:
-    from athenaeum.storage import StorageFacade
+    from athenaeum.storage import DirView, StorageFacade
 
 #: How long a real ``athenaeum run`` waits for a live holder of the run lock
 #: before exiting 75 (EXIT_LOCK_HELD) when neither ``--wait``, the
@@ -299,6 +301,32 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
         logging.getLogger(__name__).info("purged %d expired undo entries", len(purged))
 
 
+def _refresh_status_figures(
+    store: StorageFacade,
+    open_pages: Callable[[], DirView],
+    args: argparse.Namespace,
+    started: float,
+    rc: int,
+) -> None:
+    """Keep what a default ``status`` and ``doctor`` show (athenaeum#4255). Not after
+    a run its deadline stopped, and never past the deadline."""
+    from athenaeum.doctor import refresh_kept_figures
+    from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, librarian_max_runtime
+    from athenaeum.storage import load_config
+
+    if rc == EXIT_GRACEFUL_PARTIAL:
+        return
+    try:
+        pages = open_pages()  # a wiki gone unreadable since never fails a finished run
+        budget = args.max_runtime
+        if budget is None:
+            budget = librarian_max_runtime(load_config(pages.root.parent))
+        deadline = started + budget if budget > 0 else None
+        refresh_kept_figures(store, pages, deadline=deadline)
+    except Exception as exc:  # noqa: BLE001 - a figure never fails a run
+        logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
@@ -462,6 +490,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         # store opened before that does not read.
         store = storage.facade_for(knowledge_root)
         refresh_index_after_run(store, cache_dir, wiki=wiki_root)
+        _refresh_status_figures(
+            store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc
+        )
         _purge_undo_area(store, cache_dir)
         return rc
     finally:

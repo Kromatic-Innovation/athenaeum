@@ -107,7 +107,8 @@ class TestStatus:
         (root / "raw").mkdir(parents=True)
         info = status(_store(root))
         assert info["raw_pending"] == 0
-        assert info["entity_count"] == 0
+        # a wiki that shows no page is not measured, not counted as 0 (athenaeum#4255)
+        assert info["entity_count"] is None
         assert info["pending_questions"] == 0
 
     def test_status_zero_yield_defaults_to_zero(self, tmp_path: Path) -> None:

@@ -71,6 +71,15 @@ excluded-surface record join and is unaffected by that change; see
 `athenaeum/enumeration.py`'s "PII-gated fields" docstring section for the
 frontmatter-field gate's own rationale.
 
+**Copies on pages (athenaeum#4229).** The librarian copies a record's mark to
+the entity's page as the one line `do_not_email: true`. Taking the mark off the
+record does not take it off the page; remove the line from the page too. A page's
+own `do_not_email: false` is replaced while the record is marked, and the run
+logs that it was.
+`athenaeum surface-divergence --field do_not_email` names the marks that are on
+a page only. When a page holds only that bare mark, a caller who may read the
+record gets the record's reason, date and source.
+
 ## 1. The authorized-reader model
 
 `pii: excluded` in `athenaeum.yaml`'s `storage.mapping` keeps a class of data
