@@ -42,7 +42,9 @@ def test_a_sentence_opening_with_a_side_is_applied_with_its_reason(
 
     _ingest(kb, capsys)
 
-    assert _meta(a).get("refines") or _meta(b).get("refines")
+    # "Side B" says alpha-page is the specific claim: it is the one that refines.
+    assert _meta(b)["refines"] == ["zulu-page"]
+    assert "refines" not in _meta(a)
     assert "it covers more" in _archive(kb)
 
 
