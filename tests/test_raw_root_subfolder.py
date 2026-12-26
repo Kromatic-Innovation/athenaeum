@@ -410,8 +410,8 @@ def test_one_run_takes_the_batches_and_rule_files_of_the_folder_only(
     rules = root / "rules"
     rules.mkdir()
     (rules / "drop.yaml").write_text(
-        "version: 1\nname: drop\nmode: live\ndisposition: skip\n"
-        "match:\n  format: jsonl\n  filename: 'rec-*'\n",
+        "version: 1\nname: drop\nmode: live\ndisposition: drop\n"
+        "match:\n  format: jsonl\n  filename_glob: 'rec-*'\n",
         encoding="utf-8",
     )
     envelope = (
@@ -442,6 +442,9 @@ def test_one_run_takes_the_batches_and_rule_files_of_the_folder_only(
     assert held and code == 0
     assert [path.exists() for path in written["inside-monitor"]] == [False, False]
     assert [path.read_bytes() for path in written["outside-monitor"]] == before
+    rows = root / "wiki" / "_shape_rule_dispositions.jsonl"
+    said = rows.read_text(encoding="utf-8")
+    assert "inside-monitor" in said and "outside-monitor" not in said
 
 
 @pytest.mark.parametrize("folder", [None, "notes"])
