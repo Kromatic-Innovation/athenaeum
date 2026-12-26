@@ -70,11 +70,10 @@ from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ConflictError,
     DirView,
-    StorageConfigError,
     StorageFacade,
-    available_adapters,
     dir_view,
     local,
+    location_root,
     repository,
 )
 
@@ -442,13 +441,9 @@ def store_root_at(store_id: str, config: Mapping[str, Any] | None, root: Path) -
     """
     location = store_location(store_id, config)
     try:
-        adapters = available_adapters(dict(config) if config is not None else None)
-        adapter = adapters.get(str(location))
-        if adapter is None:
-            raise StorageConfigError(
-                f"unknown storage location {str(location)!r}; known locations: {sorted(adapters)}"
-            )
-        return adapter.resolve_root(root)
+        return location_root(
+            root, dict(config) if config is not None else None, location=str(location)
+        )
     except Exception as exc:
         raise WritersError(f"cannot find where store {store_id!r} is held: {exc}") from exc
 

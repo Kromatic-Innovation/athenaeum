@@ -64,6 +64,7 @@ __all__ = [
     "field_destination",
     "is_issued",
     "location_destination",
+    "location_root",
     "move_record",
     "put_record",
     "record_destination",
@@ -199,6 +200,20 @@ def location_destination(
         StorageConfigError: *location* is not a configured location.
     """
     return _issue(location, _adapter_root(location, config, _knowledge_path(store)))
+
+
+def location_root(
+    knowledge_root: Path, config: dict[str, Any] | None, *, location: str
+) -> Path:
+    """The directory of the location called *location*, for a caller that has no store yet.
+
+    The arrival check runs while a store is being opened (athenaeum#3919). Anything that
+    has a store asks :func:`location_destination`.
+
+    Raises:
+        StorageConfigError: *location* is not a configured location.
+    """
+    return _adapter_root(location, config, knowledge_root)
 
 
 def records_root_for_read(

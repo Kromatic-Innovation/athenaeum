@@ -84,7 +84,7 @@ manifest's owned topic strings. There is no semantic-similarity/embedding
 comparison anywhere in this path — a memory either names a topic the manifest
 says a source owns, or it doesn't.
 
-`athenaeum.authority.find_duplicates_in_wiki(wiki_root, manifest)` runs the
+`athenaeum.authority.find_duplicates_in_wiki(store, manifest)` runs the
 same lookup over every top-level `wiki/*.md` page (mirroring the shallow scan
 `athenaeum.wiki_dedupe.discover_wiki_dedupe_candidates` uses) and is
 **read-only** — it never mutates a page. The CLI lint (below) is a thin
