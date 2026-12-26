@@ -165,6 +165,10 @@ def _is_dir(path: Path) -> bool:
     return local.probe(path).is_dir
 
 
+#: What a store's reader raises for a file behind a link it was not told of.
+_LINK_REFUSALS = (storage.BackendKeyError, PermissionError)
+
+
 def _resolved(path: Path) -> Path:
     """*path* with symlinks followed and made absolute (``Path.resolve``)."""
     return local.probe(path).resolved
@@ -749,6 +753,16 @@ def _record_recovery_yield(
         )
 
 
+def _held_paths(
+    store: storage.StorageFacade, raw_dir: Path, config: dict[str, Any] | None
+) -> set[Path]:
+    """The dropped files under *raw_dir* that discovery leaves alone (athenaeum#3293).
+
+    No principal is named for them, so a phase that took one could not write to it.
+    """
+    return {_resolved(raw_dir / name) for name in store.raw.held(config)}
+
+
 def discover_auto_memory_files(
     store: storage.StorageFacade,
     config: dict[str, object] | None = None,
@@ -897,10 +911,20 @@ def discover_auto_memory_files(
     from athenaeum.transcript_verify import _best_effort_ref
 
     files: list[AutoMemoryFile] = []
+    undeclared: set[str] = set()
+    left: dict[Path, bool] = {}  # per linked folder: whether it is left
+    held = _held_paths(store, knowledge_dir / "raw", config)
     for root in roots:
         root_view = storage.dir_view(root, external_roots=external_roots)
         if not root_view.present():
             continue
+        home_intake = knowledge_dir / "raw" / "auto-memory"
+        root_is_linked = any(
+            local.probe(p).is_symlink for p in (home_intake.parent, home_intake)
+        ) and _resolved(root) == _resolved(home_intake)
+        # the root's folder under raw/, which is what access: drops: names
+        raw_home, at = _resolved(knowledge_dir / "raw"), _resolved(root)
+        folder = at.relative_to(raw_home).as_posix() if raw_home in at.parents else "auto-memory"
         # Directory-only iteration at the root level. This is how we
         # skip _migration-log.jsonl and any other non-scope sibling
         # files without relying on the .md glob alone.
@@ -912,6 +936,8 @@ def discover_auto_memory_files(
             )
             for fpath in (scope_dir / name for name in scope_names):
                 if fpath.name in _AUTO_MEMORY_SKIP_NAMES:
+                    continue
+                if held and _resolved(fpath) in held:
                     continue
                 m = AUTO_MEMORY_FILE_RE.match(fpath.name)
                 if m is None and RAW_FILE_RE.match(fpath.name):
@@ -1103,8 +1129,54 @@ def discover_auto_memory_files(
                     # anchored best-effort ref, never the raw filename.
                     if not source_ref and origin_session_id:
                         source_ref = _best_effort_ref(origin_session_id, origin_turn)
+                # A link into the raw folder that ``storage.intake_roots`` does not
+                # declare: the listing follows it and the store's reader refuses it,
+                # which ended the run. Keep the text just read, and say so.
+                # Only a linked scope or file is asked: a reader over another store
+                # refuses an ordinary path of this one, which is not this case.
+                kept: str | None = None
+                # An intake root reached by a link is listed where it leads.
+                linked = root_is_linked or any(
+                    local.probe(p).is_symlink for p in (fpath, scope_dir)
+                )
+                # A file behind a link is never labelled, and the listing of raw files
+                # may not show it, so it is asked by name, once a folder. That it can
+                # be read says nothing: a later run reads links an earlier one recorded.
+                if linked:
+                    if scope_dir not in left:
+                        left[scope_dir] = store.raw.would_hold(
+                            f"{folder}/{scope}/{fpath.name}", config
+                        )
+                        if left[scope_dir]:
+                            log.warning(
+                                "auto-memory: %s is left: it is behind a link, so its "
+                                "files get no label, and access: drops: does not give "
+                                "them to the owner",
+                                scope_dir,
+                            )
+                    if left[scope_dir]:
+                        continue
+                refused = False
+                try:
+                    if linked:
+                        reader.size(fpath)
+                except storage.AccessDenied:
+                    raise  # the caller's refusal, not the link's
+                except _LINK_REFUSALS:
+                    refused = True
+                if refused:
+                    kept = text
+                    if scope not in undeclared:
+                        undeclared.add(scope)
+                        log.warning(
+                            "auto-memory: %s is a link that storage.intake_roots does "
+                            "not declare; its files are read as they are. Declare it "
+                            "there.",
+                            scope_dir,
+                        )
                 files.append(
                     AutoMemoryFile(
+                        _content=kept,
                         path=fpath,
                         origin_scope=scope,
                         memory_type=memory_type,
@@ -1506,7 +1578,9 @@ def discover_raw_files(
                     unsupported=unsupported,
                 )
             )
-    return files
+    default = location in (None, storage.DEFAULT_ADAPTER_NAME)
+    held = _held_paths(store, raw_dir, config) if default else set()
+    return [f for f in files if _resolved(f.path) not in held] if held else files
 
 
 def round_robin_by_source(

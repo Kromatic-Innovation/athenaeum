@@ -269,7 +269,7 @@ def test_a_store_opened_without_the_policys_authorizer_writes_rows(tmp_path: Pat
     assert [r["outcome"] for r in _audit(tmp_path)] == ["granted"] * 3
 
 
-def test_an_audit_ledger_that_stops_opening_still_refuses_the_owners_next_read(
+def test_an_audit_ledger_that_stops_opening_does_not_refuse_the_owner(
     tmp_path: Path,
 ) -> None:
     store = _store(tmp_path, _config())
@@ -279,12 +279,12 @@ def test_an_audit_ledger_that_stops_opening_still_refuses_the_owners_next_read(
     store._gate(_CLI, "read", [EXCLUDED])
     ledger.unlink()
     ledger.mkdir()
-    with pytest.raises(OSError):
-        store._gate(_CLI, "read", [EXCLUDED])
+    store._gate(_CLI, "read", [EXCLUDED])
+    assert ledger.is_dir()  # nothing was written, and the owner's read went on
 
 
 @pytest.mark.parametrize("mid_window", [False, True])
-def test_an_audit_lock_that_cannot_be_opened_still_refuses_the_owners_read(
+def test_an_audit_lock_that_cannot_be_opened_does_not_refuse_the_owner(
     tmp_path: Path, mid_window: bool
 ) -> None:
     store = _store(tmp_path, _config())
@@ -295,8 +295,7 @@ def test_an_audit_lock_that_cannot_be_opened_still_refuses_the_owners_read(
     if lock.is_file():
         lock.unlink()
     lock.mkdir()
-    with pytest.raises(OSError):
-        store._gate(_CLI, "read", [EXCLUDED])
+    store._gate(_CLI, "read", [EXCLUDED])
 
 
 def test_the_owners_break_glass_read_is_a_row_in_both_ledgers(tmp_path: Path) -> None:

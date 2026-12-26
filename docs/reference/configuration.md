@@ -60,6 +60,22 @@ Raises `SensitivityRoutingConfigError` for a value that is neither
 ``readable`` nor a mapping with exactly one key, ``protect``, naming a
 location: an unreadable choice must never fall through to "not protected".
 
+### `resolve_access_drops`
+
+- **YAML path:** `access.drops`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `(False, None)`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Who the dropped files under ``raw/`` belong to, as ``access.drops`` says it.
+
+``(whether there is an access block, the value)``. With no block there is one
+owner and nothing to ask. The value is ``owner``, or a mapping of intake folder
+(or ``default``) to ``owner``, ``person:<id>`` or ``service:<id>``; ``None`` when
+the block does not say, and then, with more than one principal, a dropped file is
+held. Returned as written: the access policy validates it.
+
 ### `resolve_principals_path`
 
 - **YAML path:** `access.principals`

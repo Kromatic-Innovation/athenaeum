@@ -8227,6 +8227,21 @@ class RunContext:
         if self.summary_emitted:
             return
         self.summary_emitted = True
+        # athenaeum#3293: the dropped files left alone, each named once a run.
+        try:
+            held = _knowledge_store(self).raw.held(self.config)
+            if held:
+                log.warning(
+                    "librarian-held-drops count=%d files=%s -- left in place: access: "
+                    "drops: names nobody for them",
+                    len(held),
+                    ",".join(held),
+                )
+                self.run_profile.append(
+                    ("held-drops", 0.0, {"reason": "completed", "held_drops": len(held)})
+                )
+        except Exception as exc:  # noqa: BLE001 — a count must not fail a run
+            log.warning("run-summary: held drops not counted: %s", type(exc).__name__)
         # Issue athenaeum#1620 (AC3): append the run-scoped T1-screened vs.
         # written-unscreened census as its own phase entry, BEFORE
         # `_render_run_summary` below — `run_profile` is exactly the shared

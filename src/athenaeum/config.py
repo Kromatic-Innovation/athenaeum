@@ -1653,6 +1653,19 @@ def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
     return "rows" if _resolve_access_ledgers(config).get("own_reads") == "rows" else "counts"
 
 
+def resolve_access_drops(config: dict[str, Any] | None = None) -> tuple[bool, object]:
+    """Who the dropped files under ``raw/`` belong to, as ``access.drops`` says it.
+
+    ``(whether there is an access block, the value)``. With no block there is one
+    owner and nothing to ask. The value is ``owner``, or a mapping of intake folder
+    (or ``default``) to ``owner``, ``person:<id>`` or ``service:<id>``; ``None`` when
+    the block does not say, and then, with more than one principal, a dropped file is
+    held. Returned as written: the access policy validates it.
+    """
+    block = (config or {}).get("access")
+    return bool(block), block.get("drops") if isinstance(block, dict) else None
+
+
 def resolve_access_max_bytes(config: dict[str, Any] | None = None) -> int:
     """The most live bytes each access ledger keeps before its oldest segment leaves.
 

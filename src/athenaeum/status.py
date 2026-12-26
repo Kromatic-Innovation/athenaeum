@@ -143,6 +143,8 @@ class StatusInfo(TypedDict):
     """
 
     raw_pending: int
+    #: athenaeum#3293: dropped files left alone because ``access: drops:`` names nobody.
+    held_drops: int
     #: ``None`` when no page was read and none ever measured (athenaeum#4255).
     entity_count: int | None
     entities_by_type: dict[str, int]
@@ -941,6 +943,21 @@ def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _held_drop_count(
+    store: storage.StorageFacade, config: dict[str, Any], *, read: bool
+) -> int:
+    """The dropped files left alone; 0 when they cannot be counted.
+
+    Without *read* no file is opened (athenaeum#4255): a file never taken in is
+    counted, one that changed since it was is not.
+    """
+    try:
+        return len(store.raw.held(config, read=read))
+    except Exception as exc:  # noqa: BLE001 - a count must not fail status
+        log.warning("status: held drops not counted: %s", type(exc).__name__)
+        return 0
+
+
 def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     """Gather status information about a knowledge base.
 
@@ -1380,6 +1397,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
 
     return {
         "raw_pending": raw_pending,
+        "held_drops": _held_drop_count(store, config, read=scan),
         "entity_count": entity_count,
         "entities_by_type": entities_by_type,
         "last_commit_date": last_commit_date,
@@ -1540,6 +1558,11 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
         lines.append(measured)
 
     lines.append(f"Raw files pending:    {info['raw_pending']}")
+    if info.get("held_drops"):
+        lines.append(
+            f"Dropped files held:   {info['held_drops']} (access: drops: names nobody "
+            "for them; see `athenaeum doctor`)"
+        )
 
     # Issue athenaeum#1597 AC3: a pending count dominated by permanently-held
     # stuck-ledger entries is not a backlog awaiting capacity — it is entity

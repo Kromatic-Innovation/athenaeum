@@ -165,6 +165,14 @@ class ScreeningError(Exception):
 REVEALED_MARK = "\u2063"
 
 
+class HeldFileError(ScreeningError, OSError):
+    """A write to a dropped file no principal is named for (athenaeum#3293).
+
+    Also an ``OSError``: it is a file that cannot be written, and a pass that leaves one
+    such file and goes on must do the same for this one.
+    """
+
+
 def refuse_revealed(text: str, what: str) -> None:
     """Raise :class:`ScreeningError` when *text* carries a revealed value's mark."""
     if REVEALED_MARK in text:

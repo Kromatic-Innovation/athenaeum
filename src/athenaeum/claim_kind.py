@@ -55,7 +55,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
-from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
+from athenaeum.storage import BackendKeyError, ConflictError, ScreeningError, dir_view, local
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -307,7 +307,7 @@ def stamp_claim_kind(
             # (it may already carry a kind) instead of writing a stale edit over it.
             log.info("claim_kind: %s changed while classifying; re-reading", path.name)
             continue
-        except OSError as exc:
+        except (OSError, ScreeningError) as exc:  # a held file, dropped mid-run
             log.warning("claim_kind: cannot write %s (%s); leaving unclassified", path, exc)
             return ""
         log.info("claim_kind: stamped %s on %s", kind, path.name)
