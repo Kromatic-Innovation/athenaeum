@@ -24,6 +24,8 @@ from athenaeum.tiers import tier3_merge, tier3_merge_full
 from tests.evals.harness import build_live_client, live_ready
 from tests.evals.live_probe import ProbeClient, Trial, by_pair
 
+pytestmark = pytest.mark.eval
+
 TRIALS = 3
 #: Of the TRIALS of one conflicting pair on the patch path, how many must be
 #: queued as verified.
