@@ -37,7 +37,7 @@ import pytest
 
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -152,7 +152,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -230,7 +230,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -288,7 +288,7 @@ class TestDegradedEmbedderNeverMerges:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -339,7 +339,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
         result = process_one(
             raw,
             wiki_index(wiki, reader=content_reader),
-            wiki,
+            wiki_store(wiki),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
