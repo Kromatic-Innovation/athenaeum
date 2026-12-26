@@ -181,6 +181,7 @@ from athenaeum.storage import (
     undo_operation,
     write_file,
 )
+from athenaeum.storage.local import within_folder
 from athenaeum.trust_graph import (
     INCOMPARABLE,
     OUTRANKED,
@@ -3052,7 +3053,7 @@ class BatchOutcome:
 
 
 def find_correction_batches(
-    store: StorageFacade, *, location: str | None = None
+    store: StorageFacade, *, location: str | None = None, raw_folder: str | None = None
 ) -> list[tuple[Path, str, dict[str, Any]]]:
     """Walk ``raw/<source>/`` for `.jsonl` files whose first line is a valid
     batch envelope (§3.1) — the mirror image of `intake.discover_raw_files`'s
@@ -3074,7 +3075,7 @@ def find_correction_batches(
     raw_dir = store.directory("raw", location=location)
     files = dir_view(raw_dir).files
     for source in sorted(files.dirs()):
-        if source in _SKIPPED_SOURCES:
+        if source in _SKIPPED_SOURCES or not within_folder(raw_dir / source, raw_dir, raw_folder):
             continue
         for name in sorted(
             meta.key.name for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl")
@@ -4928,6 +4929,7 @@ def run_correction_phase(
     wiki_store: storage.StorageFacade,
     knowledge_store: storage.StorageFacade,
     raw_location: str | None = None,
+    raw_folder: str | None = None,
     wiki_location: str | None = None,
     index: EntityIndex,
     config: dict[str, Any] | None,
@@ -5042,7 +5044,7 @@ def run_correction_phase(
     )
 
     for path, source, envelope in find_correction_batches(
-        raw_store, location=raw_location
+        raw_store, location=raw_location, raw_folder=raw_folder
     ):
         if deadline_check is not None and deadline_check():
             # §10.1: deadline checked at BATCH boundaries only -- never
