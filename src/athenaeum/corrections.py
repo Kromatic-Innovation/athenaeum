@@ -1005,6 +1005,11 @@ def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | Non
     return landed.path, landed.reason
 
 
+def page_uid(path: Path) -> str:
+    """The ``uid`` a page declares, or ``""``."""
+    return str((_page_meta(path, None) or {}).get("uid") or "").strip()
+
+
 def dead_page_state(path: Path) -> str | None:
     """``folded``, ``superseded`` or ``retired``; ``None`` for a live page."""
     meta = _page_meta(path, None)
@@ -2654,7 +2659,13 @@ def _process_correction_record(
             verdict, reason = (
                 ("noop", "identical value (delta gate)")
                 if existing_value == value
-                else ("apply", "operator-ratified correction")
+                # athenaeum#4044: not said to be the operator's when nobody knows.
+                else (
+                    "apply",
+                    "ratified correction, answerer unknown"
+                    if str(ratified_source).endswith(":answerer-unknown")
+                    else "operator-ratified correction",
+                )
             )
         else:
             existing_fs = read_meta.get("field_sources")
