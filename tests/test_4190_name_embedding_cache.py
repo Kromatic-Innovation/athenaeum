@@ -1809,3 +1809,31 @@ def test_a_file_the_deadline_cut_off_gets_no_wait_counted(
 
     assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
     assert len(stats["deferred_refs"]) == 3
+
+
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["wiki", "another-folder"])
+def test_a_run_ends_with_the_stores_people_in_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, elsewhere: bool
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=3)
+    expected = ["uid00000", "uid00001", "uid00002"]
+    if elsewhere:
+        with (root / "athenaeum.yaml").open("a") as settings:
+            settings.write("\nperson_registry:\n  root: people\n")
+        _write_page(root / "people", "far00000", "Far Person")
+        expected = ["far00000"]
+    built: list[Any] = []
+    real = librarian.PersonRegistry
+
+    def registry(*args: Any, **kwargs: Any) -> Any:
+        built.append(real(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(librarian, "PersonRegistry", registry)
+
+    _compile(root)
+
+    assert built
+    assert all(built[-1].get_by_uid(uid) is not None for uid in expected)
+    if elsewhere:
+        assert built[-1].get_by_uid("uid00000") is None
