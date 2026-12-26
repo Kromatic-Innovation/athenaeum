@@ -70,9 +70,11 @@ from athenaeum.decision_framing import (
     STATE_HELD,
     STATE_PENDING,
     answerable_as,
+    counted,
     priority_for,
     reversibility_for,
     routing_for,
+    split_answerable,
     state_digest_for,
 )
 from athenaeum.decision_presentations import load_presentations, stored_presentation
@@ -127,19 +129,23 @@ def held_notice(held_total: int) -> str:
     return f"{held_total} held {noun} a correction (`athenaeum decisions list`)"
 
 
-def _headline(actionable: list[dict[str, Any]], held_total: int = 0) -> str:
-    held = held_notice(held_total)
+def _headline(
+    actionable: list[dict[str, Any]], held_total: int = 0, not_offered: int = 0
+) -> str:
+    # athenaeum#4239: an item left out of the daily ones is never left out quietly.
+    left_out = f"{not_offered} not offered (see `decisions list`)" if not_offered else ""
+    notes = [note for note in (held_notice(held_total), left_out) if note]
     if not actionable:
-        return held or "No decisions need you"
+        if not held_total:
+            notes.insert(0, "No decisions need you")
+        return "; ".join(notes)
     counts = Counter(str(item["type"]) for item in actionable)
     parts = [
-        f"{n} {t}" if n == 1 else f"{n} {t}s"
-        for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        counted(t, n) for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     total = len(actionable)
     noun = "decision needs" if total == 1 else "decisions need"
-    headline = f"{total} {noun} you — {', '.join(parts)}"
-    return f"{headline}; {held}" if held else headline
+    return "; ".join([f"{total} {noun} you — {', '.join(parts)}", *notes])
 
 
 def queue_digest(
@@ -185,9 +191,9 @@ def queue_digest(
     for item in pending:
         route = routing_for(str(item.get("type") or ""))
         by_routing[route] = by_routing.get(route, 0) + 1
-    unanswerable_total = sum(
-        1 for i in pending if answerable_as(str(i.get("type") or "")) is None
-    )
+    answerable, unanswerable = split_answerable(pending)
+    unanswerable_total = len(unanswerable)
+    not_offered_total = sum(1 for item in answerable if item.get("not_offered"))
 
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
@@ -205,7 +211,8 @@ def queue_digest(
     ranked: list[tuple[bool, float, str, str, dict[str, Any], dict[str, Any]]] = []
     for item in pending:
         dtype = str(item.get("type") or "")
-        if answerable_as(dtype) is None:
+        # athenaeum#4239: listed, but never one of the few offered.
+        if answerable_as(dtype) is None or item.get("not_offered"):
             continue
         prio = priority_for(item, routing=routing_for(dtype), today=today)
         created = str(item.get("created_at") or "")
@@ -260,13 +267,14 @@ def queue_digest(
         "held_total": held_total,
         "hidden_total": stats.get("hidden_total", 0),
         "unanswerable_total": unanswerable_total,
+        "not_offered_total": not_offered_total,
         "by_type": dict(sorted(by_type.items())),
         "by_routing": by_routing,
         "backlog": backlog,
         "budget": {"per_type_daily": per_type_daily, "answered_today": sum(answered.values())},
         "actionable_now": actionable,
         "oldest_age_days": max(ages) if ages else 0,
-        "headline": _headline(actionable, held_total),
+        "headline": _headline(actionable, held_total, not_offered_total),
     }
 
 

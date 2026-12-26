@@ -10,6 +10,7 @@ human decision queue. This guide is about clearing that queue.
 
 ```bash
 athenaeum decisions count            # "7 decisions pending (3 questions, 4 merges; oldest 30d)"
+#   with more: "1 decision pending (0 questions, 1 merge); 2 more cannot be answered yet; oldest pending 30d"
 athenaeum decisions list --json      # both queues, each tagged type, oldest first; held answers last
 athenaeum decisions next             # the single oldest decision
 ```
@@ -48,7 +49,10 @@ athenaeum decisions digest --json    # the same, machine-readable
 The digest counts everything pending and held, offers at most four decisions
 at a time (`decisions.digest_batch_size`), and never offers a held decision or
 one of a type that cannot yet be answered (those are counted as
-`unanswerable_total`). Per-type daily caps in `decisions.surface_caps` (audit
+`unanswerable_total`). A merge
+whose source files cannot be read, or are named only by identifiers and have no
+text, is not offered either: it is counted in `not_offered_total`, named in the
+headline and in `decisions count`, and `decisions list` prints why. Per-type daily caps in `decisions.surface_caps` (audit
 items default to three a day) limit what is offered, never what you may answer;
 a cap is spent by that type's answers today. Its `digest_id` changes only when
 the offered decisions change, so a host can notify only on change. The MCP tool

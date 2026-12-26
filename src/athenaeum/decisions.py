@@ -111,10 +111,12 @@ import fnmatch
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
@@ -125,7 +127,12 @@ from athenaeum.calibration import (
     REVIEW_KIND,
     read_calibration_ledger,
 )
-from athenaeum.decision_framing import STATE_HELD, frame_decision, state_digest_for
+from athenaeum.decision_framing import (
+    STATE_HELD,
+    answerable_as,
+    frame_decision,
+    state_digest_for,
+)
 from athenaeum.decision_presentations import (
     load_presentations,
     save_presentations,
@@ -136,7 +143,11 @@ from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, ite
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
-from athenaeum.pending_merges import PendingMerge, parse_pending_merges
+from athenaeum.pending_merges import (
+    PendingMerge,
+    parse_pending_merges,
+    resolve_source_path,
+)
 from athenaeum.policy_pack_edit_proposals import (
     POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME,
     list_pending_policy_pack_edit_proposals,
@@ -153,6 +164,7 @@ from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_p
 from athenaeum.sidecar_blocks import outside_fences
 from athenaeum.store_decisions import PERSONAL_STORE_ID, collect_store_decisions
 from athenaeum.tier_movement_proposals import (
+    TIER_MOVEMENT_ITEM_TYPE,
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
@@ -260,8 +272,27 @@ def _first_body_line(body: str) -> str:
     return ""
 
 
+# A whole title or file stem that is only a machine identifier (athenaeum#4239):
+# a hexadecimal run or a UUID that mixes letters and digits.
+_HEX_GROUPS_RE = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*", re.IGNORECASE)
+_UUID_GROUPS = [8, 4, 4, 4, 12]
+
+
+def _is_identifier(text: str) -> bool:
+    if _HEX_GROUPS_RE.fullmatch(text) is None:
+        return False
+    groups = [len(part) for part in text.split("-")]
+    if groups != _UUID_GROUPS and (len(groups) > 1 or groups[0] < 8):
+        return False
+    return any(c.isdigit() for c in text) and any(c.isalpha() for c in text)
+
+
 def source_info(
-    source: str, *, may_read: Callable[[str], bool] | None = None
+    source: str,
+    *,
+    may_read: Callable[[str], bool] | None = None,
+    resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
 ) -> dict:
     """Resolve one merge source path to ``{path, title, gist}``.
 
@@ -270,16 +301,26 @@ def source_info(
     line. When the file is missing or unreadable, ``title`` degrades to a
     filename-derived slug and ``gist`` is empty — the item is still an
     answerable question, just without the page's own words.
+
+    athenaeum#4239: ``problem`` (only then) is ``"file not found"`` or ``"file
+    could not be read"``. *resolve* finds the file a stored source names; without
+    it only an absolute path is ever called missing. A file *hidden* answers
+    true for is named by its path alone (``private``).
     """
-    path = Path(source).expanduser()
+    path = (resolve(source) if resolve else None) or Path(source).expanduser()
+    problem = ""
     title = ""
     gist = ""
+    allowed = True
     try:
-        allowed = may_read is None or may_read(source)
+        allowed = may_read is None or may_read(str(path))
         raw = storage.dir_view(path.parent).pages.read(path.name) if allowed else None
         text = raw.decode("utf-8") if raw is not None else None
+        if allowed and raw is None and (resolve is not None or path.is_absolute()):
+            problem = "file not found"
     except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
         text = None
+        problem = "file could not be read"
     if text is not None:
         meta, body = parse_frontmatter(text)
         if isinstance(meta, dict):
@@ -291,9 +332,19 @@ def source_info(
                 gist = _one_line(raw_desc)
         if not gist:
             gist = _one_line(_first_body_line(body))
+    # A file left unopened because it is not one of the store's own is still
+    # marked when fewer may read it.
+    private = (text is not None or not allowed) and hidden is not None and hidden(path)
+    if private:
+        title = gist = ""
     if not title:
         title = _fallback_title(source)
-    return {"path": source, "title": title, "gist": gist}
+    info: dict[str, Any] = {"path": source, "title": title, "gist": gist}
+    if private:
+        info["private"] = True
+    if problem:
+        info["problem"] = problem
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -326,8 +377,13 @@ class SubjectResolver:
         self.wiki_root: Path | None = None
         self._store = store
         self._may_act: Callable[..., bool] | None = None
+        # A page a question names is found, and withheld, as a merge's source is.
+        self._resolve: Callable[[str], Path | None] | None = None
+        self._hidden: Callable[[Path], bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
+            self._resolve = lambda s: resolve_source_path(s, store=store, location=location)
+            self._hidden = _more_private_than_wiki(store, location)
         self._merges: dict[str, list[str]] | None = None
         self._names: list[str] | None = None
         self._name_set: set[str] = set()
@@ -343,7 +399,9 @@ class SubjectResolver:
 
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""
-        info = source_info(source, may_read=self.may_read)
+        info = source_info(
+            source, may_read=self.may_read, resolve=self._resolve, hidden=self._hidden
+        )
         return {
             "title": info["title"],
             "path": info["path"],
@@ -438,6 +496,30 @@ def _subjects_text(subjects: list[dict]) -> str:
     )
 
 
+def _not_offered(source_infos: list[dict]) -> str:
+    """Why a merge question should not be one of the daily items, else ``""``."""
+    if not source_infos:
+        return ""
+    if all("problem" in info for info in source_infos):
+        return "none of its source files can be read"
+    if all(_is_identifier(info["title"]) and not info["gist"] for info in source_infos):
+        return "its pages are named only by identifiers and have no text"
+    return ""
+
+
+def _more_private_than_wiki(
+    store: storage.StorageFacade, location: str | None
+) -> Callable[[Path], bool]:
+    """Whether a file lies on a surface fewer may read than the wiki (athenaeum#4239)."""
+    private = storage.roots_more_private_than(store, location=location)
+
+    def hidden(path: Path) -> bool:
+        found = storage.local.probe(path).resolved
+        return any(found.is_relative_to(root) for root in private)
+
+    return hidden
+
+
 def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     """Phrase a merge proposal as a plain, answerable question.
 
@@ -447,17 +529,31 @@ def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     mislead the human.
     """
     n = len(source_infos)
+    titles = Counter(info["title"] for info in source_infos)
     parts = []
     for info in source_infos:
-        gist = info["gist"]
-        parts.append(f'"{info["title"]}": {gist}' if gist else f'"{info["title"]}"')
+        title, gist, problem = info["title"], info["gist"], info.get("problem")
+        if info.get("private"):
+            parts.append(info["path"])
+            continue
+        part = f'"{title}"'
+        if problem or titles[title] > 1 or _is_identifier(title):
+            part += f' ({info["path"]})'
+        if problem:
+            part += f" [{problem}]"
+        parts.append(f"{part}: {gist}" if gist else part)
     detail = "; ".join(parts) if parts else "(no readable sources)"
     noun = "page" if n == 1 else "pages"
-    return f'Merge these {n} {noun} into "{target_name}"? — {detail}'
+    into = f'"{target_name}"' if target_name else "one page"
+    return f"Merge these {n} {noun} into {into}? — {detail}"
 
 
 def merge_to_rich(
-    pm: PendingMerge, *, may_read: Callable[[str], bool] | None = None
+    pm: PendingMerge,
+    *,
+    may_read: Callable[[str], bool] | None = None,
+    resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to the ``merges`` CLI/MCP dict.
 
@@ -479,8 +575,13 @@ def merge_to_rich(
     the mechanical slug-derivation value, not the display one — so a
     caller resolving/approving by that field is unaffected.
     """
-    source_infos = [source_info(s, may_read=may_read) for s in pm.sources]
-    display = pm.display_name or pm.merge_target_name
+    source_infos = [
+        source_info(s, may_read=may_read, resolve=resolve, hidden=hidden) for s in pm.sources
+    ]
+    # athenaeum#4239: an identifier is not printed as though it were a name.
+    display = pm.display_name or (
+        "" if _is_identifier(pm.merge_target_name) else pm.merge_target_name
+    )
     return {
         "id": pm.id,
         "merge_target_name": pm.merge_target_name,
@@ -497,6 +598,8 @@ def merge_to_decision(
     *,
     max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     may_read: Callable[[str], bool] | None = None,
+    resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to a unified decision dict.
 
@@ -515,7 +618,7 @@ def merge_to_decision(
             :func:`athenaeum.config.resolve_decisions_max_sources_per_merge`
             for the config-resolved default (env > yaml > 20).
     """
-    rich = merge_to_rich(pm, may_read=may_read)
+    rich = merge_to_rich(pm, may_read=may_read, resolve=resolve, hidden=hidden)
     all_sources = rich["sources"]
     if max_sources > 0 and len(all_sources) > max_sources:
         shown_sources = all_sources[:max_sources]
@@ -524,12 +627,14 @@ def merge_to_decision(
         shown_sources = all_sources
         omitted = 0
     drops, unmerged = item_drops(pm), bodies_only(pm)  # athenaeum#4152
+    withheld = _not_offered(all_sources)  # athenaeum#4239, judged before the cap
     return {
         "type": "merge",
         "id": rich["id"],
         "created_at": rich["created_at"],
         "summary": rich["question"],
         "confidence": rich["confidence"],
+        **({"not_offered": withheld} if withheld else {}),
         "payload": {
             "merge_target_name": rich["merge_target_name"],
             "rationale": rich["rationale"],
@@ -1684,18 +1789,20 @@ def collect_unframed_decisions(
     # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
     # tier-movement and policy-pack-edit proposals, same
     # visible-but-framed posture as dimension-proposal above.
-    decisions += [
-        tier_movement_proposal_to_decision(rec)
-        for rec in list_pending_tier_movement_proposals(
-            store,
-            # A surface's ledger sits at that surface's root, not in the store's own wiki.
-            ledger_path=(
-                None
-                if wiki_arg is store
-                else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
-            ),
-        )
-    ]
+    # athenaeum#4238: listed only once the type has an answer path.
+    if answerable_as(TIER_MOVEMENT_ITEM_TYPE) is not None:
+        decisions += [
+            tier_movement_proposal_to_decision(rec)
+            for rec in list_pending_tier_movement_proposals(
+                store,
+                # A surface's ledger sits at that surface's root, not in the store's own wiki.
+                ledger_path=(
+                    None
+                    if wiki_arg is store
+                    else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+                ),
+            )
+        ]
     decisions += [
         policy_pack_edit_proposal_to_decision(rec)
         for rec in list_pending_policy_pack_edit_proposals(
@@ -2096,7 +2203,11 @@ def migrate_legacy_queues(
                 "answered_at": pm.answered_at,
                 "sources": list(pm.sources),
                 "item": merge_to_decision(
-                    pm, max_sources=max_sources_per_merge, may_read=resolver.may_read
+                    pm,
+                    max_sources=max_sources_per_merge,
+                    may_read=resolver.may_read,
+                    resolve=lambda s: resolve_source_path(s, store=store, location=location),
+                    hidden=_more_private_than_wiki(store, location),
                 ),
             }
         )

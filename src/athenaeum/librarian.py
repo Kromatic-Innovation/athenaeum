@@ -10219,6 +10219,26 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         )
 
 
+def _withdraw_tier_movement_proposals(ctx: RunContext) -> None:
+    """Mark pending tier-movement proposals withdrawn (athenaeum#4238)."""
+    try:
+        from athenaeum.store_decisions import open_store_scope
+        from athenaeum.tier_movement_proposals import (
+            withdraw_unanswerable_tier_movement_proposals,
+        )
+
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            _wres = _wiki_res(ctx)
+            count = withdraw_unanswerable_tier_movement_proposals(
+                store=_wres.store, location=_wres.location, now=ctx.now
+            )
+    except Exception:
+        log.exception("tier-movement proposals: withdrawal failed; continuing run")
+        return
+    if count:
+        log.info("tier-movement proposals: withdrew %d that nothing can answer", count)
+
+
 def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
     """Tier-movement advisory-review proposal drafting (issue athenaeum#2019,
     athenaeum#719 Plan step 6), threaded through the self-tuning loop's ONE
@@ -10252,6 +10272,10 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
     Called from ``run()`` immediately after `_run_signal_mining_phase` --
     same position, same ``ctx.deadline_tripped`` guard.
     """
+    # athenaeum#4238: before the gates below. Proposals already pending leave the
+    # queue whether or not anything still drafts them.
+    if not (ctx.dry_run or ctx.deadline_tripped or ctx.deadline_exceeded()):
+        _withdraw_tier_movement_proposals(ctx)
     if not resolve_signal_mining_enabled(ctx.config):
         return
     if ctx.deadline_tripped or ctx.deadline_exceeded():

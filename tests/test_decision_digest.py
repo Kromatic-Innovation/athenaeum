@@ -26,6 +26,7 @@ SHAPE_KEYS = {
     "held_total",
     "hidden_total",
     "unanswerable_total",
+    "not_offered_total",
     "by_type",
     "by_routing",
     "backlog",
