@@ -127,7 +127,9 @@ access.vocab 0 foundation
 access.writers 3 access
 access.xqueue 3 access
 adapter_provenance 4 records
+answer_targets 4 records
 answers 4 records
+answers_closed 4 records
 attribution_settings 1 settings
 audit 6 routines
 audit_log 3 access

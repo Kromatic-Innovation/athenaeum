@@ -36,6 +36,7 @@ from tests.storage.test_screening import PRIVATE, SentinelClassifier, config
 # The tables ``ledger_text`` held before athenaeum#3521, frozen. The test compares
 # membership against these, never a count.
 _OLD_FREE_TEXT: dict[str, frozenset[str]] = {
+    "_answers_closed.jsonl": frozenset({"entity", "reason"}),  # athenaeum#4242
     "_corrections_applied.jsonl": frozenset({"submitter", "source"}),
     "_merge_provenance.jsonl": frozenset({"aliases_added", "links_rewritten", "folded_sources"}),
     "_rename_provenance.jsonl": frozenset({"old_name", "new_name", "reason", "by"}),

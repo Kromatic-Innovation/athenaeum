@@ -58,6 +58,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from athenaeum import storage
+from athenaeum.answers_closed import recent
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_decisions_digest_batch_size,
@@ -148,6 +149,14 @@ def _headline(
     return "; ".join([f"{total} {noun} you — {', '.join(parts)}", *notes])
 
 
+def _with_closed(headline: str, closed: int) -> str:
+    """*headline*, saying how many answers were closed unapplied (athenaeum#4242)."""
+    if not closed:
+        return headline
+    noun = "answer" if closed == 1 else "answers"
+    return f"{headline}; {closed} {noun} could not be applied"
+
+
 def queue_digest(
     store: storage.StorageFacade,
     *,
@@ -169,7 +178,7 @@ def queue_digest(
     caps = resolve_decisions_surface_caps(config)
     batch_size = resolve_decisions_digest_batch_size(config)
 
-    stats: dict[str, int] = {}
+    stats: dict[str, Any] = {}
     items = collect_unframed_decisions(
         store,
         include_held=True,
@@ -256,6 +265,8 @@ def queue_digest(
         json.dumps(sorted(digest_basis), sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
 
+    closed = recent(stats.get("not_applied", []), now=when)
+
     backlog: dict[str, int] = {}
     count = _page_recompile_backlog(store, config, location)
     if count is not None:
@@ -276,7 +287,10 @@ def queue_digest(
         "budget": {"per_type_daily": per_type_daily, "answered_today": sum(answered.values())},
         "actionable_now": actionable,
         "oldest_age_days": max(ages) if ages else 0,
-        "headline": _headline(actionable, held_total, not_offered_total),
+        "headline": _with_closed(
+            _headline(actionable, held_total, not_offered_total), len(closed)
+        ),
+        "not_applied": closed,
     }
 
 

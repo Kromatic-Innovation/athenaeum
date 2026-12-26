@@ -225,6 +225,8 @@ def build_payload(digest: dict[str, Any], mode: str) -> dict[str, Any]:
         for item in payload.get("actionable_now") or []:
             if isinstance(item, dict):
                 item.pop("summary", None)
+        for row in payload.get("not_applied") or []:
+            row.pop("entity", None)
     return payload
 
 
@@ -343,7 +345,9 @@ def maybe_notify(
             return NotifyResult("throttled")
 
         digest = queue_digest(store, config=config, now=when, location=location)
-        if not digest.get("actionable_now"):
+        # athenaeum#4242: a closed answer is announced to each command once.
+        closed = [str(row["id"]) for row in digest.get("not_applied") or []]
+        if not digest.get("actionable_now") and not closed:
             return NotifyResult("nothing-to-send")
 
         # What each command has been sent. A state file from before this was
@@ -362,16 +366,25 @@ def maybe_notify(
             if not isinstance(last, dict):
                 last = {}  # hand-damaged state: send again rather than never
             sent_to[key] = dict(last)
-            changed = digest["digest_id"] != last.get("digest_id")
+            changed = digest["digest_id"] != last.get("digest_id") and bool(
+                digest.get("actionable_now")
+            )
+            new_closed = set(closed) - set(last.get("closed_ids") or [])
             due_daily = local.time() >= cfg.daily_at and last.get("daily_date") != today
             fire_change = cfg.trigger in ("digest_change", "both") and changed
             fire_daily = cfg.trigger in ("daily", "both") and due_daily
-            if fire_change or fire_daily:
+            if fire_change or fire_daily or new_closed:
                 due.append((argv, key, fire_daily))
         if not due:
             return NotifyResult("deduped")
 
-        payload = build_payload(digest, cfg.payload)
+        seen = [set(sent_to[key].get("closed_ids") or []) for _argv, key, _daily in due]
+        fresh = [
+            row
+            for row in digest.get("not_applied") or []
+            if any(str(row["id"]) not in ids for ids in seen)
+        ]
+        payload = build_payload({**digest, "not_applied": fresh}, cfg.payload)
         entry = dict(state)
         entry["last_attempt_at"] = when.isoformat()
         entry["commands"] = sent_to
@@ -380,6 +393,7 @@ def maybe_notify(
             if not run_command(argv, payload):
                 continue
             sent_to[key]["digest_id"] = digest["digest_id"]
+            sent_to[key]["closed_ids"] = closed
             entry["last_status"] = "sent"
             entry["last_sent_digest_id"] = digest["digest_id"]
             entry["last_sent_at"] = when.isoformat()

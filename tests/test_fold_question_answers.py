@@ -28,7 +28,12 @@ from pathlib import Path
 import pytest
 
 from athenaeum._cmd_pending import _resolve_fold_question
-from athenaeum.answers import IngestAnswersReport, ingest_answers
+from athenaeum.answers import (
+    IngestAnswersReport,
+    ingest_answers,
+    parse_pending_questions,
+    resolve_by_id,
+)
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from tests.conftest import init_git_repo
@@ -352,10 +357,20 @@ class TestFoldReject:
         init_git_repo(wiki)
         report = IngestAnswersReport()
         store = open_test_store(wiki.parent)
-        count = _run(wiki, raw_root, store, answer="maybe later", report=report)
+        # athenaeum#4242: asked again once first, then held.
+        _run(wiki, raw_root, store, answer="maybe later", report=IngestAnswersReport())
+        pending_path = wiki / "_pending_questions.md"
+        [again] = parse_pending_questions(pending_path)
+        assert not again.answered
+        assert resolve_by_id(pending_path, again.id, "maybe later")["ok"]
+        count = ingest_answers(
+            pending_path,
+            store,
+            report=report,
+            fold_applier=lambda pq: _resolve_fold_question(pq, store, config=None),
+        )
 
         assert count == 0
-        pending_path = wiki / "_pending_questions.md"
         assert "**Write-back**: held" in pending_path.read_text(encoding="utf-8")
         assert report.held == 1
         assert report.folds_applied == 0

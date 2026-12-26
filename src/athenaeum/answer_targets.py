@@ -1,0 +1,367 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Whether the thing an answer is about is really gone (athenaeum#4242).
+
+Closing an answer, or sending a lost note's text back into intake, cannot be
+taken back, and a file that is not where it was is usually not gone: a volume is
+away, a folder is half synced, a page was renamed. So nothing is called gone
+until the same absence has been seen on two passes at least
+:data:`SIGHTING_HOURS` apart while every place it could be still holds nearly
+everything it held the first time. Anything that cannot be seen clearly is
+unknown, which never counts.
+
+The first sighting is written into the held line of the answer itself.
+
+Layering: L3; imports storage, models, the settings and the store boundary.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from athenaeum import storage
+from athenaeum.config import resolve_cache_dir, resolve_extra_intake_roots
+from athenaeum.contact_index_cache import load_with_stats
+from athenaeum.erasure import key_source_from_config
+from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify
+from athenaeum.storage import local
+from athenaeum.store_boundary import extra_surface_roots
+
+SIGHTING_HOURS = 24
+#: A first sighting older than this comes from a wrong clock, and is taken again.
+_STALE_SIGHTING = timedelta(days=365)
+#: The share of the files a place held at the first sighting it must still hold.
+KEPT_SHARE = 0.9
+
+_SIGHTING_RE = re.compile(r"seen missing since (?P<since>\S+) \(files (?P<counts>[^)]*)\)")
+_UID_SLUG_RE = re.compile(r"^(?P<uid>[0-9a-f]{6,})-(?P<rest>.+)$")
+_UID_ONLY_RE = re.compile(r"^[0-9a-f]{6,}$")
+# A uid as it is written: YAML reads an unquoted one with a leading zero as a number.
+_RAW_UID_RE = re.compile(r"^uid:[ \t]*['\"]?(?P<uid>[^'\"\s#]+)", re.MULTILINE)
+# Where the engine's own notes go: they grow, so they say nothing about loss.
+_ENGINE_FOLDERS = ("answers/", "question-answers/")
+_UNREADABLE = (storage.BackendKeyError, local.LocalRefusal, OSError, UnicodeDecodeError)
+
+
+class Places:
+    """Everywhere an answer's subject could be, as it stood before the pass wrote.
+
+    *raw* and *wiki* are the store's two folders. Whether each place is there is
+    decided now, once; what it holds is listed only if something is missing.
+    """
+
+    def __init__(
+        self,
+        store: storage.StorageFacade,
+        config: dict[str, Any] | None,
+        *,
+        raw: Path,
+        wiki: Path,
+        location: str | None = None,
+        cache_dir: Path | None = None,
+    ) -> None:
+        self.raw, self.wiki = raw, wiki
+        self._store, self._config = store, config
+        self._cache_dir = cache_dir
+        roots = {"raw": raw, "wiki": wiki}
+        for number, root in enumerate(extra_surface_roots(store, config, location=location)):
+            roots[f"surface{number}"] = root
+        for number, root in enumerate(resolve_extra_intake_roots(raw.parent, config)):
+            roots[f"intake{number}"] = root
+        self.intake = [root for name, root in roots.items() if name.startswith("intake")]
+        # (the place it matters to, what to call it)
+        self._away = [(name, name) for name, root in roots.items() if not _listable(root)]
+        for root in resolve_extra_intake_roots(raw.parent, config, include_missing=True):
+            # A folder inside raw/ that is not there yet is normal; one outside it
+            # that cannot be read may hold the note (a volume that is away).
+            if raw not in root.parents and not _listable(root):
+                self._away.append(("raw", f"the intake folder {root.name}"))
+        # A declared surface that is not indexed is still a place a page can be.
+        # The pages of a sensitive one are never read, only their file names.
+        sensitive: set[str] = set()
+        for surface in storage.declared_surfaces(raw.parent, config):
+            root = surface.root
+            if root == wiki or wiki in root.parents:
+                continue
+            name = next((n for n, r in roots.items() if r == root), f"surface-{surface.name}")
+            if surface.sensitive:
+                sensitive.add(name)
+                if surface.made_when_used and not local.probe(root).exists:
+                    continue
+            if name not in roots:
+                roots[name] = root
+                if not _listable(root):
+                    self._away.append((name, name))
+        self._sensitive = sensitive
+        self._records: tuple[set[str], str] | None = None
+        self._roots = roots
+        self._files: dict[str, list[str]] = {}
+        self._counted: dict[str, list[str]] = {}
+        self._pages: tuple[set[str], set[str], str] | None = None
+
+    def every_file(self, name: str) -> list[str]:
+        """The relative paths of every file under the place called *name*."""
+        if name not in self._files:
+            root = self._roots.get(name)
+            found: list[str] = []
+            if root is not None and _listable(root):
+                try:
+                    listed = storage.dir_view(root).files.list(recursive=True)
+                    found = [meta.key.name for meta in listed]
+                except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+                    raise
+                except OSError:
+                    # A folder under it cannot be listed, so nothing is missing.
+                    self._away.append((name, f"part of {name}"))
+            self._files[name] = found
+        return self._files[name]
+
+    def files(self, name: str) -> list[str]:
+        """:meth:`every_file`, without what comes and goes of the engine's own accord."""
+        if name not in self._counted:
+            found = self.every_file(name)
+            if name == "raw":
+                found = [f for f in found if not f.startswith(_ENGINE_FOLDERS)]
+            elif name == "wiki" or name.startswith("surface"):
+                found = [f for f in found if f.endswith(".md") and not f.startswith("_")]
+            self._counted[name] = found
+        return self._counted[name]
+
+    def _places_of(self, pages: bool) -> list[str]:
+        """The places a page, or else a note, could be."""
+        if pages:
+            return [n for n in self._roots if n == "wiki" or n.startswith("surface")]
+        return list(self._roots)
+
+    def unclear(self, *, pages: bool) -> str:
+        """Why nothing can be called missing just now, or ``""``.
+
+        A page is looked for in the wiki and the surfaces; a note everywhere.
+        """
+        wanted = self._places_of(pages)
+        for name in wanted:  # listing is what finds a folder that cannot be listed
+            self.every_file(name)
+        if away := [said for place, said in self._away if place in wanted]:
+            return f"{', '.join(away)} cannot be read"
+        needed = "wiki" if pages else "raw"
+        return "" if self.files(needed) else f"{needed} is empty"
+
+    def note_state(self, refs: list[str], roots: list[Path]) -> str:
+        """``""`` when every ref is absent everywhere, else why it may not be."""
+        if why := self.unclear(pages=False):
+            return why
+        names = set()
+        for ref in (Path(r.strip()) for r in refs if r.strip()):
+            names.add(ref.name)
+            bases = [*roots, *self.intake]
+            for candidate in [ref] if ref.is_absolute() else [base / ref for base in bases]:
+                if why := _path_unclear(candidate):
+                    return why
+        if not names:
+            return "it names no file"
+        wanted = names | {f".{name}.icloud" for name in names}
+        for place in self._roots:
+            for found in self.every_file(place):
+                if place == "raw" and found.startswith(_ENGINE_FOLDERS):
+                    continue
+                last = found.rsplit("/", 1)[-1]
+                if last in wanted or any(last.endswith(f"__{name}") for name in names):
+                    return f"a file of that name is at {found}"
+        return ""
+
+    def _page_index(self) -> tuple[set[str], set[str], str]:
+        """What every page could be found by, built once.
+
+        ``(ids, names, why_not)``: each file stem and frontmatter ``uid`` with
+        every ``-`` prefix of a stem; the slugs of stems, names and aliases; and
+        why a page could be among them unseen, or ``""``.
+        """
+        if self._pages is None:
+            ids: set[str] = set()
+            names: set[str] = set()
+            why_not = ""
+            for place in self._places_of(pages=True):
+                if place in self._sensitive:
+                    continue  # its records are looked up by id, see _record_ids
+                view = storage.dir_view(self._roots[place])
+                for found in self.files(place):
+                    stem = Path(found).stem
+                    parts = stem.split("-")
+                    ids.update("-".join(parts[:n]) for n in range(1, len(parts) + 1))
+                    names.add(slugify(stem))
+                    try:
+                        raw = view.files.read(found)
+                        text = None if raw is None else raw.decode("utf-8")
+                    except _UNREADABLE:
+                        text = None
+                    if text is None or has_unreadable_frontmatter(text):
+                        why_not = "a page cannot be read, and it may be that one"
+                        continue
+                    meta, _ = parse_frontmatter(text)
+                    ids.update(_uids_in(text, meta))
+                    names.update(
+                        slugify(n) for n in [str(meta.get("name") or ""), *aliases_of(meta)] if n
+                    )
+            self._pages = ids, names, why_not
+        return self._pages
+
+    def _record_ids(self) -> tuple[set[str], str]:
+        """The ids on the sensitive surfaces, and why one may be missing from them.
+
+        Read through the persisted record index. Nothing of a record is kept but
+        its id, and nothing of one is shown or logged.
+        """
+        if self._records is None:
+            ids: set[str] = set()
+            unread: list[Path] = []
+            why_not = ""
+            cache_dir = resolve_cache_dir(self._cache_dir)
+            for place in sorted(self._sensitive & set(self._roots)):
+                if not self.files(place):
+                    continue
+                root = self._roots[place]
+                index, _ = load_with_stats(
+                    root,
+                    cache_dir,
+                    key_source=key_source_from_config(
+                        self._config, self._store, cache_dir=cache_dir
+                    ),
+                    uid_only=True,
+                    skipped=lambda path, _exc: unread.append(path),
+                )
+                known: set[str] = set()
+                for uid in index.uids():
+                    ids.add(uid)
+                    # A number may be a uid written with a leading zero.
+                    if not uid.isdigit():
+                        known.update(str(p) for p in index.all_by_uid(uid))
+                view = storage.dir_view(root)
+                for found in self.files(place):
+                    stem = Path(found).stem
+                    parts = stem.split("-")
+                    ids.update("-".join(parts[:n]) for n in range(1, len(parts) + 1))
+                    if str(root / found) in known:
+                        continue
+                    try:
+                        raw = view.files.read(found)
+                        text = None if raw is None else raw.decode("utf-8")
+                    except _UNREADABLE:
+                        text = None
+                    if text is None or has_unreadable_frontmatter(text):
+                        why_not = f"a record on {place} cannot be read, and it may be that one"
+                        continue
+                    ids.update(_uids_in(text, parse_frontmatter(text)[0]))
+            if unread:
+                why_not = "a sensitive record cannot be read, and it may be that one"
+            self._records = ids, why_not
+        return self._records
+
+    def page_state(self, wanted: str) -> str:
+        """``""`` when no page anywhere could be *wanted* (a uid or a fold id)."""
+        if why := self.unclear(pages=True):
+            return why
+        split = _UID_SLUG_RE.match(wanted)
+        uid = split.group("uid") if split else wanted
+        slugs = {slugify(wanted), slugify(split.group("rest"))} if split else {slugify(wanted)}
+        ids, names, why_not = self._page_index()
+        if uid in ids:
+            return f"a page of id {uid} may be it"
+        if slugs & names:
+            return "a page still answers to its name"
+        if why_not or not any(self.files(n) for n in self._sensitive & set(self._roots)):
+            return why_not
+        # A sensitive record is found by its id only, so only an id can rule it out.
+        if not (split or _UID_ONLY_RE.match(wanted)):
+            return "a sensitive surface holds records, and it names no id to look for"
+        record_ids, why_not = self._record_ids()
+        return f"a record of id {uid} may be it" if uid in record_ids else why_not
+
+    def judge(
+        self,
+        raw_block: str,
+        what: str,
+        unclear: Callable[[], str],
+        now: str,
+        *,
+        pages: bool,
+    ) -> tuple[bool, str]:
+        """``(gone, reason)`` for *what*, given what was said before in *raw_block*.
+
+        *unclear* says why it may not be missing (``""`` when it is); it is not
+        asked within a day of the first sighting, when nothing could close yet.
+        *reason* is written into the held line, or says why it is now called gone.
+        """
+        held = [line for line in raw_block.splitlines() if line.startswith("**Write-back**: held")]
+        seen = _SIGHTING_RE.search("\n".join(held))
+        since = _when(seen.group("since")) if seen else None
+        age = _when(now) - since if since is not None else None  # type: ignore[operator]
+        if age is not None and age > _STALE_SIGHTING:
+            seen = age = None
+        if seen and age is not None and age < timedelta(hours=SIGHTING_HOURS):
+            return False, _waiting(what, seen.group("since"), seen.group("counts"))
+        if why := unclear():
+            return False, f"cannot tell whether {what} is gone: {why}"
+        counts = {name: len(self.files(name)) for name in self._places_of(pages)}
+        if seen and age is not None:
+            first = dict(part.split("=") for part in seen.group("counts").split(","))
+            if all(counts.get(n, 0) >= KEPT_SHARE * int(c) for n, c in first.items()):
+                return True, f"{what} has been missing since {seen.group('since')}"
+        said = ",".join(f"{name}={count}" for name, count in counts.items())
+        return False, _waiting(what, now, said)
+
+
+def _waiting(what: str, since: str, counts: str) -> str:
+    return (
+        f"{what} is not found; seen missing since {since} (files {counts}); closed if "
+        f"still missing after {SIGHTING_HOURS} hours"
+    )
+
+
+def _when(stamp: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _uids_in(text: str, meta: dict[str, Any]) -> set[str]:
+    """The uid of a page, as YAML reads it and as it is written."""
+    found = {str(meta.get("uid") or "").strip()}
+    if written := _RAW_UID_RE.search(text):
+        found.add(written.group("uid"))
+    return found - {""}
+
+
+def _listable(root: Path) -> bool:
+    try:
+        return local.probe(root, listable=True).listable is True
+    except (local.LocalRefusal, storage.AccessDenied, storage.BackendKeyError):
+        raise
+    except OSError:
+        return False
+
+
+def _path_unclear(path: Path) -> str:
+    """Why *path* cannot be called absent, or ``""``."""
+    try:
+        if "\0" in str(path):
+            return "it names a file the system cannot hold"
+        for part in [path, *path.parents]:
+            seen = local.probe(part)
+            if seen.is_symlink and not seen.exists:
+                return f"{part.name} is a link that leads nowhere"
+        if local.probe(path).exists:
+            return f"{path.name} is there"
+        folder = path.parent
+        while not local.probe(folder).exists and folder != folder.parent:
+            folder = folder.parent
+        if not _listable(folder):
+            return f"the folder {folder.name} cannot be listed"
+    except (local.LocalRefusal, storage.AccessDenied, storage.BackendKeyError):
+        raise
+    except OSError:
+        return f"{path.name} cannot be looked at"
+    return ""

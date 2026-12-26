@@ -57,7 +57,15 @@ def _blocks() -> list[str]:
         held.append(_fold_block(n, f"p{n}-person-{n}+gone-{n}"))
     for n in range(50):
         held.append(
-            _question(n, f"comparator:p{n}-person-{n}+p{n + 60}-person-{n + 60}", answer="maybe")
+            _question(
+                n, f"comparator:p{n}-person-{n}+p{n + 60}-person-{n + 60}", answer="maybe"
+            ).replace(
+                "**Conflict type**",
+                # athenaeum#4242: already asked again, so this one is held.
+                "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+                "**Conflict type**",
+                1,
+            )
         )
     open_blocks = [_question(n, f"notes/open-{n}.md") for n in range(250, 1000)]
     return held + open_blocks
