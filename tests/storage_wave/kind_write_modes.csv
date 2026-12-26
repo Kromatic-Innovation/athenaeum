@@ -117,3 +117,4 @@ schedule_interval_systemd_timer,umask,born in schedule_interval (athenaeum#4163:
 service_units_launchd,umask,read only (doctor.check_service_unit_flags: no writer)
 service_units_systemd,umask,read only (doctor.check_service_unit_flags: no writer)
 access_decision_removed,private,born in access (athenaeum#4199: no pre-storage writer)
+answer_pass_stamp,umask,"born after the storage seam (athenaeum#4242): librarian._write_state, like reasoning_trigger_stamp"

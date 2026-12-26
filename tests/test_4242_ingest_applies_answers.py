@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +20,7 @@ from tests.test_4242_answers_get_applied import (
     _root,
     _snapshot,
 )
-from tests.test_ingest_answers_pass_4184 import _block, _pending
+from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _pending
 
 ANSWER = "The rockets one is current."
 
@@ -115,16 +117,17 @@ def test_a_failing_pass_is_reported_and_does_not_fire_every_tick(
 def test_the_deadline_leaves_the_rest_untouched_and_fires_again(
     home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum import _cmd_index
-
     root, wiki = _root(home)
     _pending(wiki, [_block(1, {"uid": "p1"}), _block(2, {"uid": "p2"})])
-    ticks = iter([0.0, 0.0])
-    monkeypatch.setattr(_cmd_index.time, "monotonic", lambda: next(ticks, 10_000_000.0))
+    (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
+    from athenaeum import _cmd_index
 
+    # The clock as `_cmd_index` alone reads it: the start, one block in time, then late.
+    readings = iter([0.0, 0.0])
+    clock = SimpleNamespace(monotonic=lambda: next(readings, 1e9))
+    monkeypatch.setattr(_cmd_index, "time", clock)
     first = _ingest(root, capsys, "--if-triggered")
-    monkeypatch.undo()
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(home / "cache"))
+    monkeypatch.setattr(_cmd_index, "time", time)
     second = _ingest(root, capsys, "--if-triggered")
 
     assert first["answers"]["stopped_at_deadline"] is True

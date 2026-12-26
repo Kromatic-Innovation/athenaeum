@@ -281,7 +281,9 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Additive control signal: before compiling, evaluate the configured reasoning-tier "
         "triggers (backlog file count / bytes, elapsed interval, nightly backstop — "
-        "librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT "
+        "librarian.reasoning_triggers.*) against LIVE state. An answered question or "
+        "decision-answer file no completed pass has seen is a trigger too. A run applies "
+        "answered questions before compiling. When none fired, does NOT "
         'compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 '
         "(cheap, side-effect-free: no lock taken). When one fired but today's spend already "
         "meets a per-day spending limit, it does not compile either: it prints the same "
@@ -1000,9 +1002,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             limit = librarian_max_runtime(cfg)
             started = time.monotonic()
             answers_summary = _apply_answers(
-                knowledge_root,
+                args,
                 cfg,
-                args.cache_dir,
                 lock=lock,
                 every_time=not getattr(args, "if_triggered", False),
                 deadline=started + limit if limit > 0 else None,
@@ -1233,9 +1234,8 @@ def _stamp_answer_pass(cache_dir: Path | None, digest: str) -> None:
 
 
 def _apply_answers(
-    knowledge_root: Path,
+    args: argparse.Namespace,
     cfg: dict[str, Any],
-    cache_dir: Path | None,
     *,
     lock: "RunLock",
     every_time: bool,
@@ -1249,9 +1249,12 @@ def _apply_answers(
     from athenaeum._cmd_pending import _build_answer_clients, run_answer_pass
     from athenaeum.killswitch import is_disabled
 
+    target = local.probe(args.path.expanduser()).resolved
+    cache_dir = args.cache_dir
+
     if is_disabled("compile"):
         return None
-    before = _answers_to_apply(knowledge_root, cache_dir)
+    before = _answers_to_apply(target, cache_dir)
     if not before.present or not (every_time or before.waiting or before.stale):
         return None
     stopped: list[bool] = []
@@ -1262,10 +1265,10 @@ def _apply_answers(
         return bool(stopped)
 
     try:
-        store = storage.facade_for(knowledge_root, cfg)
+        store = storage.facade_for(target, cfg)
         decisions, count, report = run_answer_pass(
             store,
-            knowledge_root,
+            target,
             cfg,
             lock=lock,
             clients=_build_answer_clients(cfg, store),
@@ -1277,7 +1280,7 @@ def _apply_answers(
         _stamp_answer_pass(cache_dir, before.digest)  # not again until something changes
         return {"error": f"{type(exc).__name__}: {exc}"}
     if not stopped:
-        _stamp_answer_pass(cache_dir, _answers_to_apply(knowledge_root, cache_dir).digest)
+        _stamp_answer_pass(cache_dir, _answers_to_apply(target, cache_dir).digest)
     return {
         "applied": count,
         "decision_files_applied": decisions.applied,
