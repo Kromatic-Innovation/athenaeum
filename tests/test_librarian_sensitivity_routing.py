@@ -30,7 +30,7 @@ import pytest
 
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, parse_frontmatter
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 SYNTHETIC_EMAIL = "test.user.demo@example.invalid"
 ROUTING_ON = {
@@ -98,7 +98,7 @@ class TestTier0PassthroughRouting:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             client,
             valid_types=["reference"],
             valid_tags=["support"],
@@ -177,7 +177,7 @@ class TestTier23UnstructuredRouting:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             mock_client,
             valid_types=["reference"],
             valid_tags=[],
@@ -244,7 +244,7 @@ class TestFailClosed:
             process_one(
                 raw,
                 wiki_index(wiki_root, reader=content_reader),
-                wiki_root,
+                wiki_store(wiki_root),
                 client,
                 valid_types=["reference"],
                 valid_tags=[],
@@ -297,7 +297,7 @@ class TestDisabledByDefault:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             client,
             valid_types=["reference"],
             valid_tags=[],
@@ -351,7 +351,7 @@ class TestIdempotentReentrancy:
             process_one(
                 raw,
                 wiki_index(wiki_root, reader=content_reader),
-                wiki_root,
+                wiki_store(wiki_root),
                 mock_client,
                 valid_types=["reference"],
                 valid_tags=[],

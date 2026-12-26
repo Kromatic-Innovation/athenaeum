@@ -180,6 +180,51 @@ def test_dedupe_on_digest_id(store: Any, queue: list, script: tuple) -> None:
     assert len(_received(out)) == 2
 
 
+@pytest.mark.parametrize("trigger", ["digest_change", "daily", "both"])
+def test_only_the_command_that_failed_is_sent_again(
+    store: Any, queue: list, script: tuple, tmp_path: Path, trigger: str
+) -> None:
+    """athenaeum#4044: one success does not count for the other command."""
+    good, out = script
+    flag = tmp_path / "up"
+    second = tmp_path / "second.jsonl"
+    flaky = [
+        sys.executable,
+        "-c",
+        "import os, sys\n"
+        f"if not os.path.exists({str(flag)!r}): sys.exit(1)\n"
+        f"open({str(second)!r}, 'a').write(sys.stdin.read() + '\\n')",
+    ]
+    s = _settings(good, commands=[good, flaky], trigger=trigger)
+
+    assert maybe_notify(store, None, settings=s, now=NOW).status == "sent"
+    flag.touch()
+    assert maybe_notify(store, None, settings=s, now=NOW + timedelta(hours=1)).status == "sent"
+
+    assert len(_received(out)) == 1
+    assert len(_received(second)) == 1
+    again = maybe_notify(store, None, settings=s, now=NOW + timedelta(hours=2))
+    assert again.status == "deduped"
+
+
+def test_a_digest_id_kept_before_it_was_per_command_applies_to_every_command(
+    store: Any, queue: list, script: tuple, tmp_path: Path
+) -> None:
+    argv, out = script
+    assert maybe_notify(store, None, settings=_settings(argv), now=NOW).status == "sent"
+    key = str(store.directory("wiki"))
+    state = decision_notify._load_state(key)
+    del state["commands"]
+    decision_notify._save_state(key, state)
+    other = [sys.executable, "-c", "raise SystemExit(1)"]
+    s = _settings(argv, commands=[argv, other])
+
+    result = maybe_notify(store, None, settings=s, now=NOW + timedelta(hours=1))
+
+    assert result.status == "deduped"
+    assert len(_received(out)) == 1
+
+
 def test_empty_queue_sends_nothing(
     store: Any, monkeypatch: pytest.MonkeyPatch, script: tuple
 ) -> None:
