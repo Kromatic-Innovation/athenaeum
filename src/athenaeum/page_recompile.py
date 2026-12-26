@@ -78,7 +78,12 @@ from athenaeum.footnote_markers import (
     INLINE_MARKER_RE,
     parse_footnote_definitions,
 )
-from athenaeum.models import _FM_RE, parse_frontmatter, validity_bound_str
+from athenaeum.models import (
+    _FM_RE,
+    _safe_load_frontmatter,
+    parse_frontmatter,
+    validity_bound_str,
+)
 from athenaeum.page_relations import is_inactive_relation_target
 from athenaeum.storage import AccessDenied, dir_view
 
@@ -121,7 +126,7 @@ def _frontmatter_block_is_malformed(text: str) -> bool:
     if match is None:
         return False
     try:
-        yaml.safe_load(match.group(1))
+        _safe_load_frontmatter(match.group(1))
     except yaml.YAMLError:
         return True
     return False

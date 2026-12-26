@@ -119,7 +119,7 @@ from athenaeum.intake_decision import (
     always_rule,
     decide,
 )
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import _safe_load_frontmatter, parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import local
 from athenaeum.store_ids import is_store_id
@@ -697,7 +697,7 @@ def _split_markdown(content: str) -> list[_Item]:
             )
             if j is not None:
                 try:
-                    doc = yaml.safe_load("".join(lines[i + 1 : j]))
+                    doc = _safe_load_frontmatter("".join(lines[i + 1 : j]))
                 except yaml.YAMLError:
                     doc = None
                 if isinstance(doc, dict) and ("type" in doc or "tags" in doc):
