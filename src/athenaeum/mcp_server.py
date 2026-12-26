@@ -908,11 +908,12 @@ def _root_pattern(root: str) -> re.Pattern[str]:
     """*root* where it stands as a path of its own, as itself or as a ``file://`` link.
 
     No path or word character stands before it (a line break written as a JSON
-    escape does not count), and only ``/``, white space, a quote or the end follows.
-    A longer name that merely contains it is some other place.
+    escape does not count), and only ``/``, white space, a quote or the end follows,
+    perhaps after punctuation that closes a sentence or a bracket. A longer name that
+    merely contains it is some other place.
     """
     before = r"(?:(?<![\w])file://|(?<![\w./\\~-])|(?<=\\[ntr]))"
-    after = r"""(?:(?P<slash>/)|(?=[\s"'`\\]|$))"""
+    after = r"""(?:(?P<slash>/)|(?=[.,:;!?)\]>]*(?:[\s"'`\\]|$)))"""
     return re.compile(before + re.escape(root) + after)
 
 

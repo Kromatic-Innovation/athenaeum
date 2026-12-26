@@ -1006,11 +1006,29 @@ def test_no_answer_of_a_tool_holds_a_path_of_the_server(
         ("resolve_merge", {"id": "nope", "decision": "approve"}),
     ]
 
-    answers = [(name, _call(app, issuer, name, **args)) for name, args in calls]
+    async def go() -> list[tuple[str, tuple[bool, str]]]:
+        from tests.test_mcp_oauth_resource_server import _mcp_client
+
+        found = []
+        async with app.router.lifespan_context(app):
+            async with _mcp_client(app, issuer.mint(sub=ALLOWED_SUBJECT)) as client:
+                for name, args in calls:
+                    got = await client.call_tool(name, args, raise_on_error=False)
+                    text = "".join(getattr(c, "text", "") for c in got.content)
+                    # clients read the structured part, so it is held to the same
+                    structured.append((name, json.dumps(got.structured_content)))
+                    found.append((name, (got.is_error, text)))
+        return found
+
+    structured: list[tuple[str, str]] = []
+    with acting_as(access.context.serve()):
+        answers = asyncio.run(go())
 
     saved = [text for name, (_, text) in answers if name == "remember" and "Saved" in text]
     assert saved and saved[0].startswith("Saved to raw/"), answers
     assert [(n, t) for n, (_, t) in answers if str(tmp_path) in t] == []
+    assert any("Saved to raw/" in part for _, part in structured), structured
+    assert [(n, t) for n, t in structured if str(tmp_path) in t] == []
 
 
 def test_a_missing_wiki_folder_is_named_to_no_remote_caller(
@@ -1103,6 +1121,11 @@ def test_a_token_without_the_scope_is_told_so(
         ("saved to '/data/raw/a.md'", "saved to 'raw/a.md'"),
         ('in "/data"', 'in "."'),
         ("under /data", "under ."),
+        ("not in /data: stop", "not in .: stop"),
+        ("(see /data).", "(see .)."),
+        ("<file:///data>", "<.>"),
+        ("/data.base/a", "/data.base/a"),
+        ("/data:8080", "/data:8080"),
         ("file:///data/raw/a.md", "raw/a.md"),
         ('{"text": "one\\n/data/raw/a.md"}', '{"text": "one\\nraw/a.md"}'),
         ("https://example.com/data/report", "https://example.com/data/report"),
