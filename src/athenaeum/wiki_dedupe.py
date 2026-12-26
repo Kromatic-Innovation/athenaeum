@@ -1749,6 +1749,7 @@ def propose_wiki_page_merges(
     memory = _PageMemory()
     deferred: list[tuple[tuple[str, str], _Owed]] = []  # undecided, failed before
     in_tail = False
+    room = 0  # places the owed queues left unused
 
     def _owed_queues() -> tuple[list[_Owed], list[_Owed], list[_Owed]]:
         """Second tries, changed pairs, and those that failed before: each in
@@ -1777,6 +1778,8 @@ def propose_wiki_page_merges(
                 sources = [str(path_a), str(path_b)]
                 page_a, page_b = _page(path_a), _page(path_b)
                 if page_a is None or page_b is None:
+                    continue
+                if is_tombstone(page_a.meta) or is_tombstone(page_b.meta):
                     continue
                 key = make_pair_key(page_a.id, page_b.id)
                 previous = ledger.lookup(key)
@@ -1833,6 +1836,8 @@ def propose_wiki_page_merges(
         unused = (RETRY_UNSHOWN_PAIRS_PER_PASS - len(retry)) + (
             REOPEN_PAIRS_PER_PASS - len(changed)
         )
+        nonlocal room
+        room = max(0, unused - max(0, len(failed) - FAILED_PAIRS_PER_PASS))
         return retry, changed, failed[: FAILED_PAIRS_PER_PASS + unused]
 
     def _work() -> Iterator[tuple[Any, Any, bool]]:
@@ -1871,7 +1876,7 @@ def propose_wiki_page_merges(
         nonlocal in_tail
         in_tail = True  # from here on every pair is known to have failed before
         again = [owed for _, owed in sorted(deferred, key=lambda item: item[0])]
-        for cluster, am_a, am_b in failed + again[:FAILED_PAIRS_PER_PASS]:
+        for cluster, am_a, am_b in failed + again[: FAILED_PAIRS_PER_PASS + room]:
             yield cluster, [(am_a, am_b)], True
 
     try:
@@ -1985,6 +1990,11 @@ def propose_wiki_page_merges(
                     )
                     continue
 
+                if is_tombstone(page_a.meta) or is_tombstone(page_b.meta):
+                    # A folded page is a stub: comparing it costs a call for nothing.
+                    log.info("wiki-page dedup: folded pair skipped: %s / %s", path_a, path_b)
+                    continue
+
                 if matched.expired is not None:
                     page_a, page_b = _lift_lapsed_rejection(page_a, page_b)
 
@@ -2009,7 +2019,8 @@ def propose_wiki_page_merges(
                 key = make_pair_key(page_a.id, page_b.id)
                 failure = failed_before.get(key)
                 if failure is not None and client is not None and not reopening:
-                    if _same_bodies(failure, page_a, page_b) and ledger.lookup(key) is None:
+                    held = ledger.lookup(key)
+                    if _same_bodies(failure, page_a, page_b) and (held is None or held.stale):
                         if _unparsed(failure) >= UNPARSED_TRIES:
                             given_up.add(key)
                         else:

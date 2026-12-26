@@ -287,7 +287,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   cannot be read three times on the same bodies is left alone until a body
   changes, and counted as `pairs_given_up`. A fifth of the changed pairs taken in
   a pass are ones that cannot tell whether a body changed, and each page is read
-  once a pass (athenaeum#4226).
+  once a pass (athenaeum#4226). A folded page's stub is no longer
+  compared.
 - The wiki dedup pass and `recompare --apply` read the verdict ledger once and
   then only what was added to it, not once for every pair.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
