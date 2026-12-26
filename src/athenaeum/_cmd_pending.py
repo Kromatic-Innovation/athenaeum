@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
@@ -757,12 +758,15 @@ def run_answer_pass(
     skip_files: frozenset[str] = frozenset(),
     cache_dir: Path | None = None,
     settled: "Mapping[str, str] | None" = None,
+    hold_paid: bool = False,
 ) -> "tuple[ApplyReport, int, IngestAnswersReport]":
     """Apply decision-answer files, then answered questions, under *lock*.
 
     The one pass behind ``ingest-answers`` and ``ingest`` (athenaeum#4242).
     *should_stop* is asked before each answer file and block; those not reached
-    stay as they are. *skip_blocks* are left for a later pass to retry.
+    stay as they are. *skip_blocks* are left for a later pass to retry. With
+    *hold_paid* an answer that needs a model call is left as well, and *clients*
+    must be ones that cannot make one.
     """
     from athenaeum.answer_targets import Places
     from athenaeum.answers import (
@@ -771,7 +775,11 @@ def run_answer_pass(
         parsing_each_block_once,
     )
     from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
-    from athenaeum.decision_answers import answer_file_names, apply_decision_answers
+    from athenaeum.decision_answers import (
+        answer_file_names,
+        apply_decision_answers,
+        holding_paid_calls,
+    )
     from athenaeum.pass_memo import one_pass
     from athenaeum.pii_attribution import deciding_enforced_classes_once
 
@@ -789,15 +797,16 @@ def run_answer_pass(
         # flips the checkbox here; ingest_answers below completes it. The classify
         # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
         # and the lock lets a merge decision record a verdict entry (athenaeum#712).
-        decision_report = apply_decision_answers(
-            store,
-            config=cfg,
-            lock=lock,
-            client=classify_client,
-            should_stop=should_stop_files or should_stop,
-            skip=skip_files,
-            settled=settled,
-        )
+        with holding_paid_calls() if hold_paid else nullcontext():
+            decision_report = apply_decision_answers(
+                store,
+                config=cfg,
+                lock=lock,
+                client=classify_client,
+                should_stop=should_stop_files or should_stop,
+                skip=skip_files,
+                settled=settled,
+            )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
         answers_logger = logging.getLogger("athenaeum.answers")
         prior_level = answers_logger.level
@@ -818,6 +827,7 @@ def run_answer_pass(
                 should_stop=should_stop,
                 places=places,
                 skip_blocks=skip_blocks,
+                hold_model_calls=hold_paid,
                 # athenaeum#2518: the fold apply lives here, not in `answers`.
                 fold_applier=lambda pq: _resolve_fold_question(
                     pq, store, config=cfg, pages=fold_pages, places=places

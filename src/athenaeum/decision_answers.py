@@ -79,7 +79,9 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -703,6 +705,45 @@ class ApplyReport:
     #: ``{file name: signature}`` of the files refused for good, when asked for.
     settled: dict[str, str] = field(default_factory=dict)
     outcomes: list[DecisionAnswerOutcome] = field(default_factory=list)
+    #: Names of the files left because applying them would have called a model
+    #: while paid calls were held (:func:`holding_paid_calls`).
+    spend_held: list[str] = field(default_factory=list)
+
+
+class PaidCallHeld(BaseException):
+    """Applying an answer reached a model call that may not be made now.
+
+    A ``BaseException`` so that no best-effort ``except Exception`` on the way
+    takes it for a failed call and applies the answer without the model.
+    """
+
+
+_PAID_CALLS_HELD: ContextVar[bool] = ContextVar("athenaeum_paid_calls_held", default=False)
+
+
+class _HeldMessages:
+    def create(self, **_kwargs: Any) -> Any:
+        raise PaidCallHeld
+
+
+class HeldClient:
+    """Stands where a model client goes while paid calls are held: any use raises."""
+
+    messages = _HeldMessages()
+
+
+@contextmanager
+def holding_paid_calls() -> Iterator[None]:
+    """Make no model call inside: a file that needs one is left as it is.
+
+    The caller passes :class:`HeldClient` as the client; this also stops the one
+    client this module would build itself.
+    """
+    token = _PAID_CALLS_HELD.set(True)
+    try:
+        yield
+    finally:
+        _PAID_CALLS_HELD.reset(token)
 
 
 # ---------------------------------------------------------------------------
@@ -2783,6 +2824,8 @@ def _page_recompile_verify_client(
         isinstance(group, Mapping) and group.get("merged") for group in groups
     ):
         return None
+    if _PAID_CALLS_HELD.get():
+        raise PaidCallHeld
     from athenaeum.provider import build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
 
@@ -3754,6 +3797,22 @@ def _apply_coordinate_answer(
         )
 
     recompared: list[str] = []
+    # A spending limit: each pair is written as it is reached, so whether any of
+    # them may ask the judge is settled before the first write. A pair whose scope
+    # turns out to be known waits too.
+    if (
+        _PAID_CALLS_HELD.get()
+        and registry.get("scope") is not None
+        and any(
+            "scope" not in dims
+            and "subject" in dims
+            and id_a in dims["subject"]
+            and dims["subject"].get(id_a) == dims["subject"].get(id_b)
+            for _pair_key, _path_a, _path_b, id_a, id_b, dims in plan
+        )
+    ):
+        raise PaidCallHeld
+
     for pair_key, path_a, path_b, id_a, id_b, planned_dims in plan:
         for _attempt in range(_RMW_ATTEMPTS):
             text_a, version_a = _read_versioned(path_a)
@@ -4982,18 +5041,30 @@ def apply_decision_answers(
     def _dispatch(
         path: Path, answer: DecisionAnswer, persons: list[DecisionAnswer] | None = None
     ) -> DecisionAnswerOutcome:
-        return _apply_loaded_answer(
-            store,
-            path,
-            answer,
-            location=location,
-            config=config,
-            lock=lock,
-            client=client,
-            usage=usage,
-            live=live,
-            persons=persons,
-        )
+        try:
+            return _apply_loaded_answer(
+                store,
+                path,
+                answer,
+                location=location,
+                config=config,
+                lock=lock,
+                client=client,
+                usage=usage,
+                live=live,
+                persons=persons,
+            )
+        except PaidCallHeld:
+            report.spend_held.append(path.name)
+            return DecisionAnswerOutcome(
+                path=path,
+                decision_id=answer.decision_id,
+                decision_type=answer.decision_type,
+                applied=False,
+                error_code="held_for_spend_limit",
+                message="waits for the spending limit",
+                quiet=True,
+            )
 
     # athenaeum#4259: on a question answered by a person and by someone else, the
     # other's newest file is tried first. While a person's can apply it is held

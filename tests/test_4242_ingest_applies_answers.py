@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import _cmd_pending
+from athenaeum import _cmd_pending, answers
 from athenaeum.cli import main
+from athenaeum.storage.runlock import RunLock
 from tests.test_4242_answers_get_applied import (
     _archive,
     _note_block,
@@ -167,3 +171,80 @@ def test_a_dry_run_applies_nothing(
     _ingest(root, capsys, "--dry-run")
 
     assert passes == []
+
+
+def test_at_a_spending_limit_a_tick_still_applies_what_needs_no_model(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    passes: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """athenaeum#3406 skipped the whole tick; only the paid work waits now."""
+    import anthropic
+
+    root, wiki = _root(home)
+    _ingest(root, capsys)
+    note = _note_block(ANSWER).replace("gone.md", "other.md")
+    _pending(wiki, [_block(1, {"uid": "p1"}, answer="reject"), note])
+    client = MagicMock()
+    client.messages.create.side_effect = AssertionError("a paid call")
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **_kw: client)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "20")
+    ledger = home / "spend.jsonl"
+    monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(ledger))
+    now = datetime.now(timezone.utc).isoformat()
+    ledger.write_text(
+        json.dumps({"ts": now, "provider": "anthropic", "estimated_cost_usd": 25}) + "\n"
+    )
+
+    first = _ingest(root, capsys, "--if-triggered")
+    second = _ingest(root, capsys, "--if-triggered")
+
+    assert first["trigger"] == "per-day-spend-limit"
+    assert first["answers"]["applied"] == 1
+    assert "Apply correction 1" in _archive(wiki)
+    assert ANSWER in _queue_text(wiki)
+    held = {"compile": True, "answered_questions": 1, "decision_files": 0}
+    assert first["held_for_spend_limit"] == held
+    assert second["held_for_spend_limit"] == held
+    assert "answers" not in second  # nothing more can be done without a call
+    assert passes == [1]
+    client.messages.create.assert_not_called()
+
+    ledger.write_text("")  # the next accounting day
+    client.messages.create.side_effect = RuntimeError("no model in this test")
+    third = _ingest(root, capsys, "--if-triggered")
+
+    assert third["trigger"] == "answers"
+    assert passes == [1, 1]
+    assert client.messages.create.called  # the free-text answer got its model now
+    assert ANSWER in _archive(wiki)
+
+
+def test_a_held_file_is_not_new_again_after_a_pass_that_ran_out_of_time(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import _cmd_index, decision_answers
+
+    root, wiki = _root(home)
+    answers_dir = root / "raw" / "answers"
+    answers_dir.mkdir(parents=True, exist_ok=True)
+    name = "20260101T000000Z-coordinate-0a1b2c3d.md"
+    (answers_dir / name).write_text("x\n", encoding="utf-8")
+
+    def held_and_stopped(*_args: object, **_kwargs: object) -> object:
+        report = decision_answers.ApplyReport(stopped=True, spend_held=[name])
+        return report, 0, answers.IngestAnswersReport()
+
+    monkeypatch.setattr(_cmd_pending, "run_answer_pass", held_and_stopped)
+    args = argparse.Namespace(path=root, cache_dir=home / "cache")
+    with RunLock(root) as lock:
+        _cmd_index._apply_answers(
+            args, {}, lock=lock, every_time=False,
+            deadline=None, files_deadline=None, hold_paid=True,
+        )
+
+    left = _cmd_index._answers_to_apply(root, home / "cache")
+    assert not left.waiting
+    assert left.spend_held == (set(), {name})
