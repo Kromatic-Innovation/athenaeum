@@ -260,7 +260,9 @@ def _first_body_line(body: str) -> str:
     return ""
 
 
-def source_info(source: str) -> dict:
+def source_info(
+    source: str, *, may_read: Callable[[str], bool] | None = None
+) -> dict:
     """Resolve one merge source path to ``{path, title, gist}``.
 
     ``title`` prefers the frontmatter ``name:``; ``gist`` prefers the
@@ -273,7 +275,8 @@ def source_info(source: str) -> dict:
     title = ""
     gist = ""
     try:
-        raw = storage.dir_view(path.parent).pages.read(path.name)
+        allowed = may_read is None or may_read(source)
+        raw = storage.dir_view(path.parent).pages.read(path.name) if allowed else None
         text = raw.decode("utf-8") if raw is not None else None
     except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
         text = None
@@ -321,15 +324,26 @@ class SubjectResolver:
         self, store: storage.StorageFacade | None, *, location: str | None = None
     ) -> None:
         self.wiki_root: Path | None = None
+        self._store = store
+        self._may_act: Callable[..., bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
         self._merges: dict[str, list[str]] | None = None
         self._names: list[str] | None = None
         self._name_set: set[str] = set()
 
+    def may_read(self, source: str) -> bool:
+        """Whether the file *source* names, if any, is one of the store's own."""
+        path = Path(source).expanduser()
+        if self._store is None or not storage.local.probe(path).is_file:
+            return True
+        if self._may_act is None:
+            self._may_act = storage.own_files(self._store)
+        return self._may_act(path)
+
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""
-        info = source_info(source)
+        info = source_info(source, may_read=self.may_read)
         return {
             "title": info["title"],
             "path": info["path"],
@@ -442,7 +456,9 @@ def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     return f'Merge these {n} {noun} into "{target_name}"? — {detail}'
 
 
-def merge_to_rich(pm: PendingMerge) -> dict:
+def merge_to_rich(
+    pm: PendingMerge, *, may_read: Callable[[str], bool] | None = None
+) -> dict:
     """Convert a :class:`PendingMerge` to the ``merges`` CLI/MCP dict.
 
     Carries per-source ``title`` + ``gist`` and a phrased ``question`` so the
@@ -463,7 +479,7 @@ def merge_to_rich(pm: PendingMerge) -> dict:
     the mechanical slug-derivation value, not the display one — so a
     caller resolving/approving by that field is unaffected.
     """
-    source_infos = [source_info(s) for s in pm.sources]
+    source_infos = [source_info(s, may_read=may_read) for s in pm.sources]
     display = pm.display_name or pm.merge_target_name
     return {
         "id": pm.id,
@@ -477,7 +493,10 @@ def merge_to_rich(pm: PendingMerge) -> dict:
 
 
 def merge_to_decision(
-    pm: PendingMerge, *, max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT
+    pm: PendingMerge,
+    *,
+    max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+    may_read: Callable[[str], bool] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to a unified decision dict.
 
@@ -496,7 +515,7 @@ def merge_to_decision(
             :func:`athenaeum.config.resolve_decisions_max_sources_per_merge`
             for the config-resolved default (env > yaml > 20).
     """
-    rich = merge_to_rich(pm)
+    rich = merge_to_rich(pm, may_read=may_read)
     all_sources = rich["sources"]
     if max_sources > 0 and len(all_sources) > max_sources:
         shown_sources = all_sources[:max_sources]
@@ -2076,7 +2095,9 @@ def migrate_legacy_queues(
                 "created_at": pm.created_at,
                 "answered_at": pm.answered_at,
                 "sources": list(pm.sources),
-                "item": merge_to_decision(pm, max_sources=max_sources_per_merge),
+                "item": merge_to_decision(
+                    pm, max_sources=max_sources_per_merge, may_read=resolver.may_read
+                ),
             }
         )
     merge_count = len(records)

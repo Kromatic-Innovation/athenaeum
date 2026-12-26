@@ -148,12 +148,23 @@ def escape_block_text(text: str, *, inline_first: bool = True) -> str:
 def outside_fences(text: str) -> str:
     """The lines of a block that are not inside a fenced field."""
     out: list[str] = []
+    held: list[str] = []
     fence_len = 0
     for line in text.splitlines():
         next_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
-        if not fence_len and not next_len:
+        if fence_len or next_len:
+            held.append(line)
+        else:
             out.append(line)
+        if not next_len:
+            held.clear()
         fence_len = next_len
+    # A fence that never closes hides none of the engine's own stamps: a
+    # write-back line with the note it is always written with. Nothing else
+    # after it counts, so text typed there cannot act as one of the fields.
+    for line, following in zip(held, held[1:]):
+        if line.startswith("**Write-back**:") and following.startswith("**Noted**:"):
+            out += [line, following]
     return "\n".join(out)
 
 

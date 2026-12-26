@@ -8037,6 +8037,20 @@ def _disambiguation_question(options: list[str]) -> str | None:
     return "Which is correct: " + ", ".join(parts) + "?"
 
 
+def _stored_key(description: str, observation: str) -> tuple[str, ...] | None:
+    """The dedup key of a block as it is stored: its pair, or else, for a block
+    whose text runs past a blank line, exactly that text.
+
+    *description* is what the block keeps before the blank line and *observation*
+    what it keeps after it. Only the former names a pair; the latter is quoted.
+    """
+    pair = _pair_key_from_description(description)
+    if pair is not None or not observation.strip():
+        return pair
+    text = " ".join(description.split()) + "\0" + " ".join(observation.split())
+    return ("__stored__", hashlib.sha1(text.encode("utf-8")).hexdigest())
+
+
 def _pair_key_from_description(description: str) -> tuple[str, ...] | None:
     """Compute the dedup key for an escalation description (issue athenaeum#157).
 
@@ -8463,11 +8477,19 @@ def tier4_escalate(
                 continue
             if pq.conflict_type in OVERSIZE_ESCALATION_CONFLICT_TYPES:
                 open_oversize_entities.add(pq.entity)
-            key = _pair_key_from_description(pq.description)
-            if key is not None and key not in open_index:
-                # First-seen wins — if the file already has duplicates from a
-                # pre-athenaeum#157 run, only the first is merged into.
-                open_index[key] = pq.raw_block
+            # An older block may name members on a line of its own, which a new
+            # item never does: index it by its passages too.
+            unnamed = "\n".join(
+                line
+                for line in pq.description.splitlines()
+                if not line.strip().startswith("Members involved:")
+            )
+            for text in (pq.description, unnamed):
+                key = _stored_key(text, pq.observation)
+                if key is not None and key not in open_index:
+                    # First-seen wins — if the file already has duplicates from a
+                    # pre-athenaeum#157 run, only the first is merged into.
+                    open_index[key] = pq.raw_block
 
     today = date.today().isoformat()
     sections: list[str] = []
@@ -8648,22 +8670,22 @@ def tier4_escalate(
         # adjudicated (human or auto). Computed from the two passages +
         # conflict_type — page-independent, so a settled pair never re-fires
         # regardless of which page surfaced it.
-        item_fingerprint = fingerprint_from_description(
-            item.description, item.conflict_type
-        )
+        # Keys and the settled-pair lookup read the description as it is
+        # stored, so a line quoted in it never stands in for one of its own.
+        stored_head, _, stored_tail = item.description.partition("\n\n")
+        stored = escape_block_text(stored_head)
+        # A settled pair is looked up in what the block keeps; when that names no
+        # pair, in the whole text, as an earlier version recorded it.
+        lookup = stored
+        if fingerprint_from_description(lookup, item.conflict_type) is None:
+            lookup = escape_block_text(item.description)
+        item_fingerprint = fingerprint_from_description(lookup, item.conflict_type)
 
         # Issue athenaeum#211: per-item member_key and pair_text for fuzzy matching.
-        # member_key is derived from _pair_key_from_description — only use it
-        # when the key is a REAL member tuple (not a __passage_hash__ fallback).
-        _item_raw_key = _pair_key_from_description(item.description)
-        item_member_key: str | None = None
-        if (
-            isinstance(_item_raw_key, tuple)
-            and _item_raw_key
-            and _item_raw_key[0] != "__passage_hash__"
-        ):
-            item_member_key = _member_key_str(_item_raw_key)
-        _item_passages = extract_passages(item.description)
+        # The members are the ones the item was raised with, never a line read
+        # out of its text, which can be quoted.
+        item_member_key = _member_key_str(getattr(item, "members", None) or [])
+        _item_passages = extract_passages(lookup)
         item_pair_text: str | None = (
             _pair_text_from_passages(_item_passages[0], _item_passages[1])
             if len(_item_passages) >= 2
@@ -8674,14 +8696,18 @@ def tier4_escalate(
         # member-pair key, embedding cosine) instead of the bare set-membership
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
-        record = find_resolved_record(
-            store,
-            fingerprint=item_fingerprint,
-            member_key=item_member_key,
-            pair_text=item_pair_text,
-            threshold=_similarity_threshold,
-            embedder=_embedder,
-        )
+        # A settlement is about one pair: a text holding another number of
+        # passages is asked, or its third would be hidden by the other two.
+        record = None
+        if len(extract_passages(lookup)) == 2:
+            record = find_resolved_record(
+                store,
+                fingerprint=item_fingerprint,
+                member_key=item_member_key,
+                pair_text=item_pair_text,
+                threshold=_similarity_threshold,
+                embedder=_embedder,
+            )
         if record is not None:
             # Issue athenaeum#199 refines athenaeum#198's blanket suppression into three
             # outcomes on a cache hit:
@@ -8735,7 +8761,7 @@ def tier4_escalate(
                     # ALIGNED vs REVERSED.
                     stored_a = record.get("side_a_norm")
                     stored_b = record.get("side_b_norm")
-                    new_passages = extract_passages(item.description)
+                    new_passages = extract_passages(lookup)
                     if (
                         members
                         and len(members) >= 2
@@ -8816,10 +8842,10 @@ def tier4_escalate(
             # Auto-only cache hit, OR un-appliable human verdict -> fall
             # through to normal escalation.
 
-        key = _pair_key_from_description(item.description)
+        key = _stored_key(stored, stored_tail)
         if key is not None and item_fingerprint and key not in key_fingerprints:
             key_fingerprints[key] = item_fingerprint
-            item_passages = extract_passages(item.description)
+            item_passages = extract_passages(lookup)
             if len(item_passages) >= 2:
                 key_side_norms[key] = (
                     normalize_side(item_passages[0]),
@@ -9076,9 +9102,34 @@ def _block_has_proposal(raw_block: str) -> bool:
 
     Either the optional ``**Proposed resolution**:`` block (advisory, kept
     open) or the auto-applied ``**Auto-resolved**: true`` marker (block flipped
-    to ``[x]``). Idempotency hinge: such blocks are NEVER re-resolved.
+    to ``[x]``). Idempotency hinge: such blocks are NEVER re-resolved. Only a
+    line of the block's own counts, not one quoted in it.
     """
-    return _PROPOSAL_MARKER in raw_block or _AUTO_RESOLVED_MARKER_TEXT in raw_block
+    return any(
+        line.startswith((_PROPOSAL_MARKER, _AUTO_RESOLVED_MARKER_TEXT))
+        for line in outside_fences(raw_block).splitlines()
+    )
+
+
+def _exists(path: Path) -> bool:
+    """Whether a file is at *path*; a name the system cannot hold names none."""
+    try:
+        return local.probe(path).exists
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
+    except (OSError, ValueError):
+        return False
+
+
+def _held_open(raw_block: str, why: str) -> str | None:
+    """*raw_block* with the line saying why it is left open, or ``None`` when it
+    already carries a write-back line of its own (the reason is written once)."""
+    if any(
+        line.startswith("**Write-back**:") for line in outside_fences(raw_block).splitlines()
+    ):
+        return None
+    note = f"**Write-back**: held — {one_line(why)}\n**Noted**: left open"
+    return f"{raw_block.rstrip()}\n\n{note}\n"
 
 
 def _member_refs_from_block(pq: Any) -> list[str]:
@@ -9146,14 +9197,16 @@ NOTICE_CLASS_CONFLICT_TYPES = OVERSIZE_ESCALATION_CONFLICT_TYPES | frozenset(
 
 #: The full-echo refusal (athenaeum#1180) was filed as ``principled`` -- the
 #: same type as a genuine contradiction -- so it is recognised by its text.
-_FULL_ECHO_REFUSAL_MARKER = "full-echo merge refused"
+_FULL_ECHO_REFUSAL_PREFIX = "Tier 3 full-echo merge refused"
 
 
 def is_notice_class_block(pq: "PendingQuestion") -> bool:
     """True for a pending block that is a refusal/park NOTICE (athenaeum#2078)."""
     if pq.conflict_type in NOTICE_CLASS_CONFLICT_TYPES:
         return True
-    return pq.conflict_type == "principled" and _FULL_ECHO_REFUSAL_MARKER in pq.description
+    return pq.conflict_type == "principled" and pq.description.startswith(
+        _FULL_ECHO_REFUSAL_PREFIX
+    )
 
 
 def archive_pending_blocks(
@@ -9374,6 +9427,7 @@ def _reresolve_open_questions_impl(
         return 0
 
     knowledge_root = knowledge_root_from_pending(pending_path)
+    from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.storage import content_reader_for, load_config
 
     # On-disk config (defaulted) drives intake-root DISCOVERY so member-file
@@ -9492,6 +9546,15 @@ def _reresolve_open_questions_impl(
     )
     heartbeat.start()
 
+    # Read once for the pass: a question acts only on files of its own store.
+    may_act = storage.own_files(store, config=disk_config)
+    raw_root = knowledge_root / "raw"
+    ref_roots = [
+        raw_root,
+        raw_root / "auto-memory",
+        *resolve_extra_intake_roots(knowledge_root, disk_config),
+    ]
+
     for pq in targets:
         heartbeat.tick(pq.entity)
         if calls >= budget:
@@ -9505,6 +9568,34 @@ def _reresolve_open_questions_impl(
         passages = extract_passages(pq.description)
         refs = _member_refs_from_block(pq)
         members = _resolve_members_for_block(refs, am_by_ref)
+        # A relative ref is read under the intake roots, so a link there counts.
+        named = [
+            Path(r) if Path(r).is_absolute() else root / r
+            for r in refs
+            for root in (ref_roots[:1] if Path(r).is_absolute() else ref_roots)
+        ]
+        foreign = next(
+            (
+                p
+                for p in [*named, *(m.path for m in members)]
+                if _exists(p) and not may_act(p)
+            ),
+            None,
+        )
+        if foreign is not None:
+            log.warning(
+                "reresolve: entity=%s left open: %s is not a file a question may change",
+                pq.entity,
+                foreign,
+            )
+            noted = _held_open(
+                pq.raw_block,
+                f"{foreign} is not a file a question may change; answer it and change "
+                '"held" to "waived" to archive it without a write',
+            )
+            if noted is not None:
+                rewrites[pq.raw_block] = noted
+            continue
         if len(passages) < 2 or len(members) < 2:
             log.info(
                 "reresolve: block for entity=%s not reconstructable "
@@ -9514,6 +9605,12 @@ def _reresolve_open_questions_impl(
                 len(members),
             )
             continue
+
+        # Held to where they are now: the model call below takes long enough for
+        # a folder to be swapped.
+        checked: dict[str, str] = {}
+        for member in members:
+            storage.remember_checked(checked, member.path)
 
         result = ContradictionResult(
             detected=True,
@@ -9588,7 +9685,16 @@ def _reresolve_open_questions_impl(
                     confidence,
                 )
                 if action in ENACTING_ACTIONS:
-                    enact_resolution(proposal, member_paths)
+                    with storage.checked_files(checked) as seen:
+                        enact_resolution(proposal, member_paths)
+                    if seen.moved:
+                        noted = _held_open(
+                            pq.raw_block,
+                            f"{seen.moved[0]} moved since it was checked",
+                        )
+                        if noted is not None:
+                            rewrites[pq.raw_block] = noted
+                        continue
             block = applied
         else:
             log.info(
