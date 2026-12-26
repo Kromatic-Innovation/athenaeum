@@ -3787,7 +3787,8 @@ def _apply_coordinate_answer(
             recompared.append(
                 f"{pair_key}: not yet decided "
                 f"({result.get('reason') or 'Gate 2 unavailable at tier 0'}); "
-                "coordinate written, awaiting the next LLM-backed comparator pass"
+                "coordinate written; an LLM-backed comparator pass that reaches the "
+                "pair decides it"
             )
 
     answer_summary = "; ".join(recompared)

@@ -391,6 +391,7 @@ wb27-cli-ledgers,tests/test_dimension_proposals.py
 wb27-cli-ledgers,tests/test_dimensions.py
 wb07-decisions-verdicts,tests/test_direction_answers_4194.py
 wa2-models,tests/test_disambiguation.py
+wb07-decisions-verdicts,tests/test_distinct_reopen_4226.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
 wa2-models,tests/test_do_not_email_mark.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
