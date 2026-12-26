@@ -4931,7 +4931,7 @@ def run_correction_phase(
     raw_location: str | None = None,
     raw_folder: str | None = None,
     wiki_location: str | None = None,
-    index: EntityIndex,
+    index: EntityIndex | Callable[[], EntityIndex],
     config: dict[str, Any] | None,
     escalate_one: Callable[[CorrectionRecordResult, BatchOutcome], bool],
     deadline_check: Callable[[], bool] | None = None,
@@ -5043,9 +5043,16 @@ def run_correction_phase(
         set() if dry_run else set(load_parked_corrections(wiki_store, location=wiki_location))
     )
 
-    for path, source, envelope in find_correction_batches(
+    batches = find_correction_batches(
         raw_store, location=raw_location, raw_folder=raw_folder
-    ):
+    )
+    if callable(index):
+        # athenaeum#4190: building it reads every page, so not for nothing.
+        if not batches and not parked_before_run:
+            return summary
+        index = index()
+
+    for path, source, envelope in batches:
         if deadline_check is not None and deadline_check():
             # §10.1: deadline checked at BATCH boundaries only -- never
             # mid-batch. Every remaining candidate (including this one) is
