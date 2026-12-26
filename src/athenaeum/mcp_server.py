@@ -6266,11 +6266,13 @@ def create_server(
         from athenaeum.decision_digest import queue_digest as _queue_digest
         from athenaeum.storage import load_config
 
-        return mark_digest_items(
-            _queue_digest(
-                _wiki_store_arg,
-                config=load_config(_knowledge_root),
-                location=_wiki_location,
+        return _queue_for_remote(
+            mark_digest_items(
+                _queue_digest(
+                    _wiki_store_arg,
+                    config=load_config(_knowledge_root),
+                    location=_wiki_location,
+                )
             )
         )
 
@@ -6352,6 +6354,10 @@ def create_server(
         prefixes = sorted({root.rstrip("/") + "/" for root in roots}, key=len, reverse=True)
         named: dict[str, str] = {}
 
+        def note(path: str) -> None:
+            inside = next((p for p in prefixes if path.startswith(p)), None)
+            named[path] = path[len(inside) :] if inside else Path(path).name
+
         def collect(node: Any, key: str) -> None:
             if isinstance(node, dict):
                 for name, value in node.items():
@@ -6359,14 +6365,13 @@ def create_server(
             elif isinstance(node, list):
                 for value in node:
                     collect(value, key)
-            elif (
-                isinstance(node, str)
-                and (key in ("path", "source", "sources", "ref") or key.endswith("_path"))
-                and node.startswith("/")
-                and "\n" not in node
-            ):
-                inside = next((p for p in prefixes if node.startswith(p)), None)
-                named[node] = node[len(inside) :] if inside else Path(node).name
+            elif isinstance(node, str):
+                is_path = key in ("path", "source", "sources", "ref") or key.endswith("_path")
+                if is_path and node.startswith("/") and "\n" not in node:
+                    note(node)
+                # a summary names each source as ``"<title>" (<path>)``
+                for path in re.findall(r"\((/[^()\n]+)\)", node):
+                    note(path)
 
         def shown(node: Any) -> Any:
             if isinstance(node, dict):

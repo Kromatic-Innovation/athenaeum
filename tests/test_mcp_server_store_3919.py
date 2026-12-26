@@ -106,10 +106,19 @@ def test_remember_write_guards_and_audits_a_surface_wiki(tmp_path: Path) -> None
     (record,) = read_audit(store, location="shared")
     assert record["kind"] == "override"
     assert not read_audit(store)  # nothing in the default wiki's ledger
-    (root / "raw" / "into-the-surface").symlink_to(root / "shared")
-    refused = remember_write(store, "A fact.", "into-the-surface", wiki_location="shared")
-    assert refused.startswith("Error:")
-    assert not list((root / "shared").glob("2*.md"))
+
+
+def test_remember_write_refuses_to_write_into_a_surface_wiki(tmp_path: Path) -> None:
+    from athenaeum.mcp_server import remember_write
+
+    # a surface inside raw/, so the session folder passes the raw/ check and only the
+    # wiki guard is left to refuse it
+    config = _surface_config("raw/shared")
+    root = _knowledge(tmp_path, config, "raw/shared")
+    store = facade_for(root, config)
+
+    assert remember_write(store, "A fact.", "shared", wiki_location="shared") == GUARD
+    assert [p.name for p in (root / "raw" / "shared").iterdir()] == ["gizmo.md"]
 
 
 def test_an_override_by_a_sender_who_may_not_read_is_audited(
@@ -345,7 +354,8 @@ def _queues(knowledge: Path, outside: Path) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    "tool", ["list_pending_merges", "list_pending_decisions", "list_pending_questions"]
+    "tool",
+    ["list_pending_merges", "list_pending_decisions", "list_pending_questions", "queue_digest"],
 )
 def test_a_remote_caller_is_not_shown_the_servers_paths(
     tmp_path: Path, issuer: Any, _no_ambient_serve_auth_env: Any, tool: str
@@ -360,9 +370,10 @@ def test_a_remote_caller_is_not_shown_the_servers_paths(
     assert not error, text
     for server_path in (tmp_path, tmp_path.resolve()):
         assert str(server_path) not in text
-    assert "wiki/open-widget.md" in text
-    if tool != "list_pending_questions":
-        assert "elsewhere.md" in text and "secret-folder" not in text
+    assert "open-widget" in text
+    assert "secret-folder" not in text
+    if tool in ("list_pending_merges", "list_pending_decisions"):
+        assert "wiki/open-widget.md" in text and "elsewhere.md" in text
     json.loads(text)
 
 
