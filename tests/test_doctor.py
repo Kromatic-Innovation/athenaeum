@@ -252,6 +252,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "storage_layout",
         "access_log",
         "access_ledgers",
+        "access_rows_lost",
     }
     failed = [r for r in results if r.status == "fail"]
     assert not failed, failed

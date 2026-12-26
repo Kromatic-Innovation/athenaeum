@@ -193,6 +193,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The owner's local work (command line, hooks, scheduled runs, a local MCP server) is no longer refused when an access ledger cannot be opened or written; the lost rows are counted, warned about once and shown by `doctor`. A remote caller is still refused (athenaeum#4160).
+- A linked folder under `raw/` that `storage.intake_roots` does not declare no longer ends `ingest`; it is read and named in a warning.
+
 - With more than one principal in the `access:` policy, files that local programs drop under `raw/` were all held, and one of them ended the run. `access: drops:` now says whose they are, and a held file is left alone, counted and reported instead (athenaeum#3293).
 
 - A page or raw file that cannot be read no longer makes the whole listing of its folder fail when it was changed in the last 20 ms or its modification time is ahead of the clock. A run or a command then saw an error, or no pages or intake at all. The file is listed with a version that says it is unknown, so nothing caches it or writes over it, and reading it still fails (athenaeum#4280).

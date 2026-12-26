@@ -164,6 +164,10 @@ def _is_dir(path: Path) -> bool:
     return local.probe(path).is_dir
 
 
+#: What a store's reader raises for a file behind a link it was not told of.
+_LINK_REFUSALS = (storage.BackendKeyError,)
+
+
 def _resolved(path: Path) -> Path:
     """*path* with symlinks followed and made absolute (``Path.resolve``)."""
     return local.probe(path).resolved
@@ -906,6 +910,7 @@ def discover_auto_memory_files(
     from athenaeum.transcript_verify import _best_effort_ref
 
     files: list[AutoMemoryFile] = []
+    undeclared: set[str] = set()
     held = _held_paths(store, knowledge_dir / "raw", config)
     for root in roots:
         root_view = storage.dir_view(root, external_roots=external_roots)
@@ -1115,8 +1120,25 @@ def discover_auto_memory_files(
                     # anchored best-effort ref, never the raw filename.
                     if not source_ref and origin_session_id:
                         source_ref = _best_effort_ref(origin_session_id, origin_turn)
+                # A link into the raw folder that ``storage.intake_roots`` does not
+                # declare: the listing follows it and the store's reader refuses it,
+                # which ended the run. Keep the text just read, and say so.
+                kept: str | None = None
+                try:
+                    reader.size(fpath)
+                except _LINK_REFUSALS:
+                    kept = text
+                    if scope not in undeclared:
+                        undeclared.add(scope)
+                        log.warning(
+                            "auto-memory: %s is a link that storage.intake_roots does "
+                            "not declare; its files are read as they are. Declare it "
+                            "there.",
+                            scope_dir,
+                        )
                 files.append(
                     AutoMemoryFile(
+                        _content=kept,
                         path=fpath,
                         origin_scope=scope,
                         memory_type=memory_type,

@@ -2548,6 +2548,23 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_access_rows_lost(cache_dir: Path) -> CheckResult:
+    """Rows the owner's local work went on without, in the last day (athenaeum#4160)."""
+    from athenaeum.hook_status import read_recent_events
+
+    name = "access_rows_lost"
+    rows = read_recent_events(cache_dir, "access_row_lost")
+    if not rows:
+        return CheckResult(name, "ok", "no access record was lost in the last day")
+    said = "; ".join(dict.fromkeys(str(row.get("detail")) for row in rows))
+    return CheckResult(
+        name,
+        "warn",
+        f"access records could not be written and local work went on: {said}",
+        fix="check that the cache folder is writable and has room; see `access_log` above",
+    )
+
+
 def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> CheckResult:
     """Each access ledger's live and archived size, and the bound in force (athenaeum#4171).
 
@@ -2646,6 +2663,7 @@ def _checks_without_store(
         check_page_dedup(),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),
+        check_access_rows_lost(resolved_cache_dir),
     ] + (
         []
         if config is None
@@ -2752,6 +2770,7 @@ def run_checks(
         _refusable("storage_layout", lambda: check_storage_layout(store, resolved_cache_dir)),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),
+        check_access_rows_lost(resolved_cache_dir),
     ]
 
 

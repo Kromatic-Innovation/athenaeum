@@ -2294,6 +2294,24 @@ class StorageFacade:
         return self._locations[location].adapter.sensitive
 
     def _audit(self, caller: RequestContext, op: str, location: str, decision: Decision) -> None:
+        """Record *op* in the access audit ledger.
+
+        A row that cannot be written refuses everyone but the owner working on this
+        machine: a policy written to let someone else in must not make the ledger a
+        condition of local work. The authorizer says who that is, and counts the loss.
+        """
+        try:
+            self._audit_row(caller, op, location, decision)
+        except Exception as exc:
+            local_owner = getattr(self._authorizer, "is_local_owner", None)
+            if local_owner is None or not local_owner(caller):
+                raise
+            lost = getattr(self._authorizer, "lost_row")
+            lost("access audit ledger", self._audit_cache_dir, exc)
+
+    def _audit_row(
+        self, caller: RequestContext, op: str, location: str, decision: Decision
+    ) -> None:
         # Called through the module so a test can make it fail; never a key or value.
         bounds, counts = self._ledger_settings()
         row: dict[str, Any] = {

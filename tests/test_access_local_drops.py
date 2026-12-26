@@ -448,3 +448,159 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
 
     assert "submitter" not in second
     assert second["asserter"]["authorship"] == "declared"
+
+
+@pytest.mark.parametrize(
+    "block", [None, _policy(), _policy("owner")], ids=["no-policy", "no-mapping", "owner"]
+)
+def test_a_linked_scope_that_is_not_declared_does_not_end_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    block: dict[str, Any] | None,
+) -> None:
+    root = _store(tmp_path, block)
+    home = tmp_path / "assistant"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    memory = home / "projects" / "proj" / "memory"
+    _put(
+        tmp_path,
+        "assistant/projects/proj/memory/feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nIndent with tabs.\n",
+    )
+    (root / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "auto-memory" / "proj").symlink_to(memory)
+    _fake(monkeypatch)
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+    assert "storage.intake_roots does not declare" in caplog.text
+
+
+def test_serve_says_at_the_start_that_local_drops_are_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fastmcp import FastMCP
+
+    monkeypatch.setattr(FastMCP, "run", lambda self, *a, **k: None)
+    said = {}
+    for label, block in (("no-mapping", _policy()), ("owner", _policy("owner"))):
+        root = _store(tmp_path / label, block)
+        assert main(["serve", "--path", str(root), "--cache-dir", str(tmp_path / "c")]) == 0
+        said[label] = "local drops are held" in capsys.readouterr().err
+
+    assert said == {"no-mapping": True, "owner": False}
+
+
+# -- the owner's local work never depends on the access ledgers ---------------
+
+
+_AT = {"audit": "access-audit.jsonl", "decisions": "access-decisions"}
+
+
+def _break(cache: Path, ledger: str, how: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make *ledger* under *cache* fail as *how* says; returns what to give back.
+
+    Only that ledger: a cache folder that cannot be written at all also stops the undo
+    copy of a write, which is another matter.
+    """
+    from athenaeum.storage import local
+
+    target = cache / _AT[ledger]
+    if how == "unreadable":
+        target.chmod(0o000)
+    elif how == "full-disk":
+        real = local.Ledger.append
+
+        def full(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if _AT[ledger] in str(self._path):
+                raise OSError(28, "No space left on device")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(local.Ledger, "append", full)
+    else:  # a torn line at the end of the ledger, and a torn head where there is one
+        path = target if ledger == "audit" else target / "main.jsonl"
+        with path.open("ab") as handle:
+            handle.write(b'{"torn":')
+        if ledger == "decisions":
+            (target / "main.head.json").write_bytes(b'{"torn":')
+    return target
+
+
+def _read_and_write(root: Path, caller: Any) -> None:
+    """A read and a write of the sensitive location, which both ledgers record."""
+    from athenaeum.storage import Ref
+
+    with acting_as(caller), access.authorizing():
+        store = open_facade(load_config(root), root)
+        ref = Ref("pages", "person/u1.md", None, "excluded")
+        store.put(ref, b"---\nuid: u1\n---\n")
+        assert store.read(ref)
+
+
+@pytest.mark.parametrize("how", ["unreadable", "full-disk", "torn"])
+@pytest.mark.parametrize("ledger", ["audit", "decisions"])
+@pytest.mark.parametrize("who", ["cli", "hook", "scheduled", "remote"])
+def test_a_ledger_that_fails_refuses_only_a_remote_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str, ledger: str, how: str
+) -> None:
+    from athenaeum.request_context import Caller
+
+    block = _policy("owner")
+    block["grants"][1]["on"] = ["main", "excluded"]
+    root = _store(tmp_path, block)
+    (root / "principals.yaml").write_text(
+        "version: 2\npeople:\n  - id: remote\n    label: Remote\n    identities:\n"
+        '      - {iss: "https://idp.example.org/", sub: "sub-1"}\n',
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    caller = {
+        "cli": access.context.cli,
+        "hook": access.context.hook,
+        "scheduled": access.context.scheduled,
+    }.get(who, lambda: None)() or Caller(
+        principal=("https://idp.example.org/", "sub-1"),
+        kind="person",
+        proof="oauth",
+        channel="http",
+        transport="http",
+    )
+    _read_and_write(root, access.context.cli())  # both ledgers exist and are sound
+    target = _break(cache, ledger, how, monkeypatch)
+    try:
+        if who == "remote":
+            # a torn line leaves the audit ledger appendable, and its rows are kept
+            if not (ledger == "audit" and how == "torn"):
+                with pytest.raises(OSError):
+                    _read_and_write(root, caller)
+        else:
+            _read_and_write(root, caller)
+    finally:
+        if how == "unreadable":
+            target.chmod(0o700)
+
+
+def test_doctor_shows_the_rows_local_work_went_on_without(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.storage import local
+
+    root = _store(tmp_path, _policy("owner"))
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    real = local.Ledger.append
+
+    def full(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if "degradation" in str(self._path):
+            return real(self, *args, **kwargs)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(local.Ledger, "append", full)
+    _read_and_write(root, access.context.cli())
+    monkeypatch.setattr(local.Ledger, "append", real)
+    capsys.readouterr()
+
+    main(["doctor", "--path", str(root), "--cache-dir", str(cache)])
+
+    assert "access records could not be written" in capsys.readouterr().out
