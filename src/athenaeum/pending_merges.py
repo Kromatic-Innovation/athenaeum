@@ -87,7 +87,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec
 
 # Issue athenaeum#716 (lane 716-B): reuse the ALREADY-EXISTING coordinate
 # widening primitive rather than writing a second one (comparator.py's own
@@ -3851,12 +3851,15 @@ def supersede_pending_merges(
 CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 
 
-def _holding_sources(fn: Callable[..., dict]) -> Callable[..., dict]:
+_P = ParamSpec("_P")
+
+
+def _holding_sources(fn: Callable[_P, dict]) -> Callable[_P, dict]:
     """Run *fn* holding each file it pins to where it was checked; one that moved
     since refuses the whole decision, and the proposal stays pending."""
 
     @functools.wraps(fn)
-    def run(*args: Any, **kwargs: Any) -> dict:
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> dict:
         with storage.checked_files() as seen:
             try:
                 result = fn(*args, **kwargs)
