@@ -643,16 +643,18 @@ def is_quoted_heading(block: str) -> bool:
 
     Old writers put page text into a question unfenced, so a heading in it cuts the
     block (athenaeum#4248). Only a piece that is clearly no question counts: not
-    ``## [...]``, no ``Entity:``, and no checkbox or ``**Description**:`` line.
+    ``## [...]``, no ``Entity:`` or ``(from `` in the header, and no checkbox,
+    ``**Description**:`` or ``**Conflict type**:`` line.
     """
     lines = block.split("\n")
     header = lines[0]
     if not header.startswith("## ") or header[3:].lstrip().startswith("["):
         return False
-    if "Entity:" in header:
+    if "Entity:" in header or "(from " in header:
         return False
     return not any(
-        _CHECKBOX_RE.match(line.strip()) or line.strip().startswith("**Description**:")
+        _CHECKBOX_RE.match(line.strip())
+        or line.strip().startswith(("**Description**:", "**Conflict type**:"))
         for line in lines[1:]
     )
 
@@ -669,6 +671,10 @@ def join_question_blocks(parts: list[str]) -> str:
     return text + "\n"
 
 
+#: How many quoted headings the warning names.
+_NAMED_HEADINGS = 3
+
+
 def _report_quoted_headings(blocks: list[str]) -> None:
     """One warning for a file's quoted headings, however many it holds."""
     headings = [b.split("\n", 1)[0] for b in blocks if is_quoted_heading(b)]
@@ -680,8 +686,10 @@ def _report_quoted_headings(blocks: list[str]) -> None:
     _MALFORMED_BLOCK_WARNED.add(key)
     log.warning(
         "pending_questions: %d heading(s) inside question text are not question "
-        "headers; kept as written",
+        "headers; kept as written: %s",
         len(headings),
+        ", ".join(repr(h[:60]) for h in headings[:_NAMED_HEADINGS])
+        + (", ..." if len(headings) > _NAMED_HEADINGS else ""),
     )
 
 
@@ -1598,7 +1606,12 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
-        key = local.probe(resolved).resolved
+        found = local.probe(resolved)
+        key = found.resolved
+        # A link is followed: writing to its own path would replace the link
+        # with a file and leave the one it leads to as it was.
+        if found.is_symlink:
+            resolved = key
         if key in seen:
             continue
         seen.add(key)
@@ -3400,6 +3413,15 @@ def ingest_answers(
         gone_reason = ""
         foreign: str | None = None
         checked: dict[str, str] = {}
+        # A heading in an old question's unfenced text cuts the block there, so an
+        # answer written below it is not part of this block. With no answer above
+        # it, archiving would leave that answer behind in the queue file.
+        stranded = (
+            existing_state != "waived"
+            and not _answer_body(pq)
+            and block_index < len(blocks)
+            and is_quoted_heading(blocks[block_index])
+        )
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and _answer_body(pq):
             refs = _block_source_refs(pq)
@@ -3413,7 +3435,12 @@ def ingest_answers(
                         "written to it"
                     )
                     break
-        if writeback_class == "reingest" and existing_state != "waived" and not foreign:
+        if (
+            writeback_class == "reingest"
+            and existing_state != "waived"
+            and not foreign
+            and not stranded
+        ):
             reingest_outcome = _apply_reingest_answer(
                 pq,
                 store,
@@ -3430,7 +3457,12 @@ def ingest_answers(
                     pq.id,
                     reingest_outcome[1],
                 )
-        if foreign is not None:
+        if stranded:
+            will_hold, dead_hold = True, (
+                "no answer stands above a heading inside the question's text, and one "
+                "written below it would be left behind; write the answer above that heading"
+            )
+        elif foreign is not None:
             will_hold, dead_hold = True, foreign
         elif writeback_class == "source" and existing_state != "waived":
             hold_body = _answer_body(pq)

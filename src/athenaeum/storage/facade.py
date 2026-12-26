@@ -1598,6 +1598,32 @@ def refuse_if_moved(path: str | os.PathLike[str]) -> None:
     checked.written.append(os.fspath(path))
 
 
+def roots_more_private_than(store: StorageFacade, *, location: str | None = None) -> list[Path]:
+    """The surface roots that fewer may read than *store*'s wiki (athenaeum#4239).
+
+    A sensitive surface, one that is never recalled, or another store's.
+    *location* names a surface wiki to compare with (``None``: the default wiki).
+    """
+    from athenaeum.storage.loading import load_config
+    from athenaeum.storage.routing import available_adapters
+
+    home = Path(store._knowledge_root)
+    adapters = available_adapters(load_config(home))
+    own = location or DEFAULT_ADAPTER_NAME
+    wiki = adapters[own]
+    return [
+        local.probe(adapter.resolve_root(home)).resolved
+        for name, adapter in adapters.items()
+        # A queue's own pages are never withheld from it.
+        if name != own
+        and (
+            adapter.sensitive
+            or not adapter.corpus_policy.recallable
+            or adapter.store_id not in (None, wiki.store_id)
+        )
+    ]
+
+
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:
     """A store whose one location is *directory*, carrying *layout* (athenaeum#3940).
 

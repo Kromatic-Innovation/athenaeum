@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ SHAPE_KEYS = {
     "held_total",
     "hidden_total",
     "unanswerable_total",
+    "not_offered_total",
     "by_type",
     "by_routing",
     "backlog",
@@ -302,3 +304,22 @@ def test_surface_caps_resolver_defaults_overrides_and_junk() -> None:
     }
     junk = {"decisions": {"surface_caps": {"audit": True, "merge": -1, "question": "x"}}}
     assert caps(junk) == {"audit": 3}
+
+
+def test_age_counts_local_days_as_count_does(
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = _item("merge", 1)
+    item["created_at"] = "2026-11-18"
+    _patch_queue(monkeypatch, [item])
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        # 02:00 UTC on the 19th is still the evening of the 18th there.
+        d = queue_digest(store, now=datetime(2026, 11, 19, 2, 0, tzinfo=timezone.utc))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    assert d["oldest_age_days"] == 0
+    assert d["actionable_now"][0]["age_days"] == 0
