@@ -546,3 +546,30 @@ def test_a_damaged_index_cache_stops_asking_a_key_command_that_fails(
 
     assert counts == [1, 1, 1]  # asked while rebuilding, and not again
     assert len(_calls(op)) - asked == 2  # once more for the added record
+
+
+@pytest.mark.parametrize("state", ["missing", "another-format"])
+def test_a_cache_with_nothing_to_keep_is_written_although_the_key_fails(
+    state: str, op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contacts, cache = tmp_path / "records", tmp_path / "cache"
+    contacts.mkdir()
+    (contacts / "one.md").write_text("---\nuid: u1\n---\n", encoding="utf-8")
+    source = _source(CONFIG_1P, tmp_path)
+    with acting_as(Caller.system("cli")):
+        if state == "another-format":
+            contact_index_cache.load_with_stats(contacts, cache, key_source=source)
+            path = contact_index_cache.cache_path(contacts, cache)
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            stored["format"] = 1
+            path.write_text(json.dumps(stored), encoding="utf-8")
+        monkeypatch.setenv("FAKE_OP_MODE", "signedout")
+        asked = len(_calls(op))
+
+        for _ in range(20):
+            index, _ = contact_index_cache.load_with_stats(
+                contacts, cache, key_source=source, uid_only=True
+            )
+            assert index.by_uid("u1") == contacts / "one.md"
+
+    assert len(_calls(op)) - asked == 1
