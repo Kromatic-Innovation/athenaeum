@@ -324,7 +324,11 @@ def test_the_eval_case_calls_the_second_classify_and_scores_wordings(tmp_path: P
     for right in ("Named treasurer from May 1st.", "New treasurer as of 2026-05-01."):
         assert score_case(case, {**claims, "zq000001": right})[0]
     wrong = {
-        "zq000001": ("Treasurer from May; also moving to Lisbon.", "Maybe treasurer.", "May become treasurer."),
+        "zq000001": (
+            "Treasurer from May; also moving to Lisbon.",
+            "Maybe treasurer.",
+            "May become treasurer.",
+        ),
         "zq000002": (
             "Moves to Lisbon in May.",
             "Moves to Lisbon on 1 May.",
