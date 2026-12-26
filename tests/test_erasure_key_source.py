@@ -30,6 +30,7 @@ from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local
 from athenaeum.storage.authz import AccessDenied
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations, facade  # noqa: F401
+from tests.store_support import unopened_store
 
 LEDGER = erasure.REDACTION_LEDGER_FILENAME
 MACHINE = {"erasure": {"redaction_ledger": "machine"}}
@@ -430,7 +431,9 @@ def test_handle_resolution_reads_the_key_from_the_configured_path(
     named = tmp_path / "secrets" / "erasure.key"
     config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"path": str(named)}}}
     (knowledge / "wiki").mkdir(parents=True)
-    _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    _contact(
+        pii.contacts_surface_root(unopened_store(knowledge), config), "aaaa1111", "ada@example.org"
+    )
     store = open_test_store(knowledge)
     result = identity_resolution.resolve_handle_query(
         store, store, "ada@example.org", config=config, cache_dir=cache
@@ -447,7 +450,9 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
     cache = tmp_path / "cache"
     config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "bogus"}}}
     (knowledge / "wiki").mkdir(parents=True)
-    _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    _contact(
+        pii.contacts_surface_root(unopened_store(knowledge), config), "aaaa1111", "ada@example.org"
+    )
     store = open_test_store(knowledge)
     refused = identity_resolution.resolve_handle_query(
         store, store, "ada@example.org", config=config, cache_dir=cache

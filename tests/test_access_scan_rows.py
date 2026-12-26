@@ -20,7 +20,7 @@ from athenaeum import access, pii, storage
 from athenaeum.request_context import acting_as
 from athenaeum.storage import dir_view, ledger_bounds, local, scan_checks
 from athenaeum.storage.authz import AccessDenied
-from tests.store_support import callers_store
+from tests.store_support import callers_store, unopened_store
 from tests.test_access_own_reads_policy_4171 import (
     EXCLUDED,
     _audit,
@@ -68,7 +68,7 @@ def _person_config() -> dict[str, Any]:
 
 def _people(tmp_path: Path, count: int) -> Path:
     knowledge = _knowledge(tmp_path)
-    records = pii.contacts_surface_root(knowledge, _person_config())
+    records = pii.contacts_surface_root(unopened_store(knowledge), _person_config())
     records.mkdir(parents=True, exist_ok=True)
     for i in range(count):
         (knowledge / "wiki" / f"p{i:03d}.md").write_text(
@@ -264,7 +264,7 @@ def test_an_unchanged_surface_still_refuses_a_caller_who_may_not_list_it(
 ) -> None:
     from athenaeum.contact_index_cache import load_with_stats
 
-    records = pii.contacts_surface_root(_people(tmp_path, FEW), _person_config())
+    records = pii.contacts_surface_root(unopened_store(_people(tmp_path, FEW)), _person_config())
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     load_with_stats(records, cache)

@@ -33,7 +33,7 @@ from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade_for
-from tests.store_support import wiki_index, wiki_store
+from tests.store_support import unopened_store, wiki_index, wiki_store
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
@@ -73,7 +73,7 @@ class TestTier0BounceMarkEligibility:
 
         assert fact is not None
         assert fact.identifier == "alex@example.org"
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         record_path = default_bounce_record_path(contacts_root, "alex@example.org")
         assert record_path.exists()
 
@@ -120,7 +120,7 @@ class TestTier0BounceMarkEligibility:
             tmp_path / "raw" / "voltaire-bounce-relay", content, content_reader=content_reader
         )
         assert tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG) is None
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         assert not contacts_root.exists() or list(contacts_root.glob("*.md")) == []
 
     def test_ordinary_prose_note_falls_through(
@@ -151,7 +151,7 @@ class TestTier0BounceMarkEligibility:
         )
 
         assert fact is not None
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         # A real store creates the (empty) surface directory when it is opened;
         # a dry run must leave it with no record in it.
         assert not contacts_root.exists() or not any(contacts_root.rglob("*"))
@@ -218,7 +218,7 @@ class TestNormalIntakePath:
 
         assert fact is not None
         assert fact.identifier == "alex@example.org"
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         record_path = default_bounce_record_path(contacts_root, "alex@example.org")
         # Read the vault as its owner would (athenaeum#3266). ``remember_write`` keeps
         # a store open over ``tmp_path``, so once contact records go through that
@@ -262,7 +262,7 @@ class TestProcessOneShortCircuits:
         assert not result.updated
         assert not result.escalated
 
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         record_path = default_bounce_record_path(contacts_root, "alex@example.org")
         assert record_path.exists()
 
@@ -320,7 +320,7 @@ def test_the_batch_transport_runs_the_bounce_mark(
 
     assert (rc == 0) is not fails
     assert ("Failed to process" in caplog.text) is fails
-    contacts = contacts_surface_root(root, EXCLUDED_CONFIG)
+    contacts = contacts_surface_root(unopened_store(root), EXCLUDED_CONFIG)
     assert default_bounce_record_path(contacts, "alex@example.org").exists() is not fails
     assert len(deadline._raws(root)) == int(fails)
     assert client.batches.submitted == []

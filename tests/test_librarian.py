@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.models import RawFile, RawFileTooLargeError
-from tests.store_support import wiki_index, wiki_store
+from tests.store_support import unopened_store, wiki_index, wiki_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -1861,7 +1861,7 @@ class TestProcessOneProseCompileScrub:
         # with no config override (default storage mapping).
         from athenaeum import pii as pii_module
 
-        contacts_root = pii_module.contacts_surface_root(wiki_root.parent, None)
+        contacts_root = pii_module.contacts_surface_root(unopened_store(wiki_root.parent), None)
         suspects_dir = contacts_root / pii_attribution.ATTRIBUTION_SUSPECTS_DIRNAME
         assert list(suspects_dir.glob("*.md")), "expected the removed token to be parked"
 
