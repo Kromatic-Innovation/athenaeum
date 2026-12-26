@@ -211,6 +211,26 @@ def resolve_storage_history(config: dict[str, Any] | None) -> str:
     return raw.strip()
 
 
+def resolve_storage_config_with_adapter(
+    config: dict[str, Any] | None = None,
+    held: dict[str, Any] | None = None,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """*config*, with surface *name* declared as *held* declares it when *config* does not.
+
+    Reads ``storage.adapters``. A compile into a surface whose own configuration does
+    not name it takes the surface's declaration from the open store; a declaration
+    *config* does make, ``read_only`` included, is kept.
+    """
+    declared = (((held or {}).get("storage") or {}).get("adapters") or {}).get(name)
+    config = config or {}
+    block = config.get("storage") or {}
+    adapters = block.get("adapters") or {}
+    if declared is None or name in adapters:
+        return config
+    return {**config, "storage": {**block, "adapters": {**adapters, name: declared}}}
+
+
 def resolve_storage_git_hooks_and_signing(config: dict[str, Any] | None) -> bool:
     """Resolve ``storage.git.hooks_and_signing``: whether athenaeum's git uses hooks and signing.
 

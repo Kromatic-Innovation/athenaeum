@@ -80,6 +80,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -193,6 +194,7 @@ from athenaeum.config import (
     resolve_shape_rules_runtime_share,
     resolve_signal_mining_dry_run,
     resolve_signal_mining_enabled,
+    resolve_storage_config_with_adapter,
 )
 from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.config import resolve_non_intake_sources as _resolve_non_intake_sources
@@ -588,7 +590,7 @@ def _batch_knowledge_scope(
     The batch block holds *scope* open on the run's knowledge root. When the wiki folder
     sits directly in that root (``<root>/wiki``, or a surface at ``<root>/<name>``) that is
     the store; otherwise one is opened on the wiki's parent for the block, as
-    :func:`_under_open_store` opens one on it for each file of the synchronous transport.
+    :func:`_compile_store` opens one on it for each file of the synchronous transport.
     The batch transport reads the knowledge root beside the wiki through it instead of
     turning the wiki's parent back into a store (athenaeum#3919).
     """
@@ -3196,8 +3198,10 @@ def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resol
 def _compile_root(ctx: Any) -> Path:
     """The folder of the store whose location is the run's wiki.
 
-    The knowledge root when the wiki is one of its locations, else the parent of a
-    ``wiki/`` folder. Any other folder raises :class:`TypeError`.
+    The knowledge root when the wiki is its ``wiki/`` folder or a surface directly
+    under it, else the parent of a ``wiki/`` folder. Any other folder raises
+    :class:`TypeError`: the compile reads the schema and names pages from the wiki's
+    parent folder, so a surface elsewhere would fail on every file (athenaeum#3919).
     """
     from athenaeum.store_decisions import open_store_scope
 
@@ -3211,6 +3215,12 @@ def _compile_root(ctx: Any) -> Path:
             if wiki_root.name != "wiki":
                 raise
             return wiki_root.parent
+    probe = _storage.local.probe
+    if probe(wiki_root.parent).resolved != probe(Path(ctx.knowledge_root)).resolved:
+        raise TypeError(
+            f"the wiki surface {wiki_root} is not directly under the knowledge root "
+            f"{ctx.knowledge_root}; a run cannot compile into it"
+        )
     return Path(ctx.knowledge_root)
 
 
@@ -3231,6 +3241,42 @@ def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | Non
         yield opened, _storage.location_of(opened, ctx.wiki_root, "wiki")
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *fn* while the knowledge root is also open with the call's own ``config``.
+
+    *fn* writes through the store it is given, and its ``config`` is a second source of
+    refusals: a write that either one denies is refused, as for a ``read_only`` surface
+    (athenaeum#3919). A write by path asks every store that is open on its location, so
+    a ``config`` that differs from the store's is enforced by holding a store opened
+    with it for the call.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        from athenaeum.store_decisions import open_store_scope
+
+        given = signature.bind(*args, **kwargs).arguments
+        store: Any = given.get("store")  # _compile_wiki refuses anything but a store
+        location = given.get("wiki_location")
+        root = _compile_wiki(store, location)[2]
+        config = given.get("config")
+        if config is None:
+            config = load_config(root)
+        if store._refuses_all_that(config):
+            return fn(*args, **kwargs)
+        held = store._config
+        with open_store_scope(root, resolve_storage_config_with_adapter(config, held, location)):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_under_call_config
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -3694,6 +3740,7 @@ def _apply_tier3_results(
         )
 
 
+@_under_call_config
 def process_one(
     raw: RawFile,
     index: EntityIndex,
@@ -12857,6 +12904,19 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     _batch_wiki = _wiki_res(ctx)
                     _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
                     _base_skipped = ctx.total_skipped
+                    # athenaeum#765: the same mark, over one index for the run
+                    # (athenaeum#883), as the synchronous loop below builds it.
+                    _bounce_mark = functools.partial(
+                        tier0_bounce_mark,
+                        store=_batch_wiki.store,
+                        config=ctx.config,
+                        excluded_index=ExcludedRecordIndex(
+                            _storage.record_destination(
+                                ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
+                            ).root
+                        ),
+                        location=_batch_wiki.location,
+                    )
                     with (
                         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
                         _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
@@ -12913,6 +12973,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             knowledge_store=_batch_knowledge,
                             excluded_indexes=_batch_excluded_indexes(ctx),
                             on_file_done=ctx.batch_file_counter(),
+                            bounce_mark=_bounce_mark,
                         )
                     # athenaeum#4159: added to what the collect phase applied.
                     ctx.total_created = _base[0] + outcome.created
@@ -13017,7 +13078,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
                         _storage.record_destination(
-                            ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
+                            _compile_root(ctx), ctx.config, page_type=PII_ENTITY_CLASS
                         ).root
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
