@@ -793,7 +793,7 @@ def access_log_warning() -> str:
         elif status.state == "unsealed":
             problem = "is unsealed"
         elif status.state == "broken":
-            problem = "is not recording"
+            problem = "is not recording" if status.refuses else "is damaged but still recording"
         else:  # busy: another process holds the lock
             return ""
     except Exception:  # noqa: BLE001 -- a notice must never stop a session

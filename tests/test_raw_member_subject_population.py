@@ -35,12 +35,10 @@ from athenaeum.subject_population import (
     discover_raw_member_candidates,
 )
 from athenaeum.verdicts import (
-    content_hash_for_path,
     lookup_pair,
     make_pair_key,
     mark_pairs_stale,
     page_id_for_path,
-    select_stale_for_changed_page,
 )
 from tests.conflict_fakes import conflict_client
 
@@ -446,35 +444,22 @@ class TestHashRecomputeOnSubjectStamp:
             )
             assert len(second.memoised) == 1
 
-            # Stamp subject on BOTH -- changes content_hash (subject is not
-            # excluded from the hash basis).
+            # Stamp subject on BOTH.
             meta, body = parse_frontmatter(a.read_text(encoding="utf-8"))
             meta["subject"] = "subject-000001"
             from athenaeum.models import render_frontmatter
 
             a.write_text(render_frontmatter(meta) + body, encoding="utf-8")
 
-            # The ledger's "fresh" bit is a persisted flag, not re-derived
-            # from a live hash comparison on every read (verdicts.
-            # get_verdict_status reads only entry.stale) -- the existing,
-            # already-shipped content-hash staleness rule
-            # (select_stale_for_changed_page + mark_pairs_stale) is what
-            # recomputes it "on its own" once invoked, exactly as a future
-            # live caller (out of scope here -- see cluster_comparator.py's
-            # own "no live caller yet" docstring) would. Invoking it
-            # directly is this test's end-to-end exercise of that
-            # mechanism, not a new mechanism this issue adds.
+            # A frontmatter stamp does not reopen the row by itself (the
+            # comparator hashes bodies), so mark it stale directly.
             wiki_dir = _wiki_store(tmp_path).directory("wiki")
             id_a = page_id_for_path(a, root=wiki_dir)
             id_b = page_id_for_path(b, root=wiki_dir)
             pair_key = make_pair_key(id_a, id_b)
             entry = lookup_pair(_wiki_store(tmp_path), pair_key)
             assert entry is not None
-            reasons = select_stale_for_changed_page(
-                [entry], id_a, new_content_hash=content_hash_for_path(a)
-            )
-            assert reasons  # the stamp changed content_hash for id_a's side
-            mark_pairs_stale(_wiki_store(tmp_path), reasons, lock=lock)
+            mark_pairs_stale(_wiki_store(tmp_path), {pair_key: "subject-stamped"}, lock=lock)
 
             # Fresh AutoMemoryFile objects -- .content is cached per-instance.
             fresh_a = AutoMemoryFile(
@@ -491,7 +476,7 @@ class TestHashRecomputeOnSubjectStamp:
                 lock=lock,
             )
 
-        # Not memoized this time -- the hash changed and was marked stale,
+        # Not memoized this time -- the row was marked stale,
         # so record_comparison actually recomputed rather than reusing the
         # prior CompareOutcome.
         assert third.memoised == []
@@ -555,7 +540,7 @@ class TestReleaseAndHoldPaths:
 
                 p.write_text(render_frontmatter(meta) + body, encoding="utf-8")
 
-            _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
+            _mark_pair_stale_after_stamp(tmp_path, a, b, lock=lock)
 
             fresh_a = AutoMemoryFile(
                 path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
@@ -617,7 +602,7 @@ class TestReleaseAndHoldPaths:
 
                 p.write_text(render_frontmatter(meta) + body, encoding="utf-8")
 
-            _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
+            _mark_pair_stale_after_stamp(tmp_path, a, b, lock=lock)
 
             fresh_a = AutoMemoryFile(
                 path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
@@ -639,22 +624,15 @@ class TestReleaseAndHoldPaths:
         assert "contradiction" in reason
 
 
-def _mark_pair_stale_for_changed_hash(wiki_root: Path, a: Path, b: Path, *, lock) -> None:
-    """Test-harness equivalent of the (not-yet-wired) live staleness sweep:
-    content_hash changed for one side -> mark the pair stale so the next
-    record_comparison call actually recomputes rather than reusing the
-    memoized verdict (see verdicts.select_stale_for_changed_page).
-    """
+def _mark_pair_stale_after_stamp(wiki_root: Path, a: Path, b: Path, *, lock) -> None:
+    """Mark the pair stale: a frontmatter stamp alone does not reopen it."""
     wiki_dir = _wiki_store(wiki_root).directory("wiki")
     id_a = page_id_for_path(a, root=wiki_dir)
     id_b = page_id_for_path(b, root=wiki_dir)
     pair_key = make_pair_key(id_a, id_b)
     entry = lookup_pair(_wiki_store(wiki_root), pair_key)
     assert entry is not None
-    reasons = select_stale_for_changed_page(
-        [entry], id_a, new_content_hash=content_hash_for_path(a)
-    )
-    mark_pairs_stale(_wiki_store(wiki_root), reasons, lock=lock)
+    mark_pairs_stale(_wiki_store(wiki_root), {pair_key: "subject-stamped"}, lock=lock)
 
 
 _OPENER: list = []

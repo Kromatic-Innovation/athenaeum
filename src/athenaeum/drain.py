@@ -252,6 +252,7 @@ def run_drain(
     store: StorageFacade,
     raw_store: StorageFacade,
     raw_location: str | None = None,
+    raw_folder: str | None = None,
     wiki_store: StorageFacade,
     wiki_location: str | None = None,
     max_usd: float,
@@ -312,13 +313,14 @@ def run_drain(
     raw_arg = raw_store if raw_location in _DEFAULT_LOCATIONS else raw_dir
     wiki_arg = wiki_store if wiki_location in _DEFAULT_LOCATIONS else wiki_dir
 
-    def _raw_backlog(raw_folder: Path) -> int:
+    def _raw_backlog(intake_dir: Path) -> int:
         return len(
             discover_raw_files(
                 raw_store,
                 config,
-                reader=content_reader_for(raw_folder.parent, config),
+                reader=content_reader_for(intake_dir.parent, config),
                 location=raw_location,
+                raw_folder=raw_folder,
             )
         )
 
@@ -383,6 +385,8 @@ def run_drain(
 
         rc = run_fn(
             raw_store=raw_arg,
+            # athenaeum#3919: a window compiles the same folder the backlog counts.
+            **({} if raw_folder is None else {"raw_folder": raw_folder}),
             wiki_store=wiki_arg,
             store=store,
             max_files=max_files,
