@@ -173,6 +173,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -3078,11 +3079,19 @@ class ExcludedRecordIndex:
         # Set BEFORE indexing so a re-entrant call (a log handler that reads
         # the index, say) cannot trigger a second scan mid-load.
         self._loaded = True
+        began = time.monotonic(), time.process_time()
         once: dict[Any, Any] = {}
         for path in iter_contact_records(self.contacts_root):
             with scan_checks(once):
                 self._index_record(path)
         self._warn_collisions()
+        wall = time.monotonic() - began[0]
+        if wall >= 1.0:
+            log.info(
+                "step contact-index done: wall=%.1fs cpu=%.1fs",
+                wall,
+                time.process_time() - began[1],
+            )
 
     def _index_record(self, path: Path) -> None:
         """Add one record's uid and every address it lists to both maps.

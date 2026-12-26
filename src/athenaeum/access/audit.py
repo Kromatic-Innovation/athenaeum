@@ -1268,17 +1268,17 @@ def _recorded_for(log: Segments, start: tuple[int, str]) -> dict[str, Any] | Non
     return None
 
 
-def _lost_start(
-    chain: str, cache_dir: Path | str | None, *, read_archive: bool
-) -> tuple[int, str] | None:
+def _lost_start(chain: str, cache_dir: Path | str | None) -> tuple[int, str] | None:
     """The ``(seq, hash)`` the head record should name as removed through, when it
     names none and the rest of the log agrees about it; else ``None``.
 
     The manifest, the newest archive entry, the first retained row and the row
-    recording the removal must agree. With *read_archive* the archived files must
-    also hash to what is recorded. They are not unpacked: each was walked to its
-    end before its hash was recorded (:func:`_prepare_retire`), and the hash is in
-    the removal row the chain covers. ``verify --archived`` walks them again.
+    recording the removal must agree. The archived files must also hash to what is
+    recorded, which a caller checks (:func:`_archive_files_problem`) before it takes
+    the append lock: hashing them must not hold up a writer. They are not unpacked:
+    each was walked to its end before its hash was recorded (:func:`_prepare_retire`),
+    and the hash is in the removal row the chain covers. ``verify --archived`` walks
+    them again.
     """
     try:
         stored = local.state("access_decision_head", cache_dir=cache_dir, key=chain).get()
@@ -1306,8 +1306,6 @@ def _lost_start(
         kept = [entry["name"] for entry in archives if entry.get("mode") != "drop"]
         if not all(log.archive(name).present() for name in kept):
             return None
-        if read_archive and _archive_files_problem(log, manifest) is not None:
-            return None
         return start
     except Exception:  # noqa: BLE001 - anything unreadable stays broken
         return None
@@ -1333,10 +1331,14 @@ def _restore_start(
     if not verify_chain(chain, cache_dir=cache_dir).head_note_lost:
         return None
     with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
+        # The archive lock keeps the archives and the manifest as they are.
+        kept = Segments(cache_dir, chain)
+        if _archive_files_problem(kept, kept.manifest()) is not None:
+            return None
         with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
             if nested:
                 raise AuditUnwritable("the re-seal interrupted an append; run it again")
-            start = _lost_start(chain, cache_dir, read_archive=True)
+            start = _lost_start(chain, cache_dir)
             if start is None:
                 return None
             log = Segments(cache_dir, chain)
@@ -1956,11 +1958,12 @@ def verify_chain(
                 return replace(result, ok=False, bad_seq=damage[0], problem=damage[1])
             problem = _start_problem(manifest, sealed_start, found[-1] if found else None)
             lost = False
-            if problem is not None:
+            files = _archive_files_problem(log, manifest)  # before the append lock
+            if problem is not None and files is None:
                 with held_lock("access_decision_lock", cache_dir=cache_dir):
-                    lost = _lost_start(chain, cache_dir, read_archive=True) is not None
+                    lost = _lost_start(chain, cache_dir) is not None
                 problem = _HEAD_NOTE_LOST if lost else problem
-            problem = problem or _archive_files_problem(log, manifest)
+            problem = problem or files
     except Exception as exc:  # noqa: BLE001 - a verification reports, it never crashes
         return ChainVerification(
             chain,
@@ -2127,7 +2130,7 @@ def log_status(
             start_problem, lost = None, False
             begins = Segments(cache_dir, chain).manifest()["start"]
             if _starts_past((begins[0], begins[1]), _head_start(chain, cache_dir)):
-                lost = _lost_start(chain, cache_dir, read_archive=False) is not None
+                lost = _lost_start(chain, cache_dir) is not None
                 start_problem = _HEAD_NOTE_LOST if lost else _STARTS_PAST
             active_damage = _sealed_active_damage(chain, cache_dir, record)
         damage = closed_damage or active_damage()
