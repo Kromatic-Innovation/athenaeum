@@ -601,8 +601,9 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
 def _raw_folder(ctx: Any) -> str | None:
     """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
 
-    athenaeum#3919: every phase that walks raw intake takes it beside :func:`_raw_res`,
-    so refs and ledger keys stay the ones a run over all of the intake gives.
+    athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
+    corrections and the retention check take it beside :func:`_raw_res`, so refs and
+    ledger keys stay the ones a run over all of the intake gives.
     """
     return getattr(ctx, "raw_folder", None)
 
@@ -6773,14 +6774,18 @@ def _clear_stale_deferred_manifest(
     store: _storage.StorageFacade,
     *,
     location: str | None = None,
+    raw_folder: str | None = None,
 ) -> None:
     """Remove a stale deferred-work manifest left by a budget-tripped run.
 
     Every clean (non-dry-run) exit path must call this — the full entity
     run, the empty-intake early return, and the merge-only / cluster-only
     early returns — so a stale manifest cannot outlive the backlog it
-    described.
+    described. A run limited to *raw_folder* leaves it: the list is of the whole
+    intake (athenaeum#3919).
     """
+    if raw_folder is not None:
+        return
     wiki_root = _root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
     if _path_exists(stale):
@@ -11843,8 +11848,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _dwiki = _wiki_res(ctx)
-        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+        _w, _l = _wiki_res(ctx)
+        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         _knowledge_store(ctx),
@@ -12380,10 +12385,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
-                _dwiki = _wiki_res(ctx)
-                _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+                _w, _l = _wiki_res(ctx)
+                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                 _sweep_pending_batch_leases()
-            log.info("No raw files to process. Nothing to do.")
+            _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
+            log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
             if ctx.collected_refs and not ctx.dry_run:
                 _cwiki = _wiki_res(ctx)
@@ -13846,7 +13852,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # ``file_outcomes`` instead.
                     manifest_path = (
                         None
-                        if ctx.targeted
+                        if ctx.targeted or _raw_folder(ctx) is not None
                         else _write_deferred_manifest(
                             _wiki_res(ctx).store,
                             ctx.deferred_refs,
@@ -13885,8 +13891,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _dwiki = _wiki_res(ctx)
-                        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
+                        _w, _l = _wiki_res(ctx)
+                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -16467,11 +16473,12 @@ def run(
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
 
-    A *raw_store* folder inside ``<knowledge root>/raw`` limits the run to the files
-    under it; their refs and ledger keys are those of a run over all of the intake.
-    *raw_folder* names that folder relative to the intake when *raw_store* is the
-    store itself. Raw screening and the stuck-ledger reap still cover all of it
-    (athenaeum#3919).
+    A *raw_store* folder inside ``<knowledge root>/raw`` limits entity intake, shape
+    rules, the intake audit, corrections and the retention check to the files under
+    it (auto-memory, ``raw/_stores`` and rule proposals cover all of it); their refs
+    and ledger keys are those of a run over all of the intake. *raw_folder* names that
+    folder relative to the intake when *raw_store* is the store itself. Raw screening
+    and the stuck-ledger reap still cover all of it (athenaeum#3919).
     """
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
@@ -16881,8 +16888,8 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _cleared = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
-            _clear_stale_deferred_manifest(_cleared.store, location=_cleared.location)
+            _w, _l = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+            _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
