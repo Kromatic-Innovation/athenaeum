@@ -633,16 +633,18 @@ def is_quoted_heading(block: str) -> bool:
 
     Old writers put page text into a question unfenced, so a heading in it cuts the
     block (athenaeum#4248). Only a piece that is clearly no question counts: not
-    ``## [...]``, no ``Entity:``, and no checkbox or ``**Description**:`` line.
+    ``## [...]``, no ``Entity:`` or ``(from `` in the header, and no checkbox,
+    ``**Description**:`` or ``**Conflict type**:`` line.
     """
     lines = block.split("\n")
     header = lines[0]
     if not header.startswith("## ") or header[3:].lstrip().startswith("["):
         return False
-    if "Entity:" in header:
+    if "Entity:" in header or "(from " in header:
         return False
     return not any(
-        _CHECKBOX_RE.match(line.strip()) or line.strip().startswith("**Description**:")
+        _CHECKBOX_RE.match(line.strip())
+        or line.strip().startswith(("**Description**:", "**Conflict type**:"))
         for line in lines[1:]
     )
 
@@ -659,6 +661,10 @@ def join_question_blocks(parts: list[str]) -> str:
     return text + "\n"
 
 
+#: How many quoted headings the warning names.
+_NAMED_HEADINGS = 3
+
+
 def _report_quoted_headings(blocks: list[str]) -> None:
     """One warning for a file's quoted headings, however many it holds."""
     headings = [b.split("\n", 1)[0] for b in blocks if is_quoted_heading(b)]
@@ -670,8 +676,10 @@ def _report_quoted_headings(blocks: list[str]) -> None:
     _MALFORMED_BLOCK_WARNED.add(key)
     log.warning(
         "pending_questions: %d heading(s) inside question text are not question "
-        "headers; kept as written",
+        "headers; kept as written: %s",
         len(headings),
+        ", ".join(repr(h[:60]) for h in headings[:_NAMED_HEADINGS])
+        + (", ..." if len(headings) > _NAMED_HEADINGS else ""),
     )
 
 
