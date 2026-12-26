@@ -728,7 +728,7 @@ wb08-corrections,tests/test_raise_messages.py
 wa2-models,tests/test_raise_projection.py
 wb20-raise-witness,tests/test_raise_provenance.py
 wb20-raise-witness,tests/test_raise_retract.py
-wa2-models,tests/test_ratified_handle_target.py
+wb08-corrections,tests/test_ratified_handle_target.py
 wa2-models,tests/test_raw_member_subject_population.py
 wa1-config,tests/test_raw_retention.py
 wb14-intake,tests/test_raw_root_subfolder.py

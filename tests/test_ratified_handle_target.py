@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from athenaeum import corrections
+from athenaeum.cli import main
 from athenaeum.corrections import load_registry, process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import facade_for
@@ -104,7 +106,7 @@ def test_two_company_pages_of_one_id_stay_held(tmp_path: Path) -> None:
     assert _name(one) == _name(two) == IDS[0]
 
 
-def _send(tmp_path: Path, content_reader: Any, field: str, value: str) -> Any:
+def _send(tmp_path: Path, content_reader: Any, field: str, value: Any) -> Any:
     """One correction by handle, as a later batch of the same writer sends it."""
     record = {
         "record": "correction",
@@ -152,3 +154,225 @@ def test_a_name_someone_gave_is_still_weighed(tmp_path: Path, content_reader: An
     [page] = (tmp_path / "wiki").glob("*.md")
     assert _name(page) in ("Zebra Works", "Yak Works")
     assert "own handle" not in result.reason
+
+
+def _named_by_a_person(wiki: Path, key: str, page_source: str, handle_source: str) -> Path:
+    """A page whose name equals its handle, but a person had a hand in it."""
+    listed = key in ("domains", "slack_user_ids")
+    held = f"{key}: [acme.test]" if listed else f"{key}: acme.test"
+    attributed = (
+        f"  {key}:\n  - value: acme.test\n    source: {handle_source}\n"
+        if listed
+        else f"  {key}: {handle_source}\n"
+    )
+    path = wiki / "c0ffee0000000009-acme.md"
+    path.write_text(
+        f"---\nuid: c0ffee0000000009\ntype: company\nname: acme.test\nsource: {page_source}\n"
+        f"{held}\nfield_sources:\n{attributed}---\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("key", "page_source", "handle_source"),
+    [
+        ("domains", "user:me", "api:vendor"),
+        ("domains", "{type: user, ref: me}", "api:vendor"),
+        ("slack_user_ids", "user:me", "user:me"),
+        ("domains", "api:vendor", "user:me"),
+        ("domains", "api:other", "api:vendor"),
+    ],
+)
+def test_a_name_a_person_may_have_given_is_not_a_placeholder(
+    tmp_path: Path, content_reader: Any, key: str, page_source: str, handle_source: str
+) -> None:
+    (tmp_path / "wiki").mkdir()
+    page = _named_by_a_person(tmp_path / "wiki", key, page_source, handle_source)
+    store = facade_for(tmp_path)
+    record = {
+        "record": "correction",
+        "target": {"handle": {key: "acme.test"}, "type": "company"},
+        "op": "set",
+        "field": "name",
+        "value": "Guessed Works",
+        "source": "claude:guess",
+        "observed_at": date.today().isoformat(),
+    }
+
+    result = process_correction_record(
+        record,
+        {"schema_version": 1, "submitter": "svc", "defaults": {}},
+        index=wiki_index(tmp_path / "wiki", reader=content_reader),
+        store=store,
+        registry_entities=load_registry(store),
+        config=CFG,
+    )
+
+    assert "own handle" not in result.reason
+    assert _name(page) == "acme.test"
+
+
+@pytest.mark.parametrize("value", ["", "   ", None, 5])
+def test_a_name_that_is_not_text_is_refused_for_that_record_only(
+    tmp_path: Path, content_reader: Any, value: Any
+) -> None:
+    (tmp_path / "wiki").mkdir()
+    page = _company(tmp_path / "wiki", IDS[0])
+    before = page.read_bytes()
+
+    result = _send(tmp_path, content_reader, "name", value)
+
+    assert result.disposition == "raised-tier"
+    assert page.read_bytes() == before
+
+
+def test_a_person_ratifying_the_name_as_it_is_records_who_gave_it(tmp_path: Path) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    page = _company(wiki, IDS[0])
+    target = {"handle": {KEY: IDS[0]}, "type": "company"}
+    _pending(wiki, [_block(1, target, field="name", value=IDS[0])])
+
+    _run(tmp_path, CFG)
+
+    meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert meta["field_sources"]["name"].startswith("user:")
+
+
+def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    real, seen = corrections.build_registry, [0]
+
+    def counted(store: Any) -> Any:
+        seen[0] += 1
+        return real(store)
+
+    monkeypatch.setattr(corrections, "build_registry", counted)
+    return seen
+
+
+def test_one_pass_reads_the_pages_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    blocks = [
+        _block(n, {"handle": {KEY: ident}, "type": "company"}, field="name", value="Z")
+        for n, ident in enumerate([IDS[0], IDS[1], "a" * 24])
+    ]
+    _pending(wiki, blocks)
+    reads = _counted_reads(monkeypatch)
+
+    report = _run(tmp_path, CFG)
+
+    assert (report.held, reads[0]) == (3, 1)
+
+
+def test_two_live_pages_stay_ambiguous_though_the_registry_lists_one(tmp_path: Path) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    one = _company(wiki, IDS[0])
+    _company(wiki, IDS[0], uid="c0ffee0000000002")
+    entry = {"type": "company", "name": IDS[0], "handles": {KEY: IDS[0]}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"c0ffee0000000001": entry}}), encoding="utf-8"
+    )
+    _held_name(wiki, IDS[0])
+
+    report = _run(tmp_path, CFG)
+
+    assert (report.held, _name(one)) == (1, IDS[0])
+
+
+@pytest.mark.parametrize("stale", ["the page is gone", "it lost the handle", "it changed type"])
+def test_a_stale_registry_entry_does_not_win(tmp_path: Path, stale: str) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    entry = {"type": "company", "name": "Old", "handles": {KEY: IDS[0]}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"c0ffee0000000002": entry}}), encoding="utf-8"
+    )
+    if stale != "the page is gone":
+        old = _company(wiki, "old", uid="c0ffee0000000002")
+        if stale == "it changed type":
+            text = old.read_text(encoding="utf-8").replace("type: company", "type: person")
+            old.write_text(text.replace(f"{KEY}: 'old'", f"{KEY}: '{IDS[0]}'"), "utf-8")
+    page = _company(wiki, IDS[0])
+    _held_name(wiki, IDS[0])
+
+    report = _run(tmp_path, CFG)
+
+    assert report.corrections_applied == 1
+    assert _name(page) == "Zebra Works"
+
+
+def test_spaces_around_a_handle_do_not_hide_the_page(tmp_path: Path) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    page = _company(wiki, IDS[0])
+    target = {"handle": {KEY: f"  {IDS[0]} "}, "type": "company"}
+    _pending(wiki, [_block(1, target, field="name", value="Zebra Works")])
+
+    _run(tmp_path, CFG)
+
+    assert _name(page) == "Zebra Works"
+
+
+def test_a_handle_added_in_the_run_is_found_later_in_it(
+    tmp_path: Path, content_reader: Any
+) -> None:
+    (tmp_path / "wiki").mkdir()
+    store = facade_for(tmp_path)
+    registry = load_registry(store)
+    index = wiki_index(tmp_path / "wiki", reader=content_reader)
+    config: dict[str, Any] = {
+        "librarian": {
+            "corrections": {
+                "fields": {
+                    "domains": {"shape": "list", "writers": ["svc"]},
+                    "industry": {"shape": "scalar", "writers": ["svc"]},
+                }
+            }
+        }
+    }
+
+    def send(handle: dict[str, str], field: str, op: str, value: str) -> str:
+        record = {
+            "record": "correction",
+            "target": {"handle": handle, "type": "company"},
+            "op": op,
+            "field": field,
+            "value": value,
+            "source": "api:vendor",
+            "observed_at": date.today().isoformat(),
+        }
+        return process_correction_record(
+            record,
+            {"schema_version": 1, "submitter": "svc", "defaults": {}},
+            index=index,
+            store=store,
+            registry_entities=registry,
+            config=config,
+        ).disposition
+
+    send({KEY: IDS[0]}, "industry", "set", "Makers")
+    send({KEY: IDS[0]}, "domains", "add", "zebra.test")
+    send({"domains": "zebra.test"}, "industry", "set", "Makers")
+
+    assert len(list((tmp_path / "wiki").glob("*.md"))) == 1
+
+
+def test_held_blocks_are_not_read_for_again_until_a_page_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "knowledge"
+    wiki = _seed(root, pages=2)
+    (root / "athenaeum.yaml").write_text(json.dumps(CFG), encoding="utf-8")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    _held_name(wiki, IDS[0])
+    reads = _counted_reads(monkeypatch)
+    main(["ingest", "--path", str(root)])
+    main(["ingest", "--path", str(root)])
+    settled = reads[0]
+    main(["ingest", "--path", str(root)])
+    unchanged = reads[0]
+
+    page = _company(wiki, IDS[0])
+    main(["ingest", "--path", str(root)])
+    capsys.readouterr()
+
+    assert unchanged == settled
+    assert _name(page) == "Zebra Works"

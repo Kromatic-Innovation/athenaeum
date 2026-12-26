@@ -148,7 +148,12 @@ from athenaeum.models import (
 )
 from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
-from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS, build_registry
+from athenaeum.registry import (
+    LIST_HANDLE_KEYS,
+    SOURCE_HANDLE_KEYS,
+    build_registry,
+    collect_handles,
+)
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
@@ -1213,18 +1218,26 @@ def _handle_matches(
 
     Where several types carry one handle (a person page naming the company it
     works at), *declared_type* picks the pages of that type. ``registry.json``
-    is compiled separately, so a page written since is not in it: when it has
-    no match, or none of the declared type, the live pages are read.
+    is compiled separately and goes out of date both ways, so for a registry
+    from :func:`load_registry` the pages as they are come first.
     """
-    matches = _carrying(registry_entities, key, value)
-    typed = [uid for uid in matches if _is_of(registry_entities[uid], declared_type)]
-    if not typed and isinstance(registry_entities, _Registry):
-        live = registry_entities.live()
-        found = [u for u in _carrying(live, key, value) if _is_of(live[u], declared_type)]
-        if found:
-            registry_entities.update({uid: live[uid] for uid in found})
-            return found
-    return typed or matches
+    value = value.strip()
+    if not isinstance(registry_entities, _Registry):
+        matches = _carrying(registry_entities, key, value)
+        return _typed(registry_entities, matches, declared_type) or matches
+    live = registry_entities.current()
+    found = _carrying(live, key, value)
+    if typed := _typed(live, found, declared_type):
+        return typed
+    # Listed only in the compiled file, and for a page whose own handles the
+    # live read does not contradict.
+    listed = {uid: entry for uid, entry in registry_entities.items() if uid not in live}
+    more = _carrying(listed, key, value)
+    return _typed(listed, more, declared_type) or found + more
+
+
+def _typed(entries: dict[str, Any], uids: list[str], declared_type: str) -> list[str]:
+    return [uid for uid in uids if _is_of(entries[uid], declared_type)]
 
 
 def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
@@ -1241,26 +1254,51 @@ def _carrying(registry_entities: dict[str, Any], key: str, value: str) -> list[s
         if not isinstance(handles, dict):
             continue
         hv = handles.get(key)
-        if isinstance(hv, list) and value in hv:
-            matches.append(candidate_uid)
-        elif isinstance(hv, str) and hv == value:
+        held = hv if isinstance(hv, list) else [hv]
+        # Spaces around a handle are not part of it, on either side.
+        if any(isinstance(v, str) and v.strip() == value for v in held):
             matches.append(candidate_uid)
     return matches
 
 
 class _Registry(dict[str, Any]):
-    """``registry.json``'s entities, able to read the live pages of its store."""
+    """``registry.json``'s entities, matched against the live pages of its store."""
 
     def __init__(self, entries: dict[str, Any], store: StorageFacade) -> None:
         super().__init__(entries)
         self._store = store
-        self._live: dict[str, Any] | None = None
+        self._current: dict[str, Any] | None = None
+        #: What this run wrote, or would write, since the pages were read.
+        self._written: dict[str, Any] = {}
 
-    def live(self) -> dict[str, Any]:
-        """The same entities compiled from the pages as they are, read once."""
-        if self._live is None:
-            self._live = build_registry(self._store)["entities"]
-        return self._live
+    def current(self) -> dict[str, Any]:
+        """The entities as the pages stand, read once and then kept up to date."""
+        if self._current is None:
+            self._current = {**build_registry(self._store)["entities"], **self._written}
+        return self._current
+
+    def note(self, uid: str, entry: dict[str, Any]) -> None:
+        """This run wrote the page *uid*."""
+        self[uid] = self._written[uid] = entry
+        if self._current is not None:
+            self._current[uid] = entry
+
+
+def _note_written(registry_entities: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Let a later record of this run find the page just written by its handles."""
+    uid = str(meta.get("uid") or "")
+    handles = collect_handles(meta)
+    if not uid or not (handles or uid in registry_entities):
+        return
+    entry = {
+        "type": str(meta.get("type") or ""),
+        "name": str(meta.get("name") or ""),
+        "handles": handles,
+    }
+    if isinstance(registry_entities, _Registry):
+        registry_entities.note(uid, entry)
+    else:
+        registry_entities[uid] = entry
 
 
 @dataclass(frozen=True)
@@ -1891,21 +1929,40 @@ def _record_as_prose(
     _write_if_unchanged(entity_path, render_frontmatter(merged_meta) + "\n" + new_body, version)
 
 
+def _a_persons(source: Any) -> bool:
+    """Whether *source* says a person stated it (the highest precedence)."""
+    return source_rank(source) == 1
+
+
 def _is_placeholder_name(meta: dict[str, Any]) -> bool:
     """Whether ``name`` is still the handle a tier-0 create seeded it with.
 
-    No one gave that name: the field has no source of its own, and a handle
-    field, which the create attributed, carries the same text.
+    No one gave that name: it has no source of its own, and a handle field with
+    the same text is attributed to the page's own ``source``, as a create writes
+    both. A page or a handle a person is the source of is never taken for one.
     """
     sources = meta.get("field_sources")
-    if not isinstance(sources, dict) or "name" in sources:
+    page_source = meta.get("source")
+    if not isinstance(sources, dict) or "name" in sources or _a_persons(page_source):
         return False
     name = str(meta.get("name") or "")
     for key in SOURCE_HANDLE_KEYS:
-        held = meta.get(key)
-        values = held if isinstance(held, list) else [held]
-        if key in sources and name and name in [str(v) for v in values if v is not None]:
-            return True
+        held, attributed = meta.get(key), sources.get(key)
+        if key in LIST_HANDLE_KEYS:
+            values = held if isinstance(held, list) else []
+            attributed = next(
+                (
+                    entry.get("source")
+                    for entry in (attributed if isinstance(attributed, list) else [])
+                    if isinstance(entry, dict) and str(entry.get("value")) == name
+                ),
+                None,
+            )
+        else:
+            values = [held]
+        if name and name in [str(v) for v in values if v is not None]:
+            if attributed is not None and attributed == page_source:
+                return True
     return False
 
 
@@ -2272,6 +2329,8 @@ def _process_correction_record(
     )
     if field_problem is not None:
         return _raised(field_problem[1])
+    if field_name == "name" and not (isinstance(value, str) and value.strip()):
+        return _raised("a name must be text that is not blank; nothing was written")
     field_def = fields_cfg[field_name]
     shape = field_def.get("shape")
     monotone = bool(field_def.get("monotone", False))
@@ -2566,11 +2625,7 @@ def _process_correction_record(
                 source=source,
             )
         )
-        registry_entities[uid] = {
-            "type": resolution.entity_type,
-            "name": entity_name0,
-            "handles": {resolution.handle_key: created_meta[resolution.handle_key]},
-        }
+        _note_written(registry_entities, created_meta)
         just_created = True
 
     entity_name = str(existing_meta.get("name", "") or entity_path.stem)
@@ -2722,6 +2777,14 @@ def _process_correction_record(
             verdict, reason = "apply", "no incumbent value for this field; not a conflict (§4)"
         elif write_field == "name" and existing_value != value and _is_placeholder_name(read_meta):
             verdict, reason = "apply", "the name was the page's own handle, not a name (§4)"
+        elif (
+            ratified_source is not None
+            and write_field == "name"
+            and existing_value == value
+            and not _a_persons((read_meta.get("field_sources") or {}).get("name"))
+        ):
+            # Unrecorded, the name would be open to any later guess.
+            verdict, reason = "apply", "ratified as it stands; the name's source is recorded"
         elif ratified_source is not None:
             # athenaeum#1850 (c): the operator has already settled the §6.2
             # precedence question that decide_verdict exists to answer — the
@@ -3062,6 +3125,7 @@ def _process_correction_record(
         )
     except ConflictError:
         return _replan()
+    _note_written(registry_entities, merged_read)
     # Only after the write landed: a conflicted write left no stamp of ours.
     _note_batch_write(
         batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]
