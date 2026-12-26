@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 
+from athenaeum import answers as question_queue
 from athenaeum import decision_answers, pass_memo, pending_merges, storage
+from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main
 from athenaeum.decision_answers import write_decision_answer
 from athenaeum.pending_merges import _make_id, parse_pending_merges, render_block
@@ -367,3 +369,68 @@ def test_a_coordinate_answer_refused_once_is_applied_when_its_item_opens_again(
     _daily(root, cache, capsys)
 
     assert applied == [True]
+
+
+def _questions(root: Path, answered: int, open_: int = 40) -> None:
+    """A queue of questions, *answered* of them with an answer file waiting."""
+    path = root / "wiki" / "_pending_questions.md"
+    path.write_text(
+        "# Pending Questions\n\n"
+        + "\n---\n\n".join(
+            f'## [2026-04-20] Entity: "E{i}" (from sessions/s.md)\n'
+            f"- [ ] Which for {i}?\n**Conflict type**: factual\n"
+            f"**Description**: two of them, number {i}.\n"
+            for i in range(open_)
+        ),
+        encoding="utf-8",
+    )
+    for n, question in enumerate(parse_pending_questions(path)[:answered]):
+        (root / "raw" / "answers" / f"20260503T{n:06d}Z-question-{question.id}.md").write_text(
+            f"---\ndecision_id: '{question.id}'\ndecision_type: question\nverdict: the first\n"
+            "resolved_at: '2026-05-01T00:00:00Z'\n---\n",
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.parametrize("applied", [5, 30])
+def test_what_a_pass_keeps_does_not_grow_with_the_questions_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, applied: int
+) -> None:
+    root = tmp_path / "knowledge"
+    _store(root)
+    for path in (root / "raw" / "answers").glob("*.md"):
+        path.unlink()
+    (root / "raw" / "sessions").mkdir()
+    (root / "raw" / "sessions" / "s.md").write_text("---\nname: s\n---\nx\n", encoding="utf-8")
+    _questions(root, applied)
+    most = {"texts": 0, "blocks": 0}
+    real = pass_memo.latest
+
+    def watched(kind: str, text: str, compute: Any) -> Any:
+        value = real(kind, text, compute)
+        texts = len(pass_memo.kept("questions")) + len(pass_memo.kept("question blocks"))
+        most["texts"] = max(most["texts"], texts)
+        most["blocks"] = max(most["blocks"], sum(len(d) for d in pass_memo.kept("questions")))
+        return value
+
+    monkeypatch.setattr(question_queue, "latest", watched)
+
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+
+    assert len(parse_pending_questions(root / "wiki" / "_pending_questions.md")) == 40 - applied
+    # The queue, its archive, and texts no file is named for: two of each.
+    assert most["texts"] <= 12
+    assert most["blocks"] <= 2 * (40 + 2 * 30)
+    assert pass_memo.kept("questions") == pass_memo.kept("question blocks") == []
+
+
+def test_outside_a_pass_nothing_is_kept(tmp_path: Path) -> None:
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "raw" / "answers").mkdir(parents=True)
+    _questions(tmp_path, 0)
+
+    first = parse_pending_questions(tmp_path / "wiki" / "_pending_questions.md")
+    second = parse_pending_questions(tmp_path / "wiki" / "_pending_questions.md")
+
+    assert first[0] is not second[0]
+    assert pass_memo.kept("questions") == []

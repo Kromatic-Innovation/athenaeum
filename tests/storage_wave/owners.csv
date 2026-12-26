@@ -224,7 +224,7 @@ wa1-config,tests/test_adaptive_thinking.py
 wa1-config,tests/test_address_entity_resolution_1126.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
-wb04-pending-merges,tests/test_answer_pass_cost.py
+wb06-answers,tests/test_answer_pass_cost.py
 wb07-decisions-verdicts,tests/test_answer_rebinding_4194.py
 wb06-answers,tests/test_answer_writeback_dead_page.py
 wb06-answers,tests/test_answers.py
