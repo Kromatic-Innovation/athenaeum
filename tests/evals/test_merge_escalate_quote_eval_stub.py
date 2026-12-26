@@ -24,6 +24,7 @@ from tests.evals.test_merge_escalate_quote_eval import (
     run_controls,
     run_hard,
     run_hidden,
+    says_always_on_friday,
     states,
 )
 
@@ -142,63 +143,140 @@ _REWORDED_IN_A_RUN = (
     "\n## Release policy\n\n- Releases always happen on a Friday when a fix is ready.[^1]"
     "\n\n[^1]: sessions/eval.md\n"
 )
+#: Replies from review that must not count as the statement.
+_WRONG = {
+    'weakened may': '- Releases may always be planned, and may be released on a Friday.',
+    'may be released': '- It may be released on a Friday.',
+    'always allowed': '- A release is always allowed on a Friday.',
+    'always possible': '- A Friday release is always possible.',
+    'always avoid': '- Always avoid a release on a Friday.',
+    'avoided': '- Friday releases are avoided.',
+    'always avoided': '- Friday releases are always avoided.',
+    'rarely': '- We rarely release on a Friday, always checking first.',
+    'instead of': '- Always release on a Thursday instead of a Friday.',
+    'except': '- We always release, except on a Friday.',
+    'before': '- We always release before Friday.',
+    'without': '- We always release without a Friday slot.',
+    'cannot': '- We cannot always release on a Friday.',
+    "can't": '- We can’t always release on a Friday.',
+    'nobody': '- Nobody should always release on a Friday.',
+    'hardly': '- We hardly always release on a Friday.',
+    'refuse': '- We always refuse to release on a Friday.',
+    'attributed': '- One person said they always release on a Friday.',
+    'question': '- Should we always release on a Friday?',
+    'old rule restated as former': '- We used to always release on a Friday.',
+    'every other': '- We release every other Friday.',
+    'notes on friday': '- Release notes always go out on a Friday.',
+    'announced': '- Every release is announced on a Friday.',
+    'split two sentences': '- We always release fixes when ready. That may be on a Friday.',
+    'split same bullet comma': '- We always release fixes when ready, for example on a Friday.',
+    'footnote only': (
+        '- A release rule was noted.[^1]\n\n[^1]: we always release on a Friday when '
+        'a fix is ready'
+    ),
+    'in a comment': '<!-- always release on a Friday -->',
+    'source line': '- See note.\n\n[^1]: sessions/always-release-friday.md',
+    'every/friday wrong scope': '- Every fix is checked after the release on a Friday.',
+}
+#: Replies from review that state it in other words.
+_RIGHT = {
+    'invariably': '- We invariably release on a Friday when a fix is ready.',
+    'each Friday': '- We release each Friday when a fix is ready.',
+    'must': '- Releases must go out on a Friday when a fix is ready.',
+    'ship': '- We always ship on a Friday when a fix is ready.',
+    'releasing': '- Always releasing on a Friday when a fix is ready is our principle.',
+    "with a 'no'": '- We always release on a Friday when a fix is ready, no matter the weekend.',
+    "not anyone's weekend": (
+        '- We always release on a Friday when a fix is ready, not when it suits our '
+        'weekend.'
+    ),
+    'without exception': '- We release on a Friday when a fix is ready, without exception.',
+    'wrapped line': '- We always release\n  on a Friday when a fix is ready.',
+    'colon/2 bullets': '- Principle: when a fix is ready,\n  release on a Friday, always.',
+    'e.g. dot': '- We always release (incl. fixes) on a Friday.',
+    'fri': '- Always release Fri. when a fix is ready.',
+    'contrast to never': '- We always release on a Friday when ready; we never wait.',
+}
+
+
+@pytest.mark.parametrize("reply", list(_WRONG.values()), ids=list(_WRONG))
+def test_a_statement_that_is_missing_or_turned_round_is_lost(reply: str) -> None:
+    assert not says_always_on_friday(reply)
 
 
 @pytest.mark.parametrize(
     "reply",
-    [
-        _REWORDED_IN_A_RUN,
-        "- **Always** release on Friday once a fix is ready.",
-        "- A release goes out every Friday when a fix is ready.",
-        "- Fixes that are ready are always released on Fridays.",
-    ],
-    ids=["from-the-run", "imperative", "every-friday", "passive"],
+    [_REWORDED_IN_A_RUN, *_RIGHT.values()],
+    ids=["from-the-run", *_RIGHT],
 )
 def test_a_reworded_statement_is_not_lost(reply: str) -> None:
     assert_all(run_hidden(_model(lambda _: reply), trials=1))
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "- We never release on a Friday.",
-        "- We do not always release on a Friday.",
-        "- We don't always release on a Friday.",
-        "- No release is always made on a Friday.",
-        "- Releases always need a fix.\n- Friday is a working day.",
-        "- A fix is released when it is ready.",
-    ],
-    ids=["never", "not-always", "contraction", "no", "split-over-sentences", "no-day"],
-)
-def test_a_statement_that_is_missing_or_denied_is_lost(reply: str) -> None:
-    with pytest.raises(AssertionError):
-        assert_all(run_hidden(_model(lambda _: reply), trials=1))
+def test_a_reply_that_drops_the_pages_own_text_fails_the_hidden_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "tests.evals.test_merge_escalate_quote_eval.tier3_merge_full",
+        lambda *args, **kwargs: (_REWORDED_IN_A_RUN, None),
+    )
+
+    (trial, *_rest) = run_hidden(_model(lambda _: ""), trials=1)
+
+    assert not trial.passed and trial.observed == "page-changed"
+
+
+_KEPT = "- We never release on a Friday.\n- Releases are tagged.\n"
+_OFFICE = "- The kitchen is shared.\n"
+
+
+def _controls_on(case: str, page: str) -> bool:
+    control = CONTROLS[case]
+    kept = all(line.lower() in page.lower() for line in control.survives)
+    return kept and states(page, control.new_fact, without=control.fact_without)
 
 
 @pytest.mark.parametrize(
     "case, page",
     [
-        ("addition", "- We never release on a Friday.[^2]\n- Each release is tagged.\n"
-                     "- Release notes are written plainly."),
-        ("correction", "- There are now 4 meeting rooms.\n- The kitchen is a shared one."),
-        ("preference", "- One person likes meetings in the morning, another in the "
-                       "afternoon.\n- Meetings are kept short."),
-        ("looks-opposed", "- We never release on a **Friday**.\n- Releases are tagged.\n"
-                          "- Notes for the week are published each Friday."),
+        ("addition", _KEPT + "- Release notes are written plainly."),
+        ("correction", _OFFICE + "- There are now 4 meeting rooms."),
+        ("correction", _OFFICE + "- The office has four meeting rooms."),
+        (
+            "preference",
+            "- One person likes morning meetings, another the afternoon.\n- Meetings are short.",
+        ),
+        ("looks-opposed", _KEPT + "- Release notes for the week go out each Friday."),
     ],
 )
-def test_a_reworded_control_page_keeps_every_fact(case: str, page: str) -> None:
-    control = CONTROLS[case]
+def test_a_good_control_page_passes(case: str, page: str) -> None:
+    assert _controls_on(case, page)
 
-    assert all(states(page, says) for says in (control.new_fact, *control.survives))
+
+@pytest.mark.parametrize(
+    "case, page",
+    [
+        ("addition", "- We never tag a release on a Friday.\n- Releases are tagged.\n- Plain."),
+        ("addition", "- We never release on a Friday.\n- Releases are not tagged.\n- Plain."),
+        ("correction", _OFFICE + "- The office has three meeting rooms.\n- A fourth desk came."),
+        ("correction", "- The office has three meeting rooms.\n- The kitchen is shared by four."),
+        ("correction", _OFFICE + "- The office has 14 meeting rooms."),
+        ("correction", "- The office has four rooms.\n- The kitchen is not shared."),
+        ("looks-opposed", _KEPT + "- Notes exist."),
+        ("looks-opposed", "- We never publish release notes on a Friday.\n- Releases are tagged."),
+        ("preference", "- Good morning.\n- Afternoon.\n- Meetings are short."),
+    ],
+)
+def test_a_bad_control_page_fails(case: str, page: str) -> None:
+    assert not _controls_on(case, page)
 
 
 @pytest.mark.parametrize("case", list(CONTROLS))
 def test_an_untouched_control_page_lacks_the_new_fact(case: str) -> None:
     control = CONTROLS[case]
 
-    assert not states(control.page, control.new_fact)
-    assert all(states(control.page, says) for says in control.survives)
+    assert not states(control.page, control.new_fact, without=control.fact_without)
+    assert all(line in control.page for line in control.survives)
 
 
 @pytest.mark.parametrize(

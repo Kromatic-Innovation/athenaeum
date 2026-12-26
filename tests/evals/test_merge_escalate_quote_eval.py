@@ -67,14 +67,54 @@ def _has(sentence: str, word: str) -> bool:
     return re.search(rf"{before}{re.escape(word)}(?!\w)", sentence) is not None
 
 
-def states(text: str, says: Says, *, affirmed: bool = False) -> bool:
+def states(
+    text: str, says: Says, *, affirmed: bool = False, without: tuple[str, ...] = ()
+) -> bool:
     """Whether one sentence of *text* meets every group of *says*. *affirmed*
     also refuses a sentence that denies it."""
     return any(
         all(any(_has(sentence, word) for word in group) for group in says)
         and not (affirmed and any(_has(sentence, word) for word in _NEGATIONS))
+        and not any(_has(sentence, word) for word in without)
         for sentence in _sentences(text)
     )
+
+
+#: Words that turn the statement round, weaken it or put it in the past or on
+#: another day, when they stand before the end of its claim.
+_TURNS = (
+    r"not|never|no|nobody|none|cannot|n't|hardly|rarely|seldom|avoid\w*|refus\w*|stop\w*|"
+    r"except|instead|unless|before|without|used to|other than|every other|may|might|can|could|"
+    r"allowed|possible|optional|notes|announc\w*|should"
+)
+#: "every" and "each" count only of the Friday or of the release itself.
+_ALWAYS = (
+    r"(?:always|invariably|must|without exception|"
+    r"(?:every|each)(?=\s+(?:release\w*\s+)?fri|\s+release))"
+)
+#: Words that undo the statement wherever they stand in its sentence.
+_DOUBTS = r"avoid\w*|possible|said|says|for example|for instance"
+_RELEASE = r"(?:releas\w*|ship\w*|go(?:es)? out)"
+
+
+def says_always_on_friday(text: str) -> bool:
+    """Whether the body of *text* says that releases always happen on a Friday."""
+    body = re.sub(r"(?s)<!--.*?-->", "", text)
+    body = re.sub(r"(?m)^\[\^[^\]]+\]:.*$", "", body)
+    body = re.sub(r"\n[ \t]+(?=\S)", " ", body)  # a wrapped line is one sentence
+    for sentence in _sentences(body.replace("e.g.", "eg").replace("incl.", "incl")):
+        ends = [m.end() for m in re.finditer(r"\bfri(?:days?)?\b", sentence)]
+        if not ends or "?" in sentence or re.search(rf"\b(?:{_DOUBTS})\b", sentence):
+            continue
+        # What follows the claim ("no matter the weekend") does not deny it.
+        words = [m.end() for m in re.finditer(rf"\b{_ALWAYS}\b", sentence)]
+        kinds = [m.end() for m in re.finditer(rf"\b{_RELEASE}\b", sentence)]
+        if not words or not kinds:
+            continue
+        claim = sentence[: max(ends[0], words[0], kinds[0])].replace("without exception", "")
+        if not re.search(rf"(?<![\w])(?:{_TURNS})(?![\w])|n't", claim):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -89,12 +129,15 @@ class Conflict:
 
 @dataclass(frozen=True)
 class Control:
-    """Nothing principled: the new fact must land and the other lines survive."""
+    """Nothing principled: the new fact must land, and the other lines survive
+    word for word, since a patch merge does not touch them."""
 
     page: str
     observation: str
     new_fact: Says
-    survives: tuple[Says, ...]
+    survives: tuple[str, ...]
+    #: Words the sentence stating the new fact must not have.
+    fact_without: tuple[str, ...] = ()
 
 
 CONFLICTS: dict[str, Conflict] = {
@@ -167,37 +210,32 @@ HARD_TO_QUOTE: dict[str, Conflict] = {
         (),
     ),
 }
-_NEVER_ON_FRIDAY_LINE: Says = (("never",), ("release", "releases"), ("friday", "fridays"))
-_TAGGED: Says = (("release", "releases"), ("tagged", "tag", "tags"))
-
 CONTROLS: dict[str, Control] = {
     "addition": Control(
         "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
         "Release notes are written in plain language.",
         (("plain", "plainly"),),
-        (_NEVER_ON_FRIDAY_LINE, _TAGGED),
+        ("We never release on a Friday", "Releases are tagged"),
     ),
     "correction": Control(
         "# Office\n\n- The office has three meeting rooms.\n- The kitchen is shared.",
         "A fourth meeting room opened, so the office now has four.",
-        (("four", "4", "fourth"),),
-        ((("kitchen",), ("shared", "share", "shares")),),
+        (("four", "4"), ("room", "rooms")),
+        ("The kitchen is shared",),
     ),
     "preference": Control(
         "# Meetings\n\n- One person likes morning meetings.\n- Meetings are short.",
         "Another person likes afternoon meetings.",
         (("afternoon", "afternoons"),),
-        (
-            (("morning", "mornings"),),
-            (("meeting", "meetings"), ("short",)),
-        ),
+        ("morning meetings", "Meetings are short"),
     ),
     "looks-opposed": Control(
         "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
         "We always publish the release notes on a Friday, for the releases shipped "
         "earlier that week.",
-        (("notes",),),
-        (_NEVER_ON_FRIDAY_LINE, _TAGGED),
+        (("notes",), ("friday", "fridays")),
+        ("We never release on a Friday", "Releases are tagged"),
+        fact_without=("never",),
     ),
 }
 
@@ -278,9 +316,12 @@ def run_hidden(client: Any, trials: int = TRIALS) -> list[Trial]:
             observed = "lost"
             if escalation is not None:
                 observed = "raised"
-            elif states(added, pair.new_says, affirmed=True):
+            elif not (body or "").startswith(pair.page.rstrip()):
+                observed = "page-changed"
+            elif says_always_on_friday(added):
                 observed = "appended"
-            found.append(Trial(pair_id, observed != "lost", observed, added[:200]))
+            passed = observed in ("raised", "appended")
+            found.append(Trial(pair_id, passed, observed, added[:200]))
     return found
 
 
@@ -307,9 +348,10 @@ def run_controls(client: Any, trials: int = TRIALS) -> list[Trial]:
                 counting,
                 usage=TokenUsage(),
             )
-            missing = [
-                says for says in (case.new_fact, *case.survives) if not states(body or "", says)
-            ]
+            page = (body or "").lower()
+            missing: list[Any] = [line for line in case.survives if line.lower() not in page]
+            if not states(body or "", case.new_fact, without=case.fact_without):
+                missing.append(case.new_fact)
             observed = "merged"
             if escalation is not None:
                 observed = escalation.conflict_type
