@@ -55,6 +55,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.mcp_server import (
+    LOCAL_SERVER_NOTE,
     REMOTE_INSTRUCTIONS_TEMPLATE_NAME,
     REMOTE_RECALL_LEAD_TEMPLATE_NAME,
     remote_server_instructions,
@@ -333,6 +334,39 @@ class TestDefaultPathIsByteIdentical:
         expected = _sanctioned(golden["instructions"])
         assert server.instructions == expected
         assert _tool_descriptions(server)["recall"] == _sanctioned(golden["recall_description"])
+
+
+class TestWhichServerToUse:
+    """A client may hold both a local and a remote server; each says which it is."""
+
+    #: The client cuts ``instructions`` here.
+    LIMIT = 4096
+
+    def test_a_stdio_server_says_it_runs_on_this_computer(self, corpus: Path) -> None:
+        served = _initialize_instructions(_server(corpus, transport="stdio"))
+        assert served is not None and len(served) < self.LIMIT
+        assert LOCAL_SERVER_NOTE in served[:512]
+        assert served.replace(LOCAL_SERVER_NOTE, "") == _server(corpus).instructions
+
+    def test_an_http_server_without_the_profile_claims_neither(self, corpus: Path) -> None:
+        served = _server(corpus, transport="http").instructions
+        assert "runs on this computer" not in served
+        assert "This is the remote server" not in served
+
+    @pytest.mark.parametrize("transport", ["http", "stdio", None])
+    def test_the_remote_profile_says_it_is_the_remote_one(
+        self, corpus: Path, transport: str | None
+    ) -> None:
+        server = _server(
+            corpus,
+            transport=transport,
+            remote_policy=build_remote_policy(profile=REMOTE_PROFILE),
+        )
+        served = _initialize_instructions(server)
+        assert served is not None and len(served) < self.LIMIT
+        assert "This is the remote server." in served[:1024]
+        assert "both serve the same knowledge directory" in served[:1024]
+        assert LOCAL_SERVER_NOTE not in served
 
 
 class TestRemoteProfileInstructions:
