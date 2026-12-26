@@ -57,6 +57,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Mapping,
     NamedTuple,
     Protocol,
     Sequence,
