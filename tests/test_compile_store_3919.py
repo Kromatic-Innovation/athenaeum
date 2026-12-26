@@ -167,3 +167,32 @@ def test_tier3_results_read_config_at_the_knowledge_root_for_a_nested_surface(
         assert "Which one?" in (surface / "_pending_questions.md").read_text("utf-8")
     finally:
         storage.close_facade(store)
+
+
+@pytest.mark.parametrize("surface_root", ["kb/shared", "../elsewhere"])
+def test_run_refuses_a_surface_not_directly_under_the_root_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, surface_root: str
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _root(tmp_path)
+    surface = root / surface_root
+    surface.mkdir(parents=True)
+    note = root / "raw" / "sessions" / "20261201T000000Z-aaaa1111.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("Met with Alice.\n", encoding="utf-8")
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n    shared:\n"
+        f"      backing_store: markdown\n      surface_root: {surface_root}\n",
+        encoding="utf-8",
+    )
+    compiled: list[str] = []
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one", lambda raw, *a, **k: compiled.append(raw.ref)
+    )
+    stats: dict = {}
+    code = run(raw_store=root / "raw", wiki_store=surface, store=root, out_run_stats=stats)
+    assert code == 1
+    assert compiled == []
+    assert stats.get("stuck_files", []) == []
+    assert not list(root.rglob("*stuck*"))

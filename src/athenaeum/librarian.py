@@ -574,7 +574,7 @@ def _batch_knowledge_scope(
     The batch block holds *scope* open on the run's knowledge root. When the wiki folder
     sits directly in that root (``<root>/wiki``, or a surface at ``<root>/<name>``) that is
     the store; otherwise one is opened on the wiki's parent for the block, as
-    :func:`_under_open_store` opens one on it for each file of the synchronous transport.
+    :func:`_compile_store` opens one on it for each file of the synchronous transport.
     The batch transport reads the knowledge root beside the wiki through it instead of
     turning the wiki's parent back into a store (athenaeum#3919).
     """
@@ -3181,8 +3181,10 @@ def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resol
 def _compile_root(ctx: Any) -> Path:
     """The folder of the store whose location is the run's wiki.
 
-    The knowledge root when the wiki is one of its locations, else the parent of a
-    ``wiki/`` folder. Any other folder raises :class:`TypeError`.
+    The knowledge root when the wiki is its ``wiki/`` folder or a surface directly
+    under it, else the parent of a ``wiki/`` folder. Any other folder raises
+    :class:`TypeError`: the compile reads the schema and names pages from the wiki's
+    parent folder, so a surface elsewhere would fail on every file (athenaeum#3919).
     """
     from athenaeum.store_decisions import open_store_scope
 
@@ -3196,6 +3198,12 @@ def _compile_root(ctx: Any) -> Path:
             if wiki_root.name != "wiki":
                 raise
             return wiki_root.parent
+    probe = _storage.local.probe
+    if probe(wiki_root.parent).resolved != probe(Path(ctx.knowledge_root)).resolved:
+        raise TypeError(
+            f"the wiki surface {wiki_root} is not directly under the knowledge root "
+            f"{ctx.knowledge_root}; a run cannot compile into it"
+        )
     return Path(ctx.knowledge_root)
 
 
@@ -12727,7 +12735,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
                         _storage.record_destination(
-                            ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
+                            _compile_root(ctx), ctx.config, page_type=PII_ENTITY_CLASS
                         ).root
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
