@@ -29,7 +29,6 @@ from tests.test_batch_mode import _clean_env, _FakeClient, _patch_uids, _scripte
 from tests.test_mcp_oauth_resource_server import (  # noqa: F401  (fixtures)
     ALLOWED_SUBJECT,
     ISSUER,
-    _FakeIssuer,
     _no_ambient_serve_auth_env,
     _serve_auth,
     issuer,
@@ -242,7 +241,14 @@ def test_the_mapping_names_a_folder(drops: Any, name: str, who: str | None) -> N
 
 @pytest.mark.parametrize(
     "drops",
-    ["everyone", {"default": "anyone"}, {"notes": "group:x"}, {"../x": "owner"}, {"/x": "owner"}, 7],
+    [
+        "everyone",
+        {"default": "anyone"},
+        {"notes": "group:x"},
+        {"../x": "owner"},
+        {"/x": "owner"},
+        7,
+    ],
 )
 def test_a_mapping_that_says_something_else_is_refused(drops: Any) -> None:
     with pytest.raises(PolicyError, match="access.drops"):
@@ -280,9 +286,12 @@ def test_who_a_drop_is_labelled_with(
 
 
 def test_a_note_of_a_remote_caller_never_becomes_the_owners(
-    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+    tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     from athenaeum.mcp_server import create_server
+
+    request.getfixturevalue("_no_ambient_serve_auth_env")
+    issuer = request.getfixturevalue("issuer")
 
     root = _store(tmp_path, _policy("owner"))
     (root / "principals.yaml").write_text(

@@ -1839,8 +1839,46 @@ class RawSpace(Space):
         facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
         return [key.name for key in facade._unadopted_raw(DEFAULT_ADAPTER_NAME)]
 
-    def held(self) -> list[str]:
-        """The dropped files nobody can be named for, which stay as they are, sorted."""
+    def held(self, config: dict[str, Any] | None = None) -> list[str]:
+        """The dropped files nobody can be named for, which stay as they are, sorted.
+
+        *config* is the caller's, for a store that was opened without it. Only an
+        ``access:`` policy can hold a file, so with none nothing more is opened or read.
+        """
+        under = self._under(config)
+        return [] if under is None else under._held()
+
+    def settle_drops(self, config: dict[str, Any] | None = None) -> list[str]:
+        """Label the dropped files given to somebody else, and return the held ones.
+
+        A drop of the owner is left as it is, as on an install with one principal. For
+        a caller about to mark raw files screened, which would take a held one in.
+        """
+        under = self._under(config)
+        if under is None:
+            return []
+        apart = getattr(under._facade._stamper, "labels_drop_apart", None)
+        if apart is not None and under._facade._screening.active:
+            for name in under.unadopted():
+                if apart(name):
+                    under._facade._adopt_raw(name)
+        return under._held()
+
+    def _under(self, config: dict[str, Any] | None) -> RawSpace | None:
+        """The raw helper of this store as *config* opens it; ``None`` with no policy."""
+        facade = self._facade
+        if config is None:
+            config = facade._config
+        if config is None:
+            from athenaeum.storage.loading import load_config
+
+            config = load_config(facade._knowledge_root)
+        if not (config or {}).get("access"):
+            return None
+        opened = open_store(config, facade._knowledge_root, cache_dir=facade._cache_dir)
+        return RawSpace(opened, self.namespace)
+
+    def _held(self) -> list[str]:
         facade = self._facade
         if not facade._screening.active or getattr(facade._stamper, "holds_drop", None) is None:
             return []  # nothing is ever unadopted, or nothing is ever held
@@ -1850,21 +1888,6 @@ class RawSpace(Space):
             for name in self.unadopted()
             if facade._holds_drop(caller, Ref("raw", name, None, DEFAULT_ADAPTER_NAME))
         ]
-
-
-    def settle_drops(self) -> list[str]:
-        """Label the dropped files given to somebody else, and return the held ones.
-
-        A drop of the owner is left as it is, as on an install with one principal. For
-        a caller about to mark raw files screened, which would take a held one in.
-        """
-        facade = self._facade
-        apart = getattr(facade._stamper, "labels_drop_apart", None)
-        if apart is not None and facade._screening.active:
-            for name in self.unadopted():
-                if apart(name):
-                    facade._adopt_raw(name)
-        return self.held()
 
 
 class VaultSpace:

@@ -215,7 +215,6 @@ from athenaeum.intake import (
     check_raw_retention,
     discover_auto_memory_files,
     discover_raw_files,
-    held_drop_names,
     round_robin_by_source,
     tier0_passthrough,
 )
@@ -8127,7 +8126,7 @@ class RunContext:
         self.summary_emitted = True
         # athenaeum#3293: the dropped files left alone, each named once a run.
         try:
-            held = held_drop_names(self.knowledge_root, self.config)
+            held = _knowledge_store(self).raw.held(self.config)
             if held:
                 log.warning(
                     "librarian-held-drops count=%d files=%s -- left in place: access: "

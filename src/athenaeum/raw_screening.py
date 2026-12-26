@@ -519,10 +519,7 @@ def screen_raw_intake(
     knowledge_dir = Path(knowledge_dir)
     # athenaeum#3293: a dropped file nobody is named for is not taken in by being
     # screened. Opened with this call's config: the caller's store may hold none.
-    held: set[str] = set()
-    if (config or {}).get("access"):
-        drops = storage.open_facade(config, knowledge_dir).raw
-        held = {f"raw/{name}" for name in drops.settle_drops()}
+    held = {f"raw/{name}" for name in store.raw.settle_drops(config)}
     ledger = _load_ledger(store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)

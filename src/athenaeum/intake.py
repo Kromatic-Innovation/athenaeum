@@ -748,23 +748,14 @@ def _record_recovery_yield(
         )
 
 
-def held_drop_names(knowledge_root: Path, config: dict[str, Any] | None) -> list[str]:
-    """The dropped files no principal is named for, as names under ``raw/`` (athenaeum#3293).
+def _held_paths(
+    store: storage.StorageFacade, raw_dir: Path, config: dict[str, Any] | None
+) -> set[Path]:
+    """The dropped files under *raw_dir* that discovery leaves alone (athenaeum#3293).
 
-    Only a policy can hold one, so with no ``access:`` block nothing is opened. The
-    store is opened with *config* here: a caller's own store may have been opened
-    without it, and would screen and hold nothing.
+    No principal is named for them, so a phase that took one could not write to it.
     """
-    resolved = config if config is not None else load_config(knowledge_root)
-    if not (resolved or {}).get("access"):
-        return []
-    return storage.open_facade(resolved, knowledge_root).raw.held()
-
-
-def _held_paths(raw_dir: Path, config: dict[str, Any] | None) -> set[Path]:
-    """Discovery leaves a held file alone: a phase that took one could not write to it."""
-    held = held_drop_names(raw_dir.parent, config)
-    return {_resolved(raw_dir / name) for name in held}
+    return {_resolved(raw_dir / name) for name in store.raw.held(config)}
 
 
 def discover_auto_memory_files(
@@ -915,7 +906,7 @@ def discover_auto_memory_files(
     from athenaeum.transcript_verify import _best_effort_ref
 
     files: list[AutoMemoryFile] = []
-    held = _held_paths(store.directory("raw"), config)
+    held = _held_paths(store, knowledge_dir / "raw", config)
     for root in roots:
         root_view = storage.dir_view(root, external_roots=external_roots)
         if not root_view.present():
@@ -1528,7 +1519,7 @@ def discover_raw_files(
                 )
             )
     default = location in (None, storage.DEFAULT_ADAPTER_NAME)
-    held = _held_paths(raw_dir, config) if default else set()
+    held = _held_paths(store, raw_dir, config) if default else set()
     return [f for f in files if _resolved(f.path) not in held] if held else files
 
 

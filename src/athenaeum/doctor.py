@@ -1755,9 +1755,10 @@ def check_local_drops(store: StorageFacade, config: dict) -> CheckResult:
         return CheckResult(name, "warn", f"the access: policy is invalid ({exc})")
     if policy.is_single_owner:
         return CheckResult(name, "ok", "no access: policy; every dropped file is the owner's")
-    from athenaeum.intake import held_drop_names
-
-    held = held_drop_names(store.directory(), config)
+    try:
+        held = store.raw.held(config)
+    except Exception as exc:  # noqa: BLE001 - a store that cannot be opened is a row, not a crash
+        return CheckResult(name, "warn", f"held files were not counted ({type(exc).__name__})")
     if not held and policy.data.get("drops") is not None:
         return CheckResult(name, "ok", "access: drops: covers every dropped file")
     shown = ", ".join(held[:5]) + (f" and {len(held) - 5} more" if len(held) > 5 else "")

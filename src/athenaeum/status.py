@@ -85,7 +85,7 @@ from athenaeum.hook_status import (
     read_latest_degradation,
     unresolved_vector_failures,
 )
-from athenaeum.intake import discover_raw_files, held_drop_names
+from athenaeum.intake import discover_raw_files
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile import (
     BlockedPage,
@@ -657,6 +657,15 @@ def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _held_drop_count(store: storage.StorageFacade, config: dict[str, Any]) -> int:
+    """The dropped files left alone; 0 when they cannot be counted."""
+    try:
+        return len(store.raw.held(config))
+    except Exception as exc:  # noqa: BLE001 - a count must not fail status
+        log.warning("status: held drops not counted: %s", type(exc).__name__)
+        return 0
+
+
 def status(store: storage.StorageFacade) -> StatusInfo:
     """Gather status information about a knowledge base."""
     knowledge_dir = store.directory()
@@ -1090,7 +1099,7 @@ def status(store: storage.StorageFacade) -> StatusInfo:
 
     return {
         "raw_pending": raw_pending,
-        "held_drops": len(held_drop_names(knowledge_dir, config)),
+        "held_drops": _held_drop_count(store, config),
         "entity_count": entity_count,
         "entities_by_type": entities_by_type,
         "last_commit_date": last_commit_date,
