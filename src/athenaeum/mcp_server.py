@@ -3424,14 +3424,6 @@ def _corpus_relative_saved_reply(
     return f"Saved to {shown.as_posix()}{sep}{rest}"
 
 
-def _is_operator() -> bool:
-    """Whether the ambient caller is already the command-line operator."""
-    from athenaeum.request_context import current_caller
-
-    caller = current_caller()
-    return caller is not None and caller.system_name == "cli"
-
-
 def _acting_as_the_operator() -> "AbstractContextManager[Any]":
     """Run a block as the operator: the engine reading its own files, keeping the request id."""
     from athenaeum import access
@@ -3456,9 +3448,34 @@ def _audit_relevance_override(
     adds the transport and the clock. Returns an ``Error:`` string when the
     audit record cannot be written (fail closed: no unaudited override), else
     ``None``. An absent or invalid policy file means nothing can match.
+
+    A sender who may write and not read is refused the policy file. The override
+    still happens at compile, so the audit is then made as the engine's own act, as
+    the operator.
     """
+    from athenaeum.relevance_policy import EXPLICIT_REMEMBER_KEY
+
+    try:
+        return _record_matching_override(store, final_content, transport, location=location)
+    except storage.AccessDenied:
+        if EXPLICIT_REMEMBER_KEY not in final_content:
+            return None
+    with _acting_as_the_operator():
+        try:
+            return _record_matching_override(store, final_content, transport, location=location)
+        except storage.AccessDenied:
+            return "Error: relevance override could not be audited; nothing was saved."
+
+
+def _record_matching_override(
+    store: storage.StorageFacade,
+    final_content: str,
+    transport: str,
+    *,
+    location: str | None,
+) -> str | None:
+    """:func:`_audit_relevance_override` as the ambient caller."""
     from athenaeum.relevance_policy import (
-        EXPLICIT_REMEMBER_KEY,
         RelevancePolicyError,
         gate_raw_content,
         load_relevance_policy,
@@ -3466,17 +3483,9 @@ def _audit_relevance_override(
     from athenaeum.relevance_policy_edit import record_override
 
     try:
-        try:
-            policy = load_relevance_policy(store, location=location)
-        except storage.AccessDenied:
-            # The sender may write and not read. The override still happens at compile,
-            # so it is audited as the engine's own act, as the operator.
-            if EXPLICIT_REMEMBER_KEY not in final_content or _is_operator():
-                raise
-            with _acting_as_the_operator():
-                return _audit_relevance_override(
-                    store, final_content, transport, location=location
-                )
+        policy = load_relevance_policy(store, location=location)
+    except storage.AccessDenied:
+        raise
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
