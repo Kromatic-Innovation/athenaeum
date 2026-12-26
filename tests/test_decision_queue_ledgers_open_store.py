@@ -181,7 +181,9 @@ def _ingest_answers(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
     from tests.test_fingerprint_cache import CLAIM_A, CLAIM_B, _desc, _item
 
     pending = root / "wiki" / "_pending_questions.md"
-    tier4_escalate([_item("Acme", _desc(CLAIM_A, CLAIM_B))], pending)
+    # Seeding, not the run under test: the negative control hides every store owner.
+    with refusal_off(), scratch_store(root) as opened:
+        tier4_escalate([_item("Acme", _desc(CLAIM_A, CLAIM_B))], pending, store=opened)
     (root / "raw" / "wiki").mkdir(parents=True)
     (root / "raw" / "wiki" / "x.md").write_text("Acme notes.\n", encoding="utf-8")
     text = pending.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1)

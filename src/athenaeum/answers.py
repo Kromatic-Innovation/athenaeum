@@ -2969,10 +2969,6 @@ def ingest_answers(
     # auto-memory root and any configured extra intake roots so those refs
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
-    # The knowledge root above (the raw folder's parent) as a store, resolved as the path
-    # form did: a store over a bare raw folder would name the folder itself, so the
-    # access gate would read another config (athenaeum#3919).
-    root_store = storage.as_store(knowledge_root)
     cfg: dict | None = config
     if cfg is None:
         # athenaeum#3295: the approve gate below reads the config, so a config that
@@ -2980,7 +2976,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(root_store)
+            cfg = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -3004,7 +3000,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=root_store
+        "ingest-answers", edit, config=cfg, store=store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "
@@ -3206,21 +3202,16 @@ def ingest_answers(
                     pq, store, config=config, shared=shared
                 )
             else:
-                # The pending file's folder names the wiki: the store that holds it, and
-                # the location in it. A folder no store owns has no knowledge root of its
-                # own, so the run's knowledge root is used.
-                wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
-                if wiki_res.store._detached is None:
-                    field_correction_outcome = _apply_field_correction(
-                        pq,
-                        wiki_res.store,
-                        location=wiki_res.location,
-                        config=config,
-                        shared=shared,
-                    )
+                # The pending file's folder names the wiki location of this store. A
+                # folder that is none of its wikis is refused: the block stays pending
+                # rather than correcting a page of another wiki (athenaeum#3919).
+                try:
+                    found = storage.location_of(store, pending_path.parent, "wiki")
+                except TypeError as exc:
+                    field_correction_outcome = ("held", str(exc))
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, root_store, config=config, shared=shared
+                        pq, store, location=found, config=config, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -3614,7 +3605,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                root_store,
+                store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 # athenaeum#4194: an agent's answer is never a human verdict.
