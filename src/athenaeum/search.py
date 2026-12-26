@@ -1828,14 +1828,17 @@ class FTS5Backend:
             total = int(conn.execute("SELECT count(*) FROM wiki").fetchone()[0])
         finally:
             conn.close()
-        if built_ns is not None:
-            local.set_mtime("wiki_index", built_ns, cache_dir=cache_dir)
         _write_manifest(
             manifest_path,
             current_hashes,
             stats=current_stats,
             last_full_rehash_at=rehash_at,
         )
+        if built_ns is not None:
+            # After the manifest, and never fatal: the rows are committed, and only
+            # the index reading as fresher than it is would be left.
+            with contextlib.suppress(OSError, local.LocalRefusal):
+                local.set_mtime("wiki_index", built_ns, cache_dir=cache_dir)
         return total
 
     def query(

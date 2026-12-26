@@ -3700,3 +3700,22 @@ def test_a_one_file_build_lists_when_a_page_has_no_recorded_time(tmp_path: Path)
     with sqlite3.connect(cache / "wiki-index.db") as conn:
         names = {row[0] for row in conn.execute("SELECT filename FROM wiki")}
     assert names == {"first.md", "second.md", "notes/new.md"}
+
+
+def test_a_file_time_that_cannot_be_put_back_loses_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import local
+
+    knowledge, cache, note = _indexed_store(tmp_path)
+    _build(FTS5Backend(), knowledge, cache)
+    note.write_text("A note.\n", encoding="utf-8")
+
+    def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(local, "set_mtime", refused)
+    _build(FTS5Backend(), knowledge, cache, only=[note])
+
+    manifest = json.loads((cache / "fts5-manifest.json").read_text(encoding="utf-8"))
+    assert "notes/new.md" in manifest["hashes"]
