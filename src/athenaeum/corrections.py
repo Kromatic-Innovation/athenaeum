@@ -148,7 +148,12 @@ from athenaeum.models import (
 )
 from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
-from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS
+from athenaeum.registry import (
+    LIST_HANDLE_KEYS,
+    SOURCE_HANDLE_KEYS,
+    build_registry,
+    collect_handles,
+)
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
@@ -561,7 +566,8 @@ def load_registry(
     handle-shaped target simply cannot resolve (§3.3: "a target that
     resolves to zero entities... does not fail. It is a correction whose
     entity identity needs reasoning, so it goes up the ladder"), never a
-    crash.
+    crash. A read-only look-up uses this map as it is; a correction's target
+    is matched through :func:`load_target_registry`.
     """
     try:
         data = dir_view(store.directory()).files.read("registry.json")
@@ -572,6 +578,15 @@ def load_registry(
         return {}
     entities = raw.get("entities") if isinstance(raw, dict) else None
     return entities if isinstance(entities, dict) else {}
+
+
+def load_target_registry(store: StorageFacade) -> dict[str, Any]:
+    """:func:`load_registry` for resolving what a correction writes to.
+
+    Its handle matches are checked against the live pages, which reads every
+    page once when first needed.
+    """
+    return _Registry(load_registry(store), store)
 
 
 #: The handle key resolved through the PII/contacts surface rather than
@@ -586,6 +601,13 @@ def load_registry(
 #: its registry entry evaporates. The address lives on the PII surface by
 #: design (athenaeum#427/#437), which is why the resolution has to read it there.
 EMAIL_HANDLE_KEY = "email"
+#: Handle keys whose value is an address. A target using one is looked up as an
+#: ``email`` target is, and never creates a page. ``alt_emails`` is also a page
+#: handle, but an address moved off its page stands on the contact record only.
+ADDRESS_HANDLE_KEYS = frozenset({EMAIL_HANDLE_KEY, "alt_emails"})
+#: Page handle keys holding an address, which may stand on the excluded record
+#: only: a page without one says nothing about ``registry.json`` being wrong.
+_OFF_PAGE_HANDLE_KEYS = frozenset({"alt_emails"})
 
 
 @dataclass(frozen=True)
@@ -612,9 +634,9 @@ class EmailHandleResolution:
 
 
 def _is_email_handle_target(target: Any) -> bool:
-    """Whether *target* names its entity by an ``email`` handle (athenaeum#884)."""
+    """Whether *target* names its entity by an address (athenaeum#884)."""
     handle = target.get("handle") if isinstance(target, dict) else None
-    return isinstance(handle, dict) and EMAIL_HANDLE_KEY in handle
+    return isinstance(handle, dict) and not ADDRESS_HANDLE_KEYS.isdisjoint(handle)
 
 
 def _resolve_email_handle(
@@ -1065,7 +1087,7 @@ def _resolve_live_page(
         if len(handle) != 1:
             return _LivePage()  # ambiguous handle shape
         (key, value), = handle.items()
-        if key == EMAIL_HANDLE_KEY:
+        if key in ADDRESS_HANDLE_KEYS:
             # Issue athenaeum#884: an email handle resolves through the PII
             # surface, NOT through registry.json — see EMAIL_HANDLE_KEY for
             # why it cannot be a registry handle key. Checked BEFORE the
@@ -1081,17 +1103,26 @@ def _resolve_live_page(
                 config=config,
                 excluded_index=excluded_index,
             )
-            if found.path is None:
-                return _LivePage(reason=found.reason)
-            landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
             declared = etype.strip() if isinstance(etype, str) and etype.strip() else None
-            if landed.path is not None and declared:
-                if _cross_type_guard(landed.path, declared) is None:
-                    return _LivePage(reason="email-handle-cross-type", named=landed.named)
-            return landed
+            if found.path is not None:
+                landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
+                if landed.path is not None and declared:
+                    if _cross_type_guard(landed.path, declared) is None:
+                        return _LivePage(reason="email-handle-cross-type", named=landed.named)
+                return landed
+            # An ``alt_emails`` address a page still lists resolves as any handle
+            # does, unless the contact records say whose it is and cannot settle
+            # it: several people, or one whose page is missing.
+            if (
+                key == EMAIL_HANDLE_KEY
+                or found.reason in ("email-handle-ambiguous", "email-handle-orphan-uid")
+                or not _handle_matches(registry_entities, key, value.strip(), declared or "")
+            ):
+                return _LivePage(reason=found.reason)
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
-        matches = _handle_matches(registry_entities, key, value)
+        declared = etype.strip() if isinstance(etype, str) else ""
+        matches = _handle_matches(registry_entities, key, value, declared)
         landed_all: list[_LivePage] = []
         for match in matches:
             path = index.get_by_uid(match)
@@ -1191,17 +1222,78 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     if not isinstance(handle, dict) or len(handle) != 1:
         return False
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         return True  # joins through the contacts surface to a uid
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
         return False
-    return bool(_handle_matches(registry_entities, key, value))
+    declared = target.get("type")
+    return bool(
+        _handle_matches(
+            registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
+        )
+    )
 
 
-def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
+def _handle_matches(
+    registry_entities: dict[str, Any], key: str, value: str, declared_type: str = ""
+) -> list[str]:
     """The registry uids whose ``handles.<key>`` carries *value* — shared by
     :func:`resolve_target` and :func:`resolve_target_for_apply` so the two
-    can never drift on what "matches" means (issue athenaeum#865)."""
+    can never drift on what "matches" means (issue athenaeum#865).
+
+    Where several types carry one handle (a person page naming the company it
+    works at), *declared_type* picks the pages of that type. A map from
+    :func:`load_registry` is matched exactly as it stands. ``registry.json``
+    is compiled separately and goes out of date both ways, so for a correction
+    target (:func:`load_target_registry`) the pages as they are come first.
+    """
+    if not isinstance(registry_entities, _Registry):
+        matches = _carrying(registry_entities, key, value)
+        return _typed(registry_entities, matches, declared_type) or matches
+    from athenaeum import pii
+
+    # Spaces around a handle are not part of it, and an address matches
+    # whatever its case, as on the contact records.
+    said: Callable[[str], str] = str.strip
+    if key in ADDRESS_HANDLE_KEYS:
+        said = pii.normalize_identifier
+    value = said(value)
+    live = registry_entities.current()
+    found = _carrying(live, key, value, said=said)
+    if typed := _typed(live, found, declared_type):
+        return typed
+    # Listed only in the compiled file. A page that was read says itself which
+    # handles it carries, except for an address, which is moved off pages.
+    listed = {
+        uid: entry
+        for uid, entry in registry_entities.items()
+        if uid not in found
+        and (
+            key in _OFF_PAGE_HANDLE_KEYS
+            or (uid not in live and uid not in registry_entities.read)
+        )
+    }
+    more = _carrying(listed, key, value, said=said)
+    return _typed(listed, more, declared_type) or found + more
+
+
+def _typed(entries: dict[str, Any], uids: list[str], declared_type: str) -> list[str]:
+    return [uid for uid in uids if _is_of(entries[uid], declared_type)]
+
+
+def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
+    """Whether a registry entry may be what a target of *declared_type* names."""
+    return not declared_type or str(entity.get("type", "")) == declared_type
+
+
+def _carrying(
+    registry_entities: dict[str, Any],
+    key: str,
+    value: str,
+    *,
+    said: Callable[[str], str] | None = None,
+) -> list[str]:
+    """The uids carrying *value*, compared as *said* reads both sides."""
     matches: list[str] = []
     for candidate_uid, entity in registry_entities.items():
         if not isinstance(entity, dict):
@@ -1210,11 +1302,53 @@ def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> 
         if not isinstance(handles, dict):
             continue
         hv = handles.get(key)
-        if isinstance(hv, list) and value in hv:
-            matches.append(candidate_uid)
-        elif isinstance(hv, str) and hv == value:
+        held = hv if isinstance(hv, list) else [hv]
+        if any(isinstance(v, str) and (said(v) if said else v) == value for v in held):
             matches.append(candidate_uid)
     return matches
+
+
+class _Registry(dict[str, Any]):
+    """``registry.json``'s entities, matched against the live pages of its store."""
+
+    def __init__(self, entries: dict[str, Any], store: StorageFacade) -> None:
+        super().__init__(entries)
+        self._store = store
+        self._current: dict[str, Any] | None = None
+        #: The uid of every page read, with a handle or without.
+        self.read: set[str] = set()
+        #: What this run wrote, or would write, since the pages were read.
+        self._written: dict[str, Any] = {}
+
+    def current(self) -> dict[str, Any]:
+        """The entities as the pages stand, read once and then kept up to date."""
+        if self._current is None:
+            entities = build_registry(self._store, uids_read=self.read)["entities"]
+            self._current = {**entities, **self._written}
+        return self._current
+
+    def note(self, uid: str, entry: dict[str, Any]) -> None:
+        """This run wrote the page *uid*."""
+        self[uid] = self._written[uid] = entry
+        if self._current is not None:
+            self._current[uid] = entry
+
+
+def _note_written(registry_entities: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Let a later record of this run find the page just written by its handles."""
+    uid = str(meta.get("uid") or "")
+    handles = collect_handles(meta)
+    if not uid or not (handles or uid in registry_entities):
+        return
+    entry = {
+        "type": str(meta.get("type") or ""),
+        "name": str(meta.get("name") or ""),
+        "handles": handles,
+    }
+    if isinstance(registry_entities, _Registry):
+        registry_entities.note(uid, entry)
+    else:
+        registry_entities[uid] = entry
 
 
 @dataclass(frozen=True)
@@ -1325,7 +1459,7 @@ def resolve_target_for_apply(
     if not isinstance(handle, dict) or len(handle) != 1:
         return TargetResolution(kind="unresolvable")
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         # THE CARVE-OUT (issue athenaeum#884). Never creatable, notwithstanding
         # athenaeum#865 — see this function's docstring for why. A non-resolving
         # email handle's reason is returned above.
@@ -1336,7 +1470,10 @@ def resolve_target_for_apply(
         return TargetResolution(kind="unresolvable")
     value = value.strip()
 
-    matches = _handle_matches(registry_entities, key, value)
+    declared = target.get("type")
+    matches = _handle_matches(
+        registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
+    )
     if matches:
         # resolve_target already returned None, so this is >1 (ambiguous —
         # §3.3, raise) or a single match whose page is stale/missing/wrong
@@ -1348,12 +1485,23 @@ def resolve_target_for_apply(
     if not isinstance(etype, str) or not etype.strip():
         return TargetResolution(kind="unresolvable")
 
+    if _holds_an_address(value):
+        # The new page would be named after it, under whatever key it came.
+        return TargetResolution(kind="unresolvable", reason="handle-value-is-an-address")
+
     return TargetResolution(
         kind="creatable",
         entity_type=etype.strip(),
         handle_key=key,
         handle_value=value,
     )
+
+
+def _holds_an_address(value: str) -> bool:
+    """Whether *value* carries an e-mail address, behind ``mailto:`` or not."""
+    from athenaeum import pii
+
+    return re.search(pii.EMAIL_PATTERN, value) is not None
 
 
 def _cross_type_guard(
@@ -1842,6 +1990,43 @@ def _record_as_prose(
     _write_if_unchanged(entity_path, render_frontmatter(merged_meta) + "\n" + new_body, version)
 
 
+def _a_persons(source: Any) -> bool:
+    """Whether *source* says a person stated it (the highest precedence)."""
+    return source_rank(source) == 1
+
+
+def _is_placeholder_name(meta: dict[str, Any]) -> bool:
+    """Whether ``name`` is still the handle a tier-0 create seeded it with.
+
+    No one gave that name: it has no source of its own, and a handle field with
+    the same text is attributed to the page's own ``source``, as a create writes
+    both. A page or a handle a person is the source of is never taken for one.
+    """
+    sources = meta.get("field_sources")
+    page_source = meta.get("source")
+    if not isinstance(sources, dict) or "name" in sources or _a_persons(page_source):
+        return False
+    name = str(meta.get("name") or "")
+    for key in SOURCE_HANDLE_KEYS:
+        held, attributed = meta.get(key), sources.get(key)
+        if key in LIST_HANDLE_KEYS:
+            values = held if isinstance(held, list) else []
+            attributed = next(
+                (
+                    entry.get("source")
+                    for entry in (attributed if isinstance(attributed, list) else [])
+                    if isinstance(entry, dict) and str(entry.get("value")) == name
+                ),
+                None,
+            )
+        else:
+            values = [held]
+        if name and name in [str(v) for v in values if v is not None]:
+            if attributed is not None and attributed == page_source:
+                return True
+    return False
+
+
 def _build_created_entity_meta(
     *,
     entity_type: str,
@@ -2205,6 +2390,8 @@ def _process_correction_record(
     )
     if field_problem is not None:
         return _raised(field_problem[1])
+    if field_name == "name" and not (isinstance(value, str) and value.strip()):
+        return _raised("a name must be text that is not blank; nothing was written")
     field_def = fields_cfg[field_name]
     shape = field_def.get("shape")
     monotone = bool(field_def.get("monotone", False))
@@ -2499,11 +2686,7 @@ def _process_correction_record(
                 source=source,
             )
         )
-        registry_entities[uid] = {
-            "type": resolution.entity_type,
-            "name": entity_name0,
-            "handles": {resolution.handle_key: created_meta[resolution.handle_key]},
-        }
+        _note_written(registry_entities, created_meta)
         just_created = True
 
     entity_name = str(existing_meta.get("name", "") or entity_path.stem)
@@ -2653,6 +2836,16 @@ def _process_correction_record(
             # human-stated value, and §6.3's `writers` allowlist still bounds
             # which attributes a given submitter may touch at all.
             verdict, reason = "apply", "no incumbent value for this field; not a conflict (§4)"
+        elif write_field == "name" and existing_value != value and _is_placeholder_name(read_meta):
+            verdict, reason = "apply", "the name was the page's own handle, not a name (§4)"
+        elif (
+            ratified_source is not None
+            and write_field == "name"
+            and existing_value == value
+            and not _a_persons((read_meta.get("field_sources") or {}).get("name"))
+        ):
+            # Unrecorded, the name would be open to any later guess.
+            verdict, reason = "apply", "ratified as it stands; the name's source is recorded"
         elif ratified_source is not None:
             # athenaeum#1850 (c): the operator has already settled the §6.2
             # precedence question that decide_verdict exists to answer — the
@@ -2993,6 +3186,7 @@ def _process_correction_record(
         )
     except ConflictError:
         return _replan()
+    _note_written(registry_entities, merged_read)
     # Only after the write landed: a conflicted write left no stamp of ours.
     _note_batch_write(
         batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]
@@ -3196,7 +3390,7 @@ def process_batch_file(
     predicted enforcement it cannot act on without writing.
     """
     if registry_entities is None:
-        registry_entities = load_registry(store)
+        registry_entities = load_target_registry(store)
     if dry_run_pages is None:
         dry_run_pages = {}
     if surface_indexes is None:
@@ -3335,7 +3529,7 @@ def _dry_pass(
         store,
         reader=content_reader_for(knowledge.directory(), config),
     )
-    registry_entities = load_registry(knowledge)
+    registry_entities = load_target_registry(knowledge)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []
     for path, source, envelope in find_correction_batches(store):
@@ -5035,7 +5229,7 @@ def run_correction_phase(
         "records_total": 0,
     }
     knowledge = knowledge_store
-    registry_entities = load_registry(knowledge)
+    registry_entities = load_target_registry(knowledge)
     # issue athenaeum#873: shared across every batch file this run processes,
     # same lifetime as `registry_entities` above — a dry-run create in one
     # batch file must be readable by a later record even if that record
