@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,10 +11,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import access, storage
 from athenaeum.librarian import _apply_tier3_results, _compile_store, process_one, run
-from athenaeum.models import EscalationItem, ProcessingResult, RawFile
-from athenaeum.storage import StorageFacade, location_of
+from athenaeum.models import EscalationItem, ProcessingResult, RawFile, TokenUsage
+from athenaeum.storage import AccessDenied, StorageFacade, location_of
 from tests.store_support import wiki_index
+from tests.test_batch_mode import _FakeClient, _scripted_responder
 
 
 def _root(tmp_path: Path) -> Path:
@@ -167,6 +170,121 @@ def test_tier3_results_read_config_at_the_knowledge_root_for_a_nested_surface(
         assert "Which one?" in (surface / "_pending_questions.md").read_text("utf-8")
     finally:
         storage.close_facade(store)
+
+
+def _config_granting(rights: list[str] | None) -> dict[str, Any]:
+    """No ``access:`` block for ``None``, else the owner is granted *rights* on the store."""
+    config: dict[str, Any] = {"storage": {"history": "none"}}
+    if rights is not None:
+        config["access"] = {
+            "version": 2,
+            "operator": "person:ada",
+            "stores": {"main": {"location": storage.DEFAULT_ADAPTER_NAME}},
+            "grants": [{"to": "owner", "rights": rights, "on": "main"}],
+        }
+    return config
+
+
+_WRITER = ["read", "write", "compile", "approve"]
+
+
+@contextlib.contextmanager
+def _held(root: Path, rights: list[str] | None) -> Any:
+    """A command-line caller holding a store opened with *rights*."""
+    with storage.acting_as(access.context.cli()), access.authorizing():
+        store = storage.open_facade(_config_granting(rights), root)
+        try:
+            yield store
+        finally:
+            storage.close_facade(store)
+
+
+def _compile_note(root: Path, store: StorageFacade, rights: list[str] | None) -> None:
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("Standalone fact about WidgetA gadget.\n", encoding="utf-8")
+    reader = store.content_reader()
+    raw = RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader)
+    process_one(
+        raw,
+        wiki_index(root / "wiki", reader=reader),
+        store,
+        _FakeClient(_scripted_responder),
+        ["concept"],
+        [],
+        ["internal"],
+        usage=TokenUsage(),
+        config=_config_granting(rights),
+    )
+
+
+def _pages(root: Path) -> list[str]:
+    return sorted(p.name for p in (root / "wiki").glob("*.md") if not p.name.startswith("_"))
+
+
+@pytest.fixture
+def _no_embedder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", lambda texts: None)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+
+@pytest.mark.usefixtures("_no_embedder")
+@pytest.mark.parametrize("minted", [False, True], ids=["first-compile", "key-exists"])
+@pytest.mark.parametrize("held", [None, _WRITER], ids=["held-no-policy", "held-permissive"])
+def test_a_write_the_call_config_denies_is_refused(
+    tmp_path: Path, held: list[str] | None, minted: bool
+) -> None:
+    root = _root(tmp_path)
+    with _held(root, held) as store:
+        if minted:
+            _compile_note(root, store, held)
+        before = _pages(root)
+        with pytest.raises(AccessDenied):
+            _compile_note(root, store, ["read"])
+    assert _pages(root) == before
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_a_write_the_store_denies_is_refused_under_a_permissive_call_config(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    with _held(root, ["read"]) as store, pytest.raises(AccessDenied):
+        _compile_note(root, store, None)
+    assert _pages(root) == []
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_a_write_both_allow_is_made(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    with _held(root, _WRITER) as store:
+        _compile_note(root, store, _WRITER)
+    assert len(_pages(root)) == 1
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_tier3_results_refuse_what_the_call_config_denies(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    with _held(root, None) as store:
+        with pytest.raises(AccessDenied):
+            _apply_tier3_results(
+                ProcessingResult(raw_file=_raw(root)),
+                new_entities=[],
+                pending_updates=[],
+                updated_uids=[],
+                escalations=[
+                    EscalationItem(
+                        raw_ref="sessions/a.md",
+                        entity_name="Acme",
+                        conflict_type="ambiguous",
+                        description="Which one?",
+                    )
+                ],
+                store=store,
+                index=wiki_index(root / "wiki", reader=store.content_reader()),
+                config=_config_granting(["read"]),
+            )
+    assert not (root / "wiki" / "_pending_questions.md").exists()
 
 
 @pytest.mark.parametrize("surface_root", ["kb/shared", "../elsewhere"])

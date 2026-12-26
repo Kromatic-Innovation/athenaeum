@@ -80,6 +80,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -3224,6 +3225,33 @@ def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | Non
         yield opened, _storage.location_of(opened, ctx.wiki_root, "wiki")
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *fn* while the knowledge root is also open with the call's own ``config``.
+
+    *fn* writes through the store it is given, and its ``config`` is a second source of
+    refusals: a write that either one denies is refused, as for a ``read_only`` surface
+    (athenaeum#3919). A write by path asks every store that is open on its location, so
+    the call's policy is enforced by holding a store opened with it for the call.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        from athenaeum.store_decisions import open_store_scope
+
+        given = signature.bind(*args, **kwargs).arguments
+        root = _compile_wiki(given.get("store"), given.get("wiki_location"))[2]
+        with open_store_scope(root, given.get("config")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_under_call_config
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -3684,6 +3712,7 @@ def _apply_tier3_results(
         )
 
 
+@_under_call_config
 def process_one(
     raw: RawFile,
     index: EntityIndex,
