@@ -27,6 +27,8 @@ from athenaeum._cli_shared import (
     _positive_int,
     _refuse_external_raw_root,
     _refuse_external_wiki_root,
+    compile_wiki_location,
+    linked_wiki_refused,
     refresh_index_after_run,
 )
 from athenaeum.logconf import configure_logging
@@ -374,8 +376,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused_raw = _refuse_external_raw_root("run", args.raw_root, knowledge_root)
     if refused_raw is not None:
         return refused_raw
+    if args.wiki_root is None and linked_wiki_refused("run", knowledge_root / "wiki"):
+        return 1
     # athenaeum#3919: the run's store, opened from its settings (athenaeum#4109).
     store = storage.facade_for(knowledge_root)
+    if args.wiki_root is not None and (
+        compile_wiki_location("run", store, args.wiki_root) is None
+    ):
+        return 1
     _warn_removed_config_keys(store)
     # athenaeum#3305: a removed access setting still set refuses the run.
     from athenaeum.config import format_removed_access_refusal, removed_access_settings

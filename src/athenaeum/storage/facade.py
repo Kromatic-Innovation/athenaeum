@@ -47,6 +47,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
 import athenaeum.storage.registry as _registry
+from athenaeum.config import resolve_access_declared
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -579,6 +580,9 @@ def open_store(
     from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
+    # Fixed here, so that everything this store writes, and a reopened one too, follows
+    # one directory when the environment changes afterwards (athenaeum#3181).
+    cache_dir = local.cache_root(cache_dir)
     # What this open was asked for, kept so a directory view can reopen the store after
     # the caller drops it (:func:`_revive`). Never ``create`` or a seed.
     options: dict[str, Any] = {
@@ -2445,6 +2449,21 @@ class StorageFacade:
         return (
             ledger_bounds.Bounds.from_config(self._config),
             resolve_access_own_reads(self._config) == "counts",
+        )
+
+    def _refuses_all_that(self, config: dict[str, Any]) -> bool:
+        """Whether this store already refuses every write that *config* would refuse.
+
+        It does when it was opened with the same settings (as they were then: a
+        dictionary changed afterwards does not count) and, where they declare an access
+        policy, under an authorizer that enforces one. An authorizer the caller passes is
+        trusted to enforce it: the check is only that it is not the default one.
+        """
+        opened = self._description
+        if opened is None or opened.fingerprint != _config_fingerprint(config):
+            return False
+        return not resolve_access_declared(config) or not isinstance(
+            self._authorizer, DefaultAuthorizer
         )
 
     def _gate(
