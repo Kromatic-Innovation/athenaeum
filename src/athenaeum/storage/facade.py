@@ -1494,9 +1494,9 @@ def own_files(
         names, kind = min(inside, key=lambda item: len(item[0]))
         # An intake root configured inside wiki/ or raw/ opens nothing they close.
         if kind == _INTAKE and not all(
-            _is_own_file(found[n], own.kinds[n], own.skipped)
-            for n in range(own.own)
-            if found[n] is not None
+            _is_own_file(below, own.kinds[n], own.skipped)
+            for n, below in enumerate(found[: own.own])
+            if below is not None
         ):
             return False
         return _is_own_file(names, kind, own.skipped)
