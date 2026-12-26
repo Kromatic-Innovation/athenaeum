@@ -12,10 +12,12 @@ down.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import ipaddress
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, SERVE_TRANSPORTS
@@ -374,7 +376,40 @@ def _non_loopback_bind_refusal(host: str, *, authenticated: bool = False) -> str
     return message
 
 
+@contextlib.contextmanager
+def _process_cache_dir(cache_dir: Path | None) -> Iterator[None]:
+    """Make *cache_dir* the cache directory of this whole process while the block runs.
+
+    Much of what a server writes asks for the process's cache directory rather than
+    being handed one: decision and audit logs of stores it opens itself, head records,
+    locks and caches. ``--cache-dir`` would otherwise move only part of them. The
+    environment variable carries it, so a program the server starts follows too.
+    """
+    if cache_dir is None:
+        yield
+        return
+    name = "ATHENAEUM_CACHE_DIR"
+    before = os.environ.get(name)
+    os.environ[name] = str(cache_dir)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
+    given = getattr(args, "cache_dir", None)
+    if given is not None:
+        # One spelling for every part, whatever the working directory becomes.
+        args.cache_dir = Path(os.path.abspath(os.path.expanduser(given)))
+    with _process_cache_dir(args.cache_dir if given is not None else None):
+        return _serve(args)
+
+
+def _serve(args: argparse.Namespace) -> int:
     from athenaeum.audit_log import resolve_audit_log_file
     from athenaeum.config import (
         resolve_cache_dir,

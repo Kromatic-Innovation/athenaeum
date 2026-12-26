@@ -576,6 +576,9 @@ def open_store(
     from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
+    # Fixed here, so that everything this store writes, and a reopened one too, follows
+    # one directory when the environment changes afterwards (athenaeum#3181).
+    cache_dir = local.cache_root(cache_dir)
     # What this open was asked for, kept so a directory view can reopen the store after
     # the caller drops it (:func:`_revive`). Never ``create`` or a seed.
     options: dict[str, Any] = {
