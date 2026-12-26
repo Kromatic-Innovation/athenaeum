@@ -1499,6 +1499,7 @@ def propose_wiki_page_merges(
     owed_pairs: set[str] = set()
     paid_pairs: set[str] = set()
     set_aside: set[str] = set()
+    given_up: set[str] = set()  # athenaeum#4226: answers never read
     unshown_first_tries: set[str] = set()  # their second try is a later pass's
     stop_reason = STOP_REASON_COMPLETED
 
@@ -1747,7 +1748,6 @@ def propose_wiki_page_merges(
     provider_failures: list[set[str]] = []  # the pages of each, since the last answer
     memory = _PageMemory()
     deferred: list[tuple[tuple[str, str], _Owed]] = []  # undecided, failed before
-    given_up: set[str] = set()
     in_tail = False
 
     def _owed_queues() -> tuple[list[_Owed], list[_Owed], list[_Owed]]:
