@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,8 @@ from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
+from athenaeum.decision_digest import held_notice
+from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -87,9 +90,14 @@ def _format_block(decision: dict) -> str:
     ]
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
+    if decision.get("not_offered"):
+        lines.append(f"  not offered: {decision['not_offered']}")
     payload = decision.get("payload", {})
     if decision["type"] == "merge":
         for src in payload.get("sources", []):
+            if src.get("private"):
+                lines.append(f"    - {src['path']}")
+                continue
             gist = f" — {src['gist']}" if src["gist"] else ""
             lines.append(f"    - {src['title']}{gist}")
         omitted = payload.get("sources_omitted", 0)
@@ -164,6 +172,37 @@ def _counts(decisions: list[dict]) -> tuple[int, int, int, int, int, int, str | 
         confirmations,
         oldest,
     )
+
+
+def _count_line(
+    answerable: list[dict], unanswerable: list[dict], held: int, oldest_age: int | None
+) -> str:
+    """The text of ``decisions count``: what a person can answer comes first.
+
+    *oldest_age* is the age of the oldest pending item of any kind, the same
+    value ``--json`` reports as ``oldest_age_days``.
+    """
+    total = len(answerable)
+    line = f"{total} decision{'' if total == 1 else 's'} pending"
+    age = "" if oldest_age is None else f"oldest {oldest_age}d"
+    if answerable:
+        by_type = Counter(d["type"] for d in answerable)
+        parts = [counted(t, by_type.pop(t, 0)) for t in ("question", "merge")]
+        parts += [counted(t, n) for t, n in sorted(by_type.items())]
+        inside = ", ".join(parts)
+        if age and not unanswerable:
+            inside += f"; {age}"
+        line += f" ({inside})"
+    not_offered = sum(1 for d in answerable if d.get("not_offered"))
+    if not_offered:
+        line += f"; {not_offered} of them not offered (see `decisions list`)"
+    if held:
+        line += f"; {held} held answer{'' if held == 1 else 's'} to finish"
+    if unanswerable:
+        line += f"; {len(unanswerable)} more cannot be answered yet"
+        if age:
+            line += f"; {age.replace('oldest', 'oldest pending')}"
+    return line
 
 
 def _duplicate_decision_ids(decisions: list[dict]) -> list[str]:
@@ -556,11 +595,10 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     store = facade_for(knowledge_root)
     config = load_config(knowledge_root)
-    actionable_ids = [
-        str(i["id"]) for i in queue_digest(store, config=config)["actionable_now"]
-    ]
+    digest = queue_digest(store, config=config)
+    actionable_ids = [str(i["id"]) for i in digest["actionable_now"]]
     if not actionable_ids:
-        print("No decisions need you")
+        print(digest["headline"])
         return 0
     by_id = {
         str(d.get("id")): d
@@ -737,20 +775,38 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
-        # athenaeum#4195: only the listing shows held answers.
-        include_held=sub == "list",
+        # athenaeum#4195: only the listing shows held answers; ``next`` and
+        # ``count`` count them.
+        include_held=sub in ("list", "next", "count"),
     )
+    held = not_offered = 0
+    if sub == "next":
+        open_ones = [d for d in decisions if d.get("state") != STATE_HELD]
+        held = len(decisions) - len(open_ones)
+        # athenaeum#4239: an item not offered is listed, never handed out.
+        decisions = [d for d in open_ones if not d.get("not_offered")]
+        not_offered = len(open_ones) - len(decisions)
 
     if sub == "count":
+        # athenaeum#4238: held answers are counted apart, so ``count`` and
+        # ``oldest`` keep meaning the pending ones.
+        held = sum(d.get("state") == STATE_HELD for d in decisions)
+        decisions = [d for d in decisions if d.get("state") != STATE_HELD]
         total, questions, merges, retractions, audits, confirmations, oldest = _counts(
             decisions
         )
         oldest_age = age_days(oldest) if oldest else None
+        answerable, unanswerable = split_answerable(decisions)
         if args.json:
             sys.stdout.write(
                 json.dumps(
                     {
                         "count": total,
+                        "answerable": len(answerable),
+                        "unanswerable": len(unanswerable),
+                        "not_offered": sum(1 for d in answerable if d.get("not_offered")),
+                        "held": held,
+                        "by_type": dict(sorted(Counter(d["type"] for d in decisions).items())),
                         "questions": questions,
                         "merges": merges,
                         "retractions": retractions,
@@ -763,30 +819,37 @@ def cmd_decisions(args: argparse.Namespace) -> int:
                 )
                 + "\n"
             )
-        elif total == 0:
-            print("0 decisions pending")
         else:
-            age_str = f"; oldest {oldest_age}d" if oldest_age is not None else ""
-            breakdown = f"{questions} questions, {merges} merges"
-            if retractions:
-                breakdown += f", {retractions} retractions"
-            if audits:
-                breakdown += f", {audits} audits"
-            if confirmations:
-                breakdown += f", {confirmations} confirmations"
-            print(f"{total} decisions pending ({breakdown}{age_str})")
+            print(_count_line(answerable, unanswerable, held, oldest_age))
         return 0
 
     if sub == "next":
         if not decisions:
             if args.json:
-                sys.stdout.write("null\n")
+                # athenaeum#4044: nothing to answer is not the same as nothing held.
+                left = {"held": held} if held else {}
+                if not_offered:
+                    left["not_offered"] = not_offered
+                empty = {"id": None, "type": None, **left} if left else None
+                sys.stdout.write(json.dumps(empty) + "\n")
+                return 0
+            if not_offered:
+                print(
+                    f"No decision to offer: {not_offered} pending, not offered "
+                    "(see `decisions list`)."
+                )
+            if held:
+                print(held_notice(held))
             return 0
         decision = decisions[0]
+        if held and args.json:
+            decision = {**decision, "held": held}
         if args.json:
             sys.stdout.write(json.dumps(decision) + "\n")
         else:
             print(_format_block(decision))
+            if held:
+                print(held_notice(held))
         return 0
 
     # sub == "list"
@@ -984,8 +1047,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     if not answerer_id or answerer_kind != "human":
         # Issue athenaeum#2523's placeholder. Dropped only for a named human
         # answerer, whose id becomes the actor: an answerer of unknown kind
-        # keeps it, so a merge it decides is still stamped human-originated
-        # rather than as a pipeline decision.
+        # keeps it, so a merge it decides is stamped `unknown:unattributed`
+        # (athenaeum#4044) rather than as a pipeline decision.
         record_kwargs["actor"] = "unattributed"
 
     knowledge_root = _resolve_knowledge_root(args)
@@ -1019,24 +1082,21 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         record_kwargs["acted_by"] = access.acts.attribution(act_verdict)
 
     refuse_on_conflict = getattr(args, "refuse_on_pending_conflict", False)
+    skipped: list[str] = []
     try:
         conflicts = check_pending_conflicts(
-            store, decision_id=args.id, decision_type=applier_type
+            store, decision_id=args.id, decision_type=applier_type, skipped=skipped
         )
     except Exception as exc:  # noqa: BLE001 - best-effort visibility only (issue
-        # athenaeum#2544): a stray unreadable file elsewhere in raw/answers/
-        # (e.g. invalid UTF-8 — `_load_decision_answer` reads it with
-        # `encoding="utf-8"` and that raises `UnicodeDecodeError`, not
-        # caught by its own `except OSError`) must never take down an
-        # otherwise-valid answer for THIS id — same "lookup is best-effort"
-        # posture decision_answers.py's own `_raised_at_for` already takes,
-        # and the same guard triage.submit_answer already has around its
-        # own check_pending_conflicts call.
+        # athenaeum#2544): a failed lookup must never take down an otherwise-valid
+        # answer for THIS id.
         conflicts = []
         print(
             f"warning: pending-conflict scan skipped ({type(exc).__name__}): {exc}",
             file=sys.stderr,
         )
+    for reason in skipped:
+        print(f"warning: pending-conflict scan skipped a file: {reason}", file=sys.stderr)
     if conflicts:
         conflict_descriptions = [
             f"{c.decision_type} answer at {c.path} ({c.resolved_at}): {c.verdict!r}"
@@ -1106,6 +1166,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                     "apply_status": result.status,
                     "applied": result.status == "applied",
                     "deferred": result.deferred,
+                    "pending_write": bool(result.outcome and result.outcome.pending_write),
                     "error_code": result.error_code,
                     "message": result.message,
                 }
@@ -1115,7 +1176,11 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     else:
         print(f"answer recorded for {args.id} ({decision_type}): {path}")
         if result.status == "applied":
-            print(f"applied: {result.message}")
+            pending = result.outcome is not None and result.outcome.pending_write
+            if result.message.startswith("recorded as "):
+                print(result.message)  # athenaeum#4044: nothing was applied
+            else:
+                print(f"{'recorded' if pending else 'applied'}: {result.message}")
         elif result.status == "refused":
             print(
                 f"refused by the applier ({result.error_code}): {result.message}",
@@ -1310,7 +1375,10 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     count_p = d_sub.add_parser(
         "count",
-        help="Print `N decisions pending (Q questions, M merges; oldest Xd)`.",
+        help=(
+            "Print the decisions a person can answer (`N decisions pending (Q questions, "
+            "M merges; oldest Xd)`), then any not offered, held or unanswerable."
+        ),
     )
     _add_common(count_p, with_proposal=False)
 

@@ -396,6 +396,29 @@ class TestTier4MemberKeyDriftSuppression:
         assert suppressed == 1
         assert not pending.exists() or "KrobarFounding" not in pending.read_text()
 
+    def test_a_members_line_in_the_text_alone_settles_nothing(self, tmp_path: Path, store) -> None:
+        """The members are the ones the item was raised with; a line in its text,
+        which can be quoted, does not name them."""
+        root = _knowledge_root(tmp_path)
+        pending = root / "wiki" / "_pending_questions.md"
+        a, b = str(root / "raw" / "krobar-a.md"), str(root / "raw" / "krobar-b.md")
+        record_resolution(
+            store,
+            fingerprint=claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual"),
+            verdict="not_a_conflict",
+            resolved_by="human",
+            source_verdict_id="text-only-members",
+            member_key=_member_key_str([a, b]),
+        )
+        item = EscalationItem(
+            raw_ref="wiki/krobar.md",
+            entity_name="KrobarFounding",
+            conflict_type="factual",
+            description=_desc(CLAIM_A_DRIFTED, CLAIM_B_DRIFTED, (a, b)),
+        )
+
+        assert tier4_escalate([item], pending, store=queue_store(pending)) == 0
+
     def test_no_suppression_when_different_member_pair(self, tmp_path: Path, store) -> None:
         """Different member pair → not suppressed (no false match)."""
         root = _knowledge_root(tmp_path)

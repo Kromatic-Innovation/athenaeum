@@ -89,6 +89,7 @@ def load_entity_index(
     *,
     reader: ContentReader,
     location: str | None = None,
+    observe: "Callable[[Path, PageIndexRecord], None] | None" = None,
     read_records: (
         Callable[[PageLocator], Iterable[tuple[Path, PageIndexRecord]]] | None
     ) = None,
@@ -109,12 +110,26 @@ def load_entity_index(
 
     *read_records* reads the pages the locator visits in place of a full scan
     (:func:`athenaeum.entity_index_cache.reusing_records`).
+
+    *observe* is called with every page read, in the order read, so a caller that
+    needs the same facts does not read the pages a second time (athenaeum#4190).
     """
     locator = PageLocator(store.directory("wiki", location=location), surfaces, reader=reader)
     records = (
         _read_page_records(locator, reader) if read_records is None else read_records(locator)
     )
+    if observe is not None:
+        records = _observed(records, observe)
     return EntityIndex.from_page_records(store, records, locator, location=location)
+
+
+def _observed(
+    records: "Iterable[tuple[Path, PageIndexRecord]]",
+    observe: "Callable[[Path, PageIndexRecord], None]",
+) -> "Iterator[tuple[Path, PageIndexRecord]]":
+    for path, record in records:
+        observe(path, record)
+        yield path, record
 
 
 def entity_index_of(

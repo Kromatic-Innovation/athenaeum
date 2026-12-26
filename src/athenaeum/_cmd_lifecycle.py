@@ -114,9 +114,16 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "(default: ~/.cache/athenaeum).",
     )
     status_parser.add_argument(
+        "--scan",
+        action="store_true",
+        help="Read every page to measure the entity counts, the page backlog and "
+        "the uncited pages, and keep the counts. Without it they come from the "
+        "last measurement, with its time.",
+    )
+    status_parser.add_argument(
         "--verbose",
         action="store_true",
-        help="Also list the page names behind the page-recompile backlog "
+        help="Implies --scan. Also list the page names behind the page-recompile backlog "
         "counts. Without it the backlog block is counts only.",
     )
     status_parser.add_argument(
@@ -500,7 +507,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             file=stream,
         )
         return 1
-    info = status(facade_for(target))
+    # athenaeum#4255: a default status reads no page.
+    scan = bool(getattr(args, "scan", False) or getattr(args, "verbose", False))
+    info = status(facade_for(target), scan=scan)
     # athenaeum#4159: raw files `ingest` set aside, with where their names are.
     set_aside, names_in = set_aside_summary(resolve_cache_dir(getattr(args, "cache_dir", None)))
     if as_json:

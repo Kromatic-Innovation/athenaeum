@@ -538,6 +538,35 @@ logging.getLogger(__name__).debug(
 )
 
 
+#: The deepest nesting the C loader is given. It recurses once per level with no limit,
+#: and past some tens of thousands the process dies where no ``except`` can act.
+_MAX_C_DEPTH = 1000
+
+
+def _too_deep_for_c(block: str) -> bool:
+    """Whether *block* could nest past :data:`_MAX_C_DEPTH`; errs towards yes.
+
+    An upper bound from characters alone. Every flow level needs a ``[`` or a ``{``.
+    Every block level needs a column of indentation, or a ``-`` or ``?`` on its line.
+    """
+    if len(block) <= _MAX_C_DEPTH:
+        return False
+    flow = block.count("[") + block.count("{")
+    column = max(
+        len(line) - len(line.lstrip(" \t")) + line.count("-") + line.count("?")
+        for line in block.splitlines()
+    )
+    return flow + column > _MAX_C_DEPTH
+
+
+def _pure_safe_load(block: str) -> Any:
+    """``yaml.safe_load``, with nesting past the interpreter's limit as a ``YAMLError``."""
+    try:
+        return yaml.safe_load(block)
+    except RecursionError as exc:
+        raise yaml.YAMLError("nested too deeply to read") from exc
+
+
 def _safe_load_frontmatter(block: str) -> Any:
     """``yaml.safe_load`` *block*, preferring libyaml (issue athenaeum#1194).
 
@@ -560,13 +589,15 @@ def _safe_load_frontmatter(block: str) -> Any:
 
     Raises :exc:`yaml.YAMLError` only when BOTH loaders reject the block, so
     every caller's existing ``except yaml.YAMLError`` handling is unchanged.
+    A block that could nest very deep never reaches the C loader.
     """
-    if _C_SAFE_LOADER is not None:
+    if _C_SAFE_LOADER is not None and not _too_deep_for_c(block):
         try:
             return yaml.load(block, Loader=_C_SAFE_LOADER)
-        except yaml.YAMLError:
+        # Some constructors recurse in Python, such as a long chain of merge keys.
+        except (yaml.YAMLError, RecursionError):
             pass
-    return yaml.safe_load(block)
+    return _pure_safe_load(block)
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
@@ -743,7 +774,7 @@ def parse_frontmatter_selective(
 
     def _fallback_full_parse() -> dict[str, object] | None:
         try:
-            full = yaml.safe_load(block) or {}
+            full = _pure_safe_load(block) or {}
         except yaml.YAMLError:
             return None
         if not isinstance(full, dict):
@@ -751,12 +782,12 @@ def parse_frontmatter_selective(
         return {k: v for k, v in full.items() if k in wanted}
 
     meta: dict[str, object] | None
-    if _C_SAFE_LOADER is None:
+    if _C_SAFE_LOADER is None or _too_deep_for_c(block):
         meta = _fallback_full_parse()
     else:
         try:
             meta = _construct_selective_mapping(block, wanted)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
             meta = _fallback_full_parse()
     if meta is None:
         return {}, text
@@ -2120,6 +2151,9 @@ class EscalationItem:
     # high-confidence ``forget_*`` / ``correct_*`` verdict auto-applies.
     # Empty for non-source-attributed escalations (the enactment lane then
     # no-ops). Stored as strings to keep the dataclass trivially copyable.
+    # Settled-pair matching reads the members from this list only, never from
+    # a ``Members involved:`` line in the description. Nothing in the package
+    # fills it today, so matching by member key is unused.
     members: list[str] = field(default_factory=list)
     # Issue athenaeum#1993: the block's ``**Decision kind**:`` tag -- the
     # SAME generic field athenaeum#1290 added to
@@ -2761,6 +2795,10 @@ class TokenUsage:
     # redundant. Incremented in ``tiers.parse_tier3_merge``; rendered in
     # ``librarian-run-summary`` only when non-zero.
     malformed_merges: int = 0
+    # ``unverified_escalations`` counts merge ``ESCALATE:`` replies that did not
+    # quote both sides and were queued as unverified (athenaeum#4227).
+    # Incremented in ``tiers._model_escalation``; rendered only when non-zero.
+    unverified_escalations: int = 0
     # Per-hinted-candidate decisions (issue athenaeum#1866). Each tuple is
     # ``(uid, tier, verdict)``: ``uid`` is a person-registry uid the tier-0
     # consult passed to tier 2 as a hint candidate; ``tier`` is whichever

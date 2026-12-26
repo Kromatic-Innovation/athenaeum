@@ -77,7 +77,10 @@ therefore applies git's "racily clean" rule: a file whose mtime or ctime is
 within :data:`RACY_WINDOW_NS` of now (or in the future) is read and hashed, and
 reported with the strong token. A file older than the window cannot share a
 tick with a later write, so its stat token is exact. The window is far larger
-than any kernel tick. Residual risk: a clock that moves backwards by more than
+than any kernel tick. A file in that window that cannot be read is still listed
+(athenaeum#4280), with an *unknown* token (``unknown:`` then the stat fields and a
+random part): no two listings give the same one, so a cache reads the file again,
+and no write or delete accepts it. Residual risk: a clock that moves backwards by more than
 the window, or timestamps coarser than the window (some network and FAT-family
 mounts, 1 to 2 s).
 
@@ -965,12 +968,18 @@ class FilesBackend:
     def _listed_version(self, t: _Target, st: os.stat_result, now: int) -> str | None:
         """The token ``list`` reports: stat-only, or strong for a racily clean file.
 
-        ``None`` when the file vanished while being read.
+        ``None`` when the file vanished while being read. A racily clean file that
+        cannot be read gets an unknown token (athenaeum#4280): one file never fails
+        the listing of the others, and ``read`` of it still raises.
         """
         newest = max(st.st_mtime_ns, st.st_ctime_ns)
         if now - newest >= RACY_WINDOW_NS:
             return self._stat_version(st)
-        state = self._read_state(t)
+        try:
+            state = self._read_state(t)
+        except OSError as exc:  # containment refusals are BackendKeyError, not this
+            _LOG.debug("list: a file could not be read (%s)", type(exc).__name__)
+            return f"unknown:{self._stat_version(st)}:{os.urandom(8).hex()}"
         return None if state is None else self._version(*state)
 
     def _stat_regular(self, t: _Target) -> os.stat_result | None:
@@ -1268,6 +1277,8 @@ class FilesBackend:
                 os.close(tfd)
 
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        """Replace the file. ``append`` does not take the lock this holds, so the two
+        are not safe against each other: callers that mix them hold the run lock."""
         check_put_expect(expect)
         payload = check_data(data)
         with self._target(key, create=True, stored_name=True, write=True) as t:
@@ -1574,6 +1585,8 @@ class FilesBackend:
     appends_whole_lines = True
 
     def append(self, key: Key, data: bytes, *, whole_lines: bool = False) -> None:
+        """Add to the file in place. Not safe against a ``put`` that replaces it:
+        callers that mix the two hold the run lock."""
         payload = check_data(data)
         with self._target(key, create=True, write=True) as t:
             assert t.parent_fd is not None

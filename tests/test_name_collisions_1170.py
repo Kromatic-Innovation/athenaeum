@@ -1017,7 +1017,8 @@ class TestResolveNameCollisionsAmbiguousQueue:
         # name, never the stem.
         assert merge_decisions[0]["payload"]["merge_target_name"] == "acme"
         assert "Acme" in merge_decisions[0]["summary"]
-        assert "acme" not in merge_decisions[0]["summary"]
+        # The target name; a source path may still hold the word (athenaeum#4239).
+        assert '"acme"' not in merge_decisions[0]["summary"]
 
 
 # ---------------------------------------------------------------------------

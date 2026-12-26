@@ -207,6 +207,9 @@ class Meta:
       so diffing listings (the emulated ``changes``) reports only real changes.
       A backend may change a token's form once as the object ages (the files
       backend's racily-clean rule), and a cursor reports that as one change.
+      The exception is an object ``list`` can see and cannot read: its version
+      says it is unknown, differs on every listing and is accepted by no write
+      (athenaeum#4280).
 
     Callers that must not lose an update (leases, fenced writes) take the token
     from ``stat`` or ``put``, which a backend makes as strong as it can.
@@ -263,7 +266,11 @@ class Backend(Protocol):
         self, namespace: str, prefix: str = "", *, after: str | None = None, limit: int = 1000
     ) -> Page: ...
 
-    def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str: ...
+    def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        """Write the whole object. A whole-file rewrite and an :func:`append` of the
+        same object are not safe against each other: an append that had the old file
+        open writes into what was replaced. Callers that mix them hold the run lock."""
+        ...
 
     def delete(self, key: Key, *, expect: str | object = ANY) -> bool: ...
 
@@ -441,6 +448,9 @@ def append(
     backend: Backend, key: Key, data: bytes, *, page_size: int = 1000, whole_lines: bool = False
 ) -> None:
     """Append *data* to *key*.
+
+    An append is not safe against a whole-file rewrite (``put``) of the same object:
+    callers that mix them hold the run lock.
 
     Plain appends add exactly *data*. With *whole_lines*, *data* is complete lines and
     starts on a new line if the object ends part way through one (athenaeum#4219); what

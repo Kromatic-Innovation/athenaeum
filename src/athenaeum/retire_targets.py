@@ -738,6 +738,10 @@ def apply_plan(
     off = plan.of_store(STORE_OFF_CORPUS)
     if off:
         _apply_off_corpus(kdir, off, reason, cache_dir, config, report, store)
+    # A target whose page was already gone takes its entry with it too (athenaeum#4241).
+    from athenaeum.registry import prune_body_email_index
+
+    prune_body_email_index(kdir / "wiki")
     return report
 
 

@@ -25,12 +25,16 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from athenaeum.librarian import process_one, tier0_bounce_mark
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
+from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -173,7 +177,7 @@ class TestNormalIntakePath:
             "Diagnostic: 550 5.1.1 user unknown."
         )
         remember_write(
-            raw_root,
+            facade_for(raw_root.parent),
             content,
             source="voltaire-bounce-relay",
             sources="script:voltaire-bounce-relay",
@@ -196,7 +200,7 @@ class TestNormalIntakePath:
             "Diagnostic: 550 5.1.1 user unknown."
         )
         remember_write(
-            raw_root,
+            facade_for(raw_root.parent),
             content,
             source="voltaire-bounce-relay",
             sources="script:voltaire-bounce-relay",
@@ -285,3 +289,38 @@ class TestProcessOneShortCircuits:
             config=EXCLUDED_CONFIG,
         )
         assert list(wiki.glob("*.md")) == []
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["marks", "mark-fails"])
+def test_the_batch_transport_runs_the_bounce_mark(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: bool,
+) -> None:
+    from athenaeum import librarian
+    from tests import test_batch_deadline_4159 as deadline
+    from tests.test_4222_batch_request_errors import _setup_batch
+
+    seed = deadline._seed_root
+    monkeypatch.setattr(deadline, "_seed_root", lambda p, n, c: seed(p, n, [_HARD_BOUNCE_NOTE]))
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  mapping:\n    pii: excluded\n"
+        "  routes:\n    - {page_type: person, fields: [emails], to: [excluded]}\n"
+    )
+    if fails:
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise OSError("no")
+
+        monkeypatch.setattr(librarian, "tier0_bounce_mark", refuse)
+
+    rc = deadline._run(root)
+
+    assert (rc == 0) is not fails
+    assert ("Failed to process" in caplog.text) is fails
+    contacts = contacts_surface_root(root, EXCLUDED_CONFIG)
+    assert default_bounce_record_path(contacts, "alex@example.org").exists() is not fails
+    assert len(deadline._raws(root)) == int(fails)
+    assert client.batches.submitted == []

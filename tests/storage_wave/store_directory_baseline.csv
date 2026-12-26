@@ -209,10 +209,10 @@ mcp_server,_excluded_block_for_hit,1
 mcp_server,_recall_via_backend,1
 mcp_server,_refresh_extra_root_index,1
 mcp_server,_resolve_hit_path,1
-mcp_server,create_server,4
+mcp_server,create_server,2
 mcp_server,entity_read,1
 mcp_server,recall_search,1
-mcp_server,remember_write,5
+mcp_server,remember_write,3
 memory_class_backfill,discover_wiki_pages,1
 merge,_off_corpus_erasure_class_slugs,1
 merge,_route_merged_entry_write,1
@@ -385,7 +385,6 @@ search,find_personal_page_by_exact_name,1
 shadow_linkage,run_shadow_linkage,1
 signal_mining,_meta_for_page_id,1
 spend,reservation_ledger_path,1
-status,_top_level_page_names,1
 status,_top_level_page_text,1
 status,scan_page_backlog,1
 status,scan_unmarked_sentences,1

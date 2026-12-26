@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import gc
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -46,7 +47,7 @@ from athenaeum import (
     verdicts,
     wiki_write_guard,
 )
-from athenaeum.pii_verdicts import lookup_is_pii_verdict, record_is_pii
+from athenaeum.pii_verdicts import load_is_pii_values, lookup_is_pii_verdict, record_is_pii
 from athenaeum.request_context import acting_as
 from athenaeum.storage import StoreKey, append_file, dir_view, load_config, open_facade
 from athenaeum.storage import backend as contract
@@ -387,6 +388,35 @@ def test_a_verdict_after_a_fragment_is_still_found(tmp_path: Path) -> None:
         assert found is not None
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"[1]",
+        b'{"verdict": "is-pii", "separator": 1}',
+        b'{"verdict": "is-pii", "schema_version": 1e999}',
+        b'{"verdict": "is-pii", "separator": [{}]}',
+        b"[" * 100_000,
+    ],
+    ids=["list", "separator-not-a-list", "overflow", "separator-object", "deep"],
+)
+def test_a_verdict_after_a_line_of_the_wrong_shape_is_still_found(
+    tmp_path: Path, bad: bytes
+) -> None:
+    config = _off_corpus_config(tmp_path / "off-corpus")
+    (tmp_path / "kb" / "wiki").mkdir(parents=True)
+    store = _root_store(tmp_path / "kb")
+    first = dict(page_id="p1", value="a@example.org", decided_by="t", at="2026-12-01")
+    assert record_is_pii(store=store, config=config, **first)["ok"] is True
+    (shard,) = (tmp_path / "off-corpus").rglob("*.jsonl")
+    written = shard.read_bytes()
+    shard.write_bytes(bad + b"\n" + written)
+    found = lookup_is_pii_verdict(page_id="p1", value="a@example.org", config=config, store=store)
+    values = load_is_pii_values(store, config=config)
+    shard.write_bytes(written)  # the suite's teardown guard parses every file left behind
+    assert found is not None
+    assert values == {"a@example.org"}
+
+
 def test_a_resolution_after_a_cut_character_is_still_read(tmp_path: Path) -> None:
     store = _wiki_store(tmp_path / "wiki")
     path = fingerprint._cache_path(store)
@@ -422,11 +452,16 @@ def test_a_raw_file_appended_after_a_fragment_stays_adopted(tmp_path: Path, thro
 
 def test_a_view_of_a_memory_store_starts_a_new_line(tmp_path: Path) -> None:
     token = tmp_path / "token"
-    open_facade({"storage": {"backend": "memory", "history": "none"}}, token, create=True)
+    # Held: a memory store's objects go with its facade, and a view of a dropped one
+    # opens it again, empty.
+    store = open_facade({"storage": {"backend": "memory", "history": "none"}}, token, create=True)
     files = dir_view(token / "wiki").files
     files.put("_x.jsonl", FRAGMENT)
+    gc.collect()  # a collection at any point must not take the store
     files.append("_x.jsonl", ROW, whole_lines=True)
+    gc.collect()
     assert files.read("_x.jsonl") == FRAGMENT + b"\n" + ROW
+    del store
 
 
 # -- every call site says whether it appends whole lines ----------------------------

@@ -13,6 +13,7 @@ live knowledge store.
 from __future__ import annotations
 
 import json as json_module
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,15 @@ from athenaeum.schema_migrate import (
     discover_wiki_pages,
     insert_schema_fields,
 )
+from tests.ledger_opens import join_lease_threads, lease_threads
+
+
+@pytest.fixture(autouse=True)
+def _no_lease_thread_left_running() -> Iterator[None]:
+    """A lease this module's commands take is released, and its thread ends, in the test."""
+    before = lease_threads()
+    yield
+    assert join_lease_threads(before=before) == []
 
 
 def _page(root: Path, name: str, frontmatter: str, body: str = "Body text.\n") -> Path:

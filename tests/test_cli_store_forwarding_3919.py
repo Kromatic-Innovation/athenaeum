@@ -161,7 +161,7 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_refused(
     assert _persons(root, other, ["--apply", "--from", str(pairs)]) == 1
     assert found == [] and merged == []
     err = capsys.readouterr().err
-    assert err.count("is not a store's wiki/ folder") == 2
+    assert err.count("is not the wiki/ folder of the store") == 2
     assert str(other.resolve()) in err
 
 

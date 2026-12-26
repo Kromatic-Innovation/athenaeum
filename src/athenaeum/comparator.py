@@ -169,7 +169,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
@@ -213,9 +213,9 @@ from athenaeum.storage import RunLock, read_file
 from athenaeum.verdicts import (
     VERDICT_VALUES,
     Basis,
+    LedgerIndex,
     append_verdict,
     build_verdict_entry,
-    get_verdict_status,
     lookup_pair,
     make_pair_key,
     page_id_for_path,
@@ -826,15 +826,22 @@ CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
 
 _MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:(?P<bullet>[-*+])|(?P<number>\d+)[.)])\s+(?P<item>.+)$")
+_LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.MULTILINE)
+#: A passage that is nothing but a list marker quotes nothing.
+_ONLY_MARKER_RE = re.compile(r"[-*+]|\d{1,9}[.)]")
+#: A thematic break: the text on its two sides is not one passage.
+_RULE_LINE_RE = re.compile(
+    r"^[ \t]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$", re.M
+)
 #: One emphasis marker pair around a whole list item.
 _WRAPPING_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})((?:(?!\1).)+)\1$")
 
 #: An unshown conflict that was still unshown on a second try of the same pages.
 _CLAIMS_NOT_STATED = "claims-not-stated"
+#: Stale reason of a conflict whose claims were stated but whose passages could
+#: not be located, apart from one that stated no claims.
+_MISQUOTED = "conflict-misquoted"
 _SAME_ITEMS_REORDERED = "same-items-reordered"
-#: Ledger separator of a dropped reordering, compared again once either page
-#: changes (athenaeum#4158).
-_REORDER_DROP_SEPARATOR = f"content:{_SAME_ITEMS_REORDERED}"
 
 _ORDER_CHECK_MAX_TOKENS = 300
 
@@ -872,13 +879,74 @@ def _normalize_quote(text: str) -> str:
     return " ".join(_MARKUP_RE.sub("", text).split()).lower()
 
 
+def _joined_lines(body: str) -> list[str]:
+    """Each line of a page as a quote compares it, its list marker taken off.
+
+    A marker is one only outside a code fence, at the start of a list or after
+    another item: a wrapped sentence may start a line with a number."""
+    out: list[str] = []
+    fenced = in_list = numbered = False
+    count = 0  # the last number at the margin
+    before = ""
+    for line in body.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        marker = None if fenced else _LIST_MARKER_RE.match(line)
+        kind = marker is not None and marker.group().strip()[0].isdigit()
+        if marker and in_list and before.strip() and kind != numbered and not line[0].isspace():
+            marker = None  # a wrapped sentence: "10. Above" inside a bullet
+        number = int(marker.group().strip()[:-1]) if marker is not None and kind else 0
+        if marker and in_list and before.strip() and kind and numbered and not line[0].isspace():
+            if number not in (count, count + 1):
+                marker = None  # a wrapped sentence: "10. Above" inside item 1
+        if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
+            if not line[0].isspace():
+                numbered, count = kind, number
+            line, in_list = line[marker.end() :], True
+        elif line.strip() and not line.startswith((" ", "\t")):
+            in_list = False
+        out.append(_normalize_quote(line))
+        before = line
+    return out
+
+
+def _quote_in(passage: str, body: str) -> bool:
+    """True when *passage* is on the page as written, or as its lines read with
+    their list markers taken off. Lines must follow one another: a skipped,
+    moved or added one is not a quote, and nothing is read across a rule line."""
+    wanted = _normalize_quote(passage)
+    if not wanted or _ONLY_MARKER_RE.fullmatch(wanted):
+        return False
+    return any(
+        wanted in _normalize_quote(part)
+        or bool(_whole_lines_matching(_joined_lines(part), wanted))
+        for part in _RULE_LINE_RE.split(body)
+    )
+
+
+def _whole_lines_matching(lines: list[str], wanted: str) -> set[int]:
+    """The run of whole *lines* that reads *wanted*; empty unless there is one."""
+    kept = [(number, line) for number, line in enumerate(lines) if line]
+    found: list[set[int]] = []
+    for first in range(len(kept)):
+        text = ""
+        for last in range(first, len(kept)):
+            text = f"{text} {kept[last][1]}".strip()
+            if text == wanted:
+                found.append({number for number, _ in kept[first : last + 1]})
+            if not wanted.startswith(text):
+                break
+    return found[0] if wanted and len(found) == 1 else set()
+
+
 def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
     """True when the two passages are one on each page, listed in either order."""
     if len(passages) != 2:
         return False
-    first, second = (_normalize_quote(passage) for passage in passages)
-    a, b = _normalize_quote(body_a), _normalize_quote(body_b)
-    return (first in a and second in b) or (first in b and second in a)
+    first, second = passages
+    return (_quote_in(first, body_a) and _quote_in(second, body_b)) or (
+        _quote_in(first, body_b) and _quote_in(second, body_a)
+    )
 
 
 def _claims_missing(content: ContentRelationResult) -> bool:
@@ -959,19 +1027,31 @@ def _list_blocks(lines: list[str]) -> list[_ListBlock]:
 def _lines_quoted(lines: list[str], quote: str) -> set[int]:
     """The lines of a page that *quote* covers, wholly or in part. Empty when
     it is not there exactly once."""
+    covered = _lines_matching(lines, quote, _normalize_quote)
+    if covered is None:
+        covered = _whole_lines_matching(_joined_lines("\n".join(lines)), _normalize_quote(quote))
+    return covered or set()
+
+
+def _lines_matching(
+    lines: list[str], quote: str, normalise: Callable[[str], str]
+) -> set[int] | None:
+    """:func:`_lines_quoted` under one reading; None when it is not found."""
     pieces: list[str] = []
     spans: list[tuple[int, int, int]] = []
     position = 0
     for number, line in enumerate(lines):
-        piece = _normalize_quote(line)
+        piece = normalise(line)
         if not piece:
             continue
         pieces.append(piece)
         spans.append((position, position + len(piece), number))
         position += len(piece) + 1
-    text, wanted = " ".join(pieces), _normalize_quote(quote)
+    text, wanted = " ".join(pieces), normalise(quote)
     start = text.find(wanted)
-    if not wanted or start < 0 or text.find(wanted, start + 1) >= 0:
+    if not wanted or start < 0:
+        return None
+    if text.find(wanted, start + 1) >= 0:
         return set()
     end = start + len(wanted)
     return {number for first, last, number in spans if first < end and last > start}
@@ -1644,18 +1724,92 @@ def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: Compar
 
 
 def _page_hashes_match(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
-    return sorted(entry.basis.content_hashes, key=str) == sorted(
-        (content_hash(page_a.text), content_hash(page_b.text))
+    """True when the pages still hold what the row was decided on.
+
+    A comparator row stores a hash of each body, which is all the model is
+    shown, so a frontmatter edit changes nothing. A row written before
+    athenaeum#4226 stores a hash of each whole file and matches that way.
+    """
+    stored = sorted(entry.basis.content_hashes, key=str)
+    if stored == sorted((content_hash(page_a.body), content_hash(page_b.body))):
+        return True
+    return any(
+        stored == sorted((one, two))
+        for one in _earlier_text_hashes(page_a.text)
+        for two in _earlier_text_hashes(page_b.text)
     )
 
 
-def _is_outdated_drop(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
-    """True for a dropped conflict on a pair one of whose pages has since changed."""
-    return bool(
-        entry is not None
-        and _REORDER_DROP_SEPARATOR in (entry.separator or [])
-        and not _page_hashes_match(entry, page_a, page_b)
+#: Frontmatter that is added to a page after it was compared, one line a value.
+_ADDED_LATER_KEYS = (
+    "status",
+    "contradictions_detected",
+    "refines",
+    "merge_rejected_with",
+    "memory_class",
+    "last_audited",
+)
+
+
+def _earlier_text_hashes(text: str) -> set[str]:
+    """Hashes of *text* and of *text* before any later-added key was written.
+
+    A match proves the body is the one a full-text row was decided on.
+    """
+    head, fence, body = text.partition("\n---\n")
+    if not fence or not head.startswith("---\n"):
+        return {content_hash(text)}
+    blocks: list[tuple[str, list[str]]] = []
+    for line in head.split("\n")[1:]:
+        if blocks and line.startswith((" ", "\t", "-")):
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((line.partition(":")[0], [line]))
+    present = {key for key, _ in blocks if key in _ADDED_LATER_KEYS}
+    out = {content_hash(text)}
+    for dropped in [{key} for key in present] + [present]:
+        kept = [line for key, lines in blocks if key not in dropped for line in lines]
+        out.add(content_hash("\n".join(["---", *kept]) + fence + body))
+    return out
+
+
+def _distinct_needs_reopening(
+    entry: Any,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    registry: DimensionRegistry,
+    subject_ratified: bool,
+) -> str:
+    """Whether an engine-made ``distinct`` row is out of date (athenaeum#4226).
+
+    ``""`` keeps it. ``"free"`` means Gate 1 settles the pair again with no
+    model call; ``"paid"`` means the pages must be compared. A row from Gate 1
+    does not rest on the bodies, so it is out of date only once Gate 1 no
+    longer separates the pair. A row backed by a human answer is left alone.
+    """
+    version = str(entry.basis.comparator_version or "")
+    if not (
+        entry.verdict == VERDICT_DISTINCT
+        and entry.decided_by == DECIDED_BY
+        and version.startswith(("v1.gate1", "v1.gate2"))
+        and not entry.basis.coord_origins
+        and entry.basis.authority_basis == "implicit-superuser"
+    ):
+        return ""
+    from_gate1 = version.startswith("v1.gate1")
+    if not from_gate1 and (
+        None in entry.basis.content_hashes or _page_hashes_match(entry, page_a, page_b)
+    ):
+        return ""
+    rels = gate1_separator_relations(
+        registry, page_a.meta, page_b.meta, subject_ratified=subject_ratified
     )
+    settled = Relation.DISJOINT in rels.values() or declared_relationship(
+        _declared_relationship_facts(page_a), _declared_relationship_facts(page_b)
+    )
+    if settled:
+        return "" if from_gate1 else "free"
+    return "paid"
 
 
 def _last_try_was(entry: Any, reason: str, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
@@ -1665,6 +1819,65 @@ def _last_try_was(entry: Any, reason: str, page_a: ComparatorPage, page_b: Compa
         and entry.stale_reason == reason
         and _page_hashes_match(entry, page_a, page_b)
     )
+
+
+def _gate1_settles(
+    registry: DimensionRegistry,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    subject_ratified: bool,
+) -> bool:
+    """True when :func:`compare_pages` would decide the pair with no model call."""
+    rels = gate1_separator_relations(
+        registry, page_a.meta, page_b.meta, subject_ratified=subject_ratified
+    )
+    return Relation.DISJOINT in rels.values() or bool(
+        declared_relationship(
+            _declared_relationship_facts(page_a), _declared_relationship_facts(page_b)
+        )
+    )
+
+
+def pending_comparison(
+    previous: Any,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    registry: DimensionRegistry = DEFAULT_REGISTRY,
+    subject_ratified: bool = False,
+) -> str:
+    """Why a decided pair is owed a model call, or ``""`` when it is not.
+
+    ``"changed"``: a ``distinct`` verdict whose pages have since changed.
+    ``"retry"``: the second try of a conflict the first one did not show.
+    """
+    if previous is None or is_pii_flagged(page_a.meta) or is_pii_flagged(page_b.meta):
+        return ""
+    if not previous.stale:
+        if _is_legacy_prose_scope_verdict(previous):
+            return ""
+        need = _distinct_needs_reopening(previous, page_a, page_b, registry, subject_ratified)
+        return "changed" if need == "paid" else ""
+    if _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b) or not any(
+        _last_try_was(previous, reason, page_a, page_b)
+        for reason in (_MISQUOTED, CONFLICT_UNSUBSTANTIATED)
+    ):
+        return ""
+    return "" if _gate1_settles(registry, page_a, page_b, subject_ratified) else "retry"
+
+
+def backlog_rank(previous: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> int:
+    """``0`` when a body is known or dated to have changed, ``1`` otherwise.
+
+    A row holding one side's body hash was written from bodies, so the other
+    side's body moved. A full-text row cannot say, so a page's ``updated`` date
+    after the verdict stands in for it.
+    """
+    stored = set(previous.basis.content_hashes)
+    if stored & {content_hash(page_a.body), content_hash(page_b.body)}:
+        return 0
+    updated = max(str(page.meta.get("updated") or "")[:10] for page in (page_a, page_b))
+    return 0 if updated > str(previous.at) else 1
 
 
 def ledger_outcome(
@@ -1698,7 +1911,7 @@ def ledger_outcome(
     assert outcome.verdict is not None
     ruled = outcome.comparator_version in _RULING_VERSIONS
     hashes: list[str | None] = [
-        ruling_hash(page) if ruled else content_hash(page.text) for page in (page_a, page_b)
+        ruling_hash(page) if ruled else content_hash(page.body) for page in (page_a, page_b)
     ]
     basis = Basis(
         content_hashes=hashes,
@@ -1726,7 +1939,8 @@ def ledger_outcome(
         decided_by=decided_by,
     )
     if unshown:
-        entry.stale, entry.stale_reason = True, dropped
+        entry.stale = True
+        entry.stale_reason = _MISQUOTED if outcome.unlocated else dropped
     append_verdict(store, entry, lock=lock, location=location)
     return verdict
 
@@ -1747,6 +1961,9 @@ def record_comparison(
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
     reopen_declared_rejection: bool = False,
+    may_reopen_changed: bool = True,
+    may_retry_unshown: bool = True,
+    index: LedgerIndex | None = None,
     decided_by: str = DECIDED_BY,
     location: str | None = None,
 ) -> dict[str, Any]:
@@ -1759,6 +1976,14 @@ def record_comparison(
     handed in pages with that stamp lifted), so such a memoized verdict is
     re-decided instead of returned as fresh. Any other fresh verdict is
     still honoured.
+
+    An engine-made ``distinct`` verdict is compared again once a page changes
+    (athenaeum#4226). With *may_reopen_changed* False, a pair that would need a
+    model call for that is returned as ``skipped="waiting"`` (with the row's
+    ``at``, and ``waiting_for="changed"``) and nothing is called or written.
+    *may_retry_unshown* False does the same, with ``waiting_for="retry"``, for
+    the second try of a conflict the first one did not show: that try is the
+    one that can queue a question.
 
     *coord_origins* (issue athenaeum#1994, optional, ``None`` by default):
     an honest ``{dimension_name: answer_id}`` mapping naming, for every
@@ -1796,32 +2021,47 @@ def record_comparison(
     therefore without a second, redundant Gate 2 call).
     """
     pair_key = make_pair_key(page_a.id, page_b.id)
-    status = get_verdict_status(store, pair_key, location=location)
+    previous = (
+        index.lookup(pair_key)
+        if index is not None
+        else lookup_pair(store, pair_key, location=location)
+    )
     reopened: str | None = None
-    if status["decided"] and status["fresh"]:
+    if previous is not None and not previous.stale:
         # Issue athenaeum#2080: a legacy scope-separated ``distinct`` is not a
         # memoizable decision -- re-decide it under the fixed Gate 1.
-        if status["verdict"] == VERDICT_DISTINCT and _is_legacy_prose_scope_verdict(
-            lookup_pair(store, pair_key, location=location)
-        ):
+        if previous.verdict == VERDICT_DISTINCT and _is_legacy_prose_scope_verdict(previous):
             reopened = "legacy-gate1-scope"
         elif (
             reopen_declared_rejection
-            and status["verdict"] == VERDICT_DISTINCT
-            and _is_declared_rejection_verdict(lookup_pair(store, pair_key, location=location))
+            and previous.verdict == VERDICT_DISTINCT
+            and _is_declared_rejection_verdict(previous)
         ):
             reopened = "lapsed-merge-rejection"
-        elif _is_outdated_human_ruling(
-            lookup_pair(store, pair_key, location=location), page_a, page_b
-        ):
+        elif _is_outdated_human_ruling(previous, page_a, page_b):
             reopened = "page-changed-since-human-ruling"
-        elif _is_outdated_drop(lookup_pair(store, pair_key, location=location), page_a, page_b):
-            reopened = "page-changed-since-conflict-drop"
         else:
+            need = _distinct_needs_reopening(
+                previous, page_a, page_b, registry, subject_ratified
+            )
+            if need == "paid" and not may_reopen_changed:
+                return {
+                    "ok": True,
+                    "pair": pair_key,
+                    "verdict": previous.verdict,
+                    "skipped": "waiting",
+                    "reason": None,
+                    "outcome": None,
+                    "at": previous.at,
+                    "waiting_for": "changed",
+                }
+            if need:
+                reopened = "page-changed-since-distinct"
+        if reopened is None:
             return {
                 "ok": True,
                 "pair": pair_key,
-                "verdict": status["verdict"],
+                "verdict": previous.verdict,
                 "skipped": "fresh",
                 "reason": None,
                 "outcome": None,
@@ -1843,16 +2083,46 @@ def record_comparison(
             "outcome": None,
         }
 
-    previous = lookup_pair(store, pair_key, location=location)
-    if _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b):
+    # A pair Gate 1 or a declaration now settles costs no call, so neither
+    # return below may hold it back.
+    free = bool(previous is not None and previous.stale) and _gate1_settles(
+        registry, page_a, page_b, subject_ratified
+    )
+    if not free and _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b):
         # Asked twice about these pages already: not again until one changes.
         return {
             "ok": False,
             "pair": pair_key,
             "verdict": None,
-            "skipped": None,
+            "skipped": "unstated",
             "reason": CONFLICT_UNSUBSTANTIATED,
             "outcome": None,
+        }
+
+    first_try = next(
+        (
+            reason
+            for reason in (_MISQUOTED, CONFLICT_UNSUBSTANTIATED)
+            if _last_try_was(previous, reason, page_a, page_b)
+        ),
+        None,
+    )
+    if (
+        first_try
+        and not free
+        and previous is not None
+        and previous.stale
+        and not may_retry_unshown
+    ):
+        return {
+            "ok": True,
+            "pair": pair_key,
+            "verdict": previous.verdict,
+            "skipped": "waiting",
+            "reason": None,
+            "outcome": None,
+            "at": previous.at,
+            "waiting_for": "retry",
         }
 
     outcome = compare_pages(
@@ -1874,14 +2144,13 @@ def record_comparison(
             "outcome": None,
         }
 
-    if outcome.dropped_conflict == CONFLICT_UNSUBSTANTIATED and _last_try_was(
-        previous, CONFLICT_UNSUBSTANTIATED, page_a, page_b
-    ):
-        # Two tries on unchanged pages is enough. A misquoted conflict goes to
-        # a human; one with no stated claims is not a question (athenaeum#4158).
+    if outcome.dropped_conflict == CONFLICT_UNSUBSTANTIATED and first_try:
+        # Two tries on unchanged pages is enough. A conflict either try stated
+        # claims for goes to a human; one neither did is not a question
+        # (athenaeum#4158).
         outcome = (
             replace(outcome, dropped_conflict="", queue_only=True)
-            if outcome.unlocated
+            if outcome.unlocated or first_try == _MISQUOTED
             else replace(outcome, dropped_conflict=_CLAIMS_NOT_STATED)
         )
 
@@ -1925,6 +2194,7 @@ __all__ = [
     "CompareOutcome",
     "ContentRelation",
     "ContentRelationResult",
+    "backlog_rank",
     "begin_content_relation_unavailable_tracking",
     "compare_pages",
     "content_relation",
@@ -1933,5 +2203,6 @@ __all__ = [
     "ledger_outcome",
     "page_from_path",
     "page_from_text",
+    "pending_comparison",
     "record_comparison",
 ]

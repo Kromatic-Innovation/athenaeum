@@ -10,6 +10,7 @@ human decision queue. This guide is about clearing that queue.
 
 ```bash
 athenaeum decisions count            # "7 decisions pending (3 questions, 4 merges; oldest 30d)"
+#   with more: "1 decision pending (0 questions, 1 merge); 2 more cannot be answered yet; oldest pending 30d"
 athenaeum decisions list --json      # both queues, each tagged type, oldest first; held answers last
 athenaeum decisions next             # the single oldest decision
 ```
@@ -31,6 +32,13 @@ question was put again, or stamped earlier by a host whose clock is behind, is
 refused. A change of accent, bold or an HTML comment on a page counts as a
 change.
 
+An answer changes only the files a question may change: the Markdown pages and
+notes of the store's wikis, declared surfaces, raw folders and intake roots, as
+discovery reads them. A question that names another file is held with the reason;
+change `held` to `waived` on that line to archive it without a write. A declared
+surface is trusted as a whole, so if its folder contains another athenaeum store,
+questions in this store can change that store's pages too.
+
 To see only what is worth your attention right now, ask for the digest:
 
 ```bash
@@ -41,7 +49,10 @@ athenaeum decisions digest --json    # the same, machine-readable
 The digest counts everything pending and held, offers at most four decisions
 at a time (`decisions.digest_batch_size`), and never offers a held decision or
 one of a type that cannot yet be answered (those are counted as
-`unanswerable_total`). Per-type daily caps in `decisions.surface_caps` (audit
+`unanswerable_total`). A merge
+whose source files cannot be read, or are named only by identifiers and have no
+text, is not offered either: it is counted in `not_offered_total`, named in the
+headline and in `decisions count`, and `decisions list` prints why. Per-type daily caps in `decisions.surface_caps` (audit
 items default to three a day) limit what is offered, never what you may answer;
 a cap is spent by that type's answers today. Its `digest_id` changes only when
 the offered decisions change, so a host can notify only on change. The MCP tool
@@ -141,6 +152,10 @@ block like:
 **Conflict type**: principled
 **Description**: Prior wiki says Series A; the 2026-04 raw file implies Series B.
 ```
+
+A block typed `principled_unverified` is a merge conflict the model flagged
+without quoting a passage from both the page and the new observation. Check
+both texts before answering; you answer it the same way.
 
 Resolve it one of two ways.
 

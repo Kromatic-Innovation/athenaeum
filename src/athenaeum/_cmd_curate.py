@@ -26,8 +26,10 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     exit_when_compile_disabled,
+    wiki_root_location,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import DEFAULT_ADAPTER_NAME
 from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
@@ -64,8 +66,8 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
-        "and must be inside it.",
+        help="Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). "
+        "Needs --knowledge-root, and must be inside it.",
     )
     dedupe_persons.add_argument(
         "--knowledge-root",
@@ -177,10 +179,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         )
         return 2
 
+    # athenaeum#4272: --knowledge-root alone means its own wiki/, never the default one.
+    given_root = getattr(args, "knowledge_root", None)
+    wiki_arg = args.wiki_root
+    if wiki_arg is None and given_root is not None:
+        wiki_arg = given_root / "wiki"
+
     # athenaeum#3646: one store owns one wiki; refuse before any read or write.
     refused_wiki = _refuse_external_wiki_root(
         "dedupe persons",
-        args.wiki_root,
+        wiki_arg,
         getattr(args, "knowledge_root", None),
         requires_store=True,
     )
@@ -188,16 +196,35 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         return refused_wiki
 
     wiki_root = _local_storage.probe(
-        (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
+        (wiki_arg or Path("~/knowledge/wiki")).expanduser()
     ).resolved
+    # athenaeum#3919: an explicit --wiki-root names a location of the --knowledge-root
+    # store, checked before a store is opened on its parent.
+    location: str | None = None
+    if wiki_arg is not None:
+        from athenaeum.storage import facade_for
+
+        named = _local_storage.probe(args.knowledge_root.expanduser()).resolved
+        location = wiki_root_location("dedupe persons", facade_for(named), wiki_arg)
+        if location is None:
+            return 1
+
     # athenaeum#3919: the store opened below is the one at ``wiki_root.parent``, and the
     # merge reads and writes that store's own wiki. A folder with another name (after
     # symlinks are resolved, so a default wiki linked elsewhere too) is not its wiki,
     # and no store is made over a bare folder any more.
-    if wiki_root.name != "wiki":
+    # A surface is not the store's own wiki either, whatever its folder is named.
+    if wiki_root.name != "wiki" or location not in (None, DEFAULT_ADAPTER_NAME):
+        named_folder = (wiki_arg or Path("~/knowledge/wiki")).expanduser()
+        advice = "pass --wiki-root <knowledge-root>/wiki."
+        if _local_storage.probe(named_folder).is_symlink:
+            advice = (
+                f"{named_folder} is a link to {wiki_root}, and a linked wiki folder is not "
+                "accepted: make it a real folder."
+            )
         print(
             f"error: `dedupe persons` wiki folder {wiki_root} is not a store's wiki/ "
-            "folder: pass --wiki-root <knowledge-root>/wiki.",
+            f"folder: {advice}",
             file=sys.stderr,
         )
         return 1
@@ -371,6 +398,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
+    stop: dict[str, Any] = {}
     try:
         results = propose_wiki_page_merges(
             store,
@@ -379,6 +407,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             client=client,
             lock=None if isinstance(lock, int) else lock,
+            out_stop=stop,
         )
     finally:
         if lock is not None and not isinstance(lock, int):
@@ -391,6 +420,13 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     for r in results:
         action = r.get("action", "preview")
         print(f"  - {r['pair']}: verdict={r['verdict']} action={action}")
+    if stop.get("reason", "completed") != "completed":
+        print(
+            f"Stopped early ({stop['reason']}): "
+            f"{stop.get('pairs_remaining', 0)} pair(s) not examined."
+        )
+    if stop.get("pairs_waiting"):
+        print(f"{stop['pairs_waiting']} pair(s) wait for a later run.")
     return 0
 
 

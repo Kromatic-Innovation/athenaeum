@@ -15,11 +15,18 @@ from athenaeum import drain, librarian, storage
 from athenaeum.cli import main
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.corrections import find_correction_batches
-from athenaeum.intake import check_raw_retention, discover_raw_files
+from athenaeum.intake import (
+    check_raw_retention,
+    discover_raw_files,
+    discover_shape_rule_extra_intake_files,
+)
 from athenaeum.intake_audit import find_unclaimed_raw_files
 from athenaeum.librarian import run
 from athenaeum.storage import content_reader_for
-from tests.test_librarian_deadline import _seed_knowledge_root
+from tests.test_librarian_deadline import (
+    _seed_knowledge_root,
+    _writing_process_one_factory,
+)
 
 _IN_FOLDER = "notes/20261201T000000Z-bbbb2222.md"
 _DEEPER = "notes/deep/20261201T000000Z-cccc3333.md"
@@ -251,3 +258,225 @@ def test_every_phase_of_a_run_is_handed_the_folder(
     root = _knowledge_root(tmp_path)
     _compiled_refs(monkeypatch, root, root / "raw" / "notes")
     assert handed == {name: {"notes"} for name in walks}
+
+
+_LIST = "# Deferred work\n\n## Deferred raw files\n\n- other/20261201T000000Z-dddd4444.md\n"
+
+
+@pytest.mark.parametrize("kind", ["clean", "empty", "cluster-only", "merge-only", "budget"])
+def test_sub_folder_run_leaves_the_deferred_work_list_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    root = _knowledge_root(tmp_path)
+    manifest = root / "wiki" / librarian.DEFERRED_MANIFEST_NAME
+    manifest.write_text(_LIST, encoding="utf-8")
+    (root / "raw" / "empty").mkdir()
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
+    kwargs: dict = {
+        "clean": {},
+        "empty": {},
+        "cluster-only": {"cluster_only": True},
+        "merge-only": {"merge_only": True},
+        "budget": {"max_api_calls": 0},
+    }[kind]
+    held = storage.facade_for(root)
+    code = run(
+        raw_store=root / "raw" / ("empty" if kind == "empty" else "notes"),
+        wiki_store=root / "wiki",
+        store=root,
+        max_runtime=0,
+        **kwargs,
+    )
+    # A run that stops on its budget does not exit 0.
+    assert held and (kind == "budget" or code == 0)
+    assert manifest.read_text(encoding="utf-8") == _LIST
+
+
+def test_a_clean_whole_run_still_removes_the_deferred_work_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _knowledge_root(tmp_path)
+    manifest = root / "wiki" / librarian.DEFERRED_MANIFEST_NAME
+    manifest.write_text(_LIST, encoding="utf-8")
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
+    held = storage.facade_for(root)
+    assert run(raw_store=held, wiki_store=held, store=held, max_runtime=0) == 0
+    assert not manifest.exists()
+
+
+@pytest.mark.parametrize("command", [["run"], ["run", "--dry-run"], ["drain"]])
+@pytest.mark.parametrize("target", ["nots", "notes/20261201T000000Z-bbbb2222.md"])
+def test_a_raw_root_that_is_not_a_folder_is_refused_before_any_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    target: str,
+) -> None:
+    root = _knowledge_root(tmp_path)
+
+    def never(*args, **kwargs):
+        raise AssertionError("work started")
+
+    monkeypatch.setattr("athenaeum.librarian.run", never)
+    monkeypatch.setattr("athenaeum._cmd_run.run", never, raising=False)
+    monkeypatch.setattr(drain, "run_drain", never)
+    extra = ["--max-usd", "1", "--yes"] if command == ["drain"] else []
+    args = [*command, "--knowledge-root", str(root), "--raw-root", str(root / "raw" / target)]
+    assert main([*args, *extra]) == 1
+    err = capsys.readouterr().err
+    assert err.count("error:") == 1
+    assert "not an existing, readable folder" in err
+
+
+@pytest.mark.parametrize("folder", ["answers", "_stores", "notes/deep/deeper", "empty"])
+def test_a_folder_a_run_reads_nothing_in_says_so_and_exits_zero(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, folder: str
+) -> None:
+    root = _knowledge_root(tmp_path)
+    (root / "raw" / folder).mkdir(parents=True, exist_ok=True)
+    args = ["run", "--knowledge-root", str(root), "--raw-root", str(root / "raw" / folder)]
+    with caplog.at_level("INFO"):
+        assert main(args) == 0
+    said = [r for r in caplog.records if f"under raw/{folder}" in r.getMessage()]
+    assert [r.levelname for r in said] == ["INFO"]
+
+
+def test_drain_names_the_folder_it_found_empty(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _knowledge_root(tmp_path)
+    (root / "raw" / "empty").mkdir()
+    args = ["drain", "--knowledge-root", str(root), "--raw-root", str(root / "raw" / "empty")]
+    assert main([*args, "--max-usd", "1", "--yes"]) == 0
+    assert "under raw/empty is empty" in capsys.readouterr().out
+
+
+def test_extra_intake_roots_take_the_folder(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    for scope in ("scope-a", "scope-b"):
+        path = root / "raw" / "auto-memory" / scope / "note.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("A note.\n", encoding="utf-8")
+    config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    store = storage.facade_for(root)
+    reader = content_reader_for(root, config)
+
+    def scopes(folder: str | None) -> list[str]:
+        found = discover_shape_rule_extra_intake_files(
+            store, config, reader=reader, raw_folder=folder
+        )
+        return sorted(raw.path.parent.name for raw in found)
+
+    assert scopes(None) == ["scope-a", "scope-b"]
+    assert scopes("auto-memory/scope-a") == ["scope-a"]
+
+
+def test_the_audit_claims_the_batches_of_the_folder_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _knowledge_root(tmp_path)
+    envelope = (
+        '{"record": "batch", "schema_version": 1, "batch_id": "b1", "created_at": "2026-12-01"}\n'
+    )
+    (root / "raw" / "notes" / "batch.jsonl").write_text(envelope, encoding="utf-8")
+    handed: list[str | None] = []
+
+    def spy(*args, **kwargs):
+        handed.append(kwargs.get("raw_folder"))
+        return find_correction_batches(*args, **kwargs)
+
+    monkeypatch.setattr("athenaeum.intake_audit.find_correction_batches", spy)
+    store = storage.facade_for(root)
+    unclaimed = find_unclaimed_raw_files(store, store, {}, raw_folder="notes")
+    # Dropping the folder here changes no result, only which files are opened.
+    assert handed == ["notes"]
+    assert root / "raw" / "notes" / "batch.jsonl" not in [item.path for item in unclaimed]
+
+
+def test_one_run_takes_the_batches_and_rule_files_of_the_folder_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _knowledge_root(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        "librarian:\n  hold_unscreened_raw: false\n", encoding="utf-8"
+    )
+    rules = root / "rules"
+    rules.mkdir()
+    (rules / "drop.yaml").write_text(
+        "version: 1\nname: drop\nmode: live\ndisposition: drop\n"
+        "match:\n  format: jsonl\n  filename_glob: 'rec-*'\n",
+        encoding="utf-8",
+    )
+    envelope = (
+        '{"record": "batch", "schema_version": 1, "submitter": "%s", '
+        '"batch_id": "20260806T030000Z-1a2b3c4d", "created_at": "2026-08-06T03:00:00Z"}\n'
+    )
+    written: dict[str, list[Path]] = {}
+    for source in ("inside-monitor", "outside-monitor"):
+        folder = root / "raw" / source
+        folder.mkdir()
+        batch = folder / "20260806T140211Z-9f3ac1d2.jsonl"
+        batch.write_text(envelope % source, encoding="utf-8")
+        record = folder / "rec-20260806T140211Z-9f3ac1d2.jsonl"
+        record.write_text('{"status": "bounced"}\n', encoding="utf-8")
+        written[source] = [batch, record]
+    before = [path.read_bytes() for path in written["outside-monitor"]]
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
+    held = storage.facade_for(root)
+    code = run(
+        raw_store=root / "raw" / "inside-monitor",
+        wiki_store=root / "wiki",
+        store=root,
+        max_runtime=0,
+    )
+    assert held and code == 0
+    assert [path.exists() for path in written["inside-monitor"]] == [False, False]
+    assert [path.read_bytes() for path in written["outside-monitor"]] == before
+    rows = root / "wiki" / "_shape_rule_dispositions.jsonl"
+    said = rows.read_text(encoding="utf-8")
+    assert "inside-monitor" in said and "outside-monitor" not in said
+
+
+@pytest.mark.parametrize("folder", [None, "notes"])
+def test_the_owner_bridge_is_skipped_for_a_sub_folder_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str | None
+) -> None:
+    root = _knowledge_root(tmp_path)
+    assert main(["owner", "set", "--name", "Riley Quill", "--path", str(root)]) == 0
+    scope = root / "raw" / "auto-memory" / "_unscoped"
+    scope.mkdir(parents=True)
+    (scope / "user_coffee.md").write_text(
+        "---\nname: coffee\ndescription: a note\nmetadata:\n  type: user\n"
+        "claim_kind: fact\nbucket: durable\n---\nI prefer oat milk.\n",
+        encoding="utf-8",
+    )
+    calls: list[int] = []
+
+    def bridge(*args, **kwargs) -> int:
+        calls.append(1)
+        return 0
+
+    monkeypatch.setattr("athenaeum.librarian.bridge_owner_memories", bridge)
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
+    held = storage.facade_for(root)
+    run(
+        raw_store=root / "raw" / folder if folder else held,
+        wiki_store=root / "wiki",
+        store=root,
+        max_runtime=0,
+    )
+    assert held
+    assert calls == ([] if folder else [1])

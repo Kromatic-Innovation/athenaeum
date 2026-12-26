@@ -1040,24 +1040,74 @@ def is_about_the_request(error_type: str, message: str) -> bool:
     )
 
 
+_CUSTOM_ID = re.compile(r"^(t2|t3)-(\d+)(?:-([cm])\d+)?$")
+_REQUEST_KINDS = {"t2": "classify", "c": "create", "m": "merge"}
+#: The fault group of a batch whose every request errored alike.
+_WHOLE_BATCH = "*"
+
+
+def _kind_and_file(custom_id: str) -> tuple[str, str]:
+    """The request kind and the file a batch's *custom_id* names."""
+    match = _CUSTOM_ID.match(custom_id)
+    if match is None:
+        return "", custom_id
+    return match[3] or match[1], match[2]
+
+
 class BatchResults(dict[str, Any]):
-    """``{custom_id: Message | None}``, with why each ``errored`` one did."""
+    """``{custom_id: Message | None}``, with why each one without a message has none."""
 
     def __init__(self, results: Any = None) -> None:
         super().__init__(results or {})
-        #: ``custom_id -> (provider error type, message)``; a copy keeps them.
+        #: ``custom_id -> (provider error type or ``expired``/``canceled``, message)``;
+        #: a copy keeps them.
         self.errors: dict[str, tuple[str, str]] = dict(
             getattr(results, "errors", {})
         )
+        self._groups: dict[str, str] | None = None
 
-    @property
-    def fault(self) -> str:
-        """The error type all of a batch of two or more errored with, else ``""``.
+    def fault_of(self, custom_id: str) -> str:
+        """The group *custom_id*'s error is part of when it looks like no file's fault.
 
-        That points at the configuration or the provider, not at the files.
+        That is when every request of the batch errored alike over two or more
+        files, or else every request of its kind did: either points at the
+        configuration or the provider. ``""`` otherwise. The groups are worked out
+        at the first call, so ask only once the results are all in.
         """
-        types = {self.errors.get(cid, ("",))[0] for cid in self}
-        return types.pop() if len(self) >= 2 and len(types) == 1 else ""
+        if self._groups is None:
+            self._groups = self._fault_groups()
+        return self._groups.get(custom_id, "")
+
+    def requests(self) -> list[str]:
+        """Every request this read knows of.
+
+        A later read of a partly applied batch asks only for what is left, so a
+        request already applied may be named by its error alone (athenaeum#4258).
+        """
+        return sorted(set(self) | set(self.errors))
+
+    def _fault_groups(self) -> dict[str, str]:
+        """``custom_id -> group`` for every request in a fault group (athenaeum#4258)."""
+
+        def alike(custom_ids: list[str]) -> bool:
+            return (
+                len({_kind_and_file(cid)[1] for cid in custom_ids}) >= 2
+                and all(cid in self.errors for cid in custom_ids)
+                and len({self.errors[cid][0] for cid in custom_ids}) == 1
+            )
+
+        everything = self.requests()
+        if alike(everything):
+            return dict.fromkeys(everything, f"{id(self)}:{_WHOLE_BATCH}")
+        kinds: dict[str, list[str]] = {}
+        for cid in everything:
+            kinds.setdefault(_kind_and_file(cid)[0], []).append(cid)
+        return {
+            cid: f"{id(self)}:{kind}"
+            for kind, custom_ids in kinds.items()
+            if alike(custom_ids)
+            for cid in custom_ids
+        }
 
 
 def collect_batch_results(
@@ -1122,6 +1172,8 @@ def collect_batch_results(
                         str(getattr(error, "type", None) or "unknown"),
                         str(getattr(error, "message", None) or ""),
                     )
+                else:  # expired or canceled: the file waits for these too
+                    results.errors[entry.custom_id] = (str(rtype), "")
                 if out_result_types is not None and isinstance(rtype, str):
                     out_result_types[rtype] = out_result_types.get(rtype, 0) + 1
                 log.warning(
@@ -1134,12 +1186,22 @@ def collect_batch_results(
         raise BatchExecutionError(
             f"batch results failed ({description}): {exc}"
         ) from exc
-    if results.fault:
+    faulted: dict[str, str] = {}
+    for cid in results.requests():
+        group = results.fault_of(cid)
+        if group:
+            faulted[group.partition(":")[2]] = results.errors[cid][0]
+    for kind, error_type in sorted(faulted.items()):
+        every = kind == _WHOLE_BATCH or all(
+            _kind_and_file(cid)[0] == kind for cid in results.requests()
+        )
         log.warning(
-            "every request of batch %s errored with %s (%s, model %s): taken as a "
-            "configuration or provider fault, so its files wait and are not set aside",
+            "every %srequest of batch %s errored with %s (%s, model %s): taken as a "
+            "configuration or provider fault, so a file not already failing on its "
+            "own request waits and is not set aside",
+            "" if every else _REQUEST_KINDS.get(kind, kind) + " ",
             batch_id,
-            results.fault,
+            error_type,
             description,
             ", ".join(sorted({m for m in model_by_cid.values() if m})) or "unknown",
         )
@@ -1257,7 +1319,7 @@ def _note_request_error(
     """Record why the provider errored *st*'s request *cid*, if it did."""
     error = getattr(results, "errors", {}).get(cid)
     if error is not None:
-        fault = bool(getattr(results, "fault", ""))
+        fault = getattr(results, "fault_of", lambda _cid: "")(cid)
         result.request_errors[st.raw.ref] = (st.raw, *error, fault)
 
 
@@ -1376,9 +1438,9 @@ class BatchRunResult:
     #: Writes refused because the page lives on a ``read_only`` surface
     #: (athenaeum#2621); the raw file is retained, never deleted.
     read_only_refused: int = 0
-    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
-    #: file whose request the provider errored.
-    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+    #: athenaeum#4222: ``ref -> (raw, error type, message, fault group)`` per
+    #: file whose request got no message (see :meth:`BatchResults.fault_of`).
+    request_errors: dict[str, tuple[RawFile, str, str, str]] = field(
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
@@ -1703,8 +1765,14 @@ def process_batch_run(
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
     excluded_indexes: ExcludedIndexCache | None = None,
+    bounce_mark: "Callable[[RawFile], object] | None" = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
+
+    ``bounce_mark`` is the synchronous transport's Tier 0 bounce mark
+    (:func:`athenaeum.librarian.tier0_bounce_mark`), handed in because this module
+    does not import the librarian. A file it answers for is done with no model call
+    (athenaeum#765).
 
     ``audit_hook`` (issue athenaeum#1627): called as ``audit_hook(uid, path,
     meta, body)`` for a merge's TARGET page immediately before the merge
@@ -2011,6 +2079,19 @@ def process_batch_run(
                     st.updated_uids.append(su_outcome.uid)
                 st.done = True
                 continue
+
+            # athenaeum#765: the hard-bounce mark, as the synchronous path runs it.
+            if bounce_mark is not None:
+                try:
+                    marked = bounce_mark(raw) is not None
+                except Exception:  # one file's failure, as in the synchronous loop
+                    log.exception("Failed to process %s", raw.ref)
+                    st.failed = True
+                    continue
+                if marked:
+                    log.info("  T0 bounce-mark: %s marked non-deliverable", raw.ref)
+                    st.done = True
+                    continue
 
             # Issue athenaeum#2653: person-hint candidates (literal registry hits
             # plus the owner's reserved slot) from the SAME helper the sync
@@ -3096,6 +3177,7 @@ def process_batch_run(
                         location=location,
                         observations=action.observations,
                         existing_body=existing_body,
+                        source_text=st.raw.content,
                     )
                     escalations.append(esc)
                 if updated_body:
@@ -3225,6 +3307,7 @@ def process_batch_run(
                         location=location,
                         observations=action.observations,
                         existing_body=existing_body,
+                        source_text=st.raw.content,
                     )
                     escalations.append(esc)
                 if updated_body:
@@ -3553,9 +3636,9 @@ class BatchCollectResult:
     #: claim — the athenaeum#470 backlog-drain advisor must see them.
     collected_refs: list[str] = field(default_factory=list)
     #: Refs whose application failed; raw stays on disk, re-claimed next run.
-    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
-    #: file whose request the provider errored.
-    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+    #: athenaeum#4222: ``ref -> (raw, error type, message, fault group)`` per
+    #: file whose request got no message (see :meth:`BatchResults.fault_of`).
+    request_errors: dict[str, tuple[RawFile, str, str, str]] = field(
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)

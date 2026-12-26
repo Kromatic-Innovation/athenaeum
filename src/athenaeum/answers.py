@@ -149,6 +149,7 @@ def _read_versioned(path: Path) -> tuple[str | None, str | None]:
 
 def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
     """Write *text* to *path* atomically (parents are created); returns the new version."""
+    storage.refuse_if_moved(path)
     return _files_of(path).put(path.name, text.encode("utf-8"), expect=expect)
 
 
@@ -627,6 +628,61 @@ def mint_unique_block_id(
     return salt, candidate
 
 
+def is_quoted_heading(block: str) -> bool:
+    """Whether *block* is page text under its own ``## `` heading, not a question.
+
+    Old writers put page text into a question unfenced, so a heading in it cuts the
+    block (athenaeum#4248). Only a piece that is clearly no question counts: not
+    ``## [...]``, no ``Entity:`` or ``(from `` in the header, and no checkbox,
+    ``**Description**:`` or ``**Conflict type**:`` line.
+    """
+    lines = block.split("\n")
+    header = lines[0]
+    if not header.startswith("## ") or header[3:].lstrip().startswith("["):
+        return False
+    if "Entity:" in header or "(from " in header:
+        return False
+    return not any(
+        _CHECKBOX_RE.match(line.strip())
+        or line.strip().startswith(("**Description**:", "**Conflict type**:"))
+        for line in lines[1:]
+    )
+
+
+def join_question_blocks(parts: list[str]) -> str:
+    """*parts* (the file's title, then its blocks) as the file's text.
+
+    Page text under its own heading is written back below the block it follows, with
+    no divider between, so the two are never separated.
+    """
+    text = parts[0]
+    for part in parts[1:]:
+        text += ("\n\n" if is_quoted_heading(part) else "\n\n---\n\n") + part
+    return text + "\n"
+
+
+#: How many quoted headings the warning names.
+_NAMED_HEADINGS = 3
+
+
+def _report_quoted_headings(blocks: list[str]) -> None:
+    """One warning for a file's quoted headings, however many it holds."""
+    headings = [b.split("\n", 1)[0] for b in blocks if is_quoted_heading(b)]
+    if not headings:
+        return
+    key = hashlib.sha256("\n".join(headings).encode("utf-8")).hexdigest()[:12]
+    if key in _MALFORMED_BLOCK_WARNED:
+        return
+    _MALFORMED_BLOCK_WARNED.add(key)
+    log.warning(
+        "pending_questions: %d heading(s) inside question text are not question "
+        "headers; kept as written: %s",
+        len(headings),
+        ", ".join(repr(h[:60]) for h in headings[:_NAMED_HEADINGS])
+        + (", ..." if len(headings) > _NAMED_HEADINGS else ""),
+    )
+
+
 def _split_blocks(text: str) -> list[str]:
     """Split ``_pending_questions.md`` text into per-question blocks.
 
@@ -648,13 +704,15 @@ def _split_blocks(text: str) -> list[str]:
     fence-opener (a human answer may fence with any language, not just
     ```markdown), so the two sidecar splitters cannot diverge again.
     """
-    return split_blocks(
+    blocks = split_blocks(
         text,
         block_header_re=_ANY_H2_RE,
         fence_open_re=GENERIC_FENCE_OPEN_RE,
         recovery_header_re=_HEADER_RE,
         context="pending_questions",
     )
+    _report_quoted_headings(blocks)
+    return blocks
 
 
 def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
@@ -730,6 +788,8 @@ def _parse_block(
 
     header_match = _HEADER_RE.match(lines[0])
     if not header_match:
+        if is_quoted_heading(block_text):
+            return None  # counted once per file by `_split_blocks`
         # Issue athenaeum#2516: the pending-questions file is parsed many
         # times over the life of one process (e.g. a long-lived MCP server
         # answering repeated `decisions count`/`decisions list` calls) — one
@@ -1459,18 +1519,28 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
             continue
         candidate = Path(ref)
         resolved: Path | None = None
-        if candidate.is_absolute() and _file_present(candidate):
-            resolved = candidate
-        else:
-            for root in roots:
-                trial = root / ref
-                if _file_present(trial):
-                    resolved = trial
-                    break
+        try:
+            if candidate.is_absolute() and local.probe(candidate).is_file:
+                resolved = candidate
+            else:
+                for root in roots:
+                    trial = root / ref
+                    if local.probe(trial).is_file:
+                        resolved = trial
+                        break
+        except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+            raise
+        except (OSError, ValueError):
+            resolved = None  # a name the system cannot hold names no file
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
-        key = local.probe(resolved).resolved
+        found = local.probe(resolved)
+        key = found.resolved
+        # A link is followed: writing to its own path would replace the link
+        # with a file and leave the one it leads to as it was.
+        if found.is_symlink:
+            resolved = key
         if key in seen:
             continue
         seen.add(key)
@@ -1838,6 +1908,8 @@ def _writeback_source(
                 rationale=(
                     f"answered by agent:{pq.answered_by_agent} via pending question"
                     if pq.answered_by_agent
+                    else "answered by an unidentified answerer via pending question"
+                    if pq.answerer_unknown
                     else "human-ratified via pending-question answer"
                 ),
                 confidence=1.0,
@@ -1995,11 +2067,19 @@ def _dead_page_plan(
     )
     redirects: dict[Path, Path] = {}
     for path in paths:
-        if not local.probe(path).resolved.is_relative_to(wiki):
-            continue
+        inside = local.probe(path).resolved.is_relative_to(wiki)
         state = corrections.dead_page_state(path)
         if state is None:
             continue
+        if not inside:
+            # A page of another wiki is dead too (athenaeum#4044). Only a page is
+            # ever folded, and only a page has a uid: a raw memory is not judged.
+            if state != "folded" and not corrections.page_uid(path):
+                continue
+            return (
+                f"page {path.name} is {state} and is not in this wiki; nothing was written",
+                {},
+            )
         if acts_on_the_page:
             return (
                 f"page {path.name} is {state}, so the verdict {verdict!r} is not applied; "
@@ -2410,7 +2490,8 @@ def _apply_one_field_correction(
                 corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, retried next run
                 return "held", f"pending value could not be removed ({type(exc).__name__})"
-        return "rejected", f"operator rejected correction {parsed.correction_id}; no write"
+        who = "answerer unknown:" if pq.answerer_unknown else "operator"
+        return "rejected", f"{who} rejected correction {parsed.correction_id}; no write"
 
     # answer_token == "ratify"
     # athenaeum#3162: a configuration still setting the removed corrections
@@ -2439,6 +2520,10 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
+    elif pq.answerer_unknown:
+        # athenaeum#4044: it may be a person who gave no kind, so the value is
+        # protected as a person's; the source says nobody knows who answered.
+        ratified_source = f"user:pending-question:{pq.id}:answerer-unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -2576,6 +2661,8 @@ class IngestAnswersReport:
     #: One "<id> (<pages>): <effect>" per comparator ruling applied.
     rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
+    #: athenaeum#4044: one line per answer applied that a person should check.
+    notes: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
 
@@ -2789,7 +2876,7 @@ def _rewrite_primary_after_conflict(
             if original in archived:
                 continue
             kept.append(held_rewrites.get(original, block if pq is None else pq.raw_block))
-        body = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        body = join_question_blocks(["# Pending Questions", *kept])
         try:
             _write_text(pending_path, body, expect=version)
         except storage.ConflictError:
@@ -2809,6 +2896,7 @@ def ingest_answers(
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    on_names_changed: "Callable[[], None] | None" = None,
     answer_files: "Callable[[str], list[str]] | None" = None,
     comparator_stamper: "Callable[[PendingQuestion], str] | None" = None,
     edit: Any = None,
@@ -2879,6 +2967,8 @@ def ingest_answers(
             thread this through degrades safely rather than silently
             dropping the answer.
 
+        on_names_changed: called after a field correction is applied, since it
+            can add a page or change which names a page answers to.
         comparator_applier: Issue athenaeum#4158 — the same seam for a comparator
             pair's ``principled`` / ``ambiguous`` question; returns
             ``("applied" | "held", detail)``. ``None`` holds the block.
@@ -2943,6 +3033,9 @@ def ingest_answers(
                 source_roots.append(extra)
     except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
+
+    # A question acts only on files of its own store. Read once for the pass.
+    _may_act = storage.own_files(store, config=cfg)
 
     # athenaeum#3295: the checkbox answers are the recorded actor's, not the
     # librarian's; with no right to approve, none of them is applied.
@@ -3114,7 +3207,36 @@ def ingest_answers(
         # resolved` (before this class existed) has existing_state "held"
         # and is re-applied here on its next run.
         reingest_outcome: tuple[str, str] | None = None
-        if writeback_class == "reingest" and existing_state != "waived":
+        foreign: str | None = None
+        checked: dict[str, str] = {}
+        # A heading in an old question's unfenced text cuts the block there, so an
+        # answer written below it is not part of this block. With no answer above
+        # it, archiving would leave that answer behind in the queue file.
+        stranded = (
+            existing_state != "waived"
+            and not _answer_body(pq)
+            and block_index < len(blocks)
+            and is_quoted_heading(blocks[block_index])
+        )
+        acts_on_files = writeback_class in ("source", "reingest")
+        if acts_on_files and existing_state != "waived" and _answer_body(pq):
+            refs = _block_source_refs(pq)
+            if writeback_class == "reingest":
+                refs = [pq.source, *refs]  # read even when a compiled page is named
+            for path in _resolve_source_files(refs, source_roots):
+                storage.remember_checked(checked, path)
+                if not _may_act(path):
+                    foreign = (
+                        f"{path} is not a file a question may change; nothing was "
+                        "written to it"
+                    )
+                    break
+        if (
+            writeback_class == "reingest"
+            and existing_state != "waived"
+            and not foreign
+            and not stranded
+        ):
             reingest_outcome = _apply_reingest_answer(
                 pq,
                 store,
@@ -3131,7 +3253,14 @@ def ingest_answers(
                     pq.id,
                     reingest_outcome[1],
                 )
-        if writeback_class == "source" and existing_state != "waived":
+        if stranded:
+            will_hold, dead_hold = True, (
+                "no answer stands above a heading inside the question's text, and one "
+                "written below it would be left behind; write the answer above that heading"
+            )
+        elif foreign is not None:
+            will_hold, dead_hold = True, foreign
+        elif writeback_class == "source" and existing_state != "waived":
             hold_body = _answer_body(pq)
             hold_refs = _block_source_refs(pq)
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
@@ -3144,6 +3273,13 @@ def ingest_answers(
                         wiki_dir=pending_path.parent,
                         index_of=_wiki_index,
                     )
+                for survivor in redirects.values():
+                    storage.remember_checked(checked, survivor)
+                    if not _may_act(survivor):
+                        dead_hold = (
+                            f"{survivor} is not a file a question may change; nothing "
+                            "was written to it"
+                        )
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
             if in_store_wiki:
@@ -3164,6 +3300,8 @@ def ingest_answers(
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
+            elif on_names_changed is not None:
+                on_names_changed()
         elif writeback_class == "fold" and existing_state != "waived":
             if fold_applier is None:
                 fold_outcome = (
@@ -3207,6 +3345,7 @@ def ingest_answers(
                     report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
         refreshed = reworded = False
+        noted = None
         if existing_state == "held":
             noted = _NOTED_LINE_RE.search(pq.raw_block)
             reworded = bool(noted and noted.group("digest") != _answer_digest(pq))
@@ -3249,9 +3388,12 @@ def ingest_answers(
         # Write raw intake file — retry with a counter if the slug collides
         # within the same second (two answers resolved in the same run).
         # Skipped when provenance was already written on an earlier run
-        # (existing_state is "held" [refs now resolve] or "waived"), unless the
-        # answer was reworded since and no note is left to bring up to date.
-        if existing_state is None or (reworded and not refreshed):
+        # (existing_state is "held" [refs now resolve] or "waived"), unless no
+        # note is left to bring up to date and the answer was reworded since.
+        # A block held before ``**Noted**:`` cannot say, so it is noted again,
+        # except a re-ingest, whose own note carries the answer.
+        unsaid = reworded or (noted is None and writeback_class != "reingest")
+        if existing_state is None or (existing_state == "held" and unsaid and not refreshed):
             slug = _slugify(pq.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
@@ -3339,6 +3481,11 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
+                if outcome == "applied" and pq.answerer_unknown and report is not None:
+                    report.notes.append(
+                        f"{pq.id}: ratified, answerer unknown; the value is protected as a "
+                        "person's. Give --answerer-kind to record who answered"
+                    )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "applied":
@@ -3387,12 +3534,12 @@ def ingest_answers(
         elif writeback_class == "reingest":
             # Issue athenaeum#2705: applied above by `_apply_reingest_answer`
             # (never via _writeback_source -- the raw note it would annotate
-            # is consumed by design). Never "held".
+            # is consumed by design). Held only when it names another file.
             skip_writeback = True
             if existing_state == "waived":
                 if report is not None:
                     report.waived += 1
-            else:
+            elif not will_hold:
                 assert reingest_outcome is not None
                 outcome, detail = reingest_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
@@ -3488,20 +3635,40 @@ def ingest_answers(
             writes_wiki = shared.indexes_any(
                 _resolve_source_files(_block_source_refs(pq), source_roots)
             )
-            edited = _writeback_source(
-                pq,
-                source_roots,
-                client=client,
-                config=config,
-                usage=usage,
-                redirects=redirects,
-            )
+            with storage.checked_files(checked) as seen:
+                edited = _writeback_source(
+                    pq,
+                    source_roots,
+                    client=client,
+                    config=config,
+                    usage=usage,
+                    redirects=redirects,
+                )
             if report is not None:
                 report.files_written += edited
             # On an attempt, not on ``edited``: a write-back that raised
             # part-way returns 0.
             if writes_wiki:
                 shared.invalidate()  # a later correction reads the page as it is now
+            if seen.moved:
+                # A write refused because its file moved: the answer is not applied,
+                # so the question stays open rather than being archived.
+                if existing_state == "held":
+                    unanswered.append(pq)
+                else:
+                    held_line = (
+                        f"**Write-back**: held — {seen.moved[0]} moved since it was "
+                        f'checked as of {iso_ts}; change "held" to "waived" to archive '
+                        "without a write"
+                    )
+                    held_line = f"{one_line(held_line)}\n{_NOTED_PREFIX} {_answer_digest(pq)}"
+                    new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
+                    unanswered.append(replace(pq, raw_block=new_raw_block))
+                    held_rewrites[pq.raw_block] = new_raw_block
+                    primary_dirty = True
+                if report is not None:
+                    report.held += 1
+                continue
         if edited:
             log.info(
                 "answers: wrote ratified verdict back to %d source file(s) "
@@ -3635,7 +3802,7 @@ def ingest_answers(
     primary_parts = ["# Pending Questions"]
     for pq in unanswered:
         primary_parts.append(pq.raw_block)
-    primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+    primary_body = join_question_blocks(primary_parts)
     try:
         _write_text(pending_path, primary_body, expect=pending_version)
     except storage.ConflictError:
@@ -4178,7 +4345,10 @@ def resolve_by_id(
                 rewritten_blocks.append(pq.raw_block)
                 continue
             if pq.answered:
-                msg = f"question {question_id} already answered"
+                msg = (
+                    f"question {question_id} already answered; to change the answer, "
+                    f"edit it under that question in {pending_path}"
+                )
                 return {
                     "ok": False,
                     "error_code": "already_answered",
@@ -4206,7 +4376,7 @@ def resolve_by_id(
             }
 
         primary_parts = ["# Pending Questions", *rewritten_blocks]
-        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        primary_body = join_question_blocks(primary_parts)
         try:
             _write_text(pending_path, primary_body, expect=version)
         except storage.ConflictError:

@@ -25,6 +25,7 @@ from athenaeum.init import init_knowledge_dir
 from athenaeum.librarian import process_one
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
@@ -318,13 +319,11 @@ def test_remember_then_recall_round_trip_is_unchanged(
     kb = tmp_path / "knowledge"
     init_knowledge_dir(kb)
     result = remember_write(
-        kb / "raw",
+        facade_for(kb, ROUND_TRIP_CFG),
         fixture["content"],
         "sessions",
-        wiki_store=kb / "wiki",
         sources="user-stated:test",
         config=ROUND_TRIP_CFG,
-        knowledge_store=kb,
     )
     assert result.startswith("Saved to "), result
     raw_files = sorted(p for p in (kb / "raw" / "sessions").rglob("*") if p.is_file())

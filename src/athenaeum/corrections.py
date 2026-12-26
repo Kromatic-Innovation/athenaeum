@@ -1006,6 +1006,11 @@ def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | Non
     return landed.path, landed.reason
 
 
+def page_uid(path: Path) -> str:
+    """The ``uid`` a page declares, or ``""``."""
+    return str((_page_meta(path, None) or {}).get("uid") or "").strip()
+
+
 def dead_page_state(path: Path) -> str | None:
     """``folded``, ``superseded`` or ``retired``; ``None`` for a live page."""
     meta = _page_meta(path, None)
@@ -2655,7 +2660,13 @@ def _process_correction_record(
             verdict, reason = (
                 ("noop", "identical value (delta gate)")
                 if existing_value == value
-                else ("apply", "operator-ratified correction")
+                # athenaeum#4044: not said to be the operator's when nobody knows.
+                else (
+                    "apply",
+                    "ratified correction, answerer unknown"
+                    if str(ratified_source).endswith(":answerer-unknown")
+                    else "operator-ratified correction",
+                )
             )
         else:
             existing_fs = read_meta.get("field_sources")
@@ -4920,7 +4931,7 @@ def run_correction_phase(
     raw_location: str | None = None,
     raw_folder: str | None = None,
     wiki_location: str | None = None,
-    index: EntityIndex,
+    index: EntityIndex | Callable[[], EntityIndex],
     config: dict[str, Any] | None,
     escalate_one: Callable[[CorrectionRecordResult, BatchOutcome], bool],
     deadline_check: Callable[[], bool] | None = None,
@@ -5032,9 +5043,16 @@ def run_correction_phase(
         set() if dry_run else set(load_parked_corrections(wiki_store, location=wiki_location))
     )
 
-    for path, source, envelope in find_correction_batches(
+    batches = find_correction_batches(
         raw_store, location=raw_location, raw_folder=raw_folder
-    ):
+    )
+    if callable(index):
+        # athenaeum#4190: building it reads every page, so not for nothing.
+        if not batches and not parked_before_run:
+            return summary
+        index = index()
+
+    for path, source, envelope in batches:
         if deadline_check is not None and deadline_check():
             # §10.1: deadline checked at BATCH boundaries only -- never
             # mid-batch. Every remaining candidate (including this one) is

@@ -2763,6 +2763,73 @@ class TestEmbedTextsFallbackObservability:
         monkeypatch.setattr(search_module, "_EF_LOADED", False)
         monkeypatch.setattr(search_module, "_EMBED_TEXTS_NONE_WARNED", False)
 
+    def test_the_model_is_built_once_and_held_to_few_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#4190: chromadb's default function rebuilds it on every call."""
+        minilm = pytest.importorskip("chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2")
+        sessions: list[dict[str, Any]] = []
+        instances: list[Any] = []
+
+        class _Model:
+            DOWNLOAD_PATH, EXTRACTED_FOLDER_NAME = "d", "e"
+            ort = types.SimpleNamespace(
+                SessionOptions=types.SimpleNamespace,
+                GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
+                get_available_providers=lambda: [
+                    "CoreMLExecutionProvider",
+                    "CPUExecutionProvider",
+                ],
+                InferenceSession=lambda path, **kwargs: sessions.append(kwargs) or object(),
+            )
+
+            def __call__(self, texts: list[str]) -> list[list[float]]:
+                instances.append(self)
+                assert self.model
+                return [[1.0] for _ in texts]
+
+        monkeypatch.setattr(minilm, "ONNXMiniLM_L6_V2", _Model)
+        embedder = search_module._get_ef()
+
+        embedder(["one"])
+        embedder(["two"])
+
+        assert instances[0] is instances[1]
+        (session,) = sessions
+        assert session["sess_options"].intra_op_num_threads == 2
+        assert session["providers"] == ["CPUExecutionProvider"]
+
+        class _Replaced(_Model):
+            pass
+
+        monkeypatch.setattr(minilm, "ONNXMiniLM_L6_V2", _Replaced)
+        embedder(["three"])
+        assert isinstance(instances[2], _Replaced)
+
+    def test_a_batch_is_padded_to_its_longest_text(self) -> None:
+        """athenaeum#4190: chromadb pads every name to 256 tokens."""
+        padded: list[int] = []
+
+        class _Tokenizer:
+            def no_padding(self) -> None:
+                pass
+
+            def encode_batch(self, texts: list[str]) -> list[Any]:
+                return [types.SimpleNamespace(ids=t.split()) for t in texts]
+
+            def enable_padding(self, *, length: int, **_kwargs: Any) -> None:
+                padded.append(length)
+
+        class _Model:
+            tokenizer = _Tokenizer()
+
+            def _download_model_if_not_exists(self) -> None:
+                pass
+
+        search_module._pad_to_longest(_Model(), ["a b", "c d e", "f"])
+
+        assert padded == [3]
+
     def test_get_ef_warns_once_naming_exception_class_and_message(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

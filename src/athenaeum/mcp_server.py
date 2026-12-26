@@ -40,6 +40,8 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 
 from __future__ import annotations
 
+import contextlib
+import contextvars as _contextvars
 import functools
 import inspect
 import json
@@ -49,6 +51,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -111,6 +114,7 @@ from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     BackendKeyError,
     IndexedRoot,
     PageLocator,
@@ -231,28 +235,9 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
         "deferred": result.deferred,
         "applied": result.status == "applied",
         "apply_status": result.status,
+        "pending_write": bool(result.outcome and result.outcome.pending_write),
         "answer_file": str(result.path),
         "decision_id": decision_id,
-    }
-
-
-def _answers_layout_refusal() -> dict:
-    """The refusal when this server's raw tree is not its store's (athenaeum#3919).
-
-    The answer writers take ONE store and file the record under that store's own
-    ``raw/answers/``, so a server given a raw folder that is not that store's cannot write
-    one without filing it somewhere the server was not told to.
-    """
-    return {
-        "ok": False,
-        "error_code": "unsupported_layout",
-        "message": (
-            "this server's raw directory is not the raw directory of the store its wiki "
-            "belongs to, so a decision answer cannot be recorded here"
-        ),
-        "deferred": False,
-        "answer_file": None,
-        "decision_id": None,
     }
 
 
@@ -276,7 +261,7 @@ def _answer_record_kwargs(
     version, host ``unknown``) under whatever the caller supplied. *actor* is
     the athenaeum#2523 placeholder. It is dropped only for a named human
     answerer, whose id becomes the actor; an answerer of kind ``unknown``
-    keeps it, so a merge it decides is still stamped as human-originated
+    keeps it, so a merge it decides is stamped ``unknown:unattributed``
     rather than as a pipeline decision (and an ``agent`` answerer is stamped
     ``agent:<id>`` regardless, see ``decision_answers._decided_by``).
     """
@@ -878,6 +863,96 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
 
+#: What a remote caller is told of a failure nobody wrote a message for
+#: (athenaeum#4229): its text may name a path on this disk, so it is only logged.
+REMOTE_TOOL_FAILED = "athenaeum: the call failed; the server's log has the detail"
+
+#: Whether the tool call in progress came over HTTP.
+_REMOTE_CALL: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "athenaeum_remote_call", default=False
+)
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """``": <exc>"`` for a local caller, ``""`` for a remote one (athenaeum#4229)."""
+    if _REMOTE_CALL.get():
+        log.error("a remote call failed: %s", exc, exc_info=exc)
+        return ""
+    return f": {exc}"
+
+
+#: The tools whose answers are the store's own words, never rewritten. Each words
+#: its own answers about the server's disk.
+_CONTENT_TOOLS = frozenset({"recall", "read_entity", "enumerate_entities"})
+
+
+def _root_pattern(root: str) -> re.Pattern[str]:
+    """*root* where it stands as a path of its own, as itself or as a ``file://`` link.
+
+    No path or word character stands before it (a line break written as a JSON
+    escape does not count), and only ``/``, white space, a quote or the end follows,
+    perhaps after punctuation that closes a sentence or a bracket. A longer name that
+    merely contains it is some other place.
+    """
+    before = r"(?:(?<![\w])file://|(?<![\w./\\~-])|(?<=\\[ntr]))"
+    after = r"""(?:(?P<slash>/)|(?=[.,:;!?)\]>]*(?:[\s"'`\\]|$)))"""
+    return re.compile(before + re.escape(root) + after)
+
+
+def _sent_lines(value: Any) -> set[str]:
+    """Every line of every string in *value*, a call's arguments."""
+    if isinstance(value, str):
+        return {line.strip() for line in value.splitlines() if line.strip()}
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return {line for item in value for line in _sent_lines(item)}
+    return set()
+
+
+def _without_server_paths(
+    value: Any, roots: Sequence[tuple[str, str]], sent: Sequence[str] = ()
+) -> Any:
+    """*value* with each root of *roots* replaced, in every string it holds.
+
+    A line of *sent*, what the caller put in this very call, comes back as it was.
+    """
+    if isinstance(value, str):
+        for number, line in enumerate(sent):
+            value = value.replace(line, f"\x00{number}\x00")
+        for root, shown in roots:
+            value = _root_pattern(root).sub(
+                lambda m: shown if m["slash"] else shown.rstrip("/") or ".", value
+            )
+        for number, line in enumerate(sent):
+            value = value.replace(f"\x00{number}\x00", line)
+        return value
+    if isinstance(value, dict):
+        return {k: _without_server_paths(v, roots, sent) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_server_paths(v, roots, sent) for v in value]
+    return value
+
+
+def _is_unexpected_failure(exc: BaseException) -> bool:
+    """Whether *exc* is a failure nobody wrote a message for.
+
+    A ``ToolError`` the server raised itself, a refused scope, an unknown tool and an
+    argument that does not validate are messages. FastMCP wraps anything else a tool
+    raised in a ``ToolError`` caused by it.
+    """
+    from fastmcp.exceptions import FastMCPError, NotFoundError, ToolError
+    from pydantic import ValidationError
+
+    if isinstance(exc, ToolError):
+        cause = exc.__cause__
+        return cause is not None and not isinstance(cause, FastMCPError)
+    return not isinstance(exc, (FastMCPError, NotFoundError, ValidationError))
+
+
+#: What a call whose audit line cannot be written answers: no path, no detail.
+AUDIT_LOG_UNWRITABLE = "athenaeum: the call could not be recorded"
+
 #: The most entities one ``enumerate_entities`` call returns over HTTP (athenaeum#4229).
 #: Each one returned is a row in the access ledgers.
 REMOTE_ENUMERATE_CAP = 200
@@ -925,6 +1000,7 @@ def recall_search(
     tool_use_id: str | None = None,
     session_resolver: Any | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    contacts_pinned_off: bool = False,
 ) -> str:
     """Search the knowledge wiki for pages relevant to *query*.
 
@@ -1052,7 +1128,8 @@ def recall_search(
     top_k = min(top_k, _MAX_TOP_K)
 
     if not local.probe(wiki_path).is_dir:
-        return f"Wiki directory not found at {wiki_path}."
+        where = "" if _REMOTE_CALL.get() else f" at {wiki_path}"
+        return f"Wiki directory not found{where}."
 
     # Issue athenaeum#907: a handle-shaped query (an address, or a registry
     # handle framed as a question) answers by exact reverse lookup rather than
@@ -1073,6 +1150,7 @@ def recall_search(
         usage_classes=usage_classes,
         cache_dir=cache_dir,
         vault_read_allowed=vault_read_allowed,
+        contacts_pinned_off=contacts_pinned_off,
     )
     if handle_resolution is not None:
         # Issue athenaeum#1002: `contact_values[].source` can carry a raw
@@ -1122,6 +1200,7 @@ def entity_read(
     cache_dir: Path | None = None,
     sensitive_reads: bool = True,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    contacts_pinned_off: bool = False,
 ) -> str:
     """Read one entity's page by uid, with excluded-field inclusion gated by a flag.
 
@@ -1210,7 +1289,11 @@ def entity_read(
             reader=content_reader_for(knowledge_path, store_config),
         )
     except AmbiguousPageUidError as exc:
-        return json.dumps({"ok": False, "error": str(exc)}, indent=2)
+        error = str(exc)
+        if _REMOTE_CALL.get():  # athenaeum#4229: the text names files on this disk
+            log.error("a remote call failed: %s", exc)
+            error = f"uid {uid!r} resolves to pages on more than one indexed surface"
+        return json.dumps({"ok": False, "error": error}, indent=2)
     page_path = entity_index.get_by_uid(uid)
     if page_path is None:
         # athenaeum#1394: EntityIndex only scans `wiki_root`, so a `type:
@@ -1235,6 +1318,11 @@ def entity_read(
     _vault_page = pii.vault_page_holder(knowledge_store, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
+        wiki_folder = knowledge_path / "wiki"
+        if not local.probe(wiki_folder).is_dir:
+            where = "" if _REMOTE_CALL.get() else f" at {wiki_folder}"
+            error = f"Wiki directory not found{where}."
+            return json.dumps({"ok": False, "error": error}, indent=2)
         return json.dumps(
             {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
         )
@@ -1259,7 +1347,17 @@ def entity_read(
     # that changed, rather than by reading the whole surface for every request. A
     # surface that is not excluded is the wiki itself and is never indexed.
     excluded_index = None
-    if cache_dir is not None and is_excluded(surface_class, config):
+    from athenaeum.identity_resolution import contact_details_readable
+
+    # athenaeum#4229: decided before any record is looked up.
+    contacts_withheld = _vault_page is None and not contact_details_readable(
+        knowledge_store,
+        config,
+        surface_class,
+        vault_read_allowed,
+        pinned_off=contacts_pinned_off,
+    )
+    if not contacts_withheld and cache_dir is not None and is_excluded(surface_class, config):
         from athenaeum.identity_resolution import prepare_excluded_index
 
         excluded_index = prepare_excluded_index(
@@ -1280,6 +1378,7 @@ def entity_read(
         include_excluded=include_excluded,
         usage_classes=usage_classes,
         entity_index=entity_index,
+        contacts_withheld=contacts_withheld,
     )
     if result is None:
         return json.dumps(
@@ -1290,6 +1389,8 @@ def entity_read(
     # value straight from a bare YAML date — coerce it to ISO-8601 rather
     # than letting `json.dumps` raise on it.
     payload = result.to_dict()
+    if contacts_withheld:
+        payload["contact_details_withheld"] = True
     if not sensitive_reads:
         # Issue athenaeum#2383: say the pin acted. Without this, a withheld
         # read is indistinguishable from an entity with no excluded record,
@@ -2294,7 +2395,7 @@ def _recall_via_backend(
         # athenaeum#489: a degraded/unavailable index must surface as an explicit,
         # actionable error — never as silently-wrong flat-scored hits.
         return (
-            f"recall index unavailable: {exc} "
+            f"recall index unavailable{_failure_detail(exc) or '.'} "
             "Rebuild it with `athenaeum reindex` and retry."
         )
 
@@ -3123,11 +3224,11 @@ def _refresh_extra_root_index(
 
 
 def remember_write(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     content: str,
     source: str = "claude-session",
     *,
-    wiki_store: storage.StoreArg | None = None,
+    wiki_location: str | None = None,
     sources: str | dict | None = None,
     screening: dict | None = None,
     bucket: str | None = None,
@@ -3137,22 +3238,20 @@ def remember_write(
     explicit_request: bool = False,
     audit_transport: str = "stdio",
     config: dict | None = None,
-    knowledge_store: storage.StoreArg | None = None,
 ) -> str:
     """Save a piece of knowledge to the raw intake directory.
 
     Args:
-        store: The store, or the path of its raw intake tree.
+        store: The open store of the knowledge root. The raw file lands in its raw
+            intake tree. A path raises :class:`TypeError`.
         content: Markdown body. May already contain a YAML frontmatter
             block — in that case provenance keys merge into it. If no
             frontmatter is present, one is prepended.
         source: SESSION identifier (legacy parameter name). Used to pick
             the ``raw/<session>/`` subdirectory the file lands in.
             **Not** the per-claim provenance source — see ``sources``.
-        wiki_store: Optional wiki, for path-traversal guards and the override
-            audit: a store (its default wiki), or the wiki folder's path, which
-            resolves as a ``wiki_root`` would. A store passed as *store* with no
-            *wiki_store* stands for its own wiki.
+        wiki_location: The location of *store* that holds the wiki, for the
+            path-traversal guard and the override audit. ``None`` is its default wiki.
         sources: Per-claim provenance (issue athenaeum#90, design-lock §4 in
             ``docs/design/provenance-shape.md``). Three accepted shapes:
 
@@ -3263,12 +3362,10 @@ def remember_write(
     (:func:`athenaeum.storage.value_routing.screen_note_for_intake`). A routed value
     goes to its vault first and the raw carries a pointer; a discarded value is
     replaced by the fixed marker. A vault failure returns an ``Error:`` string and
-    writes nothing. *config* / *knowledge_store* (default: the store's root, else the
-    parent of the wiki folder, else of the raw folder) say which rules; with none that
-    apply the raw is byte-identical to what was written before. *knowledge_store* is a
-    store or a knowledge root's path; the raw folder may sit apart from it.
+    writes nothing. *config* and the store's knowledge root say which rules; with none
+    that apply the raw is byte-identical to what was written before.
 
-    When a wiki is known (*wiki_store*, or *store* itself) and the final raw
+    When the final raw
     carries the explicit-remember marker (stamped by *explicit_request* or
     already in *content*'s own frontmatter) AND a ``never`` rule matches it, one ``override`` audit
     record is appended BEFORE the raw is written; if that append fails the
@@ -3278,22 +3375,10 @@ def remember_write(
     Returns:
         Confirmation message with the file path, or an error string.
     """
-    if store is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    # The raw folder may sit apart from the wiki's store (the MCP server's raw intake
-    # directory), so each folder resolves from its own argument (athenaeum#3919).
-    raw_res = storage.resolve_store_arg(store, "raw_root")
-    raw_path = raw_res.store.directory("raw", location=raw_res.location)
-    wiki_path: Path | None = None
-    if wiki_store is not None:
-        wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
-        wiki_path = wiki_res.store.directory("wiki", location=wiki_res.location)
-    elif isinstance(store, StorageFacade):
-        wiki_path = store.directory("wiki")
-    knowledge_path: Path | None = None
-    if knowledge_store is not None:
-        knowledge_res = storage.resolve_store_arg(knowledge_store, "knowledge_root")
-        knowledge_path = knowledge_res.store.directory()
+    store = _required_store(store, "remember_write")
+    raw_path = store.directory("raw")
+    wiki_path = store.directory("wiki", location=wiki_location)
+    store_root = store.directory()
     if len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES:
         return f"Error: content exceeds {_MAX_CONTENT_BYTES // (1024 * 1024)} MB limit."
 
@@ -3368,12 +3453,9 @@ def remember_write(
         target_dir == raw_root_resolved or target_dir.is_relative_to(raw_root_resolved)
     ):
         return "Error: path traversal detected \u2014 writes are restricted to raw/."
-    if wiki_path:
-        wiki_root_resolved = local.probe(wiki_path).resolved
-        if target_dir == wiki_root_resolved or target_dir.is_relative_to(
-            wiki_root_resolved
-        ):
-            return "Error: writes to wiki/ are not allowed."
+    wiki_root_resolved = local.probe(wiki_path).resolved
+    if target_dir == wiki_root_resolved or target_dir.is_relative_to(wiki_root_resolved):
+        return "Error: writes to wiki/ are not allowed."
 
     # Intake screening (issue athenaeum#320): classify sensitive content and resolve the
     # read-time `access:` label (athenaeum#312) to stamp BEFORE the single append-only
@@ -3389,19 +3471,6 @@ def remember_write(
     # athenaeum#3175: route / discard BEFORE the raw note exists. The label above
     # was resolved on the original text (so a routed value still raises the
     # note's access label); the vault write happens here, the raw write below.
-    if knowledge_path is not None:
-        store_root = knowledge_path
-    elif isinstance(store, StorageFacade):
-        store_root = store.directory()
-    else:
-        store_root = wiki_path.parent if wiki_path is not None else raw_path.parent
-    # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
-    # and the raw write, so both writers find the store that owns their directory and a
-    # memory-configured location (a vault, or the raw store) is written in memory
-    # instead of on disk. Opened on demand from the config and root the screening uses;
-    # ``facade_for`` returns a live one when a caller holds it.
-    store_config = config
-    held = store if isinstance(store, StorageFacade) else facade_for(store_root, store_config)
     # athenaeum#3878: the import sits OUTSIDE the ``try`` whose handler names
     # ``SensitivityRoutingError``. Inside it, a failing import left the name unbound and
     # the handler's own lookup raised ``UnboundLocalError``, masking the real failure.
@@ -3412,7 +3481,7 @@ def remember_write(
             screen_note_for_intake,
         )
     except Exception as exc:  # noqa: BLE001 - any import-time failure must fail closed
-        return f"Error: value routing unavailable, nothing was written: {exc}"
+        return f"Error: value routing unavailable, nothing was written{_failure_detail(exc)}"
 
     try:
         screened_content = screen_note_for_intake(
@@ -3421,7 +3490,7 @@ def remember_write(
             knowledge_root=store_root,
         )
     except SensitivityRoutingError as exc:
-        return f"Error: value routing failed, nothing was written: {exc}"
+        return f"Error: value routing failed, nothing was written{_failure_detail(exc)}"
 
     replaced_notes: list[str] = []
     # athenaeum#3293: the engine writes `athenaeum_source`; a caller's own is dropped, and
@@ -3442,22 +3511,12 @@ def remember_write(
         extras,
         screened_access=screened_access,
     )
-    if wiki_path is not None:
-        # A store given alone names its default wiki, so the audit reads it from the
-        # store (athenaeum#3919); a wiki given by its own keyword resolves to the store
-        # and location it stands for.
-        if isinstance(store, StorageFacade) and wiki_store is None:
-            audit_store, audit_location = store, None
-        else:
-            audit_res = storage.resolve_store_arg(wiki_path, "wiki_root")
-            audit_store, audit_location = audit_res.store, audit_res.location
-        override_error = _audit_relevance_override(
-            audit_store, final_content, audit_transport, location=audit_location
-        )
-        if override_error:
-            return override_error
+    override_error = _audit_relevance_override(
+        store, final_content, audit_transport, location=wiki_location
+    )
+    if override_error:
+        return override_error
     filepath = write_raw_intake(target_dir, final_content)
-    del held
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
     # any frontmatter the server replaced rides on following ``Note:`` lines.
     return "\n".join([f"Saved to {filepath}", *(f"Note: {n}" for n in replaced_notes)])
@@ -3482,6 +3541,16 @@ def _corpus_relative_saved_reply(
     return f"Saved to {shown.as_posix()}{sep}{rest}"
 
 
+def _acting_as_the_operator() -> "AbstractContextManager[Any]":
+    """Run a block as the operator: the engine reading its own files, keeping the request id."""
+    from athenaeum import access
+    from athenaeum.request_context import acting_as, current_caller
+
+    outer = current_caller()
+    request_id = (outer.request_id if outer is not None else None) or "served-request"
+    return acting_as(access.context.cli(request_id=request_id))
+
+
 def _audit_relevance_override(
     store: storage.StorageFacade,
     final_content: str,
@@ -3496,7 +3565,33 @@ def _audit_relevance_override(
     adds the transport and the clock. Returns an ``Error:`` string when the
     audit record cannot be written (fail closed: no unaudited override), else
     ``None``. An absent or invalid policy file means nothing can match.
+
+    A sender who may write and not read is refused the policy file. The override
+    still happens at compile, so the audit is then made as the engine's own act, as
+    the operator.
     """
+    from athenaeum.relevance_policy import EXPLICIT_REMEMBER_KEY
+
+    try:
+        return _record_matching_override(store, final_content, transport, location=location)
+    except storage.AccessDenied:
+        if EXPLICIT_REMEMBER_KEY not in final_content:
+            return None
+    with _acting_as_the_operator():
+        try:
+            return _record_matching_override(store, final_content, transport, location=location)
+        except storage.AccessDenied:
+            return "Error: relevance override could not be audited; nothing was saved."
+
+
+def _record_matching_override(
+    store: storage.StorageFacade,
+    final_content: str,
+    transport: str,
+    *,
+    location: str | None,
+) -> str | None:
+    """:func:`_audit_relevance_override` as the ambient caller."""
     from athenaeum.relevance_policy import (
         RelevancePolicyError,
         gate_raw_content,
@@ -3506,6 +3601,8 @@ def _audit_relevance_override(
 
     try:
         policy = load_relevance_policy(store, location=location)
+    except storage.AccessDenied:
+        raise
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -3817,7 +3914,9 @@ def read_entity_tool_docstring() -> str:
         default ``False``, each withheld field is reported as a redaction
         marker (naming the field and that a value exists, never the value)
         rather than silently omitted — so an entity with a withheld field and
-        an entity with no such field at all stay distinguishable. With
+        an entity with no such field at all stay distinguishable. A caller with no
+        read right on the records gets ``contact_details_withheld: true`` in place of
+        markers, the same whether or not there is a record. With
         ``include_sensitive=True``, the actual values are included, read from
         whichever surface the class resolves to; this tool never constructs
         that path itself.
@@ -3987,9 +4086,9 @@ def _remember_session_dir(source: str | None, default_subdir: str) -> str:
 
 
 def create_server(
-    store: storage.StoreArg | None = None,
-    wiki_store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
@@ -4004,9 +4103,15 @@ def create_server(
     """Create and return a configured FastMCP server instance.
 
     Args:
-        store: The store (or the path of its raw intake directory). A store alone
-            stands for both the raw tree and the wiki.
-        wiki_store: The compiled wiki directory's path, when ``store`` is a raw path.
+        store: The open store of the knowledge root. The server takes its root from
+            it and opens its own store there, with the per-caller vault check, and
+            every tool reads pages and records through that one. *store* itself is
+            used only by ``remember``, to refresh the search index and to shorten the
+            path in its reply, so those keep the caller's own rights. A path raises
+            :class:`TypeError`.
+        wiki_location: The location of that store that holds the wiki. ``None`` is
+            its default wiki. A location outside the corpus is a vault: reads of
+            it as a wiki are refused.
         search_backend: Search backend: ``"keyword"``, ``"fts5"``, or ``"vector"``.
         cache_dir: Directory for search index files (fts5/vector backends).
         indexed_roots: Additional intake roots that were indexed alongside
@@ -4118,20 +4223,7 @@ def create_server(
 
     Requires ``fastmcp`` to be installed (``pip install athenaeum[mcp]``).
     """
-    # The raw intake folder may sit apart from the wiki's store, so each resolves from
-    # its own argument (athenaeum#3919).
-    if store is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    raw_res = storage.resolve_store_arg(store, "raw_root")
-    raw_path = raw_res.store.directory("raw", location=raw_res.location)
-    if wiki_store is None and isinstance(store, StorageFacade):
-        # One store stands for both the raw tree and the wiki.
-        wiki_res = storage.resolve_store_arg(store, "wiki_root")
-    elif wiki_store is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    else:
-        wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
-    wiki_path = wiki_res.store.directory("wiki", location=wiki_res.location)
+    store = _required_store(store, "create_server")
     try:
         from fastmcp import FastMCP
     except ImportError as exc:
@@ -4151,17 +4243,23 @@ def create_server(
     # principal (athenaeum#3524: there is no second gate).
     # ``facade_for`` / ``content_reader_for`` then return this live store. Held on
     # the server object below so it outlives this call.
-    _knowledge_root = wiki_path.parent
+    _knowledge_root = store.directory()
     _store_config = config if config is not None else load_config(_knowledge_root)
     from athenaeum import access as _access
 
     # The check is handed to the store it reads (``_server_store``, opened just below), so
     # it is given that store through a function called per check (athenaeum#3919).
-    _server_vault_read = caller_vault_read_check(
+    _grant_check = caller_vault_read_check(
         enforce=serve_auth is not None,
         config=_store_config,
         store=lambda: _server_store,
     )
+
+    def _server_vault_read(caller: Any, vault: str) -> bool:
+        # A wiki outside the corpus is a vault, and a server is not a way to read one as a
+        # wiki: a request that reads it is refused, whatever it holds (athenaeum#3919).
+        return vault != wiki_location and _grant_check(caller, vault)
+
     # athenaeum#3292: the access module is the server store's authorizer.
     _server_store = open_facade(
         _store_config,
@@ -4178,22 +4276,13 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
-    # athenaeum#3919: the entity-class schema reads and enumeration take this server
-    # store when the wiki is its default wiki folder, else the store the wiki resolved to
-    # and that store's location (a detached store over a wiki folder elsewhere, or a
-    # surface of a live store). ``wiki_path`` is the folder that pair names, by the
-    # definition of ``StorageFacade.directory``, so no folder is left without one.
-    _wiki_store_arg: StorageFacade
-    _wiki_location: str | None
-    if _server_store.directory("wiki") == wiki_path:
-        _wiki_store_arg, _wiki_location = _server_store, None
-    else:
-        _wiki_store_arg, _wiki_location = wiki_res.store, wiki_res.location
-    # The decision-answer tools: that store and location, when the raw folder this server was
-    # given is the store's own (the answer writers file under the store's ``raw/answers/``).
-    _answers_store: StorageFacade | None = (
-        _wiki_store_arg if _wiki_store_arg.directory("raw") == raw_path else None
-    )
+    # athenaeum#3919: the tools read and write through this server store, not the
+    # caller's *store*, which has no per-caller vault check; only ``remember``'s index
+    # refresh and reply path still take *store*. ``_wiki_location`` names the location
+    # that holds the wiki (``None``: the default one).
+    _wiki_store_arg: StorageFacade = _server_store
+    _wiki_location = wiki_location
+    wiki_path = _server_store.directory("wiki", location=wiki_location)
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -4401,8 +4490,12 @@ def create_server(
         ``error``-level line naming the path, the tool and the outcome,
         BEFORE the ``OSError`` reaches the caller as a failed call) — it
         changes nothing about the fail-closed decision above; the
-        ``raise`` is unconditional.
+        ``raise`` is unconditional. What is raised to the client says only that the
+        call could not be recorded: the error names a path on this disk
+        (athenaeum#4229), so it is logged and not sent.
         """
+        from fastmcp.exceptions import ToolError
+
         from athenaeum.audit_log import record_tool_call
 
         # Every call site below only calls this when `audit_log_path is
@@ -4415,7 +4508,7 @@ def create_server(
         kwargs["request_id"] = None if caller is None else caller.request_id
         try:
             record_tool_call(audit_log_path, **kwargs)
-        except OSError:
+        except (OSError, storage.local.LocalRefusal):
             log.error(
                 "Failed to append a remote-audit-log record to %s "
                 "(tool=%r, outcome=%r): the audit log is unwritable "
@@ -4427,7 +4520,7 @@ def create_server(
                 kwargs.get("outcome"),
                 exc_info=True,
             )
-            raise
+            raise ToolError(AUDIT_LOG_UNWRITABLE) from None
 
     def _refused_by_policy(exc: BaseException) -> bool:
         """Whether *exc* is the call being refused, not failing (athenaeum#4229)."""
@@ -4757,11 +4850,13 @@ def create_server(
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
             caller = _request_context(context, principal)
+            remote = _REMOTE_CALL.set(_over_http())
             try:
                 with _acting_as(caller), _access.authorizing():
                     _refuse_remote_without_right(context, caller)
                     try:
-                        return await call_next(context)
+                        result = await call_next(context)
+                        return _as_answered(context, result)
                     except Exception as exc:
                         # The framework wraps what a tool raised; a refusal is
                         # found in the chain. Its text names a location and a
@@ -4770,9 +4865,49 @@ def create_server(
                             from fastmcp.exceptions import ToolError
 
                             raise ToolError(REMOTE_NOT_PERMITTED) from None
+                        # athenaeum#4229: the one place a failure nobody wrote a
+                        # message for is kept from a remote caller, for every tool.
+                        if _over_http() and _is_unexpected_failure(exc) and not _is_refusal(exc):
+                            from fastmcp.exceptions import ToolError
+
+                            # FastMCP has logged the traceback already.
+                            log.error(
+                                "tool %r failed for a remote caller: %s",
+                                getattr(context.message, "name", None),
+                                exc,
+                            )
+                            raise ToolError(REMOTE_TOOL_FAILED) from None
                         raise
             finally:
+                _REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _as_answered(context: Any, result: Any) -> Any:
+        """*result* as sent: a remote caller is shown no path on this disk (athenaeum#4229)."""
+        if not _over_http() or getattr(context.message, "name", None) in _CONTENT_TOOLS:
+            return result
+        roots: list[tuple[str, str]] = []
+        # athenaeum#4229: the cache folder in use, the default one when none was given.
+        for root, shown in ((_knowledge_root, ""), (_enumerate_cache_dir, "<cache>/")):
+            found = {str(Path(root)), str(local.probe(root).resolved)}
+            roots.extend((text, shown) for text in found if text not in (".", "/"))
+        roots.sort(key=lambda item: len(item[0]), reverse=True)
+        # What the caller sent comes back unchanged, also as JSON writes it.
+        sent = {
+            form
+            for line in _sent_lines(getattr(context.message, "arguments", None))
+            if any(root in line for root, _shown in roots)
+            for form in (line, json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1])
+        }
+        kept = sorted(sent, key=len, reverse=True)
+        for block in result.content:
+            if isinstance(getattr(block, "text", None), str):
+                block.text = _without_server_paths(block.text, roots, kept)
+        if result.structured_content is not None:
+            result.structured_content = _without_server_paths(
+                result.structured_content, roots, kept
+            )
+        return result
 
     def _is_refusal(exc: BaseException | None) -> bool:
         """Whether *exc*, or anything it was raised from, is the store refusing the caller."""
@@ -4811,20 +4946,25 @@ def create_server(
             return
         from fastmcp.exceptions import ToolError
 
+        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
         if audit_log_path is not None and serve_auth is not None:
             # athenaeum#4229: refused before any tool runs, so recorded here.
             from fastmcp.server.dependencies import get_access_token
 
             token = get_access_token()
-            _record_or_raise(
-                tool_name=name,
-                outcome="refused",
-                claims=token.claims if token is not None else None,
-                args=(),
-                kwargs=dict(getattr(context.message, "arguments", None) or {}),
-                reason="not_permitted",
-            )
-        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+            # The call is refused whether or not this line can be written, and the
+            # caller is told so either way; the failure is logged where it happens.
+            from fastmcp.exceptions import ToolError
+
+            with contextlib.suppress(ToolError):
+                _record_or_raise(
+                    tool_name=name,
+                    outcome="refused",
+                    claims=token.claims if token is not None else None,
+                    args=(),
+                    kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                    reason="not_permitted",
+                )
         raise ToolError(REMOTE_NOT_PERMITTED)
 
     _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
@@ -5032,7 +5172,7 @@ def create_server(
         # *config* dict, not the YAML file again.
         from athenaeum.storage import resolve_indexed_surfaces
 
-        live_indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
+        live_indexed_roots = resolve_indexed_surfaces(_knowledge_root, config)
         # Issue athenaeum#2383: the serve-time sensitive-reads pin, applied by
         # coercing `include_sensitive` OFF before the search runs -- deliberately
         # EARLIER than the `_excluded_block_for_hit` assembly site the issue's
@@ -5072,6 +5212,7 @@ def create_server(
             tool_use_id=active_tool_use_id(),
             session_resolver=_session_resolver,
             vault_read_allowed=vault_gate,
+            contacts_pinned_off=_contacts_pinned_off(),
         )
         if withheld or (vault_gate is not None and vault_gate.denied):
             # A refused vault reads exactly as the ceiling being off.
@@ -5671,7 +5812,7 @@ def create_server(
             content, sources, explicit_request
         )
         result = remember_write(
-            raw_path,
+            _server_store,
             content,
             # An explicit `None` check, NOT `source or <default>`: under
             # stdio an empty-string `source` must keep returning
@@ -5681,7 +5822,7 @@ def create_server(
             # a successful write to the default subdirectory. Stdio stays
             # byte-identical down to the error strings.
             _remember_session_dir(source, _transport_defaults.session_subdir),
-            wiki_store=wiki_path,
+            wiki_location=_wiki_location,
             sources=sources,
             screening=screening,
             bucket=bucket,
@@ -5690,16 +5831,15 @@ def create_server(
             stamp_env_provenance=_transport_defaults.env_session_attribution,
             explicit_request=explicit_request,
             audit_transport="http" if transport == "http" else "stdio",
-            config=config if config is not None else load_config(wiki_path.parent),
-            knowledge_store=wiki_path.parent,
+            config=config if config is not None else load_config(_knowledge_root),
         )
         if undeclared and result.startswith("Saved to"):
             result += "\n" + undeclared
         if result.startswith("Saved to") and cache_dir is not None:
             _refresh_extra_root_index(
                 search_backend,
-                store=wiki_res.store,
-                location=wiki_res.location,
+                store=store,
+                location=_wiki_location,
                 cache_dir=cache_dir,
                 config=config,
             )
@@ -5707,7 +5847,7 @@ def create_server(
             # athenaeum#2781: an absolute server path is egress to the host
             # provider; name the file relative to the corpus root instead.
             result = _corpus_relative_saved_reply(
-                result, raw_res.store, location=raw_res.location
+                result, store
             )
         if (
             result.startswith("Saved to ")
@@ -5780,12 +5920,13 @@ def create_server(
         from athenaeum.storage import load_config
 
         if limit is None or limit <= 0:
-            config = load_config(wiki_path.parent)
+            config = load_config(_knowledge_root)
             limit = resolve_decisions_page_limit(config)
 
         pending_path = wiki_path / "_pending_questions.md"
         all_items = list_unanswered(pending_path)
         page = paginate(all_items, offset=offset, limit=limit)
+        page = _queue_for_remote(page)
         return {**page, "items": mark_question_items(page["items"])}
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
@@ -5897,8 +6038,6 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        if _answers_store is None:
-            return _answers_layout_refusal()
         pending_path = wiki_path / "_pending_questions.md"
         ok, error_code, message = preflight_question(pending_path, id)
         if not ok:
@@ -5913,11 +6052,11 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                _answers_store,
+                _server_store,
                 location=_wiki_location,
                 apply=apply,
                 wait=wait,
-                config=load_config(wiki_path.parent),
+                config=load_config(_knowledge_root),
                 decision_id=id,
                 decision_type="question",
                 verdict=answer,
@@ -6106,12 +6245,14 @@ def create_server(
         from athenaeum.storage import load_config
 
         merges_path = wiki_path / "_pending_merges.md"
-        config = load_config(wiki_path.parent)
+        config = load_config(_knowledge_root)
         return mark_merge_items(
-            _list_pending_merges(
-                merges_path,
-                config=config,
-                full_body=full_body,
+            _queue_for_remote(
+                _list_pending_merges(
+                    merges_path,
+                    config=config,
+                    full_body=full_body,
+                )
             )
         )
 
@@ -6235,7 +6376,7 @@ def create_server(
         from athenaeum.decisions import list_pending_decisions_page
         from athenaeum.storage import load_config
 
-        config = load_config(wiki_path.parent)
+        config = load_config(_knowledge_root)
         max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
         max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
         if limit is None or limit <= 0:
@@ -6253,15 +6394,17 @@ def create_server(
             else None
         )
         return mark_decision_items(
-            list_pending_decisions_page(
-                _wiki_store_arg,
-                location=_wiki_location,
-                max_sources_per_merge=max_sources_per_merge,
-                max_item_context_tokens=max_item_context_tokens,
-                offset=offset,
-                limit=limit,
-                include_sensitive=sensitive,
-                vault_read_allowed=vault_gate,
+            _queue_for_remote(
+                list_pending_decisions_page(
+                    _wiki_store_arg,
+                    location=_wiki_location,
+                    max_sources_per_merge=max_sources_per_merge,
+                    max_item_context_tokens=max_item_context_tokens,
+                    offset=offset,
+                    limit=limit,
+                    include_sensitive=sensitive,
+                    vault_read_allowed=vault_gate,
+                )
             )
         )
 
@@ -6295,7 +6438,7 @@ def create_server(
         return mark_digest_items(
             _queue_digest(
                 _wiki_store_arg,
-                config=load_config(wiki_path.parent),
+                config=load_config(_knowledge_root),
                 location=_wiki_location,
             )
         )
@@ -6363,6 +6506,60 @@ def create_server(
             return rendered
         return json.dumps(payload, indent=2)
 
+    def _queue_for_remote(listing: Any) -> Any:
+        """*listing* (a queue listing) with the paths of its path fields shortened.
+
+        Called before the typed fields are marked, which are made from these.
+
+        For a remote caller only; a local one, and an install with no ``access:``
+        policy, get the listing as it is. A queue holds whatever paths its writers
+        gave it. A path field under the knowledge root is shown relative to it and any
+        other by its file name, and so is ``(<that path>)`` in the same item's text,
+        which is how a summary names a source. No other text is rewritten.
+        """
+        caller = _current_caller()
+        if caller is None or not _answers_remote_uniformly(caller):
+            return listing
+        roots = [str(_knowledge_root), str(local.probe(_knowledge_root).resolved)]
+        prefixes = sorted({root.rstrip("/") + "/" for root in roots}, key=len, reverse=True)
+
+        def collect(node: Any, key: str, named: dict[str, str]) -> None:
+            if isinstance(node, dict):
+                for name, value in node.items():
+                    collect(value, str(name), named)
+            elif isinstance(node, list):
+                for value in node:
+                    collect(value, key, named)
+            elif (
+                isinstance(node, str)
+                and (key in ("path", "source", "sources", "ref") or key.endswith("_path"))
+                and node.startswith("/")
+                and "\n" not in node
+            ):
+                inside = next((p for p in prefixes if node.startswith(p)), None)
+                named[node] = node[len(inside) :] if inside else Path(node).name
+
+        def shown(node: Any, named: dict[str, str]) -> Any:
+            if isinstance(node, dict):
+                return {name: shown(value, named) for name, value in node.items()}
+            if isinstance(node, list):
+                return [shown(value, named) for value in node]
+            if isinstance(node, str):
+                if node in named:
+                    return named[node]
+                for full, short in named.items():
+                    node = node.replace(f"({full})", f"({short})")
+            return node
+
+        def one(item: Any) -> Any:
+            named: dict[str, str] = {}
+            collect(item, "", named)
+            return shown(item, named)
+
+        if isinstance(listing, list):
+            return [one(item) for item in listing]
+        return {**listing, "items": [one(item) for item in listing["items"]]}
+
     def _read_entity_as_served(
         uid: str,
         entity_class: str,
@@ -6386,7 +6583,12 @@ def create_server(
             vault_read_allowed=(
                 _new_vault_gate("read_entity") if include_sensitive_value else None
             ),
+            contacts_pinned_off=_contacts_pinned_off(),
         )
+
+    def _contacts_pinned_off() -> bool:
+        """Whether this server resolves no contact detail for a remote call."""
+        return remote_policy is not None and not remote_policy.sensitive_reads and _over_http()
 
     read_entity.__doc__ = read_entity_tool_docstring()
     _register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)(read_entity)
@@ -6416,8 +6618,8 @@ def create_server(
         from athenaeum.axiom_governance import list_axiom_audit as _list_axiom_audit
 
         # athenaeum#3919: the server store's own wiki, or the ledger beside the wiki
-        # the server was started on when that is another folder.
-        if _wiki_store_arg is _server_store:
+        # the server was started on when that is another location.
+        if _wiki_location in (None, DEFAULT_ADAPTER_NAME):
             return _list_axiom_audit(_server_store)
         return _list_axiom_audit(_server_store, ledger_path=wiki_path / AXIOM_LEDGER_FILENAME)
 
@@ -6443,7 +6645,7 @@ def create_server(
         from athenaeum.retraction_cascade import scan_retraction_cascade as _scan
         from athenaeum.storage import load_config
 
-        knowledge_root = wiki_path.parent
+        knowledge_root = _knowledge_root
         config = load_config(knowledge_root)
         contacts_root = storage.records_root_for_read(
             knowledge_root, config, surface_class=PII_ENTITY_CLASS
@@ -6472,7 +6674,7 @@ def create_server(
         from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
-        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_path.parent)):
+        if not resolve_reasoning_tier_any_screen_enabled(load_config(_knowledge_root)):
             return {
                 "enabled": False,
                 "error": (
@@ -6523,7 +6725,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is
@@ -6579,7 +6782,7 @@ def create_server(
         from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
-        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_path.parent)):
+        if not resolve_reasoning_tier_any_screen_enabled(load_config(_knowledge_root)):
             return {
                 "ok": False,
                 "enabled": False,
@@ -6598,9 +6801,7 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        if _answers_store is None:
-            return _answers_layout_refusal()
-        ok, error_code, message = preflight_audit(_answers_store, id, location=_wiki_location)
+        ok, error_code, message = preflight_audit(_server_store, id, location=_wiki_location)
         if not ok:
             return {
                 "ok": False,
@@ -6613,11 +6814,11 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                _answers_store,
+                _server_store,
                 location=_wiki_location,
                 apply=apply,
                 wait=wait,
-                config=load_config(wiki_path.parent),
+                config=load_config(_knowledge_root),
                 decision_id=id,
                 decision_type="audit",
                 verdict=human_verdict,
@@ -6758,8 +6959,6 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        if _answers_store is None:
-            return _answers_layout_refusal()
         merges_path = wiki_path / "_pending_merges.md"
         ok, error_code, message = preflight_merge(merges_path, id, decision)
         if not ok:
@@ -6773,11 +6972,11 @@ def create_server(
             }
 
         result = write_and_apply_decision_answer(
-            _answers_store,
+            _server_store,
             location=_wiki_location,
             apply=apply,
             wait=wait,
-            config=load_config(wiki_path.parent),
+            config=load_config(_knowledge_root),
             decision_id=id,
             decision_type="merge",
             verdict=decision,

@@ -1735,6 +1735,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="tier-movement-report",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="tier_movement_proposals.py TIER_MOVEMENT_REPORT_FILENAME",
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_tier_movement_report.json",
+        owners=(
+            "tier_movement_proposals.py:TIER_MOVEMENT_REPORT_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="type-rejected-ledger",
         persistence_class="operational",
         operational_scope="store-durable",
@@ -2415,6 +2429,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         personal_data=True,
     ),
     ArtifactDeclaration(
+        name="status-corpus",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="storage.local kind status_corpus (athenaeum#4255): counts from the last "
+        "walk of the wiki pages and when it ran; no page name and no content",
+        face="local",
+        kind="status_corpus",
+        anchor="cache",
+        path="status-corpus-{key}.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-decision-head",
         persistence_class="operational",
         operational_scope="machine-local",
@@ -2907,6 +2934,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         owners=(
             "witness_readout.py:HOOK_ERROR_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="failed-comparisons-state",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="wiki_dedupe.py FAILED_COMPARISONS_FILENAME",
+        face="local",
+        kind="failed_comparisons",
+        anchor="cache",
+        path="failed-comparisons.json",
+        private=False,
+        owners=(
+            "wiki_dedupe.py:FAILED_COMPARISONS_FILENAME",
         ),
     ),
     ArtifactDeclaration(

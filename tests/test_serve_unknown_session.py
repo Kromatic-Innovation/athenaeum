@@ -21,6 +21,7 @@ import httpx
 
 from athenaeum._cmd_serve import http_host_origin_kwargs
 from athenaeum.mcp_server import create_server
+from athenaeum.storage import facade_for
 
 MCP_PATH = "/mcp"
 HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -42,8 +43,7 @@ def _exercise(tmp_path: Path) -> dict[str, Any]:
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
     server = create_server(
-        store=knowledge / "raw",
-        wiki_store=knowledge / "wiki",
+        facade_for(knowledge),
         cache_dir=tmp_path / "cache",
     )
     app = server.http_app(path=MCP_PATH, **http_host_origin_kwargs(authenticated=False))

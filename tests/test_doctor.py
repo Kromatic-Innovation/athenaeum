@@ -131,6 +131,10 @@ def healthy_install(
     )
     knowledge_root = tmp_path / "knowledge"
     (knowledge_root / "wiki").mkdir(parents=True)
+    # one page: a wiki that shows none is not measured, not healthy (athenaeum#4255)
+    (knowledge_root / "wiki" / "0a1b2c3d-note.md").write_text(
+        "---\nuid: 0a1b2c3d\nname: A note\ntype: reference\n---\n\nText.\n", encoding="utf-8"
+    )
     (knowledge_root / ".git").mkdir()  # a healthy install keeps its history (athenaeum#3160)
     (knowledge_root / "athenaeum.yaml").write_text(
         "search_backend: fts5\n", encoding="utf-8"
@@ -264,6 +268,7 @@ def test_healthy_install_cli_exits_zero(layout_install: dict, monkeypatch) -> No
     rc, out = _run_cli(
         [
             "doctor",
+            "--scan",
             "--path",
             str(layout_install["knowledge_root"]),
             "--cache-dir",

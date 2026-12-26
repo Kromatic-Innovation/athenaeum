@@ -516,7 +516,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
         body_email_retry_state,
         build_body_email_index,
         build_registry,
-        drop_gone_body_email_entries,
+        prune_body_email_index,
         render_registry,
     )
 
@@ -565,11 +565,25 @@ def cmd_registry(args: argparse.Namespace) -> int:
             )
     sidecar = body_email_index_state(knowledge_root / "wiki")
     refused: list[str] = []
-    built = build_body_email_index(store, refused)
-    if refused:
-        left = drop_gone_body_email_entries(knowledge_root / "wiki")
+    read: list[str] = []
+    built = build_body_email_index(store, refused, read)
+    if not read and not refused:
+        print(
+            "warning: no wiki page could be read; the body-address index was not "
+            "rewritten, so entries from the earlier index remain",
+            file=sys.stderr,
+        )
+    elif refused:
+        wiki = knowledge_root / "wiki"
+        had_file = local.probe(body_email_index_state(wiki).path).is_file
+        left = prune_body_email_index(wiki)
+        unusable = (
+            "the earlier index could not be read and was emptied"
+            if had_file
+            else "there is no earlier index to keep"
+        )
         kept = (
-            "there is no earlier index to keep"
+            unusable
             if left is None
             else f"the earlier index is kept, without the pages that are gone "
             f"({left} address(es) remain)"
@@ -789,6 +803,34 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _refresh_ingest_figures(
+    args: argparse.Namespace, cfg: dict[str, Any], started: float, *, before_work: bool = False
+) -> bool:
+    """Around an ``ingest``, keep what a default ``status`` and ``doctor`` show under
+    a day old (athenaeum#4255). Return whether a measurement was started. Never past
+    the run's deadline, never fatal."""
+    import logging
+
+    try:
+        from athenaeum.doctor import refresh_kept_figures
+        from athenaeum.librarian import librarian_max_runtime
+
+        knowledge_root = (
+            local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
+        )
+        budget = librarian_max_runtime(cfg)
+        return refresh_kept_figures(
+            facade_for(knowledge_root, cfg),
+            dir_view(knowledge_root / "wiki"),
+            deadline=started + budget if budget > 0 else None,
+            only_if_stale=not before_work,
+            before_work=before_work,
+        )
+    except Exception as exc:  # noqa: BLE001 - a figure never fails a tick
+        logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
+        return False
+
+
 @exit_when_compile_disabled("ingest")
 def cmd_ingest(args: argparse.Namespace) -> int:
     """On-demand compile of new/changed raw intake (issue athenaeum#349).
@@ -811,6 +853,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     """
     import json
     import logging
+    import time
+
+    started = time.monotonic()
 
     from athenaeum._cli_shared import refresh_index_after_run
     from athenaeum.killswitch import DisabledError
@@ -981,6 +1026,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             if args.session is not None:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
+            if not args.dry_run and trigger_reason != "quiesced":
+                _refresh_ingest_figures(args, cfg, started)
             return 0
         # The trigger fired and this run will compile: tag its spend
         # ``librarian-triggered`` unless ATHENAEUM_RUN_TYPE names something
@@ -1030,7 +1077,17 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 logging.getLogger(__name__).warning(
                     "body-address index was not built: %s", type(exc).__name__
                 )
+        # athenaeum#4255: ticks that each end at their deadline never reach the
+        # measurement after the compile. The time it takes comes out of this tick's.
+        clock: dict[str, Any] = {}
+        if (
+            not args.dry_run
+            and raw_targets is None
+            and _refresh_ingest_figures(args, cfg, started, before_work=True)
+        ):
+            clock["started_monotonic"] = started
         result = ingest(
+            **clock,
             poll_due=trigger_reason == "batch-poll",
             store=store,
             incremental=incremental,
@@ -1108,6 +1165,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for row in result.file_outcomes:
             detail = f"  ({row['reason']})" if row.get("reason") else ""
             print(f"{row['outcome']:<20} {row['path']}{detail}", file=sys.stderr)
+    if not args.dry_run and result.exit_code == 0:
+        _refresh_ingest_figures(args, cfg, started)
     return result.exit_code
 
 
@@ -1140,6 +1199,7 @@ def _evaluate_ingest_trigger(
     from datetime import datetime, timezone
 
     from athenaeum import batch_state
+    from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
     from athenaeum.intake_waiting import held_raw_refs
     from athenaeum.librarian import (
@@ -1168,6 +1228,8 @@ def _evaluate_ingest_trigger(
     # athenaeum#4192: nor is one already leased to a batch; the batch poll has it.
     leased = batch_state.leased_refs(batch_state.resolve_cache_dir())
     held = {**held, **dict.fromkeys(leased, "leased")}
+    # athenaeum#4222: nor is one only an orphaned batch's reservation names.
+    held = {**held, **dict.fromkeys(orphaned_refs(store), "orphaned")}
     backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location

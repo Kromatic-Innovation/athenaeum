@@ -26,6 +26,18 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 
 ## `access`
 
+### `resolve_access_declared`
+
+- **YAML path:** `access`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `False`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Whether the configuration declares an access policy.
+
+Reads ``access``: present (with any value) or absent.
+
 ### `resolve_contact_details`
 
 - **YAML path:** `access.contact_details`
@@ -1115,8 +1127,9 @@ Failed attempts on one batch before the run reports it.
 
 At that count the run summary names the batch. A batch with that many
 failures about itself, the first at least three days ago, is retired, so its
-files are classified again. Files whose whole batch errored that many times
-in a row are reported as needing a person:
+files are classified again. Files whose requests failed that many times
+in a row without counting against them are reported as needing a person
+:
 ```
 librarian:
   batch_failure_report_after: 5
@@ -6367,6 +6380,20 @@ storage:
   mapping:
     recipe: shared-recipes
 ```
+
+### `resolve_storage_config_with_adapter`
+
+- **YAML path:** `storage.adapters`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `{}`
+- **Precedence:** `athenaeum.yaml` > code default
+
+*config*, with surface *name* declared as *held* declares it when *config* does not.
+
+Reads ``storage.adapters``. A compile into a surface whose own configuration does
+not name it takes the surface's declaration from the open store; a declaration
+*config* does make, ``read_only`` included, is kept.
 
 ### `resolve_storage_git_hooks_and_signing`
 
