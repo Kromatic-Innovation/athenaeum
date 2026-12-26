@@ -710,6 +710,7 @@ wb16-search-index,tests/test_recall_backend_resolution.py
 wb05-mcp-memory,tests/test_recall_cap.py
 wb02-pii,tests/test_recall_email_fallback.py
 wx-shared,tests/test_recall_eval_call_count.py
+wb16-search-index,tests/test_recall_exact_name_alias.py
 wa2-models,tests/test_recall_frontmatter_tag_coercion.py
 wb16-search-index,tests/test_recall_identity_resolution.py
 wb17-recall-surfaces,tests/test_recall_metrics.py

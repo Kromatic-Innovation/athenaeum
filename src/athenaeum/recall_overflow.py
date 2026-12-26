@@ -175,6 +175,21 @@ def unmatched_name_terms(query: str, shown_text: str) -> list[str]:
     return out
 
 
+def matched_aliases(query: str, aliases: Sequence[str], shown_text: str) -> list[str]:
+    """The *aliases* of one page that account for *query* finding it.
+
+    An alias counts when it is the whole query, or holds a name-like query word
+    that *shown_text* (the page's rendered block) does not.
+    """
+    wanted = " ".join(query.split()).casefold()
+    missing = [term.casefold() for term in unmatched_name_terms(query, shown_text)]
+    return [
+        alias
+        for alias in aliases
+        if alias.casefold() == wanted or any(term in alias.casefold() for term in missing)
+    ]
+
+
 def load_unmatched_names_template() -> str:
     """Read the unmatched-names breadcrumb template (issue athenaeum#3033).
 

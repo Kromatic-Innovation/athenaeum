@@ -103,6 +103,7 @@ from athenaeum.queue_text import (
     mark_question_items,
 )
 from athenaeum.recall_overflow import (
+    matched_aliases,
     render_overflow_line,
     render_unmatched_names_line,
     unmatched_name_terms,
@@ -1372,6 +1373,23 @@ def _resolve_hit_path(
     return None, filename
 
 
+def _hit_frontmatter(
+    filename: str,
+    *,
+    store: storage.StorageFacade,
+    indexed_roots: Sequence[IndexedRoot],
+    location: str | None = None,
+) -> dict[str, object] | None:
+    """The frontmatter of one hit's page, or ``None`` when it cannot be read."""
+    path, _ = _resolve_hit_path(filename, store, indexed_roots, location=location)
+    if path is None:
+        return None
+    try:
+        return parse_frontmatter(_read_page_text(path))[0]
+    except _PAGE_READ_ERRORS:
+        return None
+
+
 def _drop_vanished_hits(
     hits: list[tuple[str, str, float]],
     store: storage.StorageFacade,
@@ -2263,6 +2281,8 @@ def _recall_via_backend(
         get_backend,
         meets_relevance_floor,
         normalize_type_filter,
+        page_aliases,
+        promote_exact_name_hits,
         reciprocal_rank_fusion,
     )
 
@@ -2544,6 +2564,23 @@ def _recall_via_backend(
             else:
                 rescue_score = hits[0][2] if hits else 0.0
             hits = [(rescue_filename, rescue_name, rescue_score), *hits]
+
+    # A page the query names exactly (name, then alias) comes first, whatever
+    # the backends scored.
+    hits = promote_exact_name_hits(
+        hits,
+        query,
+        effective_cache,
+        functools.partial(
+            _hit_frontmatter,
+            store=store,
+            indexed_roots=indexed_roots,
+            location=location,
+        ),
+        limit=window,
+        types=normalized_types,
+        config=config,
+    )
 
     hits = _drop_vanished_hits(
         hits, store, indexed_roots, location=location, off_corpus_root=off_corpus_root
@@ -2867,6 +2904,14 @@ def _recall_via_backend(
         # session; metering only the snippet undercounts by the
         # header overhead (which this issue's own scope segment
         # adds to) and lets the budget be consistently overrun.
+        # A page found by an alias shows that alias, so the caller can see why
+        # it is here, and the no-page-mentions line below does not deny it.
+        if not unprompted:
+            matched = matched_aliases(query, page_aliases(fm, config), block)
+            if matched:
+                block = block.replace(
+                    "**Type:** ", f"**Matched alias:** {'; '.join(matched)}\n**Type:** ", 1
+                )
         block_tokens = estimate_tokens(block)
         _rows.append(
             _RecallRow(
