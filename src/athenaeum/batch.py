@@ -2762,7 +2762,10 @@ def process_batch_run(
             st.actions,
             st.raw.content,
             st.hint_set.past_cap,
-            person_aliases(person_registry, [uid for uid, _name in st.hint_set.past_cap]),
+            person_aliases(
+                person_registry, [*st.hint_set.uids, *(uid for uid, _name in st.hint_set.past_cap)]
+            ),
+            [c["name"] for c in st.hint_set.candidates],
         )
         st.address_escalations.extend(
             left_out_escalations(st.actions, left_out, st.raw.ref, late_left, unchecked)

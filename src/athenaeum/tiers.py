@@ -4696,17 +4696,34 @@ def past_cap_updates(
     ]
 
 
+#: A label over a list of names, with a colon or alone on its line.
+_ROSTER_LABEL = re.compile(
+    r"(?im)^[\s#>*-]*(?:attendees|participants|present|invitees|guests)\b\**\s*(?::|$)"
+)
+
+
+def _only_names(text: str, names: Iterable[str]) -> bool:
+    """Whether *text* holds no word but *names* and the label over a list of them."""
+    text = _ROSTER_LABEL.sub(" ", text)
+    for name in sorted({unicodedata.normalize("NFC", n) for n in names}, key=len, reverse=True):
+        if name.strip():
+            text = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", " ", text)
+    return re.search(r"\w", re.sub(r"(?m)^\s*\d+[.)]", " ", text)) is None
+
+
 def hold_past_cap(
     actions: Sequence[EntityAction],
     content: str,
     past_cap: Sequence[tuple[str, str]],
     aliases: Mapping[str, Sequence[str]],
+    checked: Sequence[str] = (),
 ) -> tuple[list[EntityAction], dict[str, list[tuple[int, str]]]]:
     """``(actions to write, passages by name to ask about)`` (athenaeum#4307).
 
     A person past the hint cap is matched by name only, so the note was never
     checked for what it says about them. Their update is not written; the
-    passages naming them go into a question instead.
+    passages naming them go into a question instead. There is none to ask when
+    those passages only list people: *past_cap*, the *checked* names, *aliases*.
     """
     names = dict(past_cap)
     held = [a for a in actions if a.kind == "update" and a.existing_uid in names]
@@ -4728,10 +4745,15 @@ def hold_past_cap(
             )
             found |= mentions | sections
         # Matched some other way: the whole note, so that nothing is lost.
-        asked[name] = [
-            (pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(found)
-        ] or [(0, content)]
-    return [a for a in actions if a not in held], asked
+        asked.setdefault(name, []).extend(
+            [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(found)]
+            or [(0, content)]
+        )
+    kept = [a for a in actions if a not in held]
+    listed = [*names.values(), *checked, *(a for also in aliases.values() for a in also)]
+    if all(_only_names(text, listed) for rest in asked.values() for _at, text in rest):
+        return kept, {}
+    return kept, asked
 
 
 def left_out_escalations(

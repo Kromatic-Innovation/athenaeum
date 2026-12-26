@@ -206,6 +206,58 @@ def test_every_part_of_a_long_question_is_written(
     assert all(f"{_LAST_NAME} point {i}." in asked for i in range(4))
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_list_of_attendees_raises_no_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    names = list(_PEOPLE.values())[:_FOURTEEN]
+    note = "Attendees: " + ", ".join(names[:-1]) + "; " + names[-1] + "\n"
+
+    root, merged = _run(tmp_path, monkeypatch, _FOURTEEN, batch, note=note)
+
+    assert not merged
+    assert not (root / "wiki" / "_pending_questions.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        ("Attendees: Quillon Vastrade, Mirela Okonvar", False),
+        ("## Participants\n\n- Quillon Vastrade\n- Mirela Okonvar\n", False),
+        ("1. Quillon Vastrade\n2) QV Nickname | Mirela Okonvar & Ana Brellis", False),
+        ("Attendees: Quillon Vastrade, Mirela Okonvar resigned", True),
+        ("Absent: Quillon Vastrade, Mirela Okonvar", True),
+        ("Quillon Vastrade and Mirela Okonvar", True),
+        ("Attendees: Quillon Vastrade (chair)", True),
+        ("Attendees: Quillon Vastrade, 40%", True),
+    ],
+)
+def test_only_a_list_of_names_is_left_unasked(text: str, asks: bool) -> None:
+    _kept, asked = tiers.hold_past_cap(
+        [_update("u", "Quillon Vastrade")],
+        text,
+        [("u", "Quillon Vastrade")],
+        {"u": ("QV Nickname",)},
+        ["Mirela Okonvar", "Ana Brellis"],
+    )
+
+    assert bool(asked) is asks
+
+
+def test_two_people_past_the_cap_with_one_name_keep_both_passages() -> None:
+    content = "Old Alias left.\n\n" + "filler " * 300 + "\n\nOther Alias joined."
+
+    _kept, asked = tiers.hold_past_cap(
+        [_update("a", "Sam Rowe"), _update("b", "Sam Rowe")],
+        content,
+        [("a", "Sam Rowe"), ("b", "Sam Rowe")],
+        {"a": ("Old Alias",), "b": ("Other Alias",)},
+    )
+
+    said = " ".join(text for _at, text in asked["Sam Rowe"])
+    assert "Old Alias left." in said and "Other Alias joined." in said
+
+
 def _update(uid: str, name: str) -> EntityAction:
     return EntityAction(
         kind="update",

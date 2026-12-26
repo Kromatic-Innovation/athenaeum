@@ -3747,7 +3747,6 @@ def _apply_tier3_results(
         )
 
 
-@_under_call_config
 def tier0_marks(
     raw: RawFile,
     index: EntityIndex,
@@ -3837,6 +3836,7 @@ def tier0_marks(
     return None
 
 
+@_under_call_config
 def process_one(
     raw: RawFile,
     index: EntityIndex,
@@ -4646,7 +4646,10 @@ def process_one(
             actions,
             raw.content,
             hint_set.past_cap,
-            person_aliases(person_registry, [uid for uid, _name in hint_set.past_cap]),
+            person_aliases(
+                person_registry, [*hint_set.uids, *(uid for uid, _name in hint_set.past_cap)]
+            ),
+            [c["name"] for c in hint_set.candidates],
         )
         address_escalations.extend(
             left_out_escalations(actions, left_out, raw.ref, late_left, unchecked)
