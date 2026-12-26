@@ -26,6 +26,7 @@ import pytest
 from athenaeum import store_rights
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.remote_policy import build_remote_policy
+from athenaeum.storage import facade_for
 from tests.test_librarian_corrections import _batch, _make_ctx
 from tests.test_mcp_oauth_resource_server import _FakeIssuer
 from tests.test_vault_read_grant import (
@@ -198,8 +199,7 @@ class TestStdioUnchanged:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             audit_log_path=knowledge.parent / "audit.jsonl",
@@ -248,8 +248,7 @@ class TestEveryToolReadingVaultValuesIsGated:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, CONFIG),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )

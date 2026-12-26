@@ -26,6 +26,7 @@ from athenaeum.screening import (
     more_restrictive,
     screen_intake,
 )
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 
 LABEL_RESTRICT = {"medical": {"action": "label_restrict", "access": "personal"}}
@@ -163,7 +164,7 @@ class TestRememberWriteScreening:
     def test_medical_intake_is_labeled(self, tmp_path: Path) -> None:
         raw = self._raw(tmp_path)
         body = "Diagnosed with type 2 diabetes last week."
-        result = remember_write(raw, body, screening=LABEL_RESTRICT)
+        result = remember_write(facade_for(raw.parent), body, screening=LABEL_RESTRICT)
         assert result.startswith("Saved to")
         text = Path(result[len("Saved to ") :].strip()).read_text()
         meta, parsed_body = parse_frontmatter(text)
@@ -175,7 +176,7 @@ class TestRememberWriteScreening:
     def test_non_medical_intake_is_not_labeled(self, tmp_path: Path) -> None:
         raw = self._raw(tmp_path)
         result = remember_write(
-            raw, "The burn rate is $40k/month.", screening=LABEL_RESTRICT
+            facade_for(raw.parent), "The burn rate is $40k/month.", screening=LABEL_RESTRICT
         )
         text = Path(result[len("Saved to ") :].strip()).read_text()
         meta, _ = parse_frontmatter(text)
@@ -184,7 +185,9 @@ class TestRememberWriteScreening:
     def test_screening_off_leaves_intake_inert(self, tmp_path: Path) -> None:
         raw = self._raw(tmp_path)
         result = remember_write(
-            raw, "Diagnosed with diabetes", screening={"medical": {"action": "off"}}
+            facade_for(raw.parent),
+            "Diagnosed with diabetes",
+            screening={"medical": {"action": "off"}},
         )
         text = Path(result[len("Saved to ") :].strip()).read_text()
         meta, _ = parse_frontmatter(text)
@@ -195,7 +198,7 @@ class TestRememberWriteScreening:
         # Caller explicitly stamped a weaker access in the content; the medical
         # screen must not weaken it further than personal.
         content = "---\naccess: open\n---\n\nDiagnosed with diabetes.\n"
-        result = remember_write(raw, content, screening=LABEL_RESTRICT)
+        result = remember_write(facade_for(raw.parent), content, screening=LABEL_RESTRICT)
         text = Path(result[len("Saved to ") :].strip()).read_text()
         meta, _ = parse_frontmatter(text)
         assert meta.get("access") == "personal"

@@ -1211,7 +1211,6 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
     scratch_files.ensure_dir("raw")
     scratch_files.ensure_dir("wiki")
     raw_root = tmp_root / "raw"
-    wiki_root = tmp_root / "wiki"
 
     scratch_files.pages.put(
         "wiki/test-page.md",
@@ -1258,7 +1257,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
         try:
             from athenaeum.mcp_server import create_server
 
-            server = create_server(store=raw_root, wiki_store=wiki_root)
+            server = create_server(store)
             ok = server is not None and hasattr(server, "run")
             _record("create_server (FastMCP)", ok, "factory returned unusable object")
         except ImportError as exc:

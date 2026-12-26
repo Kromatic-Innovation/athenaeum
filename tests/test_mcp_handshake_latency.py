@@ -103,7 +103,7 @@ def _build(root: Path, **kwargs):
     from athenaeum.storage import facade_for
 
     (root / "raw").mkdir(exist_ok=True)
-    return create_server(store=facade_for(root), **kwargs)
+    return create_server(facade_for(root), **kwargs)
 
 
 def _tool_fn(server, name: str):
