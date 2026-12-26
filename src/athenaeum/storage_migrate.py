@@ -99,6 +99,7 @@ from athenaeum.sensitivity import classify
 from athenaeum.storage import (
     dir_view,
     erase_file,
+    local,
     read_file,
     record_destination,
     redact_file,
@@ -1022,6 +1023,8 @@ class NameEmailRenameReport:
 def apply_name_email_rename(
     plan: NameEmailRenamePlan,
     store: storage.StorageFacade,
+    *,
+    prune: bool = True,
 ) -> int:
     """Write one CONFIDENT rename plan: excluded record, rename, rewrite edges.
 
@@ -1069,6 +1072,10 @@ def apply_name_email_rename(
     redact_file(plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8"))
     if plan.new_page_path != plan.page_path:
         erase_file(plan.page_path)
+        if prune:  # the old file name is the address (athenaeum#4241)
+            from athenaeum.registry import prune_body_email_index
+
+            prune_body_email_index(wiki_path, [plan.page_path.name])
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.
@@ -1104,27 +1111,45 @@ def bulk_rename_name_email_pages(
     accepting every body migration ``--all`` would perform.
     """
     report = NameEmailRenameReport()
-    for page_path in iter_entity_pages(store) if pages is None else pages:
-        report.scanned += 1
-        try:
-            plan = plan_name_email_rename(
-                page_path,
-                config,
-                store,
-                display_name_override=display_name_override,
-            )
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not plan.email:
-            continue  # not a name-is-an-email page at all
-        if not plan.confident:
-            report.residual += 1
-            report.deferred.append((page_path, plan.deferred_reason))
-            continue
-        report.renamed += 1
-        report.renames.append((page_path.stem, plan.new_slug))
-        if apply:
-            report.links_rewritten += apply_name_email_rename(plan, store)
+    renamed: list[Path] = []
+    attempted: list[Path] = []
+    try:
+        for page_path in iter_entity_pages(store) if pages is None else pages:
+            report.scanned += 1
+            try:
+                plan = plan_name_email_rename(
+                    page_path,
+                    config,
+                    store,
+                    display_name_override=display_name_override,
+                )
+            except (OSError, UnicodeDecodeError):
+                continue
+            if not plan.email:
+                continue  # not a name-is-an-email page at all
+            if not plan.confident:
+                report.residual += 1
+                report.deferred.append((page_path, plan.deferred_reason))
+                continue
+            report.renamed += 1
+            report.renames.append((page_path.stem, plan.new_slug))
+            if apply:
+                attempted.append(page_path)  # before: a step may fail after the erase
+                report.links_rewritten += apply_name_email_rename(plan, store, prune=False)
+                renamed.append(page_path)
+    finally:
+        from athenaeum.registry import prune_body_email_index
+
+        # athenaeum#4241: once for the whole batch
+        for wiki in {path.parent for path in attempted}:
+            listed = local.page_names(wiki)
+            gone = [
+                p.name
+                for p in attempted
+                if p.parent == wiki
+                and (p in renamed or (listed is not None and p.name not in listed))
+            ]
+            prune_body_email_index(wiki, gone)
     return report
 
 
