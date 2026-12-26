@@ -28,15 +28,16 @@ from athenaeum.storage import RunLock
 from athenaeum.supersession import read_supersession_records
 from athenaeum.verdict_effects import apply_verdict_effect, queue_coordinate_batch
 from athenaeum.verdicts import lookup_pair, make_pair_key
-from tests.ledger_opens import join_lease_threads
+from tests.ledger_opens import join_lease_threads, lease_threads
 
 _PASSAGES = ["Deploy on Fridays.", "Never deploy on Fridays."]
 
 @pytest.fixture(autouse=True)
 def _no_lease_thread_left_running() -> Iterator[None]:
     """A lease this module's commands take is released, and its thread ends, in the test."""
+    before = lease_threads()
     yield
-    assert join_lease_threads() == []
+    assert join_lease_threads(before=before) == []
 
 
 @pytest.fixture

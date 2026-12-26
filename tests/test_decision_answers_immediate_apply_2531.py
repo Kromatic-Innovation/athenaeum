@@ -310,7 +310,9 @@ class TestRunLock:
         )  # fmt: skip
         assert result.status == "applied", result.message
         # The lock was released: we can take it now.
-        RunLock(kroot).acquire()
+        lock = RunLock(kroot)
+        lock.acquire()
+        lock.release()
 
     def test_lock_held_past_wait_falls_back_to_deferred(self, kroot: Path) -> None:
         cid = self._coord(kroot)
