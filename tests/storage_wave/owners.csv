@@ -309,6 +309,7 @@ wb10-merge-dedupe,tests/test_comparator_phase2_integration.py
 wb10-merge-dedupe,tests/test_comparator_question_answers.py
 wb10-merge-dedupe,tests/test_compile_as_of.py
 wb21-storage-ops,tests/test_compile_routing_1949.py
+wl1-wl3-librarian,tests/test_compile_store_3919.py
 wa1-config,tests/test_config.py
 wa1-config,tests/test_config_intake_runtime_floor.py
 wa1-config,tests/test_config_local_accessors.py
@@ -889,7 +890,7 @@ wb07-decisions-verdicts,tests/test_thinking_seam.py
 wa2-models,tests/test_tier1_junk_match.py
 wa2-models,tests/test_tier1_mention_density.py
 wa2-models,tests/test_tier4_dedup.py
-wb07-decisions-verdicts,tests/test_tier4_store_3919.py
+wb06-answers,tests/test_tier4_store_3919.py
 legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py

@@ -31,7 +31,7 @@ from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 
 def _write_person(root: Path, *, uid: str, name: str, body: str = "Body.\n") -> Path:
@@ -136,7 +136,7 @@ class TestAC1HintNeverClaimsTheFileWhole:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             client,
             _VALID_TYPES,
             _VALID_TAGS,
@@ -189,7 +189,7 @@ class TestAC5TierOneMatchedHintHasNoUnconditionalUpdate:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             client,
             _VALID_TYPES,
             _VALID_TAGS,
@@ -231,7 +231,7 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             client,
             _VALID_TYPES,
             _VALID_TAGS,
@@ -264,7 +264,7 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             client,
             _VALID_TYPES,
             _VALID_TAGS,
@@ -322,7 +322,7 @@ class TestAC8HintActionFanoutCap:
             result = process_one(
                 raw,
                 index,
-                wiki,
+                wiki_store(wiki),
                 client,
                 _VALID_TYPES,
                 _VALID_TAGS,
@@ -372,7 +372,7 @@ class TestAC9PersonHintDecisionsLedger:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             client,
             _VALID_TYPES,
             _VALID_TAGS,
