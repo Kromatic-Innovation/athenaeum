@@ -63,6 +63,7 @@ into the output.
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 import os
 import re
@@ -81,8 +82,9 @@ def settings_sources() -> list[Path]:
     each ``*_settings.py`` next to them (athenaeum#3335).
 
     Found by glob, not a hand-kept list, so a new settings module is documented
-    the moment it lands. :mod:`athenaeum.config` re-exports every name from
-    these, so the live-object lookups below still go through ``athenaeum.config``.
+    the moment it lands. :mod:`athenaeum.config` re-exports the names of most of
+    these, so a live-object lookup tries ``athenaeum.config`` first and falls
+    back to the defining module (:func:`_live_resolver`).
     """
     found = [CONFIG_PY, CONFIG_CORE_PY]
     found.extend(sorted(CONFIG_PY.parent.glob("*_settings.py")))
@@ -476,10 +478,10 @@ def _called_private_helpers(node: ast.FunctionDef) -> list[str]:
 
 
 class _ResolverInfo:
-    def __init__(self, name: str, node: ast.FunctionDef, fn: Any, docstring: str) -> None:
+    def __init__(self, name: str, node: ast.FunctionDef, module: str, docstring: str) -> None:
         self.name = name
         self.node = node
-        self.fn = fn
+        self.module = module
         self.docstring = docstring
         self.yaml_path: str | None = None
         self.env_var: str | None = None
@@ -495,7 +497,9 @@ def _collect_resolvers() -> tuple[list[_ResolverInfo], dict[str, ast.FunctionDef
                 continue
             all_funcs[n.name] = n
             if n.name.startswith("resolve_"):
-                resolvers.append(_ResolverInfo(n.name, n, None, ast.get_docstring(n) or ""))
+                resolvers.append(
+                    _ResolverInfo(n.name, n, source_path.stem, ast.get_docstring(n) or "")
+                )
     return resolvers, all_funcs
 
 
@@ -683,8 +687,18 @@ def _find_yaml_path(info: _ResolverInfo) -> str | None:
     )
 
 
+def _live_resolver(info: _ResolverInfo, config_mod: Any) -> Any:
+    """The live function: from ``athenaeum.config`` when it offers the name, else
+    from the settings module that defines it (``trust_policy_settings`` is not
+    re-exported)."""
+    fn = getattr(config_mod, info.name, None)
+    if fn is None:
+        fn = getattr(importlib.import_module(f"athenaeum.{info.module}"), info.name)
+    return fn
+
+
 def _invoke_default(info: _ResolverInfo, config_mod: Any) -> Any:
-    fn = getattr(config_mod, info.name)
+    fn = _live_resolver(info, config_mod)
     params = list(inspect.signature(fn).parameters.keys())
     if params and params[0] == "knowledge_dir":
         return fn(_PLACEHOLDER_KNOWLEDGE_ROOT, {})
@@ -794,8 +808,6 @@ _MODEL_KNOBS: tuple[tuple[str, str, str, str], ...] = (
 
 
 def _models_table_lines() -> list[str]:
-    import importlib
-
     lines = ["## Models", ""]
     lines.append(
         "All model values are free-form model-id strings passed to the Anthropic SDK. "
@@ -953,7 +965,8 @@ def _render(
     lines.append("```")
     lines.append("")
     lines.append(
-        "Every `resolve_*` function in `athenaeum.config` appears below, grouped by "
+        "Every `resolve_*` function in `athenaeum.config` and the settings modules "
+        "beside it appears below, grouped by "
         "the top-level `athenaeum.yaml` section it reads (or under **Other** when it "
         "reads no yaml key of its own). `athenaeum.yaml` lives at the knowledge root "
         "(`<knowledge_root>/athenaeum.yaml`, default `~/knowledge/athenaeum.yaml`). An "

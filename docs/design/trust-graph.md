@@ -12,6 +12,10 @@
 > per-(source, domain) trust) and the no-thresholds stance. Do not build on it,
 > and do not build to those rulings without operator confirmation.
 
+> **Trust policy.** The trust graph is what athenaeum's built-in trust policy
+> uses. A deployment can select another policy; the interface is in
+> [Trust policy](../extending/trust-policy.md).
+
 > **Witness package (athenaeum#3307).** The witness package this page calls
 > promptwitness no longer lives in this repository. It was extracted and
 > renamed: it is now the separate `athenaeum-witness` distribution (import

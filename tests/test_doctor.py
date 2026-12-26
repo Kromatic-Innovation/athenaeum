@@ -245,6 +245,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "page_dedup",
         "removed_config_keys",
         "placement_conflicts",
+        "trust_policy",
         "unmarked_vault_locations",
         "undeclared_vault_data",
         "storage_history",
@@ -1502,3 +1503,114 @@ def test_cli_reports_a_store_that_cannot_be_opened(healthy_install: dict, monkey
     assert rc == 1
     assert "[FAIL] knowledge_store" in out
     assert "placement_conflicts" in out and "hooks" in out
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4176: the ``trust_policy`` row.
+# ---------------------------------------------------------------------------
+
+
+class _InstalledPolicy:
+    name = "field-stewards"
+    value = "field_stewards:factory"
+
+    def __init__(self, policy: Any) -> None:
+        self._policy = policy
+
+    def load(self) -> Any:
+        return lambda options: self._policy
+
+
+class _Stewards:
+    interface_version = 1
+
+    def compare(self, q: Any) -> None:
+        raise AssertionError("doctor asks no question")
+
+    def suggest_answerers(self, q: Any) -> None:
+        raise AssertionError("doctor asks no question")
+
+
+def _trust_policy_row(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch, section: str, *installed: Any
+) -> tuple[doctor.CheckResult, int]:
+    import importlib.metadata
+
+    real = importlib.metadata.entry_points
+    monkeypatch.setattr(
+        importlib.metadata,
+        "entry_points",
+        lambda **kw: (
+            [_InstalledPolicy(p) for p in installed]
+            if kw.get("group") == "athenaeum.trust_policies"
+            else real(**kw)
+        ),
+    )
+    config = healthy_install["knowledge_root"] / "athenaeum.yaml"
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write(f"\n{section}\n")
+    results = _run_healthy(healthy_install)
+    [row] = [r for r in results if r.name == "trust_policy"]
+    return row, doctor.exit_code(results)
+
+
+@pytest.mark.parametrize("section", ["", "trust_policy: {provider: builtin}"])
+def test_trust_policy_builtin_is_ok(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    row, code = _trust_policy_row(healthy_install, monkeypatch, section)
+    assert (row.status, code) == ("ok", 0)
+    assert "builtin" in row.detail
+
+
+def test_trust_policy_that_loads_is_described(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, code = _trust_policy_row(
+        healthy_install, monkeypatch, "trust_policy: {provider: field-stewards}", _Stewards()
+    )
+    assert (row.status, code) == ("ok", 0)
+    assert row.detail == (
+        "field-stewards, mode shadow, interface version 1; implements compare, "
+        "suggest_answerers; questions this version asks: none"
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "installed", "detail", "fix"),
+    [
+        ("trust_policy: nope", [], "must be a mapping", "trust_policy.provider"),
+        ("trust_policy: {provider: ''}", [], "trust_policy.provider", "trust_policy.provider"),
+        ("trust_policy: {provider: field-stewards}", [], "Installed: none", "install the package"),
+        (
+            "trust_policy: {provider: field-stewards, mode: active}",
+            [_Stewards()],
+            "does not ask a trust policy yet",
+            "set trust_policy.mode to shadow",
+        ),
+        (
+            "trust_policy: {provider: field-stewards, options: 3}",
+            [_Stewards()],
+            "trust_policy.options must be a mapping",
+            "make trust_policy.options a mapping",
+        ),
+        (
+            "trust_policy: {provider: field-stewards}",
+            [object()],
+            "no integer interface_version",
+            "interface_version (1)",
+        ),
+    ],
+)
+def test_trust_policy_that_cannot_load_fails_with_a_fix(
+    healthy_install: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    installed: list,
+    detail: str,
+    fix: str,
+) -> None:
+    row, code = _trust_policy_row(healthy_install, monkeypatch, section, *installed)
+    assert (row.status, code) == ("fail", 1)
+    assert detail in row.detail
+    assert fix in row.fix

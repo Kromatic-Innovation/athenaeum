@@ -121,6 +121,7 @@ Contracts an adapter or storage author must satisfy.
 - [Authority manifest](extending/authority-manifest.md)
 - [Authorized reader contract](extending/authorized-reader-contract.md)
 - [Source handles](extending/source-handles.md)
+- [Trust policy](extending/trust-policy.md) — answer athenaeum's questions about sources with your own rules.
 
 ## Design records
 
