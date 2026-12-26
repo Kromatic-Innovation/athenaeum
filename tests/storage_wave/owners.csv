@@ -183,7 +183,7 @@ wb06-answers,tests/test_4242_pass_cost.py
 wb06-answers,tests/test_4242_words_and_ticks.py
 wa2-models,tests/test_4282_update_without_uid.py
 wa2-models,tests/test_4292_long_notes.py
-wa2-models,tests/test_4303_late_people.py
+wb23-spend-batch,tests/test_4303_late_people.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
