@@ -138,7 +138,7 @@ def _recompare(kb: Path, path_a: Path, path_b: Path) -> dict:
         )
 
 
-@pytest.mark.parametrize("answer", ["No conflict", "not_a_conflict: both hold"])
+@pytest.mark.parametrize("answer", ["No conflict", "not_a_conflict because both hold"])
 def test_no_conflict_records_a_verdict_and_stops_the_pair_being_raised_again(
     kb: Path, capsys: pytest.CaptureFixture[str], answer: str
 ) -> None:

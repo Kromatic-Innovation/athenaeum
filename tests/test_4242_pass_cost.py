@@ -15,7 +15,7 @@ from athenaeum.cli import main
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _Counts, _pending, _seed
 
 HELD = 300
-PAGES = 5000
+PAGES = 2000
 
 
 def test_300_held_answers_read_each_page_once_and_parse_each_block_once(

@@ -72,6 +72,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -2641,7 +2642,11 @@ def _apply_one_field_correction(
     if missing and shared.places is not None:
         what = f"the page {missing}"
         gone, why = shared.places.judge(
-            pq.raw_block, what, shared.places.page_state(missing), now_iso(), pages=True
+            pq.raw_block,
+            what,
+            partial(shared.places.page_state, missing),
+            now_iso(),
+            pages=True,
         )
         if not gone:
             return "held", why
@@ -3476,7 +3481,7 @@ def ingest_answers(
                     recalled = False
                 gone = False
                 if not pq.compiled_page and not recalled:
-                    unclear = places.note_state(hold_refs, source_roots)
+                    unclear = partial(places.note_state, hold_refs, source_roots)
                     gone, gone_reason = places.judge(
                         pq.raw_block, f"the note raw/{pq.source}", unclear, iso_ts, pages=False
                     )

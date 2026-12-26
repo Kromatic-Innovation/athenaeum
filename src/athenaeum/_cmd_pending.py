@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
 
@@ -732,7 +733,9 @@ def _nothing_to_fold(
         if path is not None or lookup.names_of(listing, page_id) or places is None:
             continue
         what = f"the page {page_id!r}"
-        gone, why = places.judge(block, what, places.page_state(page_id), now_iso(), pages=True)
+        gone, why = places.judge(
+            block, what, partial(places.page_state, page_id), now_iso(), pages=True
+        )
         if gone:
             return "closed", f"nothing to fold: {why}"
         return "held", why
@@ -752,6 +755,7 @@ def run_answer_pass(
     skip_blocks: frozenset[str] = frozenset(),
     should_stop_files: "Callable[[], bool] | None" = None,
     skip_files: frozenset[str] = frozenset(),
+    cache_dir: Path | None = None,
 ) -> "tuple[ApplyReport, int, IngestAnswersReport]":
     """Apply decision-answer files, then answered questions, under *lock*.
 
@@ -773,7 +777,9 @@ def run_answer_pass(
     pending_path = target / "wiki" / "_pending_questions.md"
     progress = progress or _PassProgress(sys.stderr)
     # athenaeum#4242: what is there is settled before this pass writes anything.
-    places = Places(store, cfg, raw=target / "raw", wiki=target / "wiki")
+    places = Places(
+        store, cfg, raw=target / "raw", wiki=target / "wiki", cache_dir=cache_dir
+    )
     # athenaeum#4164, athenaeum#4242: the classes are read once, and each block parsed once.
     with deciding_enforced_classes_once(), parsing_each_block_once():
         progress.phase("decision answers")
