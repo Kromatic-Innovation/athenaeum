@@ -272,6 +272,65 @@ def test_only_an_audit_keeps_a_persons_answer_over_a_newer_agents(
     )
 
 
+@pytest.mark.parametrize("kind", ["unknown", "human"])
+def test_a_rejected_correction_says_who_rejected_it(tmp_path: Path, kind: str) -> None:
+    from athenaeum.decision_answers import write_decision_answer
+
+    root = tmp_path / "knowledge"
+    wiki = _seed(root, pages=2)
+    path = _queue(wiki, [_block(1, {"uid": "p1"}, answer="").replace("- [x]", "- [ ]")])
+    (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
+    [question] = parse_pending_questions(path)
+    write_decision_answer(
+        storage.facade_for(root),
+        decision_id=question.id,
+        decision_type="question",
+        verdict="reject",
+        answerer={"id": "zz", "kind": kind},
+    )
+
+    cli_main(["ingest-answers", "--path", str(root)])
+
+    archive = (wiki / "_pending_questions_archive.md").read_text(encoding="utf-8")
+    assert ("answerer unknown: rejected correction" in archive) is (kind == "unknown")
+    assert ("operator rejected correction" in archive) is (kind == "human")
+
+
+@pytest.mark.parametrize(
+    ("kind", "stamp"),
+    [("agent", "agent:x"), ("unknown", "unknown:unattributed"), ("human", "human")],
+)
+def test_a_resolution_claim_says_who_decided(
+    kb: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stamp: str
+) -> None:
+    from athenaeum import decision_answers
+
+    answers_dir = kb / "raw" / "answers"
+    answers_dir.mkdir(parents=True)
+    (answers_dir / "20260101T000000Z-dimension-proposal-abc.md").write_text(
+        "---\ndecision_id: abc\ndecision_type: dimension-proposal\nverdict: approve\n"
+        f"resolved_at: '2026-01-01T00:00:00Z'\nanswerer: {{id: x, kind: {kind}}}\n---\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        decision_answers,
+        "_apply_dimension_proposal_answer",
+        lambda _store, answer, **_k: decision_answers.DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=True,
+            error_code=None,
+            message="",
+        ),
+    )
+
+    cli_main(["ingest-answers", "--path", str(kb)])
+
+    [claim] = (kb / "wiki" / "_resolution_claims.jsonl").read_text("utf-8").splitlines()
+    assert json.loads(claim)["decided_by"] == stamp
+
+
 def test_next_json_says_how_many_answers_are_held(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -3776,6 +3776,40 @@ class TestAttributionAuditReview:
         assert main(["decisions", "list", "--path", str(knowledge)]) == 0
         assert f"agent:bot recommends {verdict!r}" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("kind", ["agent", "unknown"])
+    def test_a_recommendation_records_no_decision(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        kind: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+
+        def rows(name: str) -> list[dict]:
+            return [
+                json.loads(line)
+                for path in knowledge.rglob(name)
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ]
+
+        argv = _review_argv("decisions answer", audit_id, "alias", knowledge)
+        assert main([*argv, "--answerer-id", "bot", "--answerer-kind", kind]) == 0
+
+        assert rows("_resolution_claims.jsonl") == []
+        assert rows("_decision_budget_events.jsonl") == []
+
+        argv = _review_argv("decisions answer", audit_id, "own", knowledge)
+        assert main([*argv, "--answerer-id", "sam", "--answerer-kind", "human"]) == 0
+
+        [claim] = rows("_resolution_claims.jsonl")
+        assert (claim["verdict"], claim["decided_by"]) == ("own", "human")
+        assert [r["decision_id"] for r in rows("_decision_budget_events.jsonl")] == [audit_id]
+
     @pytest.mark.parametrize("verdict", ["other-unknown", "non-personal"])
     def test_an_overturn_that_leaves_the_address_filed_says_so(
         self,
