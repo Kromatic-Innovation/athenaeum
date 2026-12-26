@@ -16,11 +16,22 @@ import pytest
 
 from athenaeum import mcp_server, pii
 from athenaeum.mcp_server import create_server, entity_read
+from athenaeum.storage import content_reader_for
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 _PAGES = 12
+
+
+class _Index:
+    """An entity index that places the one uid at *page*."""
+
+    def __init__(self, page: Path) -> None:
+        self.page = page
+
+    def get_by_uid(self, uid: str) -> Path:
+        return self.page
 
 
 @pytest.fixture()
@@ -71,6 +82,26 @@ def test_that_read_answers_as_it_did(tmp_path: Path, store: StorageFacade) -> No
     )
     assert [r["field"] for r in out["redactions"]] == [r.field for r in redactions]
     assert str(record) in json.dumps(out)
+
+
+def test_a_page_in_a_subfolder_of_the_records_root_is_still_its_record(
+    tmp_path: Path, store: StorageFacade
+) -> None:
+    nested = tmp_path / "wiki" / "team" / "u1.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "---\nuid: u1\nname: Nested Entry\ntype: person\nemails:\n  - a@example.org\n---\n",
+        encoding="utf-8",
+    )
+    read = pii.read_entity(
+        store,
+        None,
+        "u1",
+        reader=content_reader_for(tmp_path, None),
+        surface_class="person",
+        entity_index=_Index(nested),
+    )
+    assert read is not None and read.contact_record_path == nested
 
 
 def test_a_held_read_entity_does_not_hold_up_recall(

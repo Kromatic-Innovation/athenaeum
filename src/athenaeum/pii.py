@@ -7036,7 +7036,7 @@ def read_entity(
             # uid's is the page already found: reading the rest of the wiki to
             # find it again costs a parse of every page.
             page = entity_index.get_by_uid(uid)
-            if page is not None and page.parent == contacts_root:
+            if page is not None and contacts_root in page.parents:
                 record_path = page
     contact_records = {} if record_path is None else {str(uid).strip(): record_path}
     read = _entity_read_from_indexes(
