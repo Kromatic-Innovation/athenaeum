@@ -242,9 +242,9 @@ def test_a_person_ratifying_the_name_as_it_is_records_who_gave_it(tmp_path: Path
 def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     real, seen = corrections.build_registry, [0]
 
-    def counted(store: Any) -> Any:
+    def counted(store: Any, **kwargs: Any) -> Any:
         seen[0] += 1
-        return real(store)
+        return real(store, **kwargs)
 
     monkeypatch.setattr(corrections, "build_registry", counted)
     return seen
@@ -355,24 +355,67 @@ def test_a_handle_added_in_the_run_is_found_later_in_it(
     assert len(list((tmp_path / "wiki").glob("*.md"))) == 1
 
 
-def test_held_blocks_are_not_read_for_again_until_a_page_changes(
+def test_a_registry_entry_for_a_page_that_lost_its_only_handle_is_ignored(
+    tmp_path: Path,
+) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    entry = {"type": "company", "name": "Old", "handles": {KEY: IDS[0]}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"c0ffee0000000002": entry}}), encoding="utf-8"
+    )
+    old = _company(wiki, "old", uid="c0ffee0000000002")
+    text = old.read_text(encoding="utf-8").replace(f"{KEY}: 'old'\n", "")
+    old.write_text(text.replace(f"  {KEY}: api:vendor\n", ""), encoding="utf-8")
+    before = old.read_bytes()
+    _held_name(wiki, IDS[0])
+
+    report = _run(tmp_path, CFG)
+
+    assert (report.held, report.corrections_applied) == (1, 0)
+    assert old.read_bytes() == before
+
+
+def test_a_name_with_its_own_source_is_weighed(tmp_path: Path, content_reader: Any) -> None:
+    (tmp_path / "wiki").mkdir()
+    page = _company(tmp_path / "wiki", IDS[0])
+    text = page.read_text(encoding="utf-8")
+    page.write_text(
+        text.replace("field_sources:\n", "field_sources:\n  name: api:vendor\n"), encoding="utf-8"
+    )
+
+    result = _send(tmp_path, content_reader, "name", "Zebra Works")
+
+    assert "own handle" not in result.reason
+
+
+def test_a_tick_leaves_a_held_block_to_the_daily_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    root = tmp_path / "knowledge"
+    root, cache = tmp_path / "knowledge", tmp_path / "cache"
     wiki = _seed(root, pages=2)
     (root / "athenaeum.yaml").write_text(json.dumps(CFG), encoding="utf-8")
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
-    _held_name(wiki, IDS[0])
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    pending = _held_name(wiki, IDS[0])
     reads = _counted_reads(monkeypatch)
-    main(["ingest", "--path", str(root)])
-    main(["ingest", "--path", str(root)])
-    settled = reads[0]
-    main(["ingest", "--path", str(root)])
-    unchanged = reads[0]
 
-    page = _company(wiki, IDS[0])
-    main(["ingest", "--path", str(root)])
-    capsys.readouterr()
+    def tick() -> int:
+        before = reads[0]
+        main(["ingest", "--path", str(root), "--if-triggered"])
+        capsys.readouterr()
+        return reads[0] - before
 
-    assert unchanged == settled
-    assert _name(page) == "Zebra Works"
+    first = tick()
+    quiet = tick()
+    # A new answer of another kind brings a pass, which leaves the held block alone.
+    other = _block(2, {"uid": "p1"}, answer="reject")
+    pending.write_text(pending.read_text(encoding="utf-8") + "\n---\n\n" + other, "utf-8")
+    with_new_answer = tick()
+    stamp = cache / "answer-pass-stamp.json"
+    data = json.loads(stamp.read_text(encoding="utf-8"))
+    data.pop("digest", None)
+    # A record an earlier build left behind changes nothing.
+    data.update(at="2000-01-01T00:00:00Z", parked={"wiki": "x", "blocks": data["blocks"]})
+    stamp.write_text(json.dumps(data), encoding="utf-8")
+    daily = tick()
+
+    assert (first, quiet, with_new_answer, daily) == (1, 0, 0, 1)

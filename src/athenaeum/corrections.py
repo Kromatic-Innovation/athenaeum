@@ -1229,9 +1229,13 @@ def _handle_matches(
     found = _carrying(live, key, value)
     if typed := _typed(live, found, declared_type):
         return typed
-    # Listed only in the compiled file, and for a page whose own handles the
-    # live read does not contradict.
-    listed = {uid: entry for uid, entry in registry_entities.items() if uid not in live}
+    # Listed only in the compiled file, and for a page that was not read: a page
+    # read says itself which handles it carries, if any.
+    listed = {
+        uid: entry
+        for uid, entry in registry_entities.items()
+        if uid not in live and uid not in registry_entities.read
+    }
     more = _carrying(listed, key, value)
     return _typed(listed, more, declared_type) or found + more
 
@@ -1268,13 +1272,16 @@ class _Registry(dict[str, Any]):
         super().__init__(entries)
         self._store = store
         self._current: dict[str, Any] | None = None
+        #: The uid of every page read, with a handle or without.
+        self.read: set[str] = set()
         #: What this run wrote, or would write, since the pages were read.
         self._written: dict[str, Any] = {}
 
     def current(self) -> dict[str, Any]:
         """The entities as the pages stand, read once and then kept up to date."""
         if self._current is None:
-            self._current = {**build_registry(self._store)["entities"], **self._written}
+            entities = build_registry(self._store, uids_read=self.read)["entities"]
+            self._current = {**entities, **self._written}
         return self._current
 
     def note(self, uid: str, entry: dict[str, Any]) -> None:

@@ -1388,23 +1388,6 @@ def _record_answer_failure(cache_dir: Path | None, before: _Answers) -> None:
     _write_answer_stamp(cache_dir, kept)
 
 
-def _wiki_digest(knowledge_dir: Path, cfg: dict[str, Any]) -> str:
-    """What every page's stamp and the settings come to, or ``""`` when unknown.
-
-    No page is read. The queue files are left out: the pass rewrites them.
-    """
-    stamps = storage.dir_view(knowledge_dir / "wiki").pages.stamps()
-    if stamps is None:
-        return ""
-    pages = sorted(
-        (name, stamp)
-        for name, stamp in stamps.items()
-        if not name.rsplit("/", 1)[-1].startswith("_")
-    )
-    said = json.dumps([pages, cfg], sort_keys=True, default=str)
-    return hashlib.sha256(said.encode("utf-8")).hexdigest()
-
-
 def _apply_answers(
     args: argparse.Namespace,
     cfg: dict[str, Any],
@@ -1447,14 +1430,6 @@ def _apply_answers(
     refused = before.stamp.get("settled")
     if not (isinstance(refused, dict) and all(isinstance(v, str) for v in refused.values())):
         refused = {}
-    # A held correction addressed by a handle costs a read of every page. It
-    # is left as it is while no page and no setting has changed since it was held.
-    wiki = _wiki_digest(target, cfg)
-    parked = before.stamp.get("parked")
-    if current and wiki and isinstance(parked, dict) and parked.get("wiki") == wiki:
-        held_blocks = parked.get("blocks")
-        if isinstance(held_blocks, list):
-            skip = [*skip, *(b for b in held_blocks if isinstance(b, str))]
     stopped: list[bool] = []
     asked: set[str] = set()
 
@@ -1504,7 +1479,6 @@ def _apply_answers(
     stamp = {
         "rules": _ANSWER_PASS_RULES,
         "blocks": sorted(report.seen_blocks),
-        "parked": {"wiki": wiki, "blocks": sorted(report.handle_blocks)},
         "files": files,
         "unfinished": bool(stopped),
         # A pass that stopped has not looked at everything: keep what it did not reach.

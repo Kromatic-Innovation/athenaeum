@@ -2843,8 +2843,6 @@ class IngestAnswersReport:
     #: athenaeum#4242: every answered block still in the queue that this pass dealt
     #: with, as it reads now.
     seen_blocks: set[str] = field(default_factory=set)
-    #: Those of them that are held corrections addressed by a handle.
-    handle_blocks: set[str] = field(default_factory=set)
 
 
 def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> bool:
@@ -4075,8 +4073,6 @@ def ingest_answers(
         for pq in unanswered:
             if pq.answered and pq.id != "malformed" and pq.id not in not_reached:
                 report.seen_blocks.add(block_digest(pq.raw_block))
-                if pq.conflict_type == "field-correction" and '"handle"' in pq.description:
-                    report.handle_blocks.add(block_digest(pq.raw_block))
 
     # athenaeum#248: one cost summary per run that made >= 1 API call (the free-text
     # proposer). Mirrors the librarian's run-summary format string in
