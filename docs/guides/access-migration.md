@@ -105,8 +105,15 @@ What it says:
   `default`) your own notes from before they were labelled also keep their rank.
   Once one folder is given to somebody else, an unlabelled note cannot be told
   apart from theirs and a `user` claim in it ranks as `claude`.
-  A file behind a linked folder is never labelled, so a linked folder that is not
-  yours is left where it is, whether `storage.intake_roots` lists it or not.
+  "Left where they are" means not compiled: the text of a held file can still be
+  found by search.
+  A file behind a link is never labelled. So a linked folder under `raw/`, or a
+  linked extra intake root, that is not yours is not compiled and nothing in it
+  is removed, whether `storage.intake_roots` lists it or not. In a linked folder
+  of your own, a compiled note is removed as it is in `raw/`, after a copy to
+  the undo area. An extra intake root given by an absolute path outside the
+  knowledge directory counts as linked, and `drops:` names it
+  `_extra-intake/<folder>-<digest>`; the warning that leaves it prints the name.
 - `owner` is you on the machine that holds the store: the command line, hooks,
   nightly runs and a local MCP server. It holds every right on the wiki and on
   the `excluded` location, where contact details and other sensitive values live.

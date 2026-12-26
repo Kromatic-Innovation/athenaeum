@@ -48,8 +48,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -61,6 +63,7 @@ from athenaeum._lint import (
 )
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
+    extra_intake_entries,
     resolve_cache_dir,
     resolve_ephemeral_scopes,
     resolve_extra_intake_roots,
@@ -762,6 +765,77 @@ def _held_paths(
     return {_resolved(raw_dir / name) for name in store.raw.held(config)}
 
 
+def _leave_linked(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    folder: str,
+    where: Path,
+    asked: dict[Path, bool],
+    *others: str,
+) -> bool:
+    """Whether the files of *where*, a folder behind a link, are left alone.
+
+    Such a file is never labelled, so it is taken only when ``access: drops:`` gives
+    *folder*, its name under ``raw/``, to the owner, and every one of *others*, the
+    further names it is configured by. Asked once a folder, with an ordinary name:
+    a ``_`` name is no drop, and would answer for the whole folder.
+    """
+    if where not in asked:
+        held = next(
+            (n for n in (folder, *others) if store.raw.would_hold(f"{n}/x.md", config)),
+            None,
+        )
+        asked[where] = held is not None
+        if asked[where]:
+            log.warning(
+                "intake: %s is left: it is behind a link, so its files get no label, "
+                "and access: drops: does not give %s to the owner",
+                where,
+                held,
+            )
+    return asked[where]
+
+
+def _behind_link(path: Path, top: Path) -> bool:
+    """Whether *path*, or a folder above it up to but not *top*, is a symlink."""
+    below = [p for p in path.parents if top in p.parents]
+    return any(local.probe(p).is_symlink for p in (path, *below))
+
+
+def _intake_root_names(
+    knowledge_dir: Path, config: dict[str, Any] | None
+) -> dict[Path, tuple[tuple[str, ...], bool]]:
+    """Each extra intake root: its names under ``raw/``, and whether a link leads there.
+
+    Keyed by the resolved folder, which is what discovery walks. A root outside the
+    knowledge folder has the name the store gives it, and counts as linked: nothing
+    there can be labelled.
+    """
+    raw_home = _resolved(knowledge_dir / "raw")
+    names: dict[Path, tuple[tuple[str, ...], bool]] = {}
+    for entry in extra_intake_entries(config):
+        place = Path(entry).expanduser()
+        if not place.is_absolute():
+            place = knowledge_dir / place
+        at = _resolved(place)
+        # ``..`` is taken out before the name is read, unless that would name
+        # another folder than the one walked.
+        plain = Path(os.path.normpath(place))
+        if _resolved(plain) == at:
+            place = plain
+        if knowledge_dir / "raw" in place.parents:
+            name = place.relative_to(knowledge_dir / "raw").as_posix()
+            linked = _behind_link(place, knowledge_dir)
+        elif raw_home in at.parents:
+            name, linked = at.relative_to(raw_home).as_posix(), False
+        else:
+            name = storage.extra_intake_name(os.path.abspath(place)).removeprefix("raw/")
+            linked = True
+        before, was_linked = names.get(at, ((), False))
+        names[at] = (*before, name), linked or was_linked
+    return names
+
+
 def discover_auto_memory_files(
     store: storage.StorageFacade,
     config: dict[str, object] | None = None,
@@ -912,18 +986,14 @@ def discover_auto_memory_files(
     files: list[AutoMemoryFile] = []
     undeclared: set[str] = set()
     left: dict[Path, bool] = {}  # per linked folder: whether it is left
+    root_names = _intake_root_names(knowledge_dir, resolved_config)
     held = _held_paths(store, knowledge_dir / "raw", config)
     for root in roots:
         root_view = storage.dir_view(root, external_roots=external_roots)
         if not root_view.present():
             continue
-        home_intake = knowledge_dir / "raw" / "auto-memory"
-        root_is_linked = any(
-            local.probe(p).is_symlink for p in (home_intake.parent, home_intake)
-        ) and _resolved(root) == _resolved(home_intake)
-        # the root's folder under raw/, which is what access: drops: names
-        raw_home, at = _resolved(knowledge_dir / "raw"), _resolved(root)
-        folder = at.relative_to(raw_home).as_posix() if raw_home in at.parents else "auto-memory"
+        # the root's names under raw/, which are what access: drops: goes by
+        folders, root_is_linked = root_names.get(_resolved(root), (("auto-memory",), False))
         # Directory-only iteration at the root level. This is how we
         # skip _migration-log.jsonl and any other non-scope sibling
         # files without relying on the .md glob alone.
@@ -1142,18 +1212,8 @@ def discover_auto_memory_files(
                 # may not show it, so it is asked by name, once a folder. That it can
                 # be read says nothing: a later run reads links an earlier one recorded.
                 if linked:
-                    if scope_dir not in left:
-                        left[scope_dir] = store.raw.would_hold(
-                            f"{folder}/{scope}/{fpath.name}", config
-                        )
-                        if left[scope_dir]:
-                            log.warning(
-                                "auto-memory: %s is left: it is behind a link, so its "
-                                "files get no label, and access: drops: does not give "
-                                "them to the owner",
-                                scope_dir,
-                            )
-                    if left[scope_dir]:
+                    named = [f"{folder}/{scope}" for folder in folders]
+                    if _leave_linked(store, config, named[0], scope_dir, left, *named[1:]):
                         continue
                 refused = False
                 try:
@@ -1578,8 +1638,25 @@ def discover_raw_files(
                 )
             )
     default = location in (None, storage.DEFAULT_ADAPTER_NAME)
-    held = _held_paths(store, raw_dir, config) if default else set()
-    return [f for f in files if _resolved(f.path) not in held] if held else files
+    if not default:
+        return files
+    held = _held_paths(store, raw_dir, config)
+    asked: dict[Path, bool] = {}
+    return [
+        f
+        for f in files
+        if _resolved(f.path) not in held
+        and not (
+            _behind_link(f.path, raw_dir)
+            and _leave_linked(
+                store,
+                config,
+                f.path.parent.relative_to(raw_dir).as_posix(),
+                f.path.parent,
+                asked,
+            )
+        )
+    ]
 
 
 def round_robin_by_source(
@@ -1901,6 +1978,16 @@ def check_raw_retention(
     summary["raw-oversize-file"] = len(summary["oversize_files"])
     summary["raw-oversize-source"] = len(summary["oversize_sources"])
     return summary
+
+
+@dataclass(frozen=True)
+class Tier0Outcome:
+    """What a Tier 0 step did with a file it took."""
+
+    #: The page it changed; empty when there was nothing to change on a page.
+    uid: str = ""
+    #: A read-only surface refused the write, so the file is kept.
+    refusal: Exception | None = None
 
 
 def tier0_passthrough(

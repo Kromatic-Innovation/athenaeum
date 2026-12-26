@@ -284,6 +284,7 @@ __all__ = [
     "StoreArg",
     "resolve_store_arg",
     "IntakeRoot",
+    "extra_intake_name",
     "intake_root_containing",
     "intake_root_leads_to",
     "intake_roots_in_use",
@@ -629,6 +630,7 @@ _WAVE_NAMES: dict[str, str] = {
     **dict.fromkeys(
         (
             "IntakeRoot",
+            "extra_intake_name",
             "intake_root_containing",
             "intake_root_leads_to",
             "intake_roots_in_use",

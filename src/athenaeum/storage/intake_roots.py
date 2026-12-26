@@ -139,6 +139,11 @@ def _extra_place(target: str) -> str:
     return f"{EXTRA_PLACE}/{base}-{digest}"
 
 
+def extra_intake_name(target: str) -> str:
+    """The name in the store of the absolute extra intake root *target*."""
+    return _extra_place(target)
+
+
 def _extras(config: dict[str, Any] | None, knowledge_root: Path) -> list[IntakeRoot]:
     """The absolute ``recall.extra_intake_roots`` entries that lie outside the store."""
     recall = config.get("recall") if isinstance(config, dict) else None

@@ -72,6 +72,8 @@ class PersonHintSet:
     uids: set[str] = field(default_factory=set)
     #: The owner uid when the owner was offered as a candidate, else ``None``.
     owner_uid: str | None = None
+    #: ``(uid, name)`` of the people named past the cap, who are not checked.
+    past_cap: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _person_hint_description(path: Path) -> str:
@@ -167,6 +169,7 @@ def build_person_hints(
         if len(person_hits) > PERSON_HINT_MAX_CANDIDATES:
             skipped_hits = person_hits[PERSON_HINT_MAX_CANDIDATES:]
             person_hits = person_hits[:PERSON_HINT_MAX_CANDIDATES]
+            result.past_cap = [(hit.uid, hit.name) for hit in skipped_hits]
             log.warning(
                 "  T0 person-registry consult: hint-candidate cap %d reached "
                 "for %s — skipping %d additional match(es): %s",
@@ -189,6 +192,8 @@ def build_person_hints(
         owner_candidate = _owner_candidate(owner_uid, index, person_registry)
         if owner_candidate is not None:
             result.owner_uid = owner_uid
+            # The owner has a slot of its own, so is checked wherever it is named.
+            result.past_cap = [p for p in result.past_cap if p[0] != owner_uid]
             if owner_uid in result.uids:
                 # Matched literally too: one candidate, flagged as the owner.
                 for c in result.candidates:
