@@ -1074,7 +1074,7 @@ def apply_name_email_rename(
         if prune:  # the old file name is the address (athenaeum#4241)
             from athenaeum.registry import prune_body_email_index
 
-            prune_body_email_index(wiki_path)
+            prune_body_email_index(wiki_path, [plan.page_path.name])
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.
@@ -1110,7 +1110,7 @@ def bulk_rename_name_email_pages(
     accepting every body migration ``--all`` would perform.
     """
     report = NameEmailRenameReport()
-    renamed_in: set[Path] = set()
+    renamed: list[Path] = []
     try:
         for page_path in iter_entity_pages(store) if pages is None else pages:
             report.scanned += 1
@@ -1132,13 +1132,14 @@ def bulk_rename_name_email_pages(
             report.renamed += 1
             report.renames.append((page_path.stem, plan.new_slug))
             if apply:
-                renamed_in.add(page_path.parent)
                 report.links_rewritten += apply_name_email_rename(plan, store, prune=False)
+                renamed.append(page_path)
     finally:
         from athenaeum.registry import prune_body_email_index
 
-        for wiki in renamed_in:  # athenaeum#4241: once for the whole batch
-            prune_body_email_index(wiki)
+        # athenaeum#4241: once for the whole batch
+        for wiki in {path.parent for path in renamed}:
+            prune_body_email_index(wiki, [p.name for p in renamed if p.parent == wiki])
     return report
 
 

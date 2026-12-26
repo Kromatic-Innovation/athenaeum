@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -356,7 +357,9 @@ def _is_person_page(meta: dict[str, Any] | None) -> bool:
 
 
 def build_body_email_index(
-    store: storage.StorageFacade, refused: list[str] | None = None
+    store: storage.StorageFacade,
+    refused: list[str] | None = None,
+    read: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compile ``address digest -> [[uid, filename], ...]`` from page BODIES.
 
@@ -371,6 +374,8 @@ def build_body_email_index(
     index: dict[str, set[tuple[str, str]]] = {}
     unusable = 0
     for name, text in _top_level_pages(store, refused):
+        if read is not None:
+            read.append(name)
         meta, body = _page_front_matter(text)
         unusable += meta is None
         uid = _clean_scalar(meta.get("uid")) if meta else ""
@@ -392,26 +397,25 @@ def body_email_index_state(wiki: Path) -> local.State:
     return local.state("body_email_index", key=key)
 
 
-def _names_a_page(wiki: Path, entry: object) -> bool:
-    """Whether an index entry is ``[uid, file name]`` and that page is still there."""
-    if not (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], str)):
-        return False
-    try:
-        return local.probe(wiki / entry[1]).is_file
-    except Exception:  # noqa: BLE001 - a name that cannot be checked names no page
-        return False
+def _page_name(entry: object) -> str | None:
+    """The file name of a well-formed ``[uid, file name]`` index entry, else ``None``."""
+    if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], str):
+        return entry[1]
+    return None
 
 
-def prune_body_email_index(wiki: Path) -> int | None:
-    """Take the pages that are gone from *wiki* out of its body-address index
-    (athenaeum#4241). Call after removing or renaming a page.
+def prune_body_email_index(wiki: Path, removed: Collection[str] = ()) -> int | None:
+    """Take removed pages out of *wiki*'s body-address index (athenaeum#4241).
 
-    An entry holds the uid, the page file name and a hash of the address, so it must
-    not outlive the page. A malformed entry goes too. A damaged file is emptied, and
-    the next tick or lookup rebuilds it. The unkeyed file of an older version is
-    emptied: nothing reads its entries. A failure is logged, never raised: the page
-    is already gone. Returns how many addresses the root's index still holds,
-    ``None`` when it has no usable file.
+    *removed* names the page files this caller removed or renamed; their entries go
+    whatever a listing says. Any other entry goes when the wiki folder, listed once,
+    does not show its name. A folder that is missing, cannot be listed or shows no
+    page may only be briefly away (an empty mount point), so it drops nothing: an
+    emptied index would count as complete. A malformed entry goes too. A damaged file
+    is emptied, and the next tick or lookup rebuilds it. The unkeyed file of an older
+    version is emptied: nothing reads its entries. A failure is logged, never raised.
+    Returns how many addresses the root's index still holds, ``None`` when it has no
+    usable file.
     """
     remaining = None
     try:
@@ -423,11 +427,26 @@ def prune_body_email_index(wiki: Path) -> int | None:
                 state.put({"version": REGISTRY_VERSION}, expect=local.ANY)
                 body_email_retry_state(wiki).delete()
             else:
+                listed = local.page_names(wiki)
+                if not listed:
+                    log.warning(
+                        "body-address index: the wiki folder shows no page, so only "
+                        "removed pages are dropped"
+                    )
+                gone = set(removed)
                 kept = {
                     key: live
                     for key, entries in addresses.items()
                     if isinstance(entries, list)
-                    and (live := [e for e in entries if _names_a_page(wiki, e)])
+                    and (
+                        live := [
+                            e
+                            for e in entries
+                            if (name := _page_name(e)) is not None
+                            and name not in gone
+                            and (not listed or name in listed)
+                        ]
+                    )
                 }
                 if kept != addresses:
                     built = {"version": REGISTRY_VERSION, "addresses": kept}
@@ -485,6 +504,8 @@ def body_email_index_needs_build(wiki: Path) -> bool:
         return False
     if not present and not local.probe(local.state("body_email_index_unkeyed").path).is_file:
         return False
+    if not local.page_names(wiki):
+        return False  # nothing to build from yet, and no reason to wait a day
     retry = body_email_retry_state(wiki)
     if not local.probe(retry.path).is_file:
         return True
@@ -531,12 +552,15 @@ def _load_body_email_addresses(store: storage.StorageFacade, wiki: Path) -> obje
     if not present and not local.probe(local.state("body_email_index_unkeyed").path).is_file:
         return None
     refused: list[str] = []
-    built = build_body_email_index(store, refused)
+    read: list[str] = []
+    built = build_body_email_index(store, refused, read)
     # Saved only when the whole wiki was read: by the owner's own command line or
     # hook, or a scheduled or librarian run, with nothing refused. A narrower view
     # would be kept as the index for everyone.
     caller = current_caller()
-    if refused:
+    if not read:  # missing or empty for now: an empty index would count as complete
+        log.warning("body-address index not saved: no page could be read")
+    elif refused:
         log.warning("body-address index not saved: %d page(s) were refused", len(refused))
     elif caller is not None and caller.system_name in _SAVES_BODY_EMAIL_INDEX:
         try:

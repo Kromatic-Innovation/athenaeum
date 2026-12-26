@@ -1169,7 +1169,8 @@ def _write_undo_pages(
         from athenaeum.registry import prune_body_email_index
 
         for wiki in {deletion.path.parent for deletion in deleted}:  # athenaeum#4241
-            prune_body_email_index(wiki)
+            gone = [d.path.name for d in deleted if d.path.parent == wiki]
+            prune_body_email_index(wiki, gone)
     return tuple(deleted)
 
 

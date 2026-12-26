@@ -396,7 +396,7 @@ def repair_tombstone_pairs(
         if apply and removals:  # athenaeum#4241: once, after the removals
             from athenaeum.registry import prune_body_email_index
 
-            prune_body_email_index(wiki_path)
+            prune_body_email_index(wiki_path, [dup for dup, _kept in report.removed])
     renames = {Path(d).stem: Path(k).stem for d, k in report.removed}
     if renames and apply:
         try:

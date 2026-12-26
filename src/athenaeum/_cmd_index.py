@@ -565,8 +565,14 @@ def cmd_registry(args: argparse.Namespace) -> int:
             )
     sidecar = body_email_index_state(knowledge_root / "wiki")
     refused: list[str] = []
-    built = build_body_email_index(store, refused)
-    if refused:
+    read: list[str] = []
+    built = build_body_email_index(store, refused, read)
+    if not read and not refused:
+        print(
+            "warning: no wiki page could be read; the body-address index was not rewritten",
+            file=sys.stderr,
+        )
+    elif refused:
         wiki = knowledge_root / "wiki"
         had_file = local.probe(body_email_index_state(wiki).path).is_file
         left = prune_body_email_index(wiki)

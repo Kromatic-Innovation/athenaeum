@@ -405,7 +405,8 @@ def apply_rename(
     if new_page_path != preview.page_path:
         from athenaeum.registry import prune_body_email_index
 
-        prune_body_email_index(wiki_root)  # the old file name is gone (athenaeum#4241)
+        # the old file name is gone (athenaeum#4241)
+        prune_body_email_index(wiki_root, [preview.page_path.name])
 
     links_rewritten = 0
     link_details: list[dict[str, str]] = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -305,12 +306,19 @@ def test_a_failed_archive_still_prunes_what_it_removed(
     assert NAME not in text
 
 
+def _count_prunes(monkeypatch: pytest.MonkeyPatch, calls: list[Path]) -> None:
+    def counted(wiki: Path, removed: object = ()) -> None:
+        calls.append(wiki)
+
+    monkeypatch.setattr(registry, "prune_body_email_index", counted)
+
+
 @pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
 def test_the_tombstone_pair_repair_prunes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
     calls: list[Path] = []
-    monkeypatch.setattr(registry, "prune_body_email_index", calls.append)
+    _count_prunes(monkeypatch, calls)
     wiki = tmp_path / "kb" / "wiki"
     wiki.mkdir(parents=True)
     for uid in ("aaaa0001", "cccc0003"):
@@ -335,7 +343,87 @@ def test_a_batch_rename_prunes_once(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             root / "wiki", f"{name}-at-acme.md", uid=uid, email=f"{name}@acme.example"
         )
     calls: list[Path] = []
-    monkeypatch.setattr(registry, "prune_body_email_index", calls.append)
+    _count_prunes(monkeypatch, calls)
     args = ["storage", "migrate-pii", "--path", str(root), "--all", "--apply"]
     assert main([*args, "--rename-name-email"]) == 0
     assert len(calls) == 1
+
+
+def _away(wiki: Path, how: str) -> Callable[[], None]:
+    """Make *wiki* briefly unusable; returns what brings it back."""
+    aside = wiki.with_name("wiki-aside")
+    if how in ("missing", "empty"):
+        wiki.rename(aside)
+        if how == "empty":
+            wiki.mkdir()
+
+        def back() -> None:
+            if how == "empty":
+                wiki.rmdir()
+            aside.rename(wiki)
+
+        return back
+    pages = [wiki] if how != "one-unreadable" else [wiki / NAME]
+    mode = {"mode-000": 0, "mode-400": 0o400, "one-unreadable": 0}[how]
+    before = [p.stat().st_mode for p in pages]
+    for p in pages:
+        p.chmod(mode)
+
+    def restore() -> None:
+        for p, was in zip(pages, before):
+            p.chmod(was)
+
+    return restore
+
+
+@pytest.mark.parametrize(
+    "how", ["missing", "empty", "mode-000", "mode-400", "one-unreadable"]
+)
+def test_a_wiki_that_is_briefly_away_loses_nobody(root: Path, how: str) -> None:
+    index = body_email_index_state(root / "wiki").path
+    back = _away(root / "wiki", how)
+    try:
+        prune_body_email_index(root / "wiki")
+        kept = index.read_text(encoding="utf-8")
+    finally:
+        back()
+    assert NAME in kept and f"{KEPT}-other.md" in kept
+    assert lookup_body_email(facade_for(root), ADDRESS) == [GONE, KEPT]
+    assert "addresses" in local.state("body_email_index_unkeyed").get().value
+
+
+@pytest.mark.parametrize("how", ["missing", "empty", "mode-000", "mode-400"])
+def test_a_named_removal_is_dropped_even_when_the_wiki_is_away(root: Path, how: str) -> None:
+    index = body_email_index_state(root / "wiki").path
+    back = _away(root / "wiki", how)
+    try:
+        prune_body_email_index(root / "wiki", [NAME])
+        kept = index.read_text(encoding="utf-8")
+    finally:
+        back()
+    assert NAME not in kept and f"{KEPT}-other.md" in kept
+
+
+def test_removing_the_last_page_takes_its_entry(root: Path) -> None:
+    (root / "wiki" / f"{KEPT}-other.md").unlink()
+    erase_pages_and_commit(root, [(root / "wiki" / NAME, GONE)])
+    assert NAME not in body_email_index_state(root / "wiki").path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["missing", "empty", "mode-000", "mode-400"])
+def test_no_index_is_saved_from_a_wiki_that_shows_no_page(root: Path, how: str) -> None:
+    state = body_email_index_state(root / "wiki")
+    state.path.unlink()
+    store = facade_for(root)
+    back = _away(root / "wiki", how)
+    try:
+        upgrade_body_email_index(store, root / "wiki")
+        lookup_body_email(store, ADDRESS)
+        cmd_registry(argparse.Namespace(path=root, out=None, stdout=False))
+        saved = state.path.exists()
+    except OSError:
+        saved = state.path.exists()
+    finally:
+        back()
+    assert not saved
+    assert lookup_body_email(facade_for(root), ADDRESS) == [GONE, KEPT]
