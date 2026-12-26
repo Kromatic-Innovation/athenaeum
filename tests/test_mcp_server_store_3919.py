@@ -354,10 +354,9 @@ def _queues(knowledge: Path, outside: Path) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    "tool",
-    ["list_pending_merges", "list_pending_decisions", "list_pending_questions", "queue_digest"],
+    "tool", ["list_pending_merges", "list_pending_decisions", "list_pending_questions"]
 )
-def test_a_remote_caller_is_not_shown_the_servers_paths(
+def test_a_remote_caller_is_not_shown_the_paths_of_the_path_fields(
     tmp_path: Path, issuer: Any, _no_ambient_serve_auth_env: Any, tool: str
 ) -> None:
     # the decisions listing writes its ledgers, so the reader holds more than ``read``
@@ -368,13 +367,50 @@ def test_a_remote_caller_is_not_shown_the_servers_paths(
     error, text = world.call(SERVICE_SUBJECT, tool)
 
     assert not error, text
-    for server_path in (tmp_path, tmp_path.resolve()):
-        assert str(server_path) not in text
-    assert "open-widget" in text
+    assert "wiki/open-widget.md" in text
     assert "secret-folder" not in text
-    if tool in ("list_pending_merges", "list_pending_decisions"):
-        assert "wiki/open-widget.md" in text and "elsewhere.md" in text
+    if tool != "list_pending_questions":
+        assert "elsewhere.md" in text
+        for server_path in (tmp_path, tmp_path.resolve()):
+            assert str(server_path) not in text
     json.loads(text)
+
+
+#: Text of one item that a looser rewrite changed because of another item.
+TEXTS = (
+    "Is a/e or/else fine?",
+    "See sessions/entry.md for it.",
+    "either (/or) is fine",
+    "Read https://example.org/e/entry.md (/e) first.",
+)
+
+
+def test_the_text_of_an_item_is_left_as_it_was_written(
+    tmp_path: Path, issuer: Any, _no_ambient_serve_auth_env: Any
+) -> None:
+    from athenaeum.pending_merges import write_pending_merge
+
+    world = World(tmp_path, issuer)
+    for number, text in enumerate(TEXTS):
+        write_pending_merge(
+            world.knowledge / "wiki" / "_pending_merges.md",
+            merge_target_name=f"Widget {number}",
+            sources=["/e", f"/or/{number}.md"] if number == 0 else [f"/away/{number}.md"],
+            rationale=text,
+            draft_merged_body="(/away/1.md) is another item's source.",
+            confidence=0.9,
+            store=root_store(world.knowledge),
+        )
+
+    error, text = world.call(SERVICE_SUBJECT, "list_pending_merges", full_body=True)
+
+    assert not error, text
+    items = json.loads(text)
+    assert [item["rationale"] for item in items] == list(TEXTS)
+    assert items[0]["sources"] == ["e", "0.md"]
+    # one item's path does not change another item's text
+    assert items[0]["draft_merged_body"] == "(/away/1.md) is another item's source."
+    assert items[1]["draft_merged_body"] == "(1.md) is another item's source."
 
 
 def test_a_local_caller_still_gets_the_paths_as_queued(tmp_path: Path) -> None:

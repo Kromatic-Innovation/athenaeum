@@ -6275,13 +6275,11 @@ def create_server(
         from athenaeum.decision_digest import queue_digest as _queue_digest
         from athenaeum.storage import load_config
 
-        return _queue_for_remote(
-            mark_digest_items(
-                _queue_digest(
-                    _wiki_store_arg,
-                    config=load_config(_knowledge_root),
-                    location=_wiki_location,
-                )
+        return mark_digest_items(
+            _queue_digest(
+                _wiki_store_arg,
+                config=load_config(_knowledge_root),
+                location=_wiki_location,
             )
         )
 
@@ -6349,53 +6347,56 @@ def create_server(
         return json.dumps(payload, indent=2)
 
     def _queue_for_remote(listing: Any) -> Any:
-        """*listing* (a queue listing) without the server's paths, for a remote caller.
+        """*listing* (a queue listing) with the paths of its path fields shortened.
 
-        A queue holds whatever paths its writers gave it. A path under the knowledge
-        root is shown relative to it and any other by its file name, wherever it
-        appears, the text of an item included. A local caller, and an install with no
-        ``access:`` policy, get the listing as it is.
+        For a remote caller only; a local one, and an install with no ``access:``
+        policy, get the listing as it is. A queue holds whatever paths its writers
+        gave it. A path field under the knowledge root is shown relative to it and any
+        other by its file name, and so is ``(<that path>)`` in the same item's text,
+        which is how a summary names a source. No other text is rewritten.
         """
         caller = _current_caller()
         if caller is None or not _answers_remote_uniformly(caller):
             return listing
         roots = [str(_knowledge_root), str(local.probe(_knowledge_root).resolved)]
         prefixes = sorted({root.rstrip("/") + "/" for root in roots}, key=len, reverse=True)
-        named: dict[str, str] = {}
 
-        def note(path: str) -> None:
-            inside = next((p for p in prefixes if path.startswith(p)), None)
-            named[path] = path[len(inside) :] if inside else Path(path).name
-
-        def collect(node: Any, key: str) -> None:
+        def collect(node: Any, key: str, named: dict[str, str]) -> None:
             if isinstance(node, dict):
                 for name, value in node.items():
-                    collect(value, str(name))
+                    collect(value, str(name), named)
             elif isinstance(node, list):
                 for value in node:
-                    collect(value, key)
-            elif isinstance(node, str):
-                is_path = key in ("path", "source", "sources", "ref") or key.endswith("_path")
-                if is_path and node.startswith("/") and "\n" not in node:
-                    note(node)
-                # a summary names each source as ``"<title>" (<path>)``
-                for path in re.findall(r"\((/[^()\n]+)\)", node):
-                    note(path)
+                    collect(value, key, named)
+            elif (
+                isinstance(node, str)
+                and (key in ("path", "source", "sources", "ref") or key.endswith("_path"))
+                and node.startswith("/")
+                and "\n" not in node
+            ):
+                inside = next((p for p in prefixes if node.startswith(p)), None)
+                named[node] = node[len(inside) :] if inside else Path(node).name
 
-        def shown(node: Any) -> Any:
+        def shown(node: Any, named: dict[str, str]) -> Any:
             if isinstance(node, dict):
-                return {name: shown(value) for name, value in node.items()}
+                return {name: shown(value, named) for name, value in node.items()}
             if isinstance(node, list):
-                return [shown(value) for value in node]
+                return [shown(value, named) for value in node]
             if isinstance(node, str):
-                for full in sorted(named, key=len, reverse=True):
-                    node = node.replace(full, named[full])
-                for prefix in prefixes:
-                    node = node.replace(prefix, "")
+                if node in named:
+                    return named[node]
+                for full, short in named.items():
+                    node = node.replace(f"({full})", f"({short})")
             return node
 
-        collect(listing, "")
-        return shown(listing)
+        def one(item: Any) -> Any:
+            named: dict[str, str] = {}
+            collect(item, "", named)
+            return shown(item, named)
+
+        if isinstance(listing, list):
+            return [one(item) for item in listing]
+        return {**listing, "items": [one(item) for item in listing["items"]]}
 
     def _read_entity_as_served(
         uid: str,
