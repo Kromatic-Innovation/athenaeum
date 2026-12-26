@@ -1536,10 +1536,10 @@ class TestAthenaeum2080ConfidenceFloor:
             for p in knowledge_root.rglob(name)
         )
 
-    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(
+    def test_a_page_folded_after_discovery_is_not_compared(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Review fix: a folded page is never re-flagged by the redo's effect.
+        """A folded page costs no call and is never re-flagged.
 
         ``_content_payload("conflicting")`` on these coordinate-less pages
         yields ``underdetermined`` -- a verdict that WOULD queue a decision if
@@ -1569,12 +1569,12 @@ class TestAthenaeum2080ConfidenceFloor:
             return found
 
         monkeypatch.setattr(wiki_dedupe, "find_wiki_page_clusters", fold_after)
+        earlier = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
         client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
-        assert client.messages.create.call_count == 1
-        entry = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
-        assert entry is not None and entry.verdict == "underdetermined"
+        assert client.messages.create.call_count == 0
+        assert lookup_pair(_wiki_store(wiki_root), "low-x+low-y") == earlier
         assert self._queue_artifacts(knowledge_root) == before
         assert "folded" in page.read_text()
 
@@ -2753,3 +2753,55 @@ def test_a_page_is_read_once_and_again_after_it_changes(
     path.unlink()
     with pytest.raises(FileNotFoundError):
         memory.page(path)
+
+
+def test_refused_pages_do_not_stop_the_pass_when_their_rows_are_stale(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 12)
+    cache = tmp_path / "cache"
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+    for month in (root / "wiki" / "_verdicts").glob("*.jsonl"):
+        rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+        for row in rows:
+            row |= {"stale": True, "stale_reason": "dimension-activated"}
+        month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    client = _refusing("Marker-00.", "Marker-01.")
+    reasons = []
+
+    for _ in range(12):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=client, out_stop=stop, cache_dir=cache)
+        reasons.append(stop["reason"])
+
+    # 66 pairs, 21 of them holding a refused page.
+    assert sum(not row.stale for row in _rows(root).values()) == 45
+    assert reasons[-1] == "completed"
+
+
+def test_undecided_pairs_that_failed_use_the_room_the_other_queues_leave(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 8)
+    cache = tmp_path / "cache"
+    down = _down_client()
+    stop: dict[str, Any] = {}
+    for _ in range(8):
+        _run_pass(root, client=down, out_stop=stop, cache_dir=cache)
+    assert stop["reason"] == "completed"
+    assert len(_failures(cache)) == 28
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1), cache_dir=cache)
+
+    assert len(_rows(root)) == 28
+
+
+def test_a_folded_page_costs_no_call(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 3)
+    stub = root / "wiki" / "page-00.md"
+    stub.write_text(
+        stub.read_text("utf-8").replace("---\n", "---\nstatus: folded\nfolded_into: page-01\n", 1),
+        encoding="utf-8",
+    )
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+
+    _run_pass(root, client=client)
+
+    assert client.messages.create.call_count == 1
+    assert list(_rows(root)) == ["page-01+page-02"]
