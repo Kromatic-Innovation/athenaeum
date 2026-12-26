@@ -591,6 +591,10 @@ def load_registry(
 #: its registry entry evaporates. The address lives on the PII surface by
 #: design (athenaeum#427/#437), which is why the resolution has to read it there.
 EMAIL_HANDLE_KEY = "email"
+#: Handle keys whose value is an address. A target using one is looked up as an
+#: ``email`` target is, and never creates a page. ``alt_emails`` is also a page
+#: handle, but an address moved off its page stands on the contact record only.
+ADDRESS_HANDLE_KEYS = frozenset({EMAIL_HANDLE_KEY, "alt_emails"})
 
 
 @dataclass(frozen=True)
@@ -617,9 +621,9 @@ class EmailHandleResolution:
 
 
 def _is_email_handle_target(target: Any) -> bool:
-    """Whether *target* names its entity by an ``email`` handle (athenaeum#884)."""
+    """Whether *target* names its entity by an address (athenaeum#884)."""
     handle = target.get("handle") if isinstance(target, dict) else None
-    return isinstance(handle, dict) and EMAIL_HANDLE_KEY in handle
+    return isinstance(handle, dict) and not ADDRESS_HANDLE_KEYS.isdisjoint(handle)
 
 
 def _resolve_email_handle(
@@ -1070,7 +1074,7 @@ def _resolve_live_page(
         if len(handle) != 1:
             return _LivePage()  # ambiguous handle shape
         (key, value), = handle.items()
-        if key == EMAIL_HANDLE_KEY:
+        if key in ADDRESS_HANDLE_KEYS:
             # Issue athenaeum#884: an email handle resolves through the PII
             # surface, NOT through registry.json — see EMAIL_HANDLE_KEY for
             # why it cannot be a registry handle key. Checked BEFORE the
@@ -1086,14 +1090,21 @@ def _resolve_live_page(
                 config=config,
                 excluded_index=excluded_index,
             )
-            if found.path is None:
-                return _LivePage(reason=found.reason)
-            landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
             declared = etype.strip() if isinstance(etype, str) and etype.strip() else None
-            if landed.path is not None and declared:
-                if _cross_type_guard(landed.path, declared) is None:
-                    return _LivePage(reason="email-handle-cross-type", named=landed.named)
-            return landed
+            if found.path is not None:
+                landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
+                if landed.path is not None and declared:
+                    if _cross_type_guard(landed.path, declared) is None:
+                        return _LivePage(reason="email-handle-cross-type", named=landed.named)
+                return landed
+            # An ``alt_emails`` address a page still lists resolves as any handle
+            # does, unless the contact records name several people for it.
+            if (
+                key == EMAIL_HANDLE_KEY
+                or found.reason == "email-handle-ambiguous"
+                or not _handle_matches(registry_entities, key, value.strip(), declared or "")
+            ):
+                return _LivePage(reason=found.reason)
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
         declared = etype.strip() if isinstance(etype, str) else ""
@@ -1197,7 +1208,7 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     if not isinstance(handle, dict) or len(handle) != 1:
         return False
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         return True  # joins through the contacts surface to a uid
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
         return False
@@ -1416,7 +1427,7 @@ def resolve_target_for_apply(
     if not isinstance(handle, dict) or len(handle) != 1:
         return TargetResolution(kind="unresolvable")
     (key, value), = handle.items()
-    if key == EMAIL_HANDLE_KEY:
+    if key in ADDRESS_HANDLE_KEYS:
         # THE CARVE-OUT (issue athenaeum#884). Never creatable, notwithstanding
         # athenaeum#865 — see this function's docstring for why. A non-resolving
         # email handle's reason is returned above.

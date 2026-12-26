@@ -317,14 +317,15 @@ class TestWorkedExampleEndToEnd:
         correction proposed entity frontmatter as the destination."""
         root = tmp_path / "knowledge"
         root.mkdir()
-        meta = {
-            "uid": "person-alex",
-            "type": "person",
-            "name": "Alex Doe",
-            "alt_emails": ["alex@example.org"],  # as the compiled registry lists
-        }
+        meta = {"uid": "person-alex", "type": "person", "name": "Alex Doe"}
         wiki, page = self._seed_scratch_tree(root, meta)
         page_before = page.read_text()
+        # The address stands on the contact record, not on the page.
+        (root / "excluded").mkdir()
+        (root / "excluded" / "person-alex.md").write_text(
+            "---\nuid: person-alex\npii: true\nalt_emails:\n  - alex@example.org\n---\n",
+            encoding="utf-8",
+        )
 
         (root / "registry.json").write_text(
             json.dumps(
