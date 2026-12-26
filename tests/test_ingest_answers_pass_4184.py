@@ -231,8 +231,9 @@ def test_held_block_applies_on_the_first_pass_after_its_target_resolves(
     _pending(wiki, [_block(1, target)])
     assert _run(tmp_path).held == 1
 
+    carried = f"{HANDLE_KEY}: [gone-1]\n" if shape == "handle" else ""
     (wiki / "p9-person-9.md").write_text(
-        _page("gone-1", "Person Number9"), encoding="utf-8"
+        _page("gone-1", "Person Number9", carried), encoding="utf-8"
     )
     if shape == "handle":
         (tmp_path / "registry.json").write_text(
@@ -484,6 +485,9 @@ def test_no_index_needed_only_when_the_full_index_resolves_the_same(
 
 def test_a_padded_handle_still_applies(tmp_path: Path) -> None:
     wiki = _seed(tmp_path, pages=3)
+    (wiki / "p1-person-1.md").write_text(
+        _page("p1", "Person Number1", f"{HANDLE_KEY}: ['pad ']\n"), encoding="utf-8"
+    )
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"p1": {"handles": {HANDLE_KEY: "pad "}}}}), encoding="utf-8"
     )

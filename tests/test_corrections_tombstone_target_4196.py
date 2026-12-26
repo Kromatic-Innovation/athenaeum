@@ -99,6 +99,12 @@ def _title(path: Path) -> str | None:
     return meta.get("current_title")
 
 
+def _carry(page: Path, value: str) -> None:
+    """Give *page* the handle a compiled registry lists for it."""
+    meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
+    page.write_text(render_frontmatter({**meta, HANDLE_KEY: [value]}) + body, encoding="utf-8")
+
+
 def _pair(root: Path, state: str) -> tuple[Path, Path]:
     wiki = _wiki(root)
     dead = _write(wiki, DEAD)
@@ -203,6 +209,7 @@ def test_ratified_correction_to_a_retired_page_is_held(tmp_path: Path) -> None:
 )
 def test_name_and_handle_targets_follow_too(tmp_path: Path, target: dict[str, Any]) -> None:
     dead, live = _pair(tmp_path, "folded")
+    _carry(dead, "h1")
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"u1": {"handles": {HANDLE_KEY: "h1"}}}}), encoding="utf-8"
     )
@@ -215,6 +222,8 @@ def test_name_and_handle_targets_follow_too(tmp_path: Path, target: dict[str, An
 
 def test_a_handle_held_by_the_folded_page_and_its_survivor_applies(tmp_path: Path) -> None:
     dead, live = _pair(tmp_path, "folded")
+    _carry(dead, "h1")
+    _carry(live, "h1")
     entry = {"handles": {HANDLE_KEY: "h1"}}
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"u1": entry, "u2": entry}}), encoding="utf-8"
@@ -367,6 +376,7 @@ def test_a_survivor_of_another_type_is_held(tmp_path: Path, target: dict[str, An
     dead = _write(wiki, DEAD)
     live = _write(wiki, LIVE, page_type="company")
     _fold(dead, LIVE)
+    _carry(dead, "h1")
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"u1": {"handles": {HANDLE_KEY: "h1"}}}}), encoding="utf-8"
     )

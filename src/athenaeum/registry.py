@@ -267,7 +267,9 @@ def _warn_unusable(count: int) -> None:
         log.warning("%d page(s) left out of the index: unusable front matter", count)
 
 
-def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
+def build_registry(
+    store: storage.StorageFacade, *, uids_read: set[str] | None = None
+) -> dict[str, Any]:
     """Compile the source-handle registry from a wiki tree.
 
     Walks the wiki's ``*.md`` pages (skipping ``_``-prefixed non-entity pages),
@@ -283,6 +285,9 @@ def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
     handle (the degenerate seed-not-landed-yet case, issue athenaeum#453/#454), the
     result is still well-formed: ``entities`` is an empty object and
     ``entity_count`` is ``0``.
+
+    *uids_read*, when given, gets the uid of every page read, those without a
+    handle too, which ``entities`` leaves out.
     """
     entities: dict[str, dict[str, Any]] = {}
     unusable = 0
@@ -294,6 +299,8 @@ def build_registry(store: storage.StorageFacade) -> dict[str, Any]:
         uid = _clean_scalar(meta.get("uid"))
         if not uid:
             continue
+        if uids_read is not None:
+            uids_read.add(uid)
         handles = collect_handles(meta)
         if not handles:
             continue
