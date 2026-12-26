@@ -11495,6 +11495,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
+            _provider = None
             try:
                 _provider = resolve_provider(
                     ctx.config, knob="classify", default=ctx.provider
@@ -11554,6 +11555,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                    provider=_provider,
                 )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -11584,9 +11586,19 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
+            for _key in (
+                "pairs_examined",
+                "pairs_remaining",
+                "conflicts_dropped",
+                "pairs_waiting",
+                "pairs_set_aside",
+                "pairs_given_up",
+            ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "spend-ceiling":
+                # athenaeum#4228: the marker other spend-ceiling refusals log.
+                log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 # athenaeum#4193: with a screen still owed, leave out the
                 # fingerprint, so the pass runs again after its interval.
@@ -11595,6 +11607,10 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     if _wiki_dedup_stop.get("t1_rescreen_pending")
                     else _dedup_inputs
                 )
+                if _fields.get("pairs_waiting"):
+                    # athenaeum#4226: pairs still waiting, so an unchanged wiki
+                    # must not skip the next pass.
+                    _fields.pop(SCAN_INPUTS_FIELD, None)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",

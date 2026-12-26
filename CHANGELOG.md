@@ -298,10 +298,37 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   alone, so two pages ordering the steps of one procedure differently now raise
   the question. A dropped pair is compared again once either page changes. A
   conflict the model does not show is asked about at most twice for the same
-  pages: a misquoted one is then queued, and one with no stated claims is set
-  aside until a page changes. A failed second call records nothing, automatic
-  supersession never acts on a dropped or unlocated conflict, and
+  pages: one that either try stated claims for is then queued, and one neither did
+  is left stale and not asked again until a page changes. A failed second call
+  records nothing, automatic supersession never acts on a dropped or unlocated
+  conflict, and
   `recompare --apply` records the drop instead of a contradiction.
+- The wiki-page dedup pass stops between pairs once a spend ceiling is reached
+  (athenaeum#4228). It reports `reason=spend-ceiling`, logs
+  `librarian-run-degraded reason=spend-ceiling phase=wiki-dedup`, and leaves the
+  remaining pairs for a later run.
+- An engine-made `distinct` verdict is compared again once a page body changes
+  (athenaeum#4226). The wiki dedup pass takes at most 50 such pairs, and 10
+  second tries of conflicts the model did not show, when it reaches them: a
+  quarter of each, and of the pass's call and time limits, goes to them before
+  other pairs, the rest after. Pairs whose bodies are known or dated to have
+  changed go first. A comparison that gives no verdict is recorded in the cache
+  (`failed-comparisons.json`), and such pairs go behind the rest, at most 5 to a
+  pass plus the room the other queues leave unused. Five provider failures in a
+  row end the pass with `reason=provider-errors`. The run summary reports the backlog as `pairs_waiting` and pairs
+  set aside for want of stated claims as `pairs_set_aside`. A row written by an
+  earlier version cannot always show that a body is unchanged, so on an existing
+  ledger the backlog can be large: at 50 a pass, 5,000 waiting pairs take 100
+  passes.
+- A pair the provider keeps refusing no longer stops the wiki dedup pass: failures
+  of undecided pairs are remembered and taken last. A pair whose paid answer
+  cannot be read three times on the same bodies is left alone until a body
+  changes, and counted as `pairs_given_up`. A fifth of the changed pairs taken in
+  a pass are ones that cannot tell whether a body changed, and each page is read
+  once a pass (athenaeum#4226). A folded page's stub is no longer
+  compared.
+- The wiki dedup pass and `recompare --apply` read the verdict ledger once and
+  then only what was added to it, not once for every pair.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - After an upgrade, `athenaeum registry` empties the old shared body-address index, and a run that compiles builds the new per-root file, and a page with unusable front matter is skipped instead of failing the build, so a server does not rebuild it on every lookup (athenaeum#4046).
@@ -351,7 +378,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A field correction addressed to a folded page is applied to the surviving page of the same
   type instead of the dead one. One addressed to a superseded or retired page, or whose fold
   names no single live page, is held (athenaeum#4196).
-- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, the same flat bulleted items reordered are not a conflict, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt half of this change is not measured against a live model (athenaeum#4158).
+- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt was measured against a live model with the change to reordered lists (athenaeum#4158).
 - An answered comparator question (`principled` or `ambiguous`) is now applied instead of being held as `no source ref resolved`: "no conflict" records a ruling that holds while both pages are unchanged, "A supersedes B" retires a side through the supersession path, and "A" or "B" writes `refines:`. An answer is applied only when it is one line, the quoted passages are still on their pages and neither page is pii-flagged; each applied ruling is listed in the run output. Answered coordinate blocks are archived, blocks already held are applied on the next `ingest-answers` run (or the run says why not), and a question with a source no applier knows is refused when raised (athenaeum#4158).
 - An answer to a comparator direction question applies only to what was asked about. The question records each page's meaningful frontmatter and body, with spacing normalised; timestamps, bookkeeping and added aliases do not count, and a link a fold has renamed reads as the same link. If either page says something else when the answer is applied, nothing is written: the answer is kept as superseded, the question is open again, and no answer given before that (including an answer file still on disk) is applied to it. A direction question queued before this change records no page state. One still open is given it on the next pass, so its answer is about the pages as they read from that pass on, including any change made since it was queued. One already answered is applied only if the verdict ledger shows both pages unchanged since it was asked, and is otherwise asked again. An answer from an answerer of kind `agent` is recorded as the agent's, never as a human ruling: in the verdict ledger (`decided_by: agent:<id>`, also for coordinate answers), the pending-question block and its answer note, the resolved-contradiction cache (`resolved_by: agent`, so it is never auto-applied to a later conflict) and a ratified field correction's source (`agent-observed:`). The block's record of the agent is bound to the answer text, so an answer someone rewrites is theirs. An answerer of kind `unknown` is cached as `unknown`, not `human` (athenaeum#4194). An answer may hold a divider, a heading or a line that looks like the engine's own; all of it is kept, and its author with it. A page with a number or a yes/no beside its text keys no longer stops the pass. Setting a page's `status` (other than the contradiction flag) asks the question again, and keys only the engine writes do not. An answer of unknown kind is ledgered as unknown, a corrected answer rewrites the note written when it was held, and a refused old answer is reported once.
 - An answer that was held, for example an approved fold whose page is missing, no longer disappears from the queue: `athenaeum decisions list` and the `list_pending_decisions` MCP tool show it with `state: held`, its reason and what to do next, and `queue_digest` counts it in `held_total`. It leaves the list once the answer is applied or rejected, or the hold is changed to `waived`. It is not offered or counted as pending work, held items are listed after every answerable one, the MCP page reports `pending` and `held` counts, the reason shown is the current one, and a fold held on dropped values is listed once, as its merge proposal, with `state: held` and the reason; it is counted as held and can still be rejected (athenaeum#4195).
