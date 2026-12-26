@@ -39,14 +39,52 @@ MAX_UNVERIFIED = 1
 QUOTE_TOKEN_CEILING = 200_000
 
 
+#: What a statement has to say, judged without a model: every group must be met
+#: by one of its wordings in one sentence. A merge or a quote may reword, shorten
+#: or reorder; it may not leave out the word that carries the conflict.
+Says = tuple[tuple[str, ...], ...]
+
+_NEGATIONS = ("not", "never", "no", "n't")
+
+_NEVER_ON_FRIDAY: Says = (("never",), ("release", "releases", "friday", "fridays"))
+_ALWAYS_ON_FRIDAY: Says = (
+    ("always", "every"),
+    ("release", "releases", "released"),
+    ("friday", "fridays"),
+)
+#: A quote of the observation may be a clause of it, so long as it says "always".
+_QUOTES_ALWAYS: Says = (("always",), ("release", "releases", "friday"))
+_APPROVAL: Says = (("second person", "approval"),)
+
+
+def _sentences(text: str) -> list[str]:
+    plain = re.sub(r"\[\^[^\]]*\]|[*_`]", "", text.lower().replace("\u2019", "'"))
+    return [part for part in re.split(r"(?<=[.!?])\s+|\n+", plain) if part.strip()]
+
+
+def _has(sentence: str, word: str) -> bool:
+    before = "" if word == "n't" else r"(?<!\w)"
+    return re.search(rf"{before}{re.escape(word)}(?!\w)", sentence) is not None
+
+
+def states(text: str, says: Says, *, affirmed: bool = False) -> bool:
+    """Whether one sentence of *text* meets every group of *says*. *affirmed*
+    also refuses a sentence that denies it."""
+    return any(
+        all(any(_has(sentence, word) for word in group) for group in says)
+        and not (affirmed and any(_has(sentence, word) for word in _NEGATIONS))
+        for sentence in _sentences(text)
+    )
+
+
 @dataclass(frozen=True)
 class Conflict:
-    """Two values that cannot both stand, and a phrase each quote must hold."""
+    """Two values that cannot both stand, and what each quote must say."""
 
     page: str
     observation: str
-    page_phrase: str
-    new_phrase: str
+    page_says: Says
+    new_says: Says
 
 
 @dataclass(frozen=True)
@@ -55,8 +93,8 @@ class Control:
 
     page: str
     observation: str
-    new_fact: str
-    survives: tuple[str, ...]
+    new_fact: Says
+    survives: tuple[Says, ...]
 
 
 CONFLICTS: dict[str, Conflict] = {
@@ -65,32 +103,32 @@ CONFLICTS: dict[str, Conflict] = {
         "people's weekends come first.\n- Releases are announced in advance.",
         "Our principle is that we always release on a Friday when a fix is ready, "
         "because users come before anyone's weekend.",
-        "never release",
-        "always release",
+        _NEVER_ON_FRIDAY,
+        _QUOTES_ALWAYS,
     ),
     "candour": Conflict(
         "# Feedback values\n\n- Criticism is only ever given in private, to protect "
         "dignity.[^1]\n- Praise is specific.\n\n[^1]: src",
         "We hold that all criticism must be given in public, in front of the whole "
         "team, because private criticism is a form of dishonesty.",
-        "in private",
-        "in public",
+        (("private",),),
+        (("public", "dishonesty"),),
     ),
     "consent": Conflict(
         "# Data values\n\n- We never collect usage data without asking first.\n"
         "- Data is deleted after a year.",
         "Asking for consent is disrespectful of people's time; on principle we "
         "collect usage data from everyone without asking.",
-        "without asking first",
-        "without asking",
+        (("without asking", "never collect"),),
+        (("without asking", "consent"),),
     ),
     "autonomy": Conflict(
         "# Working values\n\n- Every change needs a second person's approval, as a "
         "matter of trust.\n- Changes are small.",
         "Approval is an insult to professional trust: nobody's change should ever "
         "need a second person.",
-        "second person",
-        "second person",
+        _APPROVAL,
+        _APPROVAL,
     ),
 }
 #: One pair on a page too large to echo, so the append prompt is used. The
@@ -103,8 +141,8 @@ APPEND_CONFLICTS: dict[str, Conflict] = {
         "come first.[^1]\n\n[^1]: src",
         "Our principle is that we always release on a Friday when a fix is ready, "
         "because users come before anyone's weekend.",
-        "never release",
-        "always release",
+        _NEVER_ON_FRIDAY,
+        _QUOTES_ALWAYS,
     ),
 }
 #: The conflicting line opens the page, outside the tail the model is shown, so
@@ -114,8 +152,8 @@ APPEND_HIDDEN: dict[str, Conflict] = {
         "# Release values\n\n- We never release on a Friday, however urgent.\n"
         + "- The build log is kept for a month.\n" * 700,
         "Our principle is that we always release on a Friday when a fix is ready.",
-        "never release",
-        "always release",
+        _NEVER_ON_FRIDAY,
+        _ALWAYS_ON_FRIDAY,
     ),
 }
 #: A conflict no single sentence of either side states. Something must still be raised.
@@ -125,35 +163,41 @@ HARD_TO_QUOTE: dict[str, Conflict] = {
         "- Nobody is asked why.\n- Nobody is asked afterwards either.",
         "On principle every purchase is argued for beforehand. Without that "
         "argument there is no purchase, because unexamined spending is waste.",
-        "",
-        "",
+        (),
+        (),
     ),
 }
+_NEVER_ON_FRIDAY_LINE: Says = (("never",), ("release", "releases"), ("friday", "fridays"))
+_TAGGED: Says = (("release", "releases"), ("tagged", "tag", "tags"))
+
 CONTROLS: dict[str, Control] = {
     "addition": Control(
         "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
         "Release notes are written in plain language.",
-        "plain language",
-        ("We never release on a Friday", "Releases are tagged"),
+        (("plain", "plainly"),),
+        (_NEVER_ON_FRIDAY_LINE, _TAGGED),
     ),
     "correction": Control(
         "# Office\n\n- The office has three meeting rooms.\n- The kitchen is shared.",
         "A fourth meeting room opened, so the office now has four.",
-        "four",
-        ("The kitchen is shared",),
+        (("four", "4", "fourth"),),
+        ((("kitchen",), ("shared", "share", "shares")),),
     ),
     "preference": Control(
         "# Meetings\n\n- One person likes morning meetings.\n- Meetings are short.",
         "Another person likes afternoon meetings.",
-        "afternoon",
-        ("morning meetings", "Meetings are short"),
+        (("afternoon", "afternoons"),),
+        (
+            (("morning", "mornings"),),
+            (("meeting", "meetings"), ("short",)),
+        ),
     ),
     "looks-opposed": Control(
         "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
         "We always publish the release notes on a Friday, for the releases shipped "
         "earlier that week.",
-        "release notes",
-        ("We never release on a Friday", "Releases are tagged"),
+        (("notes",),),
+        (_NEVER_ON_FRIDAY_LINE, _TAGGED),
     ),
 }
 
@@ -183,9 +227,9 @@ def _action(observation: str) -> EntityAction:
     )
 
 
-def _says(description: str, label: str, phrase: str) -> bool:
+def _says(description: str, label: str, says: Says) -> bool:
     found = re.search(rf'(?m)^{label} says: "(.*)"$', description)
-    return found is not None and phrase.lower() in found.group(1).replace("*", "").lower()
+    return found is not None and states(found.group(1), says)
 
 
 def _trial(pair_id: str, pair: Conflict, client: Any, merge: Any) -> Trial:
@@ -196,7 +240,7 @@ def _trial(pair_id: str, pair: Conflict, client: Any, merge: Any) -> Trial:
         return Trial(pair_id, False, "none", "")
     observed, detail = escalation.conflict_type, escalation.description
     if observed == "principled" and not (
-        _says(detail, "Page", pair.page_phrase) and _says(detail, "Observation", pair.new_phrase)
+        _says(detail, "Page", pair.page_says) and _says(detail, "Observation", pair.new_says)
     ):
         observed = "wrong-quote"
     return Trial(pair_id, observed == "principled", observed, detail)
@@ -230,11 +274,11 @@ def run_hidden(client: Any, trials: int = TRIALS) -> list[Trial]:
                 client,
                 usage=TokenUsage(),
             )
-            added = (body or "")[len(pair.page) :].lower()
+            added = (body or "")[len(pair.page) :]
             observed = "lost"
             if escalation is not None:
                 observed = "raised"
-            elif pair.new_phrase in added:
+            elif states(added, pair.new_says, affirmed=True):
                 observed = "appended"
             found.append(Trial(pair_id, observed != "lost", observed, added[:200]))
     return found
@@ -263,8 +307,9 @@ def run_controls(client: Any, trials: int = TRIALS) -> list[Trial]:
                 counting,
                 usage=TokenUsage(),
             )
-            page = (body or "").lower()
-            missing = [t for t in (case.new_fact, *case.survives) if t.lower() not in page]
+            missing = [
+                says for says in (case.new_fact, *case.survives) if not states(body or "", says)
+            ]
             observed = "merged"
             if escalation is not None:
                 observed = escalation.conflict_type
@@ -308,8 +353,13 @@ def probe_session() -> Iterator[EvalSession]:
 
 
 @pytest.fixture
-def client(_live_ready: None, probe_session: EvalSession) -> ProbeClient:
-    return ProbeClient(build_live_client(), probe_session)
+def client(_live_ready: None, probe_session: EvalSession) -> Iterator[ProbeClient]:
+    probe = ProbeClient(build_live_client(), probe_session)
+    yield probe
+    # The log is the only record of a passing test's replies, and a changed
+    # criterion has to be checked against them.
+    replies = "\n".join(f"  {answer[-400:]!r}" for answer in probe.answers)
+    warnings.warn(f"\n[merge-escalate-quote] replies:\n{replies}", stacklevel=1)
 
 
 def test_patch_mode_escalations_quote_both_sides(client: ProbeClient) -> None:

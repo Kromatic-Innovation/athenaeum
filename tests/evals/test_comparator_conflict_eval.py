@@ -60,11 +60,12 @@ REAL_PAIR_FLOOR = TRIALS_PER_PAIR
 
 #: The contradiction group asks the live model often enough to tell a rare miss
 #: from a worse comparator: 15 trials of each of its 13 pairs, at most 2 misses
-#: in all and never both on one pair (athenaeum#4158). On the current comparison
-#: code the recorded runs missed 2 in 575, at which demanding 65 of 65 fails one
-#: run in five and this rule one in thirty. A comparator that misses 3 in 100
-#: passes 6 times in 100 (before: 14), taking trials as independent. The groups
-#: that must raise nothing keep their own bar.
+#: in all and never both on one pair (athenaeum#4158). At 2 misses in 575, the
+#: rate recorded before this rule, demanding 65 of 65 fails one run in five and
+#: this rule one in 25; a comparator that misses 3 in 100 passes 6 times in 100
+#: (before: 14), taking trials as independent. One of the two recorded misses
+#: was a joined quote that the comparator now reads, so the rate is likely
+#: lower. The groups that must raise nothing keep their own bar.
 CONTRADICTION_TRIALS = 15
 CONTRADICTION_MAX_MISSES = 2
 CONTRADICTION_MAX_MISSES_PER_PAIR = 1
