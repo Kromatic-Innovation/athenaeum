@@ -203,7 +203,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Overturning an attribution-tier audit, through `decisions answer` or
   `calibration review`, now re-files the contact value. When it cannot (the verdict
   needs an owner or a relation), the review is still recorded and you are told
-  which `athenaeum attribution place` command to run (athenaeum#4044). An overturn by an agent or unknown answerer is recorded as a recommendation: nothing moves, calibration does not count it and the item stays open for a person. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
+  which `athenaeum attribution place` command to run (athenaeum#4044). An agent's or unknown answerer's confirmation or overturn is recorded once as a recommendation: nothing moves, calibration does not count it, the item stays open, and only a person's answer supersedes a person's. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
 - A retire pass no longer retires the raw memory a question names between the
   answer and `ingest-answers`. A checked block in `_pending_questions.md` with no
   `**Write-back**:` stamp counts as not applied yet (athenaeum#4044).

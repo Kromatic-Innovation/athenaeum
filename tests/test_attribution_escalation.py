@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -3722,6 +3723,59 @@ class TestAttributionAuditReview:
         assert main(_review_argv("calibration review", audit_id, "own", knowledge)) == 0
         assert _VALUE in str(parse_frontmatter(record.read_text("utf-8"))[0].get("emails"))
 
+    @pytest.mark.parametrize("kind", ["agent", "unknown"])
+    def test_a_non_person_never_supersedes_a_persons_answer(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        kind: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        assert outcome.placement is not None and outcome.placement.path is not None
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+        argv = _review_argv("decisions answer", audit_id, "own", knowledge)
+        argv += ["--apply", "deferred", "--answerer-id"]
+        assert main([*argv, "sam", "--answerer-kind", "human"]) == 0
+        time.sleep(1.1)  # the answer files order by the second
+        assert main([*argv, "bot", "--answerer-kind", kind]) == 0
+
+        assert main(["ingest-answers", "--path", str(knowledge)]) == 0
+
+        record = outcome.placement.path
+        assert _VALUE in str(parse_frontmatter(record.read_text("utf-8"))[0].get("emails"))
+
+    @pytest.mark.parametrize("verdict", ["alias", "own"])
+    def test_a_non_persons_answer_is_recorded_once_and_never_as_a_review(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        verdict: str,
+    ) -> None:
+        context = _context(tmp_path)
+        outcome = self._sample_a_filed_alias(context, monkeypatch)
+        audit_id = self._audit_id_for(context, outcome.suspect_id)
+        knowledge = tmp_path / "knowledge"
+        _write_review_config(knowledge)
+        argv = _review_argv("decisions answer", audit_id, verdict, knowledge)
+        assert main([*argv, "--answerer-id", "bot", "--answerer-kind", "agent"]) == 0
+        reply = capsys.readouterr().out
+        assert "\nrecorded as a recommendation: agent:bot" in reply
+        assert "applied:" not in reply
+
+        for _ in range(3):
+            assert main(["ingest-answers", "--path", str(knowledge)]) == 0
+        assert "Applied 1 decision" not in capsys.readouterr().out
+
+        kinds = [r["kind"] for r in read_calibration_ledger(_wiki_store(context))]
+        assert (kinds.count("recommendation"), kinds.count("review")) == (1, 0)
+        assert main(["decisions", "list", "--path", str(knowledge)]) == 0
+        assert f"agent:bot recommends {verdict!r}" in capsys.readouterr().out
+
     @pytest.mark.parametrize("verdict", ["other-unknown", "non-personal"])
     def test_an_overturn_that_leaves_the_address_filed_says_so(
         self,
@@ -3739,8 +3793,8 @@ class TestAttributionAuditReview:
         assert main(argv) == 0
 
         said = capsys.readouterr().err
-        assert "still on the record" in said
-        assert f"athenaeum attribution show {outcome.suspect_id}" in said
+        assert outcome.placement is not None
+        assert f"The address is still on {outcome.placement.path}" in said
 
     @pytest.mark.parametrize("route", ["decisions answer", "calibration review"])
     def test_a_review_route_refuses_undeclared_vault_data(

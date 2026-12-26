@@ -195,6 +195,7 @@ DAMAGED = {
     "quoted alias list": b'---\nname: B\naliases: [Foo, "Acme, Inc"]\n---\n\xff\n',
     "utf-16": "---\nname: Acme, Inc\n---\n".encode("utf-16"),
     "no name to read": b"---\nt: [\n---\n",
+    "quoted alias key": b'---\nname: B\n"aliases": ["Acme, Inc"]\n---\n\xff\n',
     "no permission": None,
 }
 
@@ -245,6 +246,23 @@ def test_a_damaged_page_with_another_name_holds_only_by_its_file_name(
     _ingest(kb, capsys)
 
     assert ("refines" in _meta(general)) is not held
+
+
+def test_next_json_says_how_many_answers_are_held(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    _cli(capsys, kb, "answer", "--id", _only(kb).id, "--type", "question",
+         "--answer", '{"verdict": "maybe"}')
+    _ingest(kb, capsys)
+
+    only_held = json.loads(_cli(capsys, kb, "next", "--json"))
+    other = _page(kb / "wiki", "o1", "o1", "One."), _page(kb / "wiki", "o2", "o2", "Two.")
+    _raise(kb, *other, CompareOutcome(verdict="specialization", separator=["scope"]))
+    with_one_open = json.loads(_cli(capsys, kb, "next", "--json"))
+
+    assert only_held == {"id": None, "type": None, "held": 1}
+    assert (with_one_open["type"], with_one_open["held"]) == ("question", 1)
 
 
 def test_a_damaged_notify_entry_does_not_stop_the_notifications(

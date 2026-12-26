@@ -507,6 +507,11 @@ class DecisionAnswer:
         return self.channel.get("host", "")
 
 
+def _from_a_person(answer: DecisionAnswer) -> bool:
+    """A recorded human, or no answerer at all (the operator's own answer)."""
+    return not answer.answerer or answer.answerer_kind == ANSWERER_HUMAN
+
+
 def _agent_of(answer: DecisionAnswer) -> str:
     """The id of the agent that answered, or ``""`` (athenaeum#4194)."""
     if answer.answerer_kind != ANSWERER_AGENT:
@@ -2043,7 +2048,21 @@ def _apply_audit_answer(
     location: str | None = None,
     config: dict | None = None,
 ) -> DecisionAnswerOutcome:
+    from athenaeum.calibration import recommendation_recorded
     from athenaeum.pii_attribution import review_sampled_audit
+
+    recommender = "" if _from_a_person(answer) else _decided_by(answer, "")
+    if recommender and recommendation_recorded(store, answer.path.name, location=location):
+        # athenaeum#4044: the file is done once its recommendation is recorded.
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="already_resolved",
+            message="this recommendation is already recorded",
+            quiet=True,
+        )
 
     try:
         _review, follow_up = review_sampled_audit(
@@ -2053,11 +2072,8 @@ def _apply_audit_answer(
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
             note=answer.note,
-            reviewed_by=(
-                _decided_by(answer, "")
-                if answer.answerer and answer.answerer_kind != ANSWERER_HUMAN
-                else ""
-            ),
+            reviewed_by=recommender,
+            answer_file=answer.path.name,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -2078,7 +2094,11 @@ def _apply_audit_answer(
         decision_type=answer.decision_type,
         applied=True,
         error_code=None,
-        message="; ".join(filter(None, ["audit item review recorded", follow_up])),
+        message=(
+            follow_up
+            if recommender
+            else "; ".join(filter(None, ["audit item review recorded", follow_up]))
+        ),
     )
 
 
@@ -4711,10 +4731,17 @@ def apply_decision_answers(
     # "oldest-first" in this function's contract is now actually true.
     loaded.sort(key=lambda entry: _answer_order_key(entry[0], entry[1]))
     newest_answer_for: dict[str, Path] = {}
+    # athenaeum#4044: only a person's answer supersedes a person's.
+    person_answered: set[str] = set()
     for path, parsed, _load_exc in loaded:
-        if parsed is not None:
-            # The walk is oldest-first, so the last writer wins.
-            newest_answer_for[parsed.decision_id] = path
+        if parsed is None:
+            continue
+        if _from_a_person(parsed):
+            person_answered.add(parsed.decision_id)
+        elif parsed.decision_id in person_answered:
+            continue
+        # The walk is oldest-first, so the last writer wins.
+        newest_answer_for[parsed.decision_id] = path
 
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.

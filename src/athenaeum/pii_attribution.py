@@ -4293,6 +4293,27 @@ def record_attribution_audit_review(
     return AttributionAuditReviewOutcome(review=review, placement=placement)
 
 
+def _still_filed(context: AttributionContext, suspect_id: str) -> str:
+    """Where the suspect's address is filed now, for a person to act on; else ``""``."""
+    root = context.contacts_root
+    try:
+        suspect = read_suspect(root, suspect_id)
+    except (SuspectIdError, pii.ExcludedSurfaceUnavailable):
+        return ""  # the review stands; there is no record to name
+    if suspect is None:
+        return ""
+    index = pii.ExcludedRecordIndex(root)
+    holding = index.all_by_identifier(suspect.value)
+    target = index.by_uid(suspect.target_uid)
+    named = [target] if target in holding else holding
+    if not named:
+        return ""
+    return (
+        f" The address is still on {', '.join(str(p) for p in named)}; no command "
+        "removes a filed address, so edit that record."
+    )
+
+
 def review_sampled_audit(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
@@ -4302,6 +4323,7 @@ def review_sampled_audit(
     note: str = "",
     location: str | None = None,
     reviewed_by: str = "",
+    answer_file: str = "",
 ) -> tuple[dict[str, Any], str]:
     """Record a review of any sampled audit item, re-filing where the tier needs it.
 
@@ -4312,9 +4334,10 @@ def review_sampled_audit(
     review is recorded either way. Raises :class:`ValueError` as
     :func:`athenaeum.calibration.record_audit_review` does.
 
-    *reviewed_by* is set when the answerer is not a person. Its overturn is
-    recorded as a recommendation under that name: no contact value moves and the
-    item stays open for a person.
+    *reviewed_by* is set when the answerer is not a person. Its answer, confirm or
+    overturn, is recorded as a recommendation under that name: no contact value
+    moves, calibration does not count it and the item stays open for a person.
+    *answer_file* names the answer file, so it is recorded once.
 
     A person's overturn raises
     :class:`~athenaeum.storage.UndeclaredVaultDataError`, before anything is
@@ -4338,17 +4361,9 @@ def review_sampled_audit(
             note=note,
         )
 
-    if (
-        audit is None
-        or audit.get("tier") != ATTRIBUTION_TIER_NAME
-        or human_verdict == audit.get("verdict")
-    ):
-        return _record(), ""
-    recovery = (
-        f"Re-file it with `athenaeum attribution place {audit.get('proposal_id')} "
-        "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
-    )
-    if reviewed_by:
+    attribution = audit is not None and audit.get("tier") == ATTRIBUTION_TIER_NAME
+    overturn = audit is not None and human_verdict != audit.get("verdict")
+    if reviewed_by and audit is not None:
         suggested = record_audit_recommendation(
             store,
             location=location,
@@ -4356,20 +4371,26 @@ def review_sampled_audit(
             verdict=human_verdict,
             recommended_by=reviewed_by,
             note=note,
+            answer_file=answer_file,
         )
+        move = ""
+        if attribution and overturn:
+            move = (
+                " The value was not moved. A person can re-file it with `athenaeum "
+                f"attribution place {audit.get('proposal_id')} "
+                "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
+            )
         return suggested, (
-            f"recorded as a recommendation: {reviewed_by} is not a person, so the value "
-            f"was not moved and the item stays open for a person. {recovery}"
+            f"recorded as a recommendation: {reviewed_by} is not a person, so the item "
+            f"stays open for a person.{move}"
         )
+    if audit is None or not attribution or not overturn:
+        return _record(), ""
+    recovery = (
+        f"Re-file it with `athenaeum attribution place {audit.get('proposal_id')} "
+        "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
+    )
     require_declared_vault_data(config, store)
-    # A value already filed stays where it is when the answer files it nowhere else.
-    stays = ""
-    if audit.get("applied"):
-        stays = (
-            f" The address is still on the record it was filed on. `athenaeum "
-            f"attribution show {audit.get('proposal_id')}` prints it; no command "
-            "removes a filed address, so edit that record."
-        )
     try:
         context = replace(build_attribution_context(store, config), location=location)
     except Exception as exc:  # noqa: BLE001 - the review must still be recorded
@@ -4389,6 +4410,7 @@ def review_sampled_audit(
         )
         return written, str(exc)
     placement = outcome.placement
+    stays = _still_filed(context, str(audit.get("proposal_id") or ""))
     withheld = (pii.PLACEMENT_SKIPPED, pii.PLACEMENT_QUEUED, pii.PLACEMENT_DECLINED)
     if placement is not None and (
         placement.outcome in withheld
