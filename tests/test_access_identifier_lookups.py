@@ -756,3 +756,70 @@ def test_the_divergence_report_names_a_mark_that_is_on_a_page_only() -> None:
     )
 
     assert "on a page only: p001." in divergence.render_report(report)
+
+
+def test_a_run_over_unchanged_records_asks_no_key_source_for_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keychain or a password manager is asked only when a record changed."""
+    from athenaeum import librarian
+
+    asked: list[str] = []
+
+    class Source:
+        def load(self) -> bytes | None:
+            asked.append("load")
+            return None
+
+        def load_or_create(self) -> bytes:
+            asked.append("create")
+            return b"k" * 32
+
+    monkeypatch.setattr(librarian, "key_source_from_config", lambda *_a, **_k: Source())
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    _copy_marks(tmp_path, knowledge)
+    assert asked == ["load"]  # the records were new, and none was made
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert asked == ["load"]
+
+
+def test_a_caller_denied_the_records_is_refused(tmp_path: Path) -> None:
+    from athenaeum import librarian
+    from tests.test_librarian_run_phases import _make_ctx
+
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    config = _person_config()
+    _store(tmp_path, config)
+    ctx = _make_ctx(tmp_path, knowledge_root=knowledge)
+    ctx.config = config
+
+    with acting_as(access.context.serve()), access.authorizing():
+        with pytest.raises(AccessDenied):
+            librarian._run_do_not_email_copy_phase(ctx)
+
+
+def test_a_refusal_while_walking_the_records_is_not_a_folder_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.storage import wiki_dir
+
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    (_records(knowledge) / "shut").mkdir()
+    real = wiki_dir.os.scandir
+
+    def scandir(path: Any = ".") -> Any:
+        if str(path).endswith("shut"):
+            _refused()  # a refusal carries no errno; the file system's no does
+        return real(path)
+
+    monkeypatch.setattr(wiki_dir.os, "scandir", scandir)
+
+    with pytest.raises(AccessDenied):
+        _copy_marks(tmp_path, knowledge)
+
+    assert "passed over" not in caplog.text

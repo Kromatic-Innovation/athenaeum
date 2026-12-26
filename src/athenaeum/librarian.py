@@ -10851,8 +10851,7 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
     if not uids:
         return
 
-    found: list[tuple[Path, PageIndexRecord]] = []
-    entity_index_cache.load_with_stats(
+    found = entity_index_cache.page_records(
         wiki_at.store,
         cache_dir,
         resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
@@ -10860,7 +10859,6 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
         location=wiki_at.location,
         stop=stop,
         skipped=skipped,
-        found=found,
     )
     pages: dict[str, list[Path]] = {}
     for page, record in found:

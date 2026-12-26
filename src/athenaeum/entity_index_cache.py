@@ -291,6 +291,34 @@ def reusing_records(
     return read
 
 
+def page_records(
+    store: WikiStore,
+    cache_dir: Path,
+    surfaces: "Sequence[Any]" = (),
+    *,
+    reader: ContentReader,
+    location: str | None = None,
+    stop: Callable[[], bool],
+    skipped: Callable[[Path, Exception], None],
+) -> list[tuple[Path, PageIndexRecord]]:
+    """Every indexable page's record, two pages of one uid both, through the cache.
+
+    :func:`load_with_stats` with *found*, for a caller that wants no index.
+    """
+    found: list[tuple[Path, PageIndexRecord]] = []
+    load_with_stats(
+        store,
+        cache_dir,
+        surfaces,
+        reader=reader,
+        location=location,
+        stop=stop,
+        skipped=skipped,
+        found=found,
+    )
+    return found
+
+
 def _records_reusing(
     locator: PageLocator,
     old: PageMemo,
