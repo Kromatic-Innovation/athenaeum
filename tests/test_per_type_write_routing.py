@@ -31,6 +31,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
+    facade_for,
     open_store,
     page_write_root_for_class,
     resolve_indexed_surfaces,
@@ -364,7 +365,7 @@ class TestBatchApply:
         monkeypatch.setattr(tbm.anthropic_mod, "Anthropic", lambda **kw: client)
         tbm._patch_uids(monkeypatch)
         rc = tbm.run(
-            tbm._store_over(root),
+            facade_for(root),
             batch_mode=True,
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )

@@ -2076,17 +2076,6 @@ class TestRootRouting:
         assert _knowledge_arg(ctx) == tmp_path
         assert _wiki_arg(ctx) == tmp_path / "wiki"
 
-    def test_only_a_root_given_as_a_store_is_kept(self, tmp_path: Path, store) -> None:
-        from athenaeum import storage
-        from athenaeum.librarian import _given_store_res
-
-        assert _given_store_res(tmp_path / "wiki", "wiki_root") is None
-        assert _given_store_res(tmp_path, "knowledge_root") is None
-        assert _given_store_res(None, "raw_root") is None
-        res = _given_store_res(store, "wiki_root")
-        assert res == storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
-        assert _given_store_res(store, "knowledge_root") == storage.Resolved(store, None)
-
 
 # ---------------------------------------------------------------------------
 # _run_wiki_dedup_phase: its own time limit (athenaeum#4135)

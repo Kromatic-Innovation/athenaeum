@@ -737,7 +737,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
         monkeypatch.setattr(tbm.anthropic_mod, "Anthropic", lambda **kw: client)
         tbm._patch_uids(monkeypatch)
         tbm.run(
-            tbm._store_over(root),
+            facade_for(root),
             batch_mode=True,
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
