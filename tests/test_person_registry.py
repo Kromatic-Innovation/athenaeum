@@ -623,8 +623,13 @@ class TestProductionRoundTrip:
     ) -> None:
         import anthropic as anthropic_mod
 
+        from athenaeum import search
         from athenaeum.librarian import run
 
+        # A stub embedder: the run embeds page names, and the real model is a
+        # download (athenaeum#4190).
+        monkeypatch.setattr(search, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+        monkeypatch.setattr(search, "_EF_LOADED", True)
         root = self._seed_knowledge_root(tmp_path)
         person_page = root / "wiki" / "person1a-alice-zhang.md"
         before = person_page.read_text(encoding="utf-8")
