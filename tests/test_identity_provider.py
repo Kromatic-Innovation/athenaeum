@@ -12,6 +12,7 @@ import pytest
 from athenaeum.access.providers import request as ip
 from athenaeum.models import asserter_identity_key
 from athenaeum.serve_auth import verified_asserter
+from athenaeum.storage import facade_for
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
     ISSUER,
@@ -156,7 +157,7 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            store=corpus / "raw", wiki_store=corpus / "wiki", cache_dir=corpus.parent / "cache"
+            facade_for(corpus), cache_dir=corpus.parent / "cache"
         )
         assert server.identity_provider_name == "local"  # type: ignore[attr-defined]
         import asyncio
@@ -170,8 +171,7 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            store=corpus / "raw",
-            wiki_store=corpus / "wiki",
+            facade_for(corpus),
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),
@@ -184,8 +184,7 @@ class TestVerifiedTokensOnly:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            store=corpus / "raw",
-            wiki_store=corpus / "wiki",
+            facade_for(corpus),
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),

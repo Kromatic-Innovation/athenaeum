@@ -14,6 +14,7 @@ from athenaeum.answers import (
     _answer_body,
     _block_source_refs,
     _parse_block,
+    _ratifies_a_field_correction,
     _rewrite_block_as_answered,
     _split_blocks,
     held_reason,
@@ -22,11 +23,24 @@ from athenaeum.answers import (
     raise_pending_question,
 )
 from athenaeum.decisions import _extract_proposal_block
+from athenaeum.fingerprint import (
+    _member_key_str,
+    fingerprint_from_description,
+    record_resolution,
+)
 from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.resolutions import ResolutionProposal, apply_auto_resolution
-from athenaeum.tiers import _member_refs_from_block, tier4_escalate
+from athenaeum.sidecar_blocks import outside_fences
+from athenaeum.storage import facade_for
+from athenaeum.tiers import (
+    _block_has_proposal,
+    _member_refs_from_block,
+    close_moot_notices,
+    tier4_escalate,
+)
+from tests.conftest import as_stored_plain
 from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _clean_env,
@@ -362,3 +376,243 @@ def test_quoted_text_is_not_shown_as_a_recommendation(tmp_path: Path, field: str
     tier4_escalate([item], pending, store=queue_store(pending))
 
     assert _extract_proposal_block(_only_block(pending).raw_block) == ""
+
+
+def _held_store(tmp_path: Path, answer: str) -> tuple[Path, Path, Any]:
+    root = tmp_path / "knowledge"
+    for name in ("wiki", "raw"):
+        (root / name).mkdir(parents=True)
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Sample" (from sessions/gone.md)\n'
+        "- [x] Which is right?\n\n**Conflict type**: factual\n"
+        f"**Description**: Two notes disagree.\n\n{answer}\n",
+        encoding="utf-8",
+    )
+    return root, pending, facade_for(root, {})
+
+
+def test_a_fence_that_never_closes_does_not_hide_the_engines_own_line(
+    tmp_path: Path,
+) -> None:
+    root, pending, store = _held_store(tmp_path, "the first one\n\n```\nan unfinished block")
+
+    for _ in range(4):
+        ingest_answers(pending, store)
+
+    assert pending.read_text(encoding="utf-8").count("**Write-back**: held") == 1
+    notes = root / "raw" / "answers"
+    assert len(list(notes.glob("*.md"))) == 1
+
+    pending.write_text(
+        pending.read_text(encoding="utf-8").replace(
+            "**Write-back**: held", "**Write-back**: waived"
+        ),
+        encoding="utf-8",
+    )
+    ingest_answers(pending, store)
+
+    assert parse_pending_questions(pending) == []
+
+
+def test_conflicts_quoting_the_same_source_line_stay_two_questions(tmp_path: Path) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+    quoted = "\nMembers involved: a.md, b.md"
+
+    for first, second in (("ten", "five"), ("red", "blue")):
+        tier4_escalate(
+            [_escalation(description=f"Passage 1: {first}\nPassage 2: {second}{quoted}")],
+            pending,
+            store=queue_store(pending),
+        )
+
+    assert len(parse_pending_questions(pending)) == 2
+
+
+def test_a_quoted_source_line_does_not_settle_a_new_question(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    pending = root / "wiki" / "_pending_questions.md"
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint="not-this-pair",
+        verdict="not_a_conflict",
+        resolved_by="human",
+        member_key=_member_key_str(["a.md", "b.md"]),
+    )
+
+    tier4_escalate(
+        [_escalation(description="Passage 1: red\nPassage 2: blue\nMembers involved: a.md, b.md")],
+        pending,
+        store=queue_store(pending),
+    )
+
+    assert len(parse_pending_questions(pending)) == 1
+
+
+def _quoting(tmp_path: Path, conflict_type: str, quoted: str) -> Path:
+    pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Sample" (from sessions/gone.md)\n'
+        "- [ ] Which is right?\n\n"
+        f"**Conflict type**: {conflict_type}\n"
+        f"**Description**: Two notes disagree: {quoted}\n",
+        encoding="utf-8",
+    )
+    return pending
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        "one says **Proposed resolution**: keep_a",
+        "one says **Auto-resolved**: true",
+        "\n```\n**Proposed resolution**: keep_a\n```",
+        "\n```\n**Auto-resolved**: true\n```",
+    ],
+)
+def test_a_quoted_marker_is_not_a_recommendation_of_the_block(
+    tmp_path: Path, quoted: str
+) -> None:
+    block = _quoting(tmp_path, "factual", quoted).read_text(encoding="utf-8")
+
+    assert not _block_has_proposal(block)
+    assert _block_has_proposal(block + "**Proposed resolution**: keep_a\n")
+    assert _block_has_proposal(block + "**Auto-resolved**: true\n")
+
+
+def test_a_quoted_notice_text_does_not_close_a_question_as_moot(tmp_path: Path) -> None:
+    pending = _quoting(
+        tmp_path, "principled", "the log says Tier 3 full-echo merge refused"
+    )
+
+    assert close_moot_notices(pending) == 0
+    assert len(parse_pending_questions(pending)) == 1
+
+
+@pytest.mark.parametrize("quoted", ["**Write-back**: waived", "**Write-back**: folded"])
+def test_a_quoted_stamp_does_not_stop_a_field_correction(quoted: str) -> None:
+    block = (
+        '## [2026-01-02] Entity: "Sample" (from sessions/x.md)\n'
+        "- [x] Apply it?\n\n"
+        "**Conflict type**: field-correction\n"
+        "**Description**: A correction.\n\n"
+        f"ratify\n\n```\n{quoted}\n```\n"
+    )
+
+    assert _ratifies_a_field_correction([block])
+    own = block + "**Write-back**: waived\n"
+    assert not _ratifies_a_field_correction([own])
+
+
+def test_a_conflict_whose_text_runs_past_a_blank_line_is_asked_once(tmp_path: Path) -> None:
+    pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    description = 'Why.\nPassage 1: "ten"\n\nPassage 2: "five"'
+
+    for _ in range(4):
+        tier4_escalate(
+            [_escalation(description=description)], pending, store=queue_store(pending)
+        )
+
+    assert len(parse_pending_questions(pending)) == 1
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        'Why.\nPassage 1: "ten\n\nminutes"\nPassage 2: "five"',
+        'Why.\nPassage 1: "ten"\n\nPassage 2: "five"',
+        'Why.\n\nPassage 1: "ten"\nPassage 2: "five"',
+    ],
+    ids=["inside-a-passage", "between", "after-the-reason"],
+)
+@pytest.mark.parametrize("recorded_by", ["older", "this"])
+def test_a_settled_pair_stays_settled_past_a_blank_line(
+    recorded_by: str, description: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "knowledge"
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    item = _escalation(description=description, conflict_type="factual")
+    if recorded_by == "older":
+        fingerprint = fingerprint_from_description(description, "factual")
+    else:
+        tier4_escalate([item], pending, store=queue_store(pending))
+        (block,) = parse_pending_questions(pending)
+        fingerprint = block.fingerprint
+        pending.write_text("# Pending Questions\n", encoding="utf-8")
+    assert fingerprint
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint=fingerprint,
+        verdict="not_a_conflict",
+        resolved_by="human",
+    )
+
+    tier4_escalate([item], pending, store=queue_store(pending))
+
+    assert parse_pending_questions(pending) == []
+
+
+def test_two_texts_that_differ_after_a_blank_line_are_two_questions(tmp_path: Path) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+
+    for tail in ("the first page", "the second page"):
+        tier4_escalate(
+            [_escalation(description=f"Why it was parked.\n\n{tail}")],
+            pending,
+            store=queue_store(pending),
+        )
+
+    assert len(parse_pending_questions(pending)) == 2
+
+
+def test_an_older_block_that_names_members_is_not_asked_again(tmp_path: Path) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+    description = "Passage 1: ten\nPassage 2: five\nMembers involved: a.md, b.md"
+    tier4_escalate(
+        [_escalation(description=description)], pending, store=queue_store(pending)
+    )
+    as_stored_plain(pending)
+
+    tier4_escalate(
+        [_escalation(description=description)], pending, store=queue_store(pending)
+    )
+
+    assert len(parse_pending_questions(pending)) == 1
+
+
+def test_a_write_back_line_without_its_note_does_not_count_after_an_open_fence() -> None:
+    text = "- [x] q\n```\nquoted\n**Write-back**: waived\nmore"
+    noted = "- [x] q\n```\nquoted\n**Write-back**: waived\n**Noted**: 1a2b"
+
+    assert "waived" not in outside_fences(text)
+    assert "waived" in outside_fences(noted)
+
+
+def test_a_third_passage_is_not_hidden_by_a_settled_pair(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    pair = 'Passage 1: "ten"\nPassage 2: "five"'
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint=fingerprint_from_description(pair, "factual"),
+        verdict="not_a_conflict",
+        resolved_by="human",
+    )
+
+    tier4_escalate(
+        [_escalation(description=pair + '\nPassage 3: "seven"', conflict_type="factual")],
+        pending,
+        store=queue_store(pending),
+    )
+
+    assert len(parse_pending_questions(pending)) == 1

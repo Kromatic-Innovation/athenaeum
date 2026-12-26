@@ -187,8 +187,23 @@ def test_tier_movement_phase_appends_its_proposal_bound(
     with record_unbound_writes() as writes:
         _run_tier_movement_proposals_phase(ctx)
     assert ctx.tier_movement_proposals_summary["proposed"] == 1
+    assert (ctx.wiki_root / "_tier_movement_report.json").is_file()  # files.put
+    _assert_bound(writes)
+
+
+def test_tier_movement_phase_withdraws_bound_with_the_drafter_off(tmp_path: Path) -> None:
+    ctx = _sibling_ctx(tmp_path, config=_master_config(enabled=False))
+    ledger = ctx.wiki_root / "_tier_movement_proposals.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text('{"kind": "proposal", "id": "old-1"}\n', encoding="utf-8")
+    _settle(tmp_path)
+    with record_unbound_writes() as writes:
+        _run_tier_movement_proposals_phase(ctx)
     with scratch_store(ctx.wiki_root.parent) as wiki_store:
-        assert len(read_tier_movement_proposals_ledger(wiki_store)) == 1  # append
+        assert [r["kind"] for r in read_tier_movement_proposals_ledger(wiki_store)] == [
+            "proposal",
+            "withdraw",
+        ]
     _assert_bound(writes)
 
 

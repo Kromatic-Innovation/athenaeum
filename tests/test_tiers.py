@@ -1429,6 +1429,8 @@ class TestTier3Merge:
         response = (
             "ESCALATE: Existing page says fintech, new observation says pivot away. "
             "This is a strategic direction conflict.\n"
+            "PAGE_QUOTE: Fintech startup.\n"
+            "NEW_QUOTE: Acme pivoted away from fintech.\n"
             "---\n"
             "# Acme Corp\n\nFintech startup (disputed -- may have pivoted)."
         )
@@ -3199,7 +3201,7 @@ class TestTier3MergeAddsNewClaim:
         )
 
         assert body is None
-        assert esc is not None and esc.description == "conflicting employer"
+        assert esc is not None and esc.description.startswith("conflicting employer\n")
         assert usage.malformed_merges == 0
 
     def test_full_echo_malformed_end_to_end_via_tier3_merge_full(self) -> None:
@@ -4386,7 +4388,9 @@ class TestTier3MergePatchOps:
         # A principled ESCALATE is handled in patch mode WITHOUT a fallback
         # call (so batch mode, which forbids sync calls, escalates too).
         client = _mock_client(
-            "ESCALATE: fintech vs pivot conflict\n---\n# Acme Corp\n\nFintech (disputed)."
+            "ESCALATE: fintech vs pivot conflict\nPAGE_QUOTE: Fintech.\n"
+            f"NEW_QUOTE: {self._action().observations}\n"
+            "---\n# Acme Corp\n\nFintech (disputed)."
         )
         body, esc = tier3_merge(
             self._action(), "# Acme Corp\n\nFintech.", "ref", client
@@ -4642,6 +4646,8 @@ class TestTier3PrincipledEscalationIsAnswerable:
         response = (
             "ESCALATE: Existing page says fintech, new observation says "
             "pivot away. Strategic direction conflict.\n"
+            "PAGE_QUOTE: Fintech.\n"
+            "NEW_QUOTE: Acme pivoted away from fintech.\n"
             "---\n"
             "# Acme Corp\n\nFintech startup (disputed)."
         )
@@ -6512,7 +6518,6 @@ class TestTier4EscalateConflict:
         from athenaeum.tiers import tier4_escalate
 
         tier4_escalate([_two_member_item("First")], pending, store=queue_store(pending))
-        as_stored_plain(pending)
         assert "- [ ]" in pending.read_text(encoding="utf-8")
 
     def test_unrelated_concurrent_append_is_kept_and_merge_applied(

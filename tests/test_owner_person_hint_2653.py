@@ -28,6 +28,7 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,
     PERSON_HINT_OWNER_CLASSIFY_PROMPT,
@@ -472,8 +473,14 @@ class TestSourceAgnostic:
         raw_root = tmp_path / "knowledge" / "raw"
         # stdio and HTTP both write through ``remember_write``; the session
         # subdirectory is the only difference between them.
-        remember_write(raw_root, "I always want release notes in bullet form.", "claude-session")
-        remember_write(raw_root, "I never want release notes in prose.", "remote-session")
+        remember_write(
+            facade_for(raw_root.parent),
+            "I always want release notes in bullet form.",
+            "claude-session",
+        )
+        remember_write(
+            facade_for(raw_root.parent), "I never want release notes in prose.", "remote-session"
+        )
         from athenaeum.intake import discover_raw_files
 
         files = discover_raw_files(_OPENER(raw_root.parent), reader=content_reader)

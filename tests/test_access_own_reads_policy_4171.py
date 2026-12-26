@@ -26,7 +26,7 @@ from athenaeum.request_context import (
     current_caller,
     internal_listing,
 )
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, ledger_bounds, local
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, facade_for, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
 from tests.test_access_serve_policy import _recipe
@@ -385,8 +385,7 @@ def _served(tmp_path: Path, issuer: _FakeIssuer) -> Any:
     auth = _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT}))
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
-            store=knowledge / "raw",
-            wiki_store=knowledge / "wiki",
+            facade_for(knowledge, config),
             cache_dir=cache,
             config=config,
             transport="http",

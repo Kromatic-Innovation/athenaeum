@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -86,7 +87,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec
 
 # Issue athenaeum#716 (lane 716-B): reuse the ALREADY-EXISTING coordinate
 # widening primitive rather than writing a second one (comparator.py's own
@@ -270,6 +271,7 @@ def _write_text(path: Path, text: str, *, expect: Any = ANY) -> str:
     Replaces only *expect*'s version when one is named. Parents are created.
     """
     door, name = _door(path)
+    storage.refuse_if_moved(path)
     return door.put(name, text.encode("utf-8"), expect=expect)
 
 
@@ -3849,6 +3851,53 @@ def supersede_pending_merges(
 CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 
 
+_P = ParamSpec("_P")
+
+
+#: The longest whole path every supported system can hold (macOS; Linux allows more).
+_MAX_PATH_BYTES = 1023
+
+
+def _usable_name(source: str, wiki_path: Path) -> bool:
+    """Whether *source*, read under *wiki_path* when relative, can name a file at all."""
+    name = Path(source).name
+    return (
+        name not in ("", "..")
+        and "\\" not in name
+        and "\x00" not in source
+        and all(len(os.fsencode(part)) <= 255 for part in Path(source).parts)
+        and len(os.fsencode(wiki_path / source)) <= _MAX_PATH_BYTES
+    )
+
+
+def _holding_sources(fn: Callable[_P, dict]) -> Callable[_P, dict]:
+    """Run *fn* holding each file it pins to where it was checked; one that moved
+    since refuses the whole decision, and the proposal stays pending."""
+
+    @functools.wraps(fn)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> dict:
+        with storage.checked_files() as seen:
+            try:
+                result = fn(*args, **kwargs)
+            except ConflictError:
+                if not seen.moved:
+                    raise
+            else:
+                if not seen.moved:
+                    return result
+        done = ", ".join(dict.fromkeys(seen.written))
+        left = f"already written: {done}" if done else "nothing was applied"
+        return {
+            "ok": False,
+            "error_code": "source_moved",
+            "message": f"{seen.moved[0]} moved since it was checked; {left}",
+            "resolved_block": None,
+        }
+
+    return run
+
+
+@_holding_sources
 def resolve_merge(
     merges_path: Path,
     merge_id: str,
@@ -4085,6 +4134,45 @@ def resolve_merge(
             "resolved_block": None,
         }
 
+    # A source no file system can name is never read. Refused, except that a
+    # rejection still closes the proposal and is recorded between the others.
+    nameable = [s for s in target_pm.sources if _usable_name(s, wiki_path)]
+    unusable = next((s for s in target_pm.sources if s not in nameable), None)
+    if unusable is not None and decision != "reject":
+        return {
+            "ok": False,
+            "error_code": "source_unusable",
+            "message": (
+                f"{unusable!r} does not name a file, so the proposal cannot be "
+                "applied. Nothing was written; reject it to close it."
+            ),
+            "resolved_block": None,
+        }
+
+    # A question acts only on files of its own store. Refused before any write.
+    may_act = storage.own_files(store)
+    recordable: list[str] = []
+    for src in nameable:
+        named = Path(src).expanduser()
+        places = [named if named.is_absolute() else wiki_path / named, named]
+        present = [p for p in places if _file_present(p)]
+        for p in present:
+            storage.pin_checked(p)
+        if not all(may_act(p) for p in present):
+            # With an unusable source the rejection must still be able to close
+            # the proposal, so such a file is only left out of the record.
+            if unusable is not None:
+                continue
+            return {
+                "ok": False,
+                "error_code": "source_outside_store",
+                "message": (
+                    f"{src} is not a file a question may change. Nothing was written."
+                ),
+                "resolved_block": None,
+            }
+        recordable.append(src)
+
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
     if decision in ("approve", "attach-as-subpage"):
@@ -4130,6 +4218,8 @@ def resolve_merge(
     # Issue athenaeum#2184: (absorbed_uid, canonical_uid) pairs a fold absorbed.
     contact_fold_pairs: list[tuple[str, str]] = []
     contact_fold_types: dict[str, str] = {}
+
+    storage.refuse_if_any_moved()  # before the first write, so none is half done
 
     # Apply the side-effect tied to the decision BEFORE flushing the file.
     if decision == "approve":
@@ -4550,7 +4640,7 @@ def resolve_merge(
             source_paths=list(target_pm.sources),
             auto_applied=auto_applied,
         )
-    elif decision == "reject" and len(target_pm.sources) >= 2:
+    elif decision == "reject" and len(recordable) >= 2:
         # Issue athenaeum#715 (restating athenaeum#658's D3): a rejection means "these
         # two are NOT the same claim" — a completely different assertion
         # from "A refines B", so it must never be recorded as a
@@ -4579,8 +4669,8 @@ def resolve_merge(
         # fabricated `refines:` edges from rejections recorded before this
         # change. This stops NEW ones; it does not rewrite any existing
         # store (out of scope here).
-        src_a = Path(target_pm.sources[0])
-        src_b = Path(target_pm.sources[1])
+        src_a = Path(recordable[0])
+        src_b = Path(recordable[1])
 
         def _frontmatter_name_or_stem(path: Path) -> str:
             """Prefer the page's own frontmatter ``name:`` so renames /

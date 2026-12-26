@@ -89,7 +89,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -101,13 +101,15 @@ from athenaeum.erasure import (
     LocalFileKeySource,
     erasure_content_hash,
 )
+from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local, remove_file, scan_checks
 
 log = logging.getLogger(__name__)
 
 #: Bump when the on-disk shape changes, so an old cache is discarded instead
 #: of being read under new rules. 2: a valueless ``uid`` is kept as absent.
-CACHE_FORMAT = 2
+#: 3: each record keeps whether it holds a do-not-email mark.
+CACHE_FORMAT = 3
 
 #: Subdirectory of the athenaeum cache dir that holds the cache files.
 CACHE_SUBDIR = "contact-index"
@@ -131,6 +133,8 @@ class _CachedRecord:
 
     uid: str | None
     identifier_hmacs: tuple[str, ...]
+    #: Whether the record holds a do-not-email mark (athenaeum#4229).
+    do_not_email: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +151,33 @@ class LoadStats:
     #: read or written — the call answered from a fresh, uncached
     #: :class:`~athenaeum.pii.ExcludedRecordIndex` instead.
     key_unavailable: bool = False
+    #: ``(uid, record)`` of each record read that holds a do-not-email mark.
+    marked: tuple[tuple[str, Path], ...] = ()
+
+
+def _refreshed(
+    fpath: Path,
+    key: bytes | None,
+    stop: Callable[[], bool] | None,
+    skipped: Callable[[Path, Exception], None] | None,
+) -> _CachedRecord | None:
+    """:func:`_build_record`, or ``None`` for a record to leave for another load.
+
+    That is one not reached before *stop*, or one that could not be read and was handed
+    to *skipped*. With neither, this is :func:`_build_record`. A refusal of the caller
+    is never skipped.
+    """
+    if stop is not None and stop():
+        return None
+    try:
+        return _build_record(fpath, key)
+    except (AccessDenied, storage.NoCallerError):
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
+        if skipped is None:
+            raise
+        skipped(fpath, exc)
+        return None
 
 
 def cache_path(contacts_root: Path, cache_dir: Path) -> Path:
@@ -178,13 +209,21 @@ def _stamp(path: Path) -> _Stamp | None:
     return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
 
 
-def _examined(contacts_root: Path) -> Iterator[tuple[Path, str, _Stamp]]:
+def _examined(
+    contacts_root: Path, skipped: Callable[[Path, Exception], None] | None = None
+) -> Iterator[tuple[Path, str, _Stamp]]:
     """``(path, cache key, stamp)`` of each record, in the order the full scan reads them.
 
     One ``stat`` per file (:func:`athenaeum.pii.contact_record_stamps`). A surface a
     ``stat`` cannot answer for (a symlink in it) is listed and examined file by file.
     """
-    stamps = pii.contact_record_stamps(contacts_root)
+    unreadable = None
+    if skipped is not None:
+
+        def unreadable(folder: str, exc: OSError) -> None:
+            skipped(contacts_root / folder, exc)
+
+    stamps = pii.contact_record_stamps(contacts_root, unreadable)
     if stamps is not None:
         for fpath, name in sorted((contacts_root / name, name) for name in stamps):
             yield fpath, name, stamps[name]
@@ -222,11 +261,13 @@ def _read_cache(
     contacts_root: Path,
     key_fingerprint: str | None,
     found: list[str] | None = None,
+    unreadable: list[bool] | None = None,
 ) -> dict[str, tuple[_Stamp, _CachedRecord]] | None:
     """Parse the cache file, or ``None`` when missing, malformed, or built under a different key.
 
     With *key_fingerprint* ``None`` the key is not compared, and the fingerprint the file
-    was written under is appended to *found*; only its uids may be used that way.
+    was written under is appended to *found*; only its uids may be used that way. A file
+    that is there and could not be read appends to *unreadable*.
     """
     path = cache_path(contacts_root, cache_dir)
     try:
@@ -235,6 +276,8 @@ def _read_cache(
         return None
     except (OSError, ValueError) as exc:
         log.warning("contact index cache %s unreadable (%s); rebuilding", path, exc)
+        if unreadable is not None and isinstance(exc, OSError):
+            unreadable.append(True)
         return None
     try:
         if (
@@ -247,7 +290,9 @@ def _read_cache(
             found.append(str(raw["key_fingerprint"]))
         records: dict[str, tuple[_Stamp, _CachedRecord]] = {}
         for rel, entry in raw["records"].items():
-            stamp_raw, uid_raw, hmacs_raw = entry
+            stamp_raw, uid_raw, hmacs_raw, marked_raw = entry
+            if not isinstance(marked_raw, bool):
+                raise ValueError("bad mark")
             if not isinstance(rel, str):
                 raise ValueError("bad key")
             stamp = tuple(int(v) for v in stamp_raw)
@@ -263,7 +308,7 @@ def _read_cache(
                 raise ValueError("bad hmacs")
             records[rel] = (
                 (stamp[0], stamp[1], stamp[2], stamp[3]),
-                _CachedRecord(uid=uid_raw or None, identifier_hmacs=tuple(hmacs_raw)),
+                _CachedRecord(uid_raw or None, tuple(hmacs_raw), marked_raw),
             )
         return records
     # AttributeError too: a cache file whose `records` is null, a list or a
@@ -286,7 +331,7 @@ def _write_cache(
         "contacts_root": str(_resolved(contacts_root)),
         "key_fingerprint": key_fingerprint,
         "records": {
-            rel: [list(stamp), rec.uid or "", list(rec.identifier_hmacs)]
+            rel: [list(stamp), rec.uid or "", list(rec.identifier_hmacs), rec.do_not_email]
             for rel, (stamp, rec) in records.items()
         },
     }
@@ -323,7 +368,8 @@ def _build_record(fpath: Path, key: bytes | None) -> _CachedRecord:
             continue
         seen.add(normalized)
         digests.append(erasure_content_hash(normalized, key=key or b""))
-    return _CachedRecord(uid=uid, identifier_hmacs=tuple(digests))
+    marked = pii.do_not_email_state(meta).marked
+    return _CachedRecord(uid=uid, identifier_hmacs=tuple(digests), do_not_email=marked)
 
 
 class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
@@ -427,7 +473,11 @@ def _load_key(cache_dir: Path, key_source: ErasureKeySource | None) -> bytes:
 
 
 def _load_for_uids(
-    contacts_root: Path, cache_dir: Path, key_source: ErasureKeySource
+    contacts_root: Path,
+    cache_dir: Path,
+    key_source: ErasureKeySource,
+    stop: Callable[[], bool] | None = None,
+    skipped: Callable[[Path, Exception], None] | None = None,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats] | bytes:
     """The index a uid lookup needs (athenaeum#4229); it never creates an erasure key.
 
@@ -437,14 +487,16 @@ def _load_for_uids(
     a later identifier lookup rebuilds it. A source that fails leaves a cache that holds
     digests alone. A missing or damaged cache, one in another format and one already
     holding uids only have nothing to keep and are written all the same, so that an
-    unchanged surface asks for no key.
+    unchanged surface asks for no key. A file that could not be read for now may hold
+    digests, so it is never written with uids only.
     """
     found: list[str] = []
-    cached = _read_cache(cache_dir, contacts_root, None, found)
+    unreadable: list[bool] = []
+    cached = _read_cache(cache_dir, contacts_root, None, found, unreadable)
     old = cached or {}
     present: list[tuple[Path, str, _Stamp]] = [
         (fpath, rel, stamp)
-        for fpath, rel, stamp in _examined(contacts_root)
+        for fpath, rel, stamp in _examined(contacts_root, skipped)
         if stamp is not None
     ]
     changed = [p for p in present if p[1] not in old or old[p[1]][0] != p[2]]
@@ -463,20 +515,29 @@ def _load_for_uids(
     once: dict[Any, Any] = {}
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
+    marked: list[tuple[str, Path]] = []
     reparsed = 0
     for fpath, rel, stamp in present:
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp:
-            uid = prior[1].uid
+            record = prior[1]
         else:
             with scan_checks(once):
-                uid = _build_record(fpath, None).uid
+                built = _refreshed(fpath, None, stop, skipped)
+            if built is None:
+                continue
+            record = built
             reparsed += 1
-        fresh[rel] = (stamp, _CachedRecord(uid=uid, identifier_hmacs=()))
+        uid = record.uid
+        fresh[rel] = (stamp, _CachedRecord(uid, (), record.do_not_email))
         if uid:
             by_uid.setdefault(uid, []).append(fpath)
+            if record.do_not_email:
+                marked.append((uid, fpath))
     wrote = False
-    if cached is None or ((changed or removed) and (not failed or found == [""])):
+    if not unreadable and (
+        cached is None or ((changed or removed) and (not failed or found == [""]))
+    ):
         wrote = _write_cache(cache_dir, contacts_root, "", fresh)
     index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
     return index, LoadStats(
@@ -486,6 +547,7 @@ def _load_for_uids(
         cache_was_valid=cached is not None,
         wrote=wrote,
         key_unavailable=failed,
+        marked=tuple(marked),
     )
 
 
@@ -495,6 +557,8 @@ def load_with_stats(
     *,
     key_source: ErasureKeySource | None = None,
     uid_only: bool = False,
+    stop: Callable[[], bool] | None = None,
+    skipped: Callable[[Path, Exception], None] | None = None,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
@@ -508,7 +572,7 @@ def load_with_stats(
     held: bytes | None = None
     if uid_only:
         source = key_source if key_source is not None else LocalFileKeySource(cache_dir=cache_dir)
-        answered = _load_for_uids(contacts_root, cache_dir, source)
+        answered = _load_for_uids(contacts_root, cache_dir, source, stop, skipped)
         if not isinstance(answered, bytes):
             return answered
         held = answered
@@ -535,19 +599,25 @@ def load_with_stats(
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
     by_digest: dict[str, list[Path]] = {}
+    marked: list[tuple[str, Path]] = []
     reparsed = 0
     once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
-    for fpath, rel, stamp in _examined(contacts_root):
+    for fpath, rel, stamp in _examined(contacts_root, skipped):
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp:
             record = prior[1]
         else:
             with scan_checks(once):
-                record = _build_record(fpath, key)
+                built = _refreshed(fpath, key, stop, skipped)
+            if built is None:
+                continue
+            record = built
             reparsed += 1
         fresh[rel] = (stamp, record)
         if record.uid:
             by_uid.setdefault(record.uid, []).append(fpath)
+            if record.do_not_email:
+                marked.append((record.uid, fpath))
         for digest in record.identifier_hmacs:
             by_digest.setdefault(digest, []).append(fpath)
 
@@ -567,6 +637,7 @@ def load_with_stats(
         removed=removed,
         cache_was_valid=cache_was_valid,
         wrote=wrote,
+        marked=tuple(marked),
     )
 
 

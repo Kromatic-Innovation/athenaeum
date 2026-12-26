@@ -16,6 +16,7 @@ from athenaeum.mcp_server import (
     remember_write,
 )
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_store
 
 _OPENER = None
@@ -857,7 +858,7 @@ class TestRemember:
     def test_writes_raw_file(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "Test observation about Acme")
+        result = remember_write(facade_for(raw.parent), "Test observation about Acme")
         assert result.startswith("Saved to")
         # Verify file exists and has content. With no `sources` kwarg
         # the server stamps a default-inferred-source frontmatter
@@ -871,14 +872,14 @@ class TestRemember:
     def test_custom_source(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "content", source="manual")
+        result = remember_write(facade_for(raw.parent), "content", source="manual")
         assert "Saved to" in result
         assert (raw / "manual").is_dir()
 
     def test_filename_format(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        remember_write(raw, "content")
+        remember_write(facade_for(raw.parent), "content")
         files = list((raw / "claude-session").glob("*.md"))
         # filename: 20260416T123456Z-abcd1234.md
         import re
@@ -888,7 +889,7 @@ class TestRemember:
     def test_rejects_empty_source(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "content", source="!!!")
+        result = remember_write(facade_for(raw.parent), "content", source="!!!")
         assert "Error" in result
 
     def test_sanitizes_path_traversal(self, tmp_path: Path) -> None:
@@ -896,7 +897,7 @@ class TestRemember:
         raw.mkdir()
         # "../../../etc" is sanitized to "etc" (dots and slashes stripped),
         # so it writes safely to raw/etc/ — the sanitization IS the defense
-        result = remember_write(raw, "content", source="../../../etc")
+        result = remember_write(facade_for(raw.parent), "content", source="../../../etc")
         assert "Saved" in result
         assert (raw / "etc").is_dir()
 
@@ -907,21 +908,21 @@ class TestRemember:
         wiki.mkdir()
         # "../wiki" is sanitized to "wiki", writing to raw/wiki/ (not the
         # actual wiki root) — safely contained inside raw/
-        result = remember_write(raw, "content", source="../wiki", wiki_store=wiki)
+        result = remember_write(facade_for(wiki.parent), "content", source="../wiki")
         assert "Saved" in result
         assert (raw / "wiki").is_dir()
 
     def test_creates_source_dir(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        remember_write(raw, "content", source="new-source")
+        remember_write(facade_for(raw.parent), "content", source="new-source")
         assert (raw / "new-source").is_dir()
 
     def test_append_only(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        r1 = remember_write(raw, "first")
-        r2 = remember_write(raw, "second")
+        r1 = remember_write(facade_for(raw.parent), "first")
+        r2 = remember_write(facade_for(raw.parent), "second")
         assert "Saved" in r1
         assert "Saved" in r2
         files = list((raw / "claude-session").glob("*.md"))
@@ -931,7 +932,7 @@ class TestRemember:
         raw = tmp_path / "raw"
         raw.mkdir()
         huge = "x" * (11 * 1024 * 1024)  # 11 MB
-        result = remember_write(raw, huge)
+        result = remember_write(facade_for(raw.parent), huge)
         assert "Error" in result
         assert "limit" in result.lower()
 
@@ -945,7 +946,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         with caplog.at_level("WARNING", logger="athenaeum.mcp_server"):
-            result = remember_write(raw, "Some claim")
+            result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "source: claude:inferred" in text
@@ -956,7 +957,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         result = remember_write(
-            raw,
+            facade_for(raw.parent),
             "Some claim",
             sources="claude:session-2026-05-08",
         )
@@ -969,7 +970,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         result = remember_write(
-            raw,
+            facade_for(raw.parent),
             "Some claim",
             sources={"_field_sources": {"emails": "api:apollo:2026-05-07"}},
         )
@@ -982,7 +983,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         result = remember_write(
-            raw,
+            facade_for(raw.parent),
             "Some claim",
             sources={"_source": {"type": "api", "ref": "apollo", "confidence": 0.9}},
         )
@@ -998,7 +999,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         result = remember_write(
-            raw, "Some claim", sources={"emails": "api:apollo:2026-05-07"}
+            facade_for(raw.parent), "Some claim", sources={"emails": "api:apollo:2026-05-07"}
         )
         assert "Error" in result
         assert "_field_sources" in result
@@ -1013,7 +1014,7 @@ class TestRememberSources:
 
         # Bare form is rejected with a wrapper hint.
         bad = remember_write(
-            raw,
+            facade_for(raw.parent),
             "Some claim",
             sources={"type": "api:x", "ref": "linkedin:y"},
         )
@@ -1022,7 +1023,7 @@ class TestRememberSources:
 
         # Wrapped form succeeds and writes the per-field map intact.
         good = remember_write(
-            raw,
+            facade_for(raw.parent),
             "Some claim",
             sources={
                 "_field_sources": {
@@ -1041,7 +1042,7 @@ class TestRememberSources:
         raw = tmp_path / "raw"
         raw.mkdir()
         # "Has-Uppercase" matches neither typed nor legacy form.
-        result = remember_write(raw, "Some claim", sources="Has-Uppercase")
+        result = remember_write(facade_for(raw.parent), "Some claim", sources="Has-Uppercase")
         assert "Error" in result
         assert "invalid `sources`" in result
 
@@ -1057,7 +1058,7 @@ class TestRememberSources:
             "\n"
             "# Body\n"
         )
-        result = remember_write(raw, body, sources="manual:vcard-import")
+        result = remember_write(facade_for(raw.parent), body, sources="manual:vcard-import")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         # Existing keys preserved; source merged in.
@@ -1088,7 +1089,7 @@ class TestDefaultInferredModelAndSession:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "Some claim")
+        result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert f"source: {_DEFAULTED_INFERRED_SOURCE}" in text
@@ -1101,7 +1102,7 @@ class TestDefaultInferredModelAndSession:
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-env-1")
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "Some claim")
+        result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "model: claude-opus-4-7" in text
@@ -1115,7 +1116,7 @@ class TestDefaultInferredModelAndSession:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         raw = tmp_path / "raw"
         raw.mkdir()
-        result = remember_write(raw, "Some claim")
+        result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "originSessionId" not in text
@@ -1138,7 +1139,7 @@ class TestDefaultInferredModelAndSession:
             "---\n"
             "Body text.\n"
         )
-        result = remember_write(raw, body)
+        result = remember_write(facade_for(raw.parent), body)
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "model: caller-declared-model" in text
@@ -1152,9 +1153,10 @@ class TestDefaultInferredModelAndSession:
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-no-transcript")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-claude-home"))
-        raw = tmp_path / "raw"
-        raw.mkdir()
-        result = remember_write(raw, "Some claim")
+        # beside the store: a machine-local transcript folder may not sit inside it
+        raw = tmp_path / "kb" / "raw"
+        raw.mkdir(parents=True)
+        result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "model: unknown" in text
@@ -1187,9 +1189,10 @@ class TestDefaultInferredModelAndSession:
             "\n".join(json.dumps(r) for r in records) + "\n",
             encoding="utf-8",
         )
-        raw = tmp_path / "raw"
-        raw.mkdir()
-        result = remember_write(raw, "Some claim")
+        # beside the store: a machine-local transcript folder may not sit inside it
+        raw = tmp_path / "kb" / "raw"
+        raw.mkdir(parents=True)
+        result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
         assert "model: claude-haiku-4-5" in text
@@ -1209,7 +1212,7 @@ class TestCreateServer:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         assert server is not None
 
     def test_import_error_without_fastmcp(
@@ -1229,7 +1232,7 @@ class TestCreateServer:
 
             with pytest.raises(ImportError, match="FastMCP is required"):
                 mod.create_server(
-                    store=tmp_path / "raw", wiki_store=tmp_path / "wiki"
+                    facade_for(tmp_path)
                 )
         finally:
             if saved is not None:
@@ -1252,7 +1255,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        return create_server(store=raw, wiki_store=wiki), wiki
+        return create_server(facade_for(wiki.parent)), wiki
 
     def _get_fn(self, server, name: str):
         import asyncio
@@ -1290,7 +1293,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         recall_fn = self._get_fn(server, "recall")
         assert "zzz-deployment-only-type" in recall_fn.__doc__
 
@@ -1313,7 +1316,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         recall_fn = self._get_fn(server, "recall")
         assert recall_fn is not None
 
@@ -1332,7 +1335,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         schema_fn = self._get_fn(server, "entity_schema")
         result = schema_fn()
 
@@ -1365,7 +1368,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server, recall_search
 
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         schema_fn = self._get_fn(server, "entity_schema")
         schema_result = schema_fn()
         by_name = {c["name"]: c for c in schema_result["classes"]}
@@ -1465,7 +1468,7 @@ class TestPendingQuestionMCPTools:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
 
         # FastMCP exposes tools via `get_tool(name)` (async). We only care
         # that both names resolve without raising.
@@ -1506,7 +1509,7 @@ class TestPendingQuestionMCPTools:
             "**Description**: d\n",
             encoding="utf-8",
         )
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
 
         async def _run() -> dict:
             tool = await server.get_tool("list_pending_decisions")
@@ -1611,7 +1614,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         result = remember_write(
-            raw,
+            facade_for(raw.parent),
             "The launch code for Project Zephyr is ZX-9942.",
             sources="user-stated:test",
         )
@@ -1651,8 +1654,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         server = create_server(
-            store=raw,
-            wiki_store=wiki,
+            facade_for(wiki.parent),
             search_backend="fts5",
             cache_dir=cache,
             transport=transport,
@@ -1686,7 +1688,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         from athenaeum.mcp_server import create_server
 
         _k, wiki, raw, _c = self._init_knowledge(tmp_path)
-        server = create_server(store=raw, wiki_store=wiki)
+        server = create_server(facade_for(wiki.parent))
         tool = asyncio.run(server.get_tool("remember"))
         desc = (tool.description or "") + json.dumps(tool.parameters)
         assert "manual" not in desc
@@ -1706,7 +1708,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         from athenaeum.config import resolve_extra_intake_roots
 
         knowledge, wiki, raw, _cache = self._init_knowledge(tmp_path)
-        remember_write(raw, "Zephyr status note.", sources="user-stated:test")
+        remember_write(facade_for(raw.parent), "Zephyr status note.", sources="user-stated:test")
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
             wiki_store(wiki),
@@ -1736,7 +1738,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             "zephyr launch code is mentioned once.\n"
         )
         remember_write(
-            raw,
+            facade_for(raw.parent),
             "zephyr launch code zephyr launch code. zephyr launch code confirmed.",
             sources="user-stated:test",
         )
@@ -1777,7 +1779,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         result = remember_write(
-            raw, "Zilch widget approved for launch.", sources="user-stated:test"
+            facade_for(raw.parent), "Zilch widget approved for launch.", sources="user-stated:test"
         )
         raw_path = Path(result.split("Saved to ")[1])
 
@@ -1824,7 +1826,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nzephyr content\n")
-        remember_write(raw, "zephyr raw note", sources="user-stated:test")
+        remember_write(facade_for(raw.parent), "zephyr raw note", sources="user-stated:test")
 
         FTS5Backend().build_index(_store_over(wiki.parent), cache, indexed_roots=[])
         out = recall_search(
@@ -1876,7 +1878,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         manifest["last_full_rehash_at"] = stale_timestamp
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-        remember_write(raw, "A new note.", sources="user-stated:test")
+        remember_write(facade_for(raw.parent), "A new note.", sources="user-stated:test")
         _refresh_extra_root_index(
             "fts5", store=_store_over(wiki.parent), cache_dir=cache, config=None
         )
@@ -1939,8 +1941,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
 
         server = create_server(
-            store=raw,
-            wiki_store=wiki,
+            facade_for(wiki.parent),
             search_backend="fts5",
             cache_dir=cache,
             indexed_roots=startup_indexed_roots,
@@ -2313,7 +2314,7 @@ class TestAllMcpToolWrappers:
         wiki = tmp_path / "wiki"
         raw.mkdir(exist_ok=True)
         wiki.mkdir(exist_ok=True)
-        return create_server(store=raw, wiki_store=wiki, cache_dir=cache_dir)
+        return create_server(facade_for(wiki.parent), cache_dir=cache_dir)
 
     def _registered_names(self, server) -> list[str]:
         import asyncio
@@ -2516,7 +2517,7 @@ class TestToolAnnotations:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        return create_server(store=raw, wiki_store=wiki)
+        return create_server(facade_for(wiki.parent))
 
     def _tools_by_name(self, server) -> dict:
         import asyncio
@@ -2666,7 +2667,7 @@ def _registered_tool_names(tmp_path: Path) -> set[str]:
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    server = create_server(store=raw, wiki_store=wiki)
+    server = create_server(facade_for(wiki.parent))
 
     async def _run() -> set[str]:
         return {t.name for t in await server.list_tools()}
@@ -3546,11 +3547,9 @@ class TestRememberWriteOpensTheConfiguredStore:
         config = {"storage": {"history": "none", "backend": "memory"}}
         with storage.acting_as(storage.Caller.system("cli")):
             result = mcp_server.remember_write(
-                root / "raw",
+                facade_for(root, config),
                 "Riley prefers terse status updates.",
-                wiki_store=root / "wiki",
                 config=config,
-                knowledge_store=root,
             )
         assert result.startswith("Saved to ")
         assert [p for p in (root / "raw").rglob("*") if p.is_file()] == []

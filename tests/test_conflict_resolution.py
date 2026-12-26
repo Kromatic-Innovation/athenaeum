@@ -275,7 +275,8 @@ class TestTier3MergeLLMMediated:
             observations="obs",
         )
         client = _mock_client(
-            "ESCALATE: Values conflict on commit policy.\n---\n# X\n\nMerged."
+            "ESCALATE: Values conflict on commit policy.\nPAGE_QUOTE: Existing.\n"
+            "NEW_QUOTE: obs\n---\n# X\n\nMerged."
         )
         body, esc = tier3_merge(action, "Existing.", "ref", client)
         assert esc is not None

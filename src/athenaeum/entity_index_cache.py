@@ -80,7 +80,13 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
-from athenaeum.storage import PageLocator, dir_view, local, scan_checks
+from athenaeum.request_context import AccessDenied
+from athenaeum.storage import (
+    PageLocator,
+    dir_view,
+    local,
+    scan_checks,
+)
 from athenaeum.storage import load_entity_index as _scan_entity_index
 
 
@@ -219,6 +225,9 @@ def load_with_stats(
     *,
     reader: ContentReader,
     location: str | None = None,
+    stop: Callable[[], bool] | None = None,
+    skipped: Callable[[Path, Exception], None] | None = None,
+    found: list[tuple[Path, PageIndexRecord]] | None = None,
 ) -> tuple[EntityIndex, LoadStats]:
     """Build an :class:`EntityIndex` for *store*'s wiki, re-parsing only changed pages.
 
@@ -228,6 +237,11 @@ def load_with_stats(
     same :class:`~athenaeum.storage.PageLocator` as the full scan; their pages
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
     Re-parsed pages are read through *reader* (athenaeum#3486).
+
+    A page that cannot be read goes to *skipped* and one not reached before *stop* is
+    left out; both are read by a later call, and a refusal of the caller is raised.
+    With *found*, every record is appended to it, two pages of one uid both, and the
+    index returned is empty (athenaeum#4229).
     """
     wiki_root = store.directory("wiki", location=location)
     locator = PageLocator(wiki_root, surfaces, reader=reader)
@@ -235,12 +249,15 @@ def load_with_stats(
     cache_was_valid = cached is not None
     old = cached or {}
 
-    fresh, ordered, reparsed = _records_reusing(locator, old, reader)
+    fresh, ordered, reparsed = _records_reusing(locator, old, reader, stop, skipped)
     removed = len(set(old) - set(fresh))
     wrote = False
     if not cache_was_valid or reparsed or removed:
         wrote = _write_cache(cache_dir, wiki_root, fresh)
 
+    if found is not None:
+        found.extend(ordered)
+        ordered = []
     index = EntityIndex.from_page_records(store, ordered, locator, location=location)
     return index, LoadStats(
         pages=len(fresh),
@@ -274,8 +291,40 @@ def reusing_records(
     return read
 
 
+def page_records(
+    store: WikiStore,
+    cache_dir: Path,
+    surfaces: "Sequence[Any]" = (),
+    *,
+    reader: ContentReader,
+    location: str | None = None,
+    stop: Callable[[], bool],
+    skipped: Callable[[Path, Exception], None],
+) -> list[tuple[Path, PageIndexRecord]]:
+    """Every indexable page's record, two pages of one uid both, through the cache.
+
+    :func:`load_with_stats` with *found*, for a caller that wants no index.
+    """
+    found: list[tuple[Path, PageIndexRecord]] = []
+    load_with_stats(
+        store,
+        cache_dir,
+        surfaces,
+        reader=reader,
+        location=location,
+        stop=stop,
+        skipped=skipped,
+        found=found,
+    )
+    return found
+
+
 def _records_reusing(
-    locator: PageLocator, old: PageMemo, reader: ContentReader
+    locator: PageLocator,
+    old: PageMemo,
+    reader: ContentReader,
+    stop: Callable[[], bool] | None = None,
+    skipped: Callable[[Path, Exception], None] | None = None,
 ) -> tuple[PageMemo, list[tuple[Path, PageIndexRecord]], int]:
     """Every page *locator* visits, reading only those whose stamp changed."""
     fresh: PageMemo = {}
@@ -297,10 +346,21 @@ def _records_reusing(
             # ``parsed[0]`` (the PageIndexRecord) below -- never ``meta`` --
             # so it is safe to opt into the selective parse EntityIndex's
             # own ``_load`` uses, unlike callers that unpack ``meta`` too.
-            with scan_checks(once):
-                parsed = EntityIndex.read_page_record(
-                    fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
-                )
+            if stop is not None and stop():
+                continue
+            try:
+                with scan_checks(once):
+                    parsed = EntityIndex.read_page_record(
+                        fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+                    )
+            except AccessDenied:
+                raise
+            except (OSError, ValueError, RecursionError) as exc:
+                refused = isinstance(exc.__cause__, AccessDenied)
+                if skipped is None or refused:
+                    raise
+                skipped(fpath, exc)
+                continue
             record = parsed[0] if parsed is not None else None
             reparsed += 1
         fresh[key] = (stamp, record)

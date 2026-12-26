@@ -2152,6 +2152,9 @@ class EscalationItem:
     # high-confidence ``forget_*`` / ``correct_*`` verdict auto-applies.
     # Empty for non-source-attributed escalations (the enactment lane then
     # no-ops). Stored as strings to keep the dataclass trivially copyable.
+    # Settled-pair matching reads the members from this list only, never from
+    # a ``Members involved:`` line in the description. Nothing in the package
+    # fills it today, so matching by member key is unused.
     members: list[str] = field(default_factory=list)
     # Issue athenaeum#1993: the block's ``**Decision kind**:`` tag -- the
     # SAME generic field athenaeum#1290 added to
@@ -2793,6 +2796,10 @@ class TokenUsage:
     # redundant. Incremented in ``tiers.parse_tier3_merge``; rendered in
     # ``librarian-run-summary`` only when non-zero.
     malformed_merges: int = 0
+    # ``unverified_escalations`` counts merge ``ESCALATE:`` replies that did not
+    # quote both sides and were queued as unverified (athenaeum#4227).
+    # Incremented in ``tiers._model_escalation``; rendered only when non-zero.
+    unverified_escalations: int = 0
     # Per-hinted-candidate decisions (issue athenaeum#1866). Each tuple is
     # ``(uid, tier, verdict)``: ``uid`` is a person-registry uid the tier-0
     # consult passed to tier 2 as a hint candidate; ``tier`` is whichever

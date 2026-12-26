@@ -1735,6 +1735,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="tier-movement-report",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="tier_movement_proposals.py TIER_MOVEMENT_REPORT_FILENAME",
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_tier_movement_report.json",
+        owners=(
+            "tier_movement_proposals.py:TIER_MOVEMENT_REPORT_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="type-rejected-ledger",
         persistence_class="operational",
         operational_scope="store-durable",
@@ -2413,6 +2427,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="access-decisions/{key}.jsonl",
         private=True,
         personal_data=True,
+    ),
+    ArtifactDeclaration(
+        name="status-corpus",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="storage.local kind status_corpus (athenaeum#4255): counts from the last "
+        "walk of the wiki pages and when it ran; no page name and no content",
+        face="local",
+        kind="status_corpus",
+        anchor="cache",
+        path="status-corpus-{key}.json",
+        private=True,
     ),
     ArtifactDeclaration(
         name="access-decision-head",

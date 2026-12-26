@@ -3191,6 +3191,7 @@ def process_batch_run(
                         location=location,
                         observations=action.observations,
                         existing_body=existing_body,
+                        source_text=st.raw.content,
                     )
                     escalations.append(esc)
                 if updated_body:
@@ -3330,6 +3331,7 @@ def process_batch_run(
                         location=location,
                         observations=action.observations,
                         existing_body=existing_body,
+                        source_text=st.raw.content,
                     )
                     escalations.append(esc)
                 if updated_body:
