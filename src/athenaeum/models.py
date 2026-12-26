@@ -4032,11 +4032,19 @@ class EntityIndex:
 
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""
+        return self._by_uid.get(uid)
+
+    def page_for_update(self, uid: str) -> Path | None:
+        """The page an update of *uid* is written to, or ``None``.
+
+        athenaeum#4282: as :meth:`get_by_uid`, and also the one page with no uid
+        that is indexed under that name, which is the id :meth:`lookup` gives for
+        it. With a second page of that name there is no telling which is meant,
+        so neither is. A generated page takes no update. Only the writing of an
+        update asks this; every other caller wants a uid.
+        """
         found = self._by_uid.get(uid)
         if found is None:
-            # A page with no uid is indexed under its name, which is also the id
-            # :meth:`lookup` gives for it. With a second page of that name there
-            # is no telling which is meant, so neither is (athenaeum#4282).
             entry = self._by_name.get(uid.lower())
             if (
                 entry is not None
