@@ -243,6 +243,50 @@ def test_the_note_of_an_unknown_answerer_is_headed_so(
     assert f"## {heading}" in note.read_text(encoding="utf-8")
 
 
+def test_a_recalled_source_is_never_resubmitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(tmp_path)
+    _pending(wiki, [_note_block(ONE).replace("sessions/gone.md", "recall-offcorpus:abc")])
+
+    _first, second = _two_passes(root, monkeypatch)
+
+    assert not _settled(second)
+    assert _resubmitted(root) == []
+
+
+def test_every_named_note_is_looked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, wiki = _root(tmp_path)
+    (root / "raw" / "other").mkdir()
+    (root / "raw" / "other" / "moved.md").write_text("x", encoding="utf-8")
+    extra = "**Member paths**: sessions/gone.md, sessions/moved.md\n"
+    _pending(wiki, [_note_block(ONE, extra=extra)])
+
+    _first, second = _two_passes(root, monkeypatch)
+
+    assert not _settled(second)
+
+
+def test_a_folder_that_cannot_be_listed_from_the_start_keeps_it_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(tmp_path)
+    vault = tmp_path / "vault"
+    (vault / "locked").mkdir(parents=True)
+    (vault / "locked" / "gone.md").write_text("x", encoding="utf-8")
+    _pending(wiki, [_note_block(ONE)])
+    cfg = {**CONFIG, "recall": {"extra_intake_roots": [str(vault)]}}
+    (vault / "locked").chmod(0o000)
+
+    try:
+        first, second = _two_passes(root, monkeypatch, cfg=cfg)
+    finally:
+        (vault / "locked").chmod(0o755)
+
+    assert not _settled(first) and not _settled(second)
+    assert "cannot be read" in (wiki / "_pending_questions.md").read_text("utf-8")
+
+
 # --- a page a correction or a fold names ---------------------------------------
 
 
