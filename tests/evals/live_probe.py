@@ -20,6 +20,9 @@ TRIALS_PER_PAIR = 5
 
 #: Ceiling for one module's own session.
 PROBE_TOKEN_CEILING = 200_000
+#: The comparator module's own: its contradiction group alone runs 195 trials.
+#: ``test_eval_token_budgets.py`` holds each module's expected use under these.
+COMPARATOR_TOKEN_CEILING = 400_000
 
 #: Haiku list price, USD per million tokens (``athenaeum.models`` price table).
 _USD_PER_MTOK = (1.0, 5.0)
@@ -64,6 +67,7 @@ def report(
     layer: str,
     eval_session: Any,
     probe_session: EvalSession,
+    ceiling: int = PROBE_TOKEN_CEILING,
 ) -> None:
     """Record every trial and print the counts into the CI log.
 
@@ -72,7 +76,7 @@ def report(
     for number, trial in enumerate(trials):
         eval_session.record_case(
             layer,
-            f"{title}:{trial.pair_id}:{number % TRIALS_PER_PAIR}",
+            f"{title}:{trial.pair_id}:{number}",
             expected=title,
             observed=trial.observed,
             passed=trial.passed,
@@ -96,4 +100,4 @@ def report(
     cost = (used_in * _USD_PER_MTOK[0] + used_out * _USD_PER_MTOK[1]) / 1e6
     lines.append(f"  module tokens so far: {used_in} in, {used_out} out, ~USD {cost:.3f}")
     warnings.warn("\n" + "\n".join(lines), stacklevel=2)
-    assert used_in + used_out <= PROBE_TOKEN_CEILING, "probe token ceiling exceeded"
+    assert used_in + used_out <= ceiling, f"probe token ceiling exceeded ({ceiling})"

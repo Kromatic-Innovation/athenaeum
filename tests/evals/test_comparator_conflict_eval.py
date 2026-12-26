@@ -45,6 +45,7 @@ from tests.evals.harness import (
     live_ready,
 )
 from tests.evals.live_probe import (
+    COMPARATOR_TOKEN_CEILING,
     TRIALS_PER_PAIR,
     ProbeClient,
     Trial,
@@ -59,13 +60,16 @@ REAL_PAIR_FLOOR = TRIALS_PER_PAIR
 
 #: The contradiction group asks the live model often enough to tell a rare miss
 #: from a worse comparator: 15 trials of each of its 13 pairs, at most 2 misses
-#: in all (athenaeum#4158). On the current comparison code the recorded runs
-#: missed 2 in 575, at which demanding 65 of 65 fails one run in five and this
-#: rule one in thirty. A comparator that misses 3 in 100 passes 7 times in 100
-#: (before: 14), taking trials as independent. The groups that must raise
-#: nothing keep their own bar.
+#: in all and never both on one pair (athenaeum#4158). On the current comparison
+#: code the recorded runs missed 2 in 575, at which demanding 65 of 65 fails one
+#: run in five and this rule one in thirty. A comparator that misses 3 in 100
+#: passes 6 times in 100 (before: 14), taking trials as independent. The groups
+#: that must raise nothing keep their own bar.
 CONTRADICTION_TRIALS = 15
 CONTRADICTION_MAX_MISSES = 2
+CONTRADICTION_MAX_MISSES_PER_PAIR = 1
+#: Stated, not derived: a pair dropped from the group must fail the test.
+CONTRADICTION_GROUP_TRIALS = 195
 
 _COORDS = (
     "subject: sample-process\nclaimed_scope: engineering\n"
@@ -409,6 +413,15 @@ def assert_question(trials: list[Trial]) -> None:
 
 
 def assert_contradictions(trials: list[Trial]) -> None:
+    assert len(trials) == CONTRADICTION_GROUP_TRIALS, (
+        f"the rule judges {CONTRADICTION_GROUP_TRIALS} trials, not {len(trials)}"
+    )
+    twice = {
+        pair: (passed, total)
+        for pair, (passed, total) in by_pair(trials).items()
+        if total - passed > CONTRADICTION_MAX_MISSES_PER_PAIR
+    }
+    assert not twice, f"one pair was missed more than once: {twice}"
     missed = [(t.pair_id, t.observed, t.detail) for t in trials if not t.passed]
     assert len(missed) <= CONTRADICTION_MAX_MISSES, (
         f"a real contradiction was not queued in {len(missed)}/{len(trials)} trials: {missed}"
@@ -466,6 +479,7 @@ def test_contradiction_questions(
         layer=LAYER_COMPARATOR_CONFLICT,
         eval_session=eval_session,
         probe_session=probe_session,
+        ceiling=COMPARATOR_TOKEN_CEILING,
     )
     (assert_contradictions if want_question else assert_no_question)(trials)
 
@@ -484,5 +498,6 @@ def test_allowed_and_forbidden_lists_stay_queued(
         layer=LAYER_COMPARATOR_CONFLICT,
         eval_session=eval_session,
         probe_session=probe_session,
+        ceiling=COMPARATOR_TOKEN_CEILING,
     )
     assert_question(trials)

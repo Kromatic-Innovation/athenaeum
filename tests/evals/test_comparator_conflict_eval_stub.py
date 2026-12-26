@@ -177,12 +177,27 @@ def test_the_supplied_first_answer_reaches_the_order_check(
     assert all("order_check=" in t.detail for t in trials)
 
 
-@pytest.mark.parametrize("misses, passes", [(0, True), (2, True), (3, False), (15, False)])
-def test_the_contradiction_group_allows_two_misses_and_no_more(misses: int, passes: bool) -> None:
-    trials = [Trial("p", number >= misses, "o", "") for number in range(195)]
+def _judged(*missed: int, count: int = 195) -> list[Trial]:
+    """*count* trials, 15 to a pair, those numbered in *missed* failed."""
+    return [Trial(f"p{n // 15}", n not in missed, "o", "") for n in range(count)]
 
-    if passes:
+
+@pytest.mark.parametrize("missed", [(), (0,), (0, 15)], ids=["none", "one", "two-pairs"])
+def test_the_contradiction_group_allows_two_misses_on_two_pairs(missed: tuple[int, ...]) -> None:
+    assert_contradictions(_judged(*missed))
+
+
+@pytest.mark.parametrize(
+    "trials",
+    [
+        _judged(0, 1),
+        _judged(0, 15, 30),
+        _judged(count=194),
+        _judged(count=180),
+        _judged(count=210),
+    ],
+    ids=["twice-on-one-pair", "three", "one-short", "a-pair-short", "a-pair-over"],
+)
+def test_the_contradiction_group_fails(trials: list[Trial]) -> None:
+    with pytest.raises(AssertionError):
         assert_contradictions(trials)
-    else:
-        with pytest.raises(AssertionError):
-            assert_contradictions(trials)

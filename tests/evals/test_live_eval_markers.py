@@ -48,6 +48,16 @@ def unmarked(sources: dict[str, str]) -> list[str]:
     return missing
 
 
+def eval_files(folder: Path) -> set[str]:
+    """The files of *folder* that take a live client and carry the ``eval`` marker."""
+    trees = {path.name: ast.parse(path.read_text("utf-8")) for path in folder.glob("test_*.py")}
+    return {
+        name
+        for name, tree in trees.items()
+        if name not in _NOT_LIVE and _takes_a_live_client(tree) and "eval" in _module_markers(tree)
+    }
+
+
 def test_every_live_eval_file_carries_a_marker() -> None:
     files = Path(__file__).parent.glob("test_*.py")
 

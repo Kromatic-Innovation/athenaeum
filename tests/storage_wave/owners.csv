@@ -28,6 +28,7 @@ wa2-models,tests/evals/test_detector_eval.py
 wa2-models,tests/evals/test_eval_call_signatures.py
 wx-shared,tests/evals/test_eval_corpus_observation_generator.py
 wx-shared,tests/evals/test_eval_hook_resolution_1887.py
+wx-shared,tests/evals/test_eval_token_budgets.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
 wx-shared,tests/evals/test_evals_yml_north_star_model_2309.py
 wx-shared,tests/evals/test_floor_scan_hardening.py

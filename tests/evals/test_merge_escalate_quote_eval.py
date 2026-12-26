@@ -12,6 +12,8 @@ Marker: ``pytest.mark.eval`` -- deselected by default.
 from __future__ import annotations
 
 import re
+import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +23,7 @@ import pytest
 from athenaeum import tiers
 from athenaeum.models import EntityAction, TokenUsage
 from athenaeum.tiers import tier3_merge, tier3_merge_full
-from tests.evals.harness import build_live_client, live_ready
+from tests.evals.harness import EvalSession, build_live_client, live_ready
 from tests.evals.live_probe import ProbeClient, Trial, by_pair
 
 pytestmark = pytest.mark.eval
@@ -32,6 +34,9 @@ TRIALS = 3
 PER_PAIR_FLOOR = 2
 #: Escalations without both quotes, over every trial of every pair.
 MAX_UNVERIFIED = 1
+#: This module's own token ceiling, checked when it finishes: its append pages
+#: are large, and it must not eat into the shared ``EVAL_TOKEN_CEILING``.
+QUOTE_TOKEN_CEILING = 200_000
 
 
 @dataclass(frozen=True)
@@ -293,9 +298,18 @@ def _live_ready() -> None:
         pytest.skip(reason)
 
 
+@pytest.fixture(scope="module")
+def probe_session() -> Iterator[EvalSession]:
+    session = EvalSession()
+    yield session
+    used = session.input_tokens + session.output_tokens
+    warnings.warn(f"\n[merge-escalate-quote] module tokens: {used}", stacklevel=1)
+    assert used <= QUOTE_TOKEN_CEILING, f"quote eval token ceiling exceeded ({used})"
+
+
 @pytest.fixture
-def client(_live_ready: None, eval_session: Any) -> ProbeClient:
-    return ProbeClient(build_live_client(), eval_session)
+def client(_live_ready: None, probe_session: EvalSession) -> ProbeClient:
+    return ProbeClient(build_live_client(), probe_session)
 
 
 def test_patch_mode_escalations_quote_both_sides(client: ProbeClient) -> None:
