@@ -370,22 +370,19 @@ def _move_eligibility(
     return True, ""
 
 
-def _write_back_is_held(raw_block: str) -> bool:
-    """True when ``raw_block`` carries a ``**Write-back**: held`` stamp.
+def _write_back_is_pending(raw_block: str) -> bool:
+    """True while an answered block's write-back has not happened.
 
-    Issue athenaeum#2497 / athenaeum#1804: an ANSWERED block whose write-back
-    could not happen yet (no source ref resolved) is left in
-    ``_pending_questions.md`` by :func:`athenaeum.answers.ingest_answers`
-    with a ``**Write-back**: held — ...`` line, specifically so a later run
-    can complete it once the source resolves. Reads the exact field the
-    writer stamps (see :data:`_WRITE_BACK_STATE_RE`'s docstring) rather than
-    a bare ``"held" in raw_block`` substring check, which would also match
-    the word appearing anywhere else in a human's free-text answer. A block
-    whose write-back genuinely completed, or that never carried this stamp
-    at all, returns False.
+    :func:`athenaeum.answers.ingest_answers` archives a block it processes, so
+    one still in ``_pending_questions.md`` with no ``**Write-back**:`` stamp has
+    not been processed yet, and a ``held`` stamp means its source did not
+    resolve. Either way the member it names is still needed (athenaeum#4044).
+    Any other stamp (``waived``, ...) means nothing is left to write. Reads the
+    exact field the writer stamps, not a bare ``"held" in raw_block`` check,
+    which would also match the word in a free-text answer.
     """
     match = _WRITE_BACK_STATE_RE.search(raw_block)
-    return match is not None and match.group("state").lower() == "held"
+    return match is None or match.group("state").lower() == "held"
 
 
 def _unaccounted_sidecar_text(sidecar_path: Path, parsed_raw_blocks: list[str]) -> str:
@@ -455,15 +452,10 @@ def _unresolved_pending_text(store: StorageFacade) -> str:
 
     - Every UNANSWERED entry (``PendingQuestion.answered is False`` /
       ``PendingMerge.resolved is False``) — unchanged from athenaeum#2455.
-    - An ANSWERED question whose write-back is HELD (issue athenaeum#1804's
-      ``**Write-back**: held — ...`` stamp, see :func:`_write_back_is_held`):
-      ``pq.answered`` is True, but the write-back this answer authorizes has
-      not happened yet because its source hasn't resolved. Treating this as
-      "resolved" and letting the member it names retire would destroy the
-      input the held write-back still needs to ever complete — an ANSWERED
-      question whose write-back genuinely COMPLETED (no ``held`` stamp, or
-      none at all) is NOT held; that is athenaeum#2455's behaviour and must
-      not regress.
+    - An ANSWERED question whose write-back has not happened: not processed by
+      ``ingest-answers`` yet, or HELD (see :func:`_write_back_is_pending`).
+      Retiring the member it names would destroy the input the write-back
+      still needs. A processed question has left the file.
     - Any sidecar block that failed to parse at all (see
       :func:`_unaccounted_sidecar_text`) — the old substring reader held
       every member named anywhere in the raw file, including inside a
@@ -486,7 +478,7 @@ def _unresolved_pending_text(store: StorageFacade) -> str:
         parts.extend(
             pq.raw_block
             for pq in pending_questions
-            if not pq.answered or _write_back_is_held(pq.raw_block)
+            if not pq.answered or _write_back_is_pending(pq.raw_block)
         )
         parts.append(
             _unaccounted_sidecar_text(

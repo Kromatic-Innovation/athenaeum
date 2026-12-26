@@ -119,9 +119,18 @@ def _page_recompile_backlog(
         return None
 
 
-def _headline(actionable: list[dict[str, Any]]) -> str:
+def held_notice(held_total: int) -> str:
+    """One line saying held answers wait for a correction; ``""`` for none."""
+    if not held_total:
+        return ""
+    noun = "answer needs" if held_total == 1 else "answers need"
+    return f"{held_total} held {noun} a correction (`athenaeum decisions list`)"
+
+
+def _headline(actionable: list[dict[str, Any]], held_total: int = 0) -> str:
+    held = held_notice(held_total)
     if not actionable:
-        return "No decisions need you"
+        return held or "No decisions need you"
     counts = Counter(str(item["type"]) for item in actionable)
     parts = [
         f"{n} {t}" if n == 1 else f"{n} {t}s"
@@ -129,7 +138,8 @@ def _headline(actionable: list[dict[str, Any]]) -> str:
     ]
     total = len(actionable)
     noun = "decision needs" if total == 1 else "decisions need"
-    return f"{total} {noun} you — {', '.join(parts)}"
+    headline = f"{total} {noun} you — {', '.join(parts)}"
+    return f"{headline}; {held}" if held else headline
 
 
 def queue_digest(
@@ -256,7 +266,7 @@ def queue_digest(
         "budget": {"per_type_daily": per_type_daily, "answered_today": sum(answered.values())},
         "actionable_now": actionable,
         "oldest_age_days": max(ages) if ages else 0,
-        "headline": _headline(actionable),
+        "headline": _headline(actionable, held_total),
     }
 
 
