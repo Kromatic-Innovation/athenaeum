@@ -17713,6 +17713,7 @@ def _state_for(path: Path) -> _storage_local.State:
         AUTO_MEMORY_MANIFEST_NAME: "auto_memory_manifest",
         FULL_COMPILE_STAMP_NAME: "full_compile_stamp",
         REASONING_TRIGGER_STAMP_NAME: "reasoning_trigger_stamp",
+        ANSWER_PASS_STAMP_NAME: "answer_pass_stamp",
         "spend-limit-notice.json": "spend_limit_notice",
     }
     return _storage_local.state(kinds[Path(path).name], cache_dir=Path(path).parent)
@@ -17927,6 +17928,9 @@ def _write_full_compile_stamp(path: Path, at: datetime, head: str | None) -> Non
 #: ``{"at": <ISO-8601 UTC timestamp>}``. Read by the ``--if-triggered`` CLI
 #: path to compute ``evaluate_triggers``'s ``since_last_run``.
 REASONING_TRIGGER_STAMP_NAME = "reasoning-trigger-stamp.json"
+
+#: athenaeum#4242: the answers the last completed pass had seen.
+ANSWER_PASS_STAMP_NAME = "answer-pass-stamp.json"
 
 
 def _load_timestamp_stamp(path: Path) -> datetime | None:

@@ -614,6 +614,7 @@ class ApplyReport:
 
     applied: int = 0
     skipped: int = 0
+    stopped: bool = False
     outcomes: list[DecisionAnswerOutcome] = field(default_factory=list)
 
 
@@ -969,11 +970,14 @@ class LiveQueue:
         self._location = location
         self._config = config
         self._views: dict[bool, dict[tuple[str, str], dict[str, Any]]] = {}
+        self._stale = False
 
     def invalidate(self) -> None:
-        self._views.clear()
+        """An answer changed the queue: rebuild before a fingerprint is compared."""
+        self._stale = True
 
     def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
+        """The queue as built; callers that need it current clear it first."""
         if with_proposal not in self._views:
             from athenaeum.config import resolve_decisions_max_sources_per_merge
             from athenaeum.decision_framing import STATE_HELD, answerable_as
@@ -999,7 +1003,13 @@ class LiveQueue:
         return self._views[with_proposal]
 
     def item(self, decision_type: str, decision_id: str) -> dict[str, Any] | None:
-        """The pending item an answer of *decision_type* would resolve, or None."""
+        """The pending item an answer of *decision_type* would resolve, or None.
+
+        An item's type does not change and an answer is never older than its
+        item, so a queue built before an earlier answer was applied still
+        serves (athenaeum#4242): rebuilding it per answer read every merge's
+        pages again each time.
+        """
         return self._view(False).get((decision_type, decision_id))
 
     def fingerprints(
@@ -1026,6 +1036,9 @@ class LiveQueue:
         )
         from athenaeum.decision_presentations import load_presentations, stored_presentation
 
+        if self._stale:
+            self._views.clear()
+            self._stale = False
         stored = load_presentations(self._store, location=self._location)
         found: set[str] = set()
         for with_proposal in (False, True):
@@ -4601,6 +4614,8 @@ def apply_decision_answers(
     lock: "RunLock | None" = None,
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
+    should_stop: "Callable[[], bool] | None" = None,
+    skip: frozenset[str] = frozenset(),
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4771,6 +4786,12 @@ def apply_decision_answers(
         if answer is None:
             # No decision_id — legacy/non-decision file, not our concern.
             continue
+
+        if path.name in skip:
+            continue  # athenaeum#4242: an earlier limited pass dealt with it
+        if should_stop is not None and should_stop():
+            report.stopped = True  # athenaeum#4242: the rest wait for the next pass
+            break
 
         winner = newest_answer_for[answer.decision_id]
         if answer.decision_type == "audit" and _from_a_person(answer):

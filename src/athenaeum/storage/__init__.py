@@ -60,6 +60,7 @@ __all__ = [
     "content_reader_for",
     "is_vault_record_name",
     "available_adapters",
+    "declared_surfaces",
     "configured_excluded_fields",
     "configured_excluded_read_mapping",
     "configured_routes",

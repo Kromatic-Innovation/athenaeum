@@ -5050,6 +5050,9 @@ because each one is declared as an intake root the store reads, read only
 (no step is needed for a configuration that already names one). Returns an
 empty list when no extras are configured.
 
+With *include_missing* every declared folder is returned, there now or not,
+which is what asking whether a file is really gone needs.
+
 ### `resolve_recall_hybrid`
 
 - **YAML path:** `recall.hybrid`

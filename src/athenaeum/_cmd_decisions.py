@@ -367,6 +367,8 @@ def _format_digest(digest: dict) -> str:
         )
     for name, n in digest.get("backlog", {}).items():
         lines.append(f"  backlog {name}: {n}")
+    for row in digest.get("not_applied", []):
+        lines.append(f"  not applied: {row['id']} ({row['entity']}): {row['reason']}")
     for item in digest["actionable_now"]:
         lines.append(f"  - [{item['type']}] {item['id']} ({item['age_days']}d): {item['summary']}")
     return "\n".join(lines)
