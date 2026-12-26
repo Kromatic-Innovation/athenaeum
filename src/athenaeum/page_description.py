@@ -43,15 +43,17 @@ imports of the provider seam and the spend ledger, the convention
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import _FM_RE, parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, local
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -253,12 +255,23 @@ class PageOutcome:
     for every skip. ``reason`` is a closed vocabulary the report groups by:
     ``mechanical`` / ``llm`` (assignments) and ``already-described`` /
     ``no-frontmatter`` / ``empty-frontmatter`` / ``unparseable-frontmatter`` /
-    ``retired`` / ``thin-body`` / ``undecided`` (skips).
+    ``retired`` / ``thin-body`` / ``undecided`` (skips). The stale pass assigns
+    ``stale`` and skips ``needs-a-person`` / ``restored-by-a-person`` /
+    ``written-by-a-person`` / ``unsafe-edit``, and with a list ``not-listed`` /
+    ``text-differs``.
     """
 
     path: Path
     description: str | None
     reason: str
+    #: The value being replaced (:func:`build_stale_description_report` only).
+    previous: str | None = None
+    #: Why the stale pass left a page, and the history's held entries.
+    why: str = ""
+    held: str = ""
+    source: str = ""
+    #: The page's path below the wiki, as the stale pass and its list name it.
+    page: str = ""
 
     @property
     def assigned(self) -> bool:
@@ -299,10 +312,21 @@ class DescriptionReport:
         }
 
 
-def discover_wiki_pages(store: StorageFacade) -> list[Path]:
-    """Every ``.md`` page under the store's wiki, sorted, infra ledgers excluded."""
+def discover_wiki_pages(
+    store: StorageFacade, names: dict[Path, str] | None = None
+) -> list[Path]:
+    """Every ``.md`` page under the store's wiki, sorted, infra ledgers excluded.
+
+    With *names*, it is filled with each page's name below the wiki.
+    """
     wiki_path = store.directory("wiki")
-    return sorted(wiki_path / meta.key.name for meta in dir_view(wiki_path).pages.list(hidden=True))
+    found = {
+        wiki_path / meta.key.name: meta.key.name
+        for meta in dir_view(wiki_path).pages.list(hidden=True)
+    }
+    if names is not None:
+        names.update(found)
+    return sorted(found)
 
 
 def _read(path: Path) -> str | None:
@@ -576,6 +600,426 @@ def insert_description(text: str, description: str) -> str | None:
     return f'{text[:end]}{newline}description: "{value}"{text[end:]}'
 
 
+# --------------------------------------------------------------------------- #
+# A description that opens with a job the page's history says has ended
+# (athenaeum#4290)
+# --------------------------------------------------------------------------- #
+
+#: Where the first replaced description is kept, so it can be restored.
+PREVIOUS_FIELD = "description_previous"
+
+#: The ``field_sources.description`` value this pass stamps.
+STALE_SOURCE = "script:description-backfill-stale"
+
+#: How many held jobs a new description names.
+_MAX_JOBS = 2
+
+_LEGAL_SUFFIX = (
+    r"(?:inc|llc|ltd|limited|incorporated|gmbh|corp|corporation|co|plc|ag|sa|bv)"
+)
+#: What separates the everyday part of a history name from the rest of it.
+_NAME_BREAK_RE = re.compile(rf" - |,| \|| \(|,? {_LEGAL_SUFFIX}\.?$", re.IGNORECASE)
+#: All that may follow the organisation of a description that is replaced: a
+#: legal suffix, then an end mark, or an importer's count of meetings.
+_REST_RE = re.compile(
+    rf"(?:,? {_LEGAL_SUFFIX}\b\.?)?"
+    r"(?:[.!]?|(?P<meetings> with \d+ meetings?(?: and \d+ emails? exchanged)?"
+    r" in \d+ months?(?: prior to [a-z]+ \d{4})?)\.?)",
+    re.IGNORECASE,
+)
+#: ``field_sources`` / ``source`` types that name a script or a model.
+_MACHINE_SOURCES = frozenset({"script", "claude", "agent-observed", "api", "apollo"})
+#: A title that is a role beside a job rather than a job.
+_SIDE_ROLE_RE = re.compile(
+    r"\b(?:board|trustee|advisor|adviser|advisory|member|volunteer)\b", re.IGNORECASE
+)
+
+
+def _text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _names(text: str, organisation: str) -> bool:
+    """Whether *text* names *organisation*, as whole words, in any case."""
+    pattern = rf"(?<![\w-]){re.escape(organisation.casefold())}(?![\w-])"
+    return re.search(pattern, text.casefold()) is not None
+
+
+def _short_names(organisation: str) -> list[str]:
+    """*organisation* and each shorter form of it that ends at a separator or
+    before a legal suffix, longest first."""
+    found = [organisation]
+    found += [organisation[: m.start()].strip() for m in _NAME_BREAK_RE.finditer(organisation)]
+    return sorted({f for f in found if f}, key=len, reverse=True)
+
+
+def _history(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    history = meta.get("apollo_employment_history")
+    return [e for e in history if isinstance(e, dict)] if isinstance(history, list) else []
+
+
+def _organisations(meta: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """``(ended, held)`` organisations of the history, keyed by casefold name.
+
+    Ended means every entry for the name says ``current: false``; held means one
+    says ``current: true``. A name that says neither is in neither.
+    """
+    states: dict[str, list[object]] = {}
+    written: dict[str, str] = {}
+    for entry in _history(meta):
+        organisation = _text(entry.get("organization_name"))
+        if organisation:
+            written.setdefault(organisation.casefold(), organisation)
+            states.setdefault(organisation.casefold(), []).append(entry.get("current"))
+    ended = {k: written[k] for k, v in states.items() if all(s is False for s in v)}
+    held = {k: written[k] for k, v in states.items() if any(s is True for s in v)}
+    return ended, held
+
+
+def _ended_opening(description: str, meta: dict[str, Any]) -> bool:
+    """Whether *description* is no more than a job at an ended organisation.
+
+    Known shapes only: ``[<page name> is [a|an|the]] <title> at <organisation>``
+    with a title the history gives for that organisation, or any title followed
+    by an importer's count of meetings.
+    """
+    text = " ".join(description.split())
+    ended, held = _organisations(meta)
+    held_forms = {s.casefold() for name in held.values() for s in _short_names(name)}
+    name = _text(meta.get("name"))
+    for at in re.finditer(r" at ", text):
+        title, after = text[: at.start()], text[at.end() :]
+        said = {title.casefold()}
+        lead = f"{name} is ".casefold()
+        if name and title.casefold().startswith(lead):
+            rest_of_title = title[len(lead) :].casefold()
+            said = {rest_of_title, re.sub(r"^(?:a|an|the) ", "", rest_of_title)}
+        for key, organisation in ended.items():
+            titles = {
+                _text(e.get("title")).casefold()
+                for e in _history(meta)
+                if _text(e.get("organization_name")).casefold() == key
+            } - {""}
+            for form in _short_names(organisation):
+                if form.casefold() in held_forms or not after.casefold().startswith(
+                    form.casefold()
+                ):
+                    continue
+                rest = _REST_RE.fullmatch(after[len(form) :])
+                if title and rest and (rest.group("meetings") or said & titles):
+                    return True
+    return False
+
+
+def names_ended_employer(meta: dict[str, Any]) -> bool:
+    """Whether the description names, anywhere, an organisation that has ended."""
+    description = meta.get("description")
+    if not isinstance(description, str):
+        return False
+    ended, held = _organisations(meta)
+    held_forms = {s.casefold() for name in held.values() for s in _short_names(name)}
+    return any(
+        _names(" ".join(description.split()), form)
+        for name in ended.values()
+        for form in _short_names(name)
+        if form.casefold() not in held_forms
+    )
+
+
+def _held_entries(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The history entries that say a job is held now, newest start first.
+
+    One with an ``end_date``, or a start still to come, is not held.
+    """
+    today = date.today().isoformat()
+    held = [
+        e
+        for e in _history(meta)
+        if e.get("current") is True
+        and not str(e.get("end_date") or "").strip()
+        and str(e.get("start_date") or "")[:10] <= today
+    ]
+    return sorted(held, key=lambda e: str(e.get("start_date") or ""), reverse=True)
+
+
+def _same_organisation(one: str, other: str) -> bool:
+    return bool(
+        {s.casefold() for s in _short_names(one)} & {s.casefold() for s in _short_names(other)}
+    )
+
+
+def _judge(meta: dict[str, Any]) -> tuple[str | None, str]:
+    """``(replacement, "")``, or ``(None, why it is left to a person)``."""
+    description = meta.get("description")
+    if not isinstance(description, str) or not _ended_opening(description, meta):
+        return None, "not a known shape"
+    jobs: dict[tuple[str, str], str] = {}
+    organisations: list[str] = []
+    titles: list[str] = []
+    employer: tuple[str, str] | None = None
+    company = _text(meta.get("current_company"))
+    for entry in _held_entries(meta):
+        title = _text(entry.get("title"))
+        organisation = _text(entry.get("organization_name"))
+        if title and organisation:
+            organisations.append(organisation)
+            key = (title.casefold(), _short_names(organisation)[-1].casefold())
+            titles.append(title)
+            jobs.setdefault(key, f"{title} at {organisation}")
+            if employer is None and company and _same_organisation(company, organisation):
+                employer = key
+    if not jobs:
+        return None, "no held job to name"
+    if company and employer is None:
+        return None, "current company is not among the held jobs"
+    if not company and all(_SIDE_ROLE_RE.search(t) for t in titles):
+        return None, "only board, advisory, member or volunteer roles are held"
+    ordered = list(jobs.values())
+    if employer is not None:
+        # The job at the current company leads, however new the side roles are.
+        ordered.remove(jobs[employer])
+        ordered.insert(0, jobs[employer])
+    value = "; ".join(ordered[:_MAX_JOBS]).rstrip(".") + "."
+    if normalize_description(value) != value or _ended_opening(value, meta):
+        return None, "the new text would be cut or altered"
+    return value, ""
+
+
+def current_role_description(meta: dict[str, Any]) -> str | None:
+    """The description that should replace *meta*'s stale one, or ``None``.
+
+    Only a known shape is replaced (:func:`_ended_opening`), with the jobs the
+    history says are held. No model is asked.
+    """
+    return _judge(meta)[0]
+
+
+def _description_source(meta: dict[str, Any]) -> object:
+    """``field_sources.description``, else the page's ``source:``."""
+    fields = meta.get("field_sources")
+    if isinstance(fields, dict) and "description" in fields:
+        return fields["description"]
+    return meta.get("source")
+
+
+def _left_alone(meta: dict[str, Any]) -> str | None:
+    """Why a stale description is nevertheless not this pass's to change."""
+    previous = meta.get(PREVIOUS_FIELD)
+    if previous and meta.get("description") == previous:
+        return "restored-by-a-person"
+    fields = meta.get("field_sources")
+    if fields is not None and not isinstance(fields, dict):
+        return "written-by-a-person"
+    source = _description_source(meta)
+    if source is None or source == "":
+        return None
+    if isinstance(source, str):
+        kind, colon, _ref = source.partition(":")
+        if colon and kind in _MACHINE_SOURCES:
+            return None
+    return "written-by-a-person"
+
+
+def _with_source(lines: list[str], newline: str) -> list[str] | None:
+    """Frontmatter *lines* (endings kept) with ``field_sources.description`` set."""
+    stamp = f'description: "{STALE_SOURCE}"'
+    for index, line in enumerate(lines):
+        if not line.startswith("field_sources:"):
+            continue
+        if line.rstrip() != "field_sources:":
+            return None  # written inline; a textual edit would not be safe
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end][:1] in (" ", "\t")):
+            end += 1
+        children = lines[index + 1 : end]
+        indent = next((c[: len(c) - len(c.lstrip())] for c in children if c.strip()), "  ")
+        kept: list[str] = []
+        skipping = False
+        for child in children:
+            if skipping and child[: len(indent) + 1] in (f"{indent} ", f"{indent}\t"):
+                continue
+            skipping = child.startswith(f"{indent}description:")
+            if not skipping:
+                kept.append(child)
+        return [*lines[: index + 1], f"{indent}{stamp}{newline}", *kept, *lines[end:]]
+    return [*lines, f"field_sources:{newline}", f"  {stamp}{newline}"]
+
+
+def replace_description(text: str, new: str) -> str | None:
+    """Return *text* with its description replaced by *new*.
+
+    The first replaced value is kept in :data:`PREVIOUS_FIELD` and the field's
+    source is recorded. Line endings and every byte of the body are kept.
+    ``None`` unless the result reads back with only those three changed.
+    """
+    match = _FM_RE.match(text)
+    if match is None:
+        return None
+    before, _ = parse_frontmatter(text)
+    old = before.get("description") if before else None
+    fields = before.get("field_sources", {}) if before else None
+    if not isinstance(old, str) or not isinstance(fields, dict):
+        return None
+    newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
+    block = match.group(1).rstrip("\r")
+    lines = [line.rstrip("\r\n") + newline for line in block.split("\n")]
+    kept: list[str] = []
+    at: int | None = None
+    skipping = False
+    for line in lines:
+        if skipping and (not line.strip() or line[:1] in (" ", "\t")):
+            continue  # the rest of a folded or block value
+        is_description = line.startswith("description:")
+        # An empty previous value is rewritten as though it were not there.
+        skipping = is_description or (
+            not before.get(PREVIOUS_FIELD) and line.startswith(f"{PREVIOUS_FIELD}:")
+        )
+        if is_description:
+            at = len(kept)
+        elif not skipping:
+            kept.append(line)
+    if at is None:
+        return None
+    replacement = [f'description: "{new}"{newline}']
+    if not before.get(PREVIOUS_FIELD):
+        replacement.append(f"{PREVIOUS_FIELD}: {json.dumps(old, ensure_ascii=False)}{newline}")
+    kept[at:at] = replacement
+    stamped = _with_source(kept, newline)
+    if stamped is None:
+        return None
+    end = match.start(1) + len(block)
+    updated = text[: match.start(1)] + "".join(stamped).removesuffix(newline) + text[end:]
+    expected = {
+        **before,
+        "description": new,
+        PREVIOUS_FIELD: before.get(PREVIOUS_FIELD) or old,
+        "field_sources": {**fields, "description": STALE_SOURCE},
+    }
+    after, body = parse_frontmatter(updated)
+    if after != expected or body != parse_frontmatter(text)[1]:
+        return None
+    return updated
+
+
+def _read_exact(path: Path) -> str | None:
+    """*path*'s text with its line endings as they are on disk."""
+    try:
+        data = dir_view(path.parent).pages.read(path.name)
+        return None if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
+        log.warning("description backfill: unreadable page %s: %s", path, exc)
+        return None
+
+
+def _skipped(meta: dict[str, Any], include_retired: bool) -> bool:
+    if include_retired:
+        return False
+    return bool(meta.get("retired")) or meta.get("status") == "folded"
+
+
+def build_stale_description_report(
+    store: StorageFacade,
+    *,
+    include_retired: bool = False,
+    limit: int | None = None,
+    only: dict[str, str | None] | None = None,
+) -> DescriptionReport:
+    """Scan the wiki for descriptions that name an ended employer.
+
+    ``stale`` pages are the ones :func:`current_role_description` replaces;
+    every other page that names one is recorded ``needs-a-person``. With *only*
+    (path below the wiki to the approved new text, or ``None`` for any), a page not
+    in it, or that would now get another text, is not ``stale``. Writes nothing.
+    """
+    report = DescriptionReport()
+    names: dict[Path, str] = {}
+    for path in discover_wiki_pages(store, names):
+        page = names[path]
+        text = _read_exact(path)
+        if text is None:
+            continue
+        report.scanned += 1
+        meta, _body = parse_frontmatter(text)
+        if not meta or _skipped(meta, include_retired) or not names_ended_employer(meta):
+            continue
+        previous = str(meta["description"])
+        value, why = _judge(meta)
+        if value is None:
+            reason = "needs-a-person"
+        elif (left := _left_alone(meta)) is not None:
+            reason, value = left, None
+            why = (
+                "restored by a person"
+                if left == "restored-by-a-person"
+                else "written by a person or an unknown source"
+            )
+        elif only is not None and page not in only:
+            reason, value, why = "not-listed", None, "not in the list"
+        elif only is not None and only[page] not in (None, value):
+            reason, value, why = (
+                "text-differs",
+                None,
+                f"would now get {value!r}, not the listed text",
+            )
+        elif replace_description(text, value) is None:
+            reason, value, why = "unsafe-edit", None, "cannot be edited safely"
+        elif limit is not None and len(report.assignments) >= limit:
+            reason, value, why = "undecided", None, "past --limit"
+        else:
+            reason = "stale"
+        held = "; ".join(
+            f"{_text(e.get('title'))} at {_text(e.get('organization_name'))}"
+            for e in _history(meta)
+            if e.get("current") is True
+        )
+        source = _description_source(meta)
+        report.record(
+            PageOutcome(
+                path,
+                value,
+                reason,
+                previous=previous,
+                why=why,
+                held=held or "none",
+                source="none" if source in (None, "") else " ".join(str(source).split()),
+                page=page,
+            )
+        )
+    return report
+
+
+def apply_stale_descriptions(report: DescriptionReport) -> tuple[int, list[str]]:
+    """Write every replacement in *report*: ``(files changed, failures)``.
+
+    Each page is checked again as it is now, so one that changed since the scan
+    and no longer gets the reported text stays as it is. It, and a page that
+    cannot be written, is named in the failures and the rest are still done.
+    """
+    changed = 0
+    failed: list[str] = []
+    for outcome in report.assignments:
+        text = _read_exact(outcome.path)
+        if text is None:
+            failed.append(f"{outcome.page}: cannot be read")
+            continue
+        meta, _body = parse_frontmatter(text)
+        value = current_role_description(meta) if meta and not _left_alone(meta) else None
+        # Only the text that was reported is written.
+        updated = (
+            replace_description(text, value) if value and value == outcome.description else None
+        )
+        if updated is None:
+            failed.append(f"{outcome.page}: changed since it was checked")
+            continue
+        try:
+            dir_view(outcome.path.parent).pages.put(outcome.path.name, updated.encode("utf-8"))
+        except (OSError, local.LocalRefusal, BackendKeyError, ConflictError) as exc:
+            failed.append(f"{outcome.page}: {exc}")
+            continue
+        changed += 1
+    return changed, failed
+
+
 def apply_description_backfill(report: DescriptionReport) -> int:
     """Write every assignment in *report*. Returns the number of files changed.
 
@@ -605,7 +1049,14 @@ __all__ = [
     "DESCRIPTION_MAX_CHARS",
     "DescriptionReport",
     "PageOutcome",
+    "PREVIOUS_FIELD",
+    "STALE_SOURCE",
     "apply_description_backfill",
+    "apply_stale_descriptions",
+    "build_stale_description_report",
+    "current_role_description",
+    "names_ended_employer",
+    "replace_description",
     "build_description_report",
     "derive_description_from_body",
     "describe_pages",

@@ -3842,6 +3842,7 @@ class EntityIndex:
         #: The run's name-vector cache for the create-name gate (athenaeum#4190);
         #: whoever owns the run sets it, else the gate makes a memory-only one.
         self.name_vectors: Any = None
+        self._uid_also: dict[str, list[Path]] = {}
         self._by_uid: dict[str, Path] = {}
         self._entity_format_paths: set[Path] = set()
 
@@ -3966,7 +3967,10 @@ class EntityIndex:
         entry = IndexEntry(uid or name, fpath, entry_type)
         self._set_name_key(name.lower(), entry)
         if uid:
-            self.locator.check_uid_unique(uid, self._by_uid.get(uid), fpath)
+            previous = self._by_uid.get(uid)
+            self.locator.check_uid_unique(uid, previous, fpath)
+            if previous is not None and previous != fpath:
+                self._uid_also.setdefault(uid, []).append(previous)
             self._entities[uid] = meta
             self._by_uid[uid] = fpath
             self._entity_format_paths.add(fpath)
@@ -4028,6 +4032,13 @@ class EntityIndex:
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""
         return self._by_uid.get(uid)
+
+    def pages_by_uid(self, uid: str) -> list[Path]:
+        """Every indexed page carrying *uid*, in path order."""
+        current = self._by_uid.get(uid)
+        if current is None:
+            return []
+        return sorted({current, *self._uid_also.get(uid, ())})
 
     def uid_pages(self) -> list[tuple[str, str, Path]]:
         """``(uid, name, path)`` of every indexed entity page."""

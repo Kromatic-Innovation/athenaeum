@@ -22,10 +22,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
+import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -277,7 +282,9 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Additive control signal: before compiling, evaluate the configured reasoning-tier "
         "triggers (backlog file count / bytes, elapsed interval, nightly backstop — "
-        "librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT "
+        "librarian.reasoning_triggers.*) against LIVE state. An answered question or "
+        "decision-answer file no completed pass has seen is a trigger too. A run applies "
+        "answered questions before compiling. When none fired, does NOT "
         'compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 '
         "(cheap, side-effect-free: no lock taken). When one fired but today's spend already "
         "meets a per-day spending limit, it does not compile either: it prints the same "
@@ -1056,6 +1063,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
+    answers_summary: dict[str, Any] | None = None
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
@@ -1077,6 +1085,27 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 logging.getLogger(__name__).warning(
                     "body-address index was not built: %s", type(exc).__name__
                 )
+        # athenaeum#4242: answered questions first, under this lock, and before
+        # the unchanged-intake shortcut inside ``ingest``.
+        run_limit: dict[str, int] = {}
+        if lock is not None and not isinstance(lock, int) and raw_targets is None:
+            from athenaeum.librarian import librarian_max_runtime
+
+            limit = librarian_max_runtime(cfg)
+            answers_started = time.monotonic()
+            answers_summary = _apply_answers(
+                args,
+                cfg,
+                lock=lock,
+                every_time=not getattr(args, "if_triggered", False),
+                deadline=answers_started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
+                # Half of that, so answer files never crowd out the questions.
+                files_deadline=(
+                    answers_started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None
+                ),
+            )
+            if answers_summary is not None and limit > 0:
+                run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - answers_started))
         # athenaeum#4255: ticks that each end at their deadline never reach the
         # measurement after the compile. The time it takes comes out of this tick's.
         clock: dict[str, Any] = {}
@@ -1086,6 +1115,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             and _refresh_ingest_figures(args, cfg, started, before_work=True)
         ):
             clock["started_monotonic"] = started
+            run_limit.clear()  # counted from the tick's start, answers included
         result = ingest(
             **clock,
             poll_due=trigger_reason == "batch-poll",
@@ -1108,6 +1138,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             heartbeat=lock.heartbeat if lock is not None and not isinstance(lock, int) else None,
             run_type=run_type,
             raw_targets=raw_targets,
+            **run_limit,
         )
         if raw_targets is not None and not args.dry_run:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
@@ -1143,6 +1174,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             lock.release()
 
     summary = result.summary()
+    if answers_summary is not None:
+        summary["answers"] = answers_summary
     if getattr(args, "if_triggered", False):
         summary["trigger"] = trigger_reason
         # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp,
@@ -1155,6 +1188,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # unaffected either way.
         if (
             not args.dry_run
+            # athenaeum#4242: a tick for answers alone is not a reasoning run.
+            and trigger_reason != "answers"
             and not result.poll_only
             and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
             and (result.did_work or not result.takeable)
@@ -1246,6 +1281,7 @@ def _evaluate_ingest_trigger(
         on_demand=False,
         config=config,
         quiesce=quiesce_state,
+        answers_waiting=_answers_to_apply(knowledge_dir, cache_dir).waiting,
     )
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
@@ -1262,6 +1298,199 @@ def _evaluate_ingest_trigger(
         ),
     }
     return decision, quiesce_state, facts
+
+
+# athenaeum#4242: bump when a pass would settle a block an earlier one held.
+_ANSWER_PASS_RULES = "4"
+#: How long held answers go untried while nothing about them changes.
+_ANSWER_RETRY_HOURS = 24
+#: The share of a tick's time limit the answer pass may use.
+_ANSWER_TIME_SHARE = 0.5
+#: The first wait after a failed pass; it doubles, up to a day.
+_ANSWER_BACKOFF_MINUTES = 5
+# A decision-answer file, as opposed to the note a pass writes beside it.
+_DECISION_FILE_RE = re.compile(
+    r"-(?:question|merge|audit|coordinate|proposed-rule|auto-apply-threshold|"
+    r"dimension-proposal|page-recompile|relevance-policy-edit|quarantine)-[0-9a-f]+"
+)
+
+
+class _Answers(NamedTuple):
+    digest: str  # of the queue file's stat and the answer file names
+    present: bool  # an answered block, or an answer file
+    waiting: bool  # something no completed pass has seen
+    stale: bool  # present, and the last pass is older than a day
+    names: list[str]  # the answer files now
+    stamp: dict[str, Any]
+
+
+def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
+    """What an answer pass would find, against what the last one saw.
+
+    A tick with nothing new pays one stat of the pending-questions file and one
+    listing of ``raw/answers/``; no file is read unless one of those changed. A
+    failed pass is tried again after a wait that grows.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from athenaeum.answers import block_digest, parse_pending_questions
+    from athenaeum.clock import now_iso
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
+
+    pending_path = knowledge_dir / "wiki" / "_pending_questions.md"
+    seen = local.probe(pending_path)
+    listing = storage.dir_view(knowledge_dir / "raw" / "answers").files.list()
+    names = sorted(info.key.name for info in listing)
+    digest = hashlib.sha256(
+        json.dumps([_ANSWER_PASS_RULES, seen.mtime_ns, seen.size, names]).encode("utf-8")
+    ).hexdigest()
+    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
+    stamp = stamp if isinstance(stamp, dict) else {}
+    if str(stamp.get("next_try", "")) > now_iso():
+        return _Answers(digest, False, False, False, names, stamp)
+    current = stamp.get("rules") == _ANSWER_PASS_RULES
+    if current and stamp.get("digest") == digest:
+        present, waiting = bool(stamp.get("present")), False
+    else:
+        blocks = {
+            block_digest(pq.raw_block)
+            for pq in (parse_pending_questions(pending_path) if seen.exists else [])
+            if pq.answered
+        }
+        present = bool(blocks or names)
+        new_blocks = blocks - set(stamp.get("blocks") or [] if current else [])
+        files = set(stamp.get("files") or [] if current else [])
+        new_files = [n for n in names if n not in files and _DECISION_FILE_RE.search(n)]
+        waiting = bool(new_blocks or new_files or stamp.get("next_try"))
+    day_ago = datetime.now(timezone.utc) - timedelta(hours=_ANSWER_RETRY_HOURS)
+    stale = str(stamp.get("at", "")) < day_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _Answers(digest, present, waiting, present and stale, names, stamp)
+
+
+def _write_answer_stamp(cache_dir: Path | None, payload: dict[str, Any]) -> None:
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _write_state
+
+    try:
+        _write_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME, payload)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("ingest: cannot stamp the answer pass: %s", exc)
+
+
+def _record_answer_failure(cache_dir: Path | None, before: _Answers) -> None:
+    """Nothing is marked as seen; the next try waits longer each time."""
+    from datetime import datetime, timedelta, timezone
+
+    failures = int(before.stamp.get("failures") or 0) + 1
+    minutes = min(_ANSWER_BACKOFF_MINUTES * 2 ** (failures - 1), _ANSWER_RETRY_HOURS * 60)
+    again = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    kept = {k: v for k, v in before.stamp.items() if k != "digest"}
+    kept |= {"failures": failures, "next_try": again.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _write_answer_stamp(cache_dir, kept)
+
+
+def _apply_answers(
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+    *,
+    lock: "RunLock",
+    every_time: bool,
+    deadline: float | None,
+    files_deadline: float | None,
+) -> dict[str, Any] | None:
+    """Run the answer pass under the tick's lock; ``None`` when there was no need.
+
+    *every_time* is a plain ``ingest``; a tick runs it only for answers it has
+    not seen, or once a day for held ones. A failure is reported, never raised.
+    What is stamped as seen is what was there before the pass and what the pass
+    itself wrote, never an answer given while it ran.
+    """
+    from athenaeum._cmd_pending import _build_answer_clients, run_answer_pass
+    from athenaeum.clock import now_iso
+    from athenaeum.killswitch import is_disabled
+
+    target = local.probe(args.path.expanduser()).resolved
+    cache_dir = args.cache_dir
+    if is_disabled("compile"):
+        return None
+    before = _answers_to_apply(target, cache_dir)
+    if not before.present or not (every_time or before.waiting or before.stale):
+        return None
+    # A pass leaves alone what an earlier one dealt with: a block while that one
+    # ran out of time or this one is only for new answers, an answer file until
+    # the daily retry of everything. So a limited pass always gets on.
+    current = before.stamp.get("rules") == _ANSWER_PASS_RULES
+    unfinished = current and bool(before.stamp.get("unfinished"))
+    skip = before.stamp.get("blocks") or [] if current else []
+    if not unfinished and (every_time or before.stale):
+        skip = []
+    skip_files = before.stamp.get("files") or [] if current else []
+    if not unfinished and before.stale:
+        skip_files = []
+    stopped: list[bool] = []
+    asked: set[str] = set()
+
+    def _past(kind: str, moment: float | None) -> bool:
+        # The first of a kind is always dealt with, so every pass gets further.
+        first = kind not in asked
+        asked.add(kind)
+        if first or moment is None or time.monotonic() < moment:
+            return False
+        stopped.append(True)
+        return True
+
+    def _out_of_time() -> bool:
+        return _past("block", deadline)
+
+    def _files_out_of_time() -> bool:
+        return _past("file", files_deadline)
+
+    try:
+        store = storage.facade_for(target, cfg)
+        decisions, count, report = run_answer_pass(
+            store,
+            target,
+            cfg,
+            lock=lock,
+            clients=_build_answer_clients(cfg, store),
+            quiet=True,
+            should_stop=_out_of_time,
+            skip_blocks=frozenset(skip),
+            should_stop_files=_files_out_of_time,
+            skip_files=frozenset(skip_files),
+            cache_dir=cache_dir,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
+        _record_answer_failure(cache_dir, before)
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    after = _answers_to_apply(target, cache_dir).names
+    arrived = {n for n in set(after) - set(before.names) if _DECISION_FILE_RE.search(n)}
+    files = [n for n in after if n not in arrived]
+    if decisions.stopped:
+        handled = {o.path.name for o in decisions.outcomes}
+        files = sorted(handled.union(skip_files).intersection(after))
+    stamp = {
+        "rules": _ANSWER_PASS_RULES,
+        "blocks": sorted(report.seen_blocks),
+        "files": files,
+        "unfinished": bool(stopped),
+        "present": before.present,
+        # A skipped block was not tried: its daily retry stays due from before.
+        "at": before.stamp.get("at") if skip else now_iso(),
+    }
+    _write_answer_stamp(cache_dir, stamp)
+    # The shortcut is recorded only when nothing is left unseen.
+    settled = _answers_to_apply(target, cache_dir)
+    if not settled.waiting:
+        _write_answer_stamp(cache_dir, {**stamp, "digest": settled.digest})
+    return {
+        "applied": count,
+        "decision_files_applied": decisions.applied,
+        "held": report.held,
+        "held_reasons": report.could_not_apply,
+        "closed": report.closed,
+        **({"stopped_at_deadline": True} if stopped else {}),
+    }
 
 
 def _batch_poll_due(config: dict[str, Any]) -> bool:

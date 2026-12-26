@@ -90,6 +90,10 @@ def test_a_held_answer_is_announced_by_the_reply_next_and_the_headline(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _direction(kb)
+    path = _pending(kb)
+    marked = "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("**Conflict type**", marked + "**Conflict type**", 1), "utf-8")
     qid = _only(kb).id
     answer = ("--id", qid, "--type", "question", "--answer", '{"verdict": "maybe"}')
 
@@ -335,6 +339,10 @@ def test_next_json_says_how_many_answers_are_held(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _direction(kb)
+    path = _pending(kb)
+    marked = "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("**Conflict type**", marked + "**Conflict type**", 1), "utf-8")
     _cli(capsys, kb, "answer", "--id", _only(kb).id, "--type", "question",
          "--answer", '{"verdict": "maybe"}')
     _ingest(kb, capsys)

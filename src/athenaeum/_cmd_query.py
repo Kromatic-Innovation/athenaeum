@@ -29,6 +29,7 @@ cost down.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 from pathlib import Path
@@ -719,8 +720,20 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     from athenaeum.mcp_server import (
         _drop_vanished_hits,
+        _hit_frontmatter,
         _is_uncompiled_display_prefix,
         _resolve_hit_path,
+    )
+    from athenaeum.search import promote_exact_name_hits
+
+    hits = promote_exact_name_hits(
+        hits,
+        args.query,
+        query_cache,
+        functools.partial(_hit_frontmatter, store=view_store, indexed_roots=indexed_roots),
+        limit=args.top_k,
+        types=normalized_types,
+        config=cfg,
     )
 
     # Issue athenaeum#3090: never print a hit for a file that is gone (same

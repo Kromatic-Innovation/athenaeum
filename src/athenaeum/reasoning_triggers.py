@@ -70,6 +70,8 @@ TriggerReason = Literal[
     "nightly-backstop",
     #: athenaeum#4192: no trigger fired, but a pending batch is due for a poll.
     "batch-poll",
+    #: athenaeum#4242: an answer is waiting that no completed pass has seen.
+    "answers",
     #: athenaeum#4222: a file's wait after a batch request error has ended.
     "retry-due",
     "quiesced",
@@ -104,6 +106,7 @@ def evaluate_triggers(
     on_demand: bool,
     config: dict[str, Any] | None,
     quiesce: "QuiesceState | None" = None,
+    answers_waiting: bool = False,
 ) -> TriggerDecision:
     """Decide whether a triggered reasoning run should happen now.
 
@@ -168,6 +171,9 @@ def evaluate_triggers(
 
     if quiesce is not None:
         return TriggerDecision(fired=False, reason="quiesced")
+
+    if answers_waiting:
+        return TriggerDecision(fired=True, reason="answers")
 
     backlog_files_threshold = resolve_reasoning_trigger_backlog_files(config)
     if (

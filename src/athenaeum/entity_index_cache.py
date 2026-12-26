@@ -502,6 +502,7 @@ def entity_index_for_uid(
     surfaces: "Sequence[Any]" = (),
     reader: ContentReader,
     location: str | None = None,
+    every_page: bool = False,
 ) -> EntityIndex:
     """An :class:`EntityIndex` whose ``get_by_uid(uid)`` answers correctly,
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
@@ -521,6 +522,10 @@ def entity_index_for_uid(
       stat-validated cache (:func:`load_entity_index`).
     - *cache_dir* ``None``: a fresh full :class:`EntityIndex`, the pre-cache
       behaviour, byte-identical to callers that have not opted in.
+
+    *every_page* is for a read whose records are the pages themselves: it must
+    know every page carrying *uid* (``pages_by_uid``), which the filename fast
+    path cannot, so the persisted cache answers it.
     """
     lookup = _SHARED_LOOKUP.get()
     if lookup is not None and cache_dir is None and not surfaces:
@@ -533,7 +538,7 @@ def entity_index_for_uid(
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
         fast = (
             None
-            if surfaces
+            if surfaces or every_page
             else page_by_uid_filename(store, uid, reader=reader, location=location)
         )
         if fast is not None:
