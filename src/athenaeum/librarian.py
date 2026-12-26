@@ -11792,10 +11792,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _dwiki = _wiki_res(ctx)
-        _clear_stale_deferred_manifest(
-            _dwiki.store, location=_dwiki.location, raw_folder=_raw_folder(ctx)
-        )
+        _w, _l = _wiki_res(ctx)
+        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         _knowledge_store(ctx),
@@ -12331,10 +12329,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
-                _dwiki = _wiki_res(ctx)
-                _clear_stale_deferred_manifest(
-                    _dwiki.store, location=_dwiki.location, raw_folder=_raw_folder(ctx)
-                )
+                _w, _l = _wiki_res(ctx)
+                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                 _sweep_pending_batch_leases()
             _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
             log.info("No raw files to process%s. Nothing to do.", _under)
@@ -13815,10 +13811,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _dwiki = _wiki_res(ctx)
-                        _clear_stale_deferred_manifest(
-                            _dwiki.store, location=_dwiki.location, raw_folder=_raw_folder(ctx)
-                        )
+                        _w, _l = _wiki_res(ctx)
+                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -16783,10 +16777,8 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _cleared = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
-            _clear_stale_deferred_manifest(
-                _cleared.store, location=_cleared.location, raw_folder=raw_folder
-            )
+            _w, _l = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+            _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
