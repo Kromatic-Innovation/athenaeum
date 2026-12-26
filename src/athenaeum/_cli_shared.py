@@ -145,6 +145,19 @@ def _link_target(folder: Path) -> Path | None:
     return probed.resolved if probed.is_symlink else None
 
 
+def linked_wiki_refused(command: str, folder: Path) -> bool:
+    """Whether the wiki *folder* a command would compile into is a link, after printing why.
+
+    For the default ``wiki/``, which no ``--wiki-root`` names: it is refused up front, as
+    a linked ``--wiki-root`` is, because the files backend would refuse it part way through.
+    """
+    target = _link_target(folder)
+    if target is None:
+        return False
+    print(f"error: `{command}`: {_link_refusal(folder, target)}", file=sys.stderr)
+    return True
+
+
 def compile_wiki_location(command: str, store: storage.StorageFacade, folder: Path) -> str | None:
     """:func:`wiki_root_location` for a command that compiles into the folder.
 

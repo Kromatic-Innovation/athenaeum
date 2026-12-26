@@ -511,3 +511,25 @@ def test_a_surface_that_cannot_be_compiled_into_is_refused_before_any_write(
 
     assert "is not directly under the knowledge root" in capsys.readouterr().err
     assert _pages_of(root) == before
+
+
+@pytest.mark.parametrize("command", ["run", "drain"])
+def test_a_linked_default_wiki_is_refused_before_anything_is_written(
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    root, wiki, _outside = _layout(tmp_path)
+    wiki.rmdir()
+    (root / "other").mkdir()
+    wiki.symlink_to(root / "other", target_is_directory=True)
+    before = _pages_of(root)
+    argv = _argv(command, root, wiki)
+    argv = [a for a in argv[: argv.index("--wiki-root")] if a != "--dry-run"]
+
+    assert main(argv) == 1
+
+    assert f"is a link to {(root / 'other').resolve()}" in capsys.readouterr().err
+    assert _pages_of(root) == before

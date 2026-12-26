@@ -114,6 +114,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
         _refuse_external_raw_root,
         _refuse_external_wiki_root,
         compile_wiki_location,
+        linked_wiki_refused,
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import (
@@ -135,6 +136,8 @@ def cmd_drain(args: argparse.Namespace) -> int:
     refused_raw = _refuse_external_raw_root("drain", args.raw_root, knowledge_root)
     if refused_raw is not None:
         return refused_raw
+    if args.wiki_root is None and linked_wiki_refused("drain", knowledge_root / "wiki"):
+        return 1
 
     if not _local_storage.probe(knowledge_root).exists:
         print(f"Knowledge directory not found: {knowledge_root}", file=sys.stderr)

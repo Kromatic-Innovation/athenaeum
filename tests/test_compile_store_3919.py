@@ -591,3 +591,115 @@ def test_no_call_config_reads_the_denial_in_athenaeum_yaml(tmp_path: Path) -> No
             config=None,
         )
     assert _pages(root) == []
+
+
+_SHARED = {"backing_store": "markdown", "surface_root": "shared"}
+
+
+def _surface_config(**adapter: Any) -> dict[str, Any]:
+    return {"storage": {"history": "none", "adapters": {"shared": {**_SHARED, **adapter}}}}
+
+
+def _compile_into_surface(root: Path, store: StorageFacade, body: str, config: Any) -> Any:
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(body, encoding="utf-8")
+    reader = store.content_reader()
+    return process_one(
+        RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader),
+        storage.load_entity_index(store, reader=reader, location="shared"),
+        store,
+        _FakeClient(_scripted_responder),
+        ["concept"],
+        [],
+        ["internal"],
+        usage=TokenUsage(),
+        config=config,
+        wiki_location="shared",
+    )
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_a_new_page_compiles_when_the_call_config_does_not_declare_the_surface(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    (root / "shared").mkdir()
+    store = storage.open_facade(_surface_config(), root)
+    try:
+        result = _compile_into_surface(
+            root,
+            store,
+            "Standalone fact about WidgetA gadget.\n",
+            {"storage": {"history": "none"}},
+        )
+    finally:
+        storage.close_facade(store)
+    assert [e.name for e in result.created] == ["WidgetA"]
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_read_only_in_the_call_config_holds_for_a_surface_the_store_may_write(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    surface = root / "shared"
+    surface.mkdir()
+    store = storage.open_facade(_surface_config(), root)
+    try:
+        with pytest.raises(AccessDenied, match="read_only"):
+            _compile_into_surface(
+                root,
+                store,
+                "---\nuid: pt1\ntype: concept\nname: Passthrough Page\n---\nBody.\n",
+                _surface_config(read_only=True),
+            )
+    finally:
+        storage.close_facade(store)
+    assert not list(surface.glob("*.md"))
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_a_store_opened_outside_authorizing_does_not_stand_in_for_the_policy(
+    tmp_path: Path,
+) -> None:
+    """The same settings, but the held store enforces no policy (athenaeum#3919)."""
+    root = _root(tmp_path)
+    config = _config_granting(["read"])
+    store = storage.open_facade(config, root)
+    try:
+        with storage.acting_as(access.context.cli()), access.authorizing():
+            with pytest.raises(AccessDenied):
+                _compile_note(root, store, ["read"])
+    finally:
+        storage.close_facade(store)
+    assert _pages(root) == []
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_settings_changed_after_the_store_opened_are_enforced(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    config = _config_granting(None)
+    with storage.acting_as(access.context.cli()), access.authorizing():
+        store = storage.open_facade(config, root)
+        try:
+            config["access"] = _config_granting(["read"])["access"]
+            reader = store.content_reader()
+            note = root / "raw" / "s" / "a.md"
+            note.parent.mkdir(parents=True)
+            note.write_text("Standalone fact about WidgetA gadget.\n", encoding="utf-8")
+            with pytest.raises(AccessDenied):
+                process_one(
+                    RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader),
+                    wiki_index(root / "wiki", reader=reader),
+                    store,
+                    _FakeClient(_scripted_responder),
+                    ["concept"],
+                    [],
+                    ["internal"],
+                    usage=TokenUsage(),
+                    config=config,
+                )
+        finally:
+            storage.close_facade(store)
+    assert _pages(root) == []

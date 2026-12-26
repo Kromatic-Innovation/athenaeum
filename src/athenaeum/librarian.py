@@ -191,6 +191,7 @@ from athenaeum.config import (
     resolve_shape_rules_runtime_share,
     resolve_signal_mining_dry_run,
     resolve_signal_mining_enabled,
+    resolve_storage_config_with_adapter,
 )
 from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.config import resolve_non_intake_sources as _resolve_non_intake_sources
@@ -3230,21 +3231,6 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def _settings_with_location(
-    config: dict[str, Any], held: dict[str, Any], location: str | None
-) -> dict[str, Any]:
-    """*config*, declaring *location* as *held* does when *config* does not declare it."""
-    declared = ((held.get("storage") or {}).get("adapters") or {}).get(location)
-    storage_block = config.get("storage") or {}
-    adapters = storage_block.get("adapters") or {}
-    if declared is None or location in adapters:
-        return config
-    return {
-        **config,
-        "storage": {**storage_block, "adapters": {**adapters, location: declared}},
-    }
-
-
 def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """Run *fn* while the knowledge root is also open with the call's own ``config``.
 
@@ -3261,15 +3247,16 @@ def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         from athenaeum.store_decisions import open_store_scope
 
         given = signature.bind(*args, **kwargs).arguments
-        store, location = given.get("store"), given.get("wiki_location")
+        store: Any = given.get("store")  # _compile_wiki refuses anything but a store
+        location = given.get("wiki_location")
         root = _compile_wiki(store, location)[2]
         config = given.get("config")
         if config is None:
             config = load_config(root)
-        held = getattr(store, "_config", None) or {}
-        if config == held:
+        if store._refuses_all_that(config):
             return fn(*args, **kwargs)
-        with open_store_scope(root, _settings_with_location(config, held, location)):
+        held = store._config
+        with open_store_scope(root, resolve_storage_config_with_adapter(config, held, location)):
             return fn(*args, **kwargs)
 
     return wrapper
