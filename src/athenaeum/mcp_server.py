@@ -41,6 +41,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 from __future__ import annotations
 
 import contextlib
+import contextvars as _contextvars
 import functools
 import inspect
 import json
@@ -878,6 +879,40 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
+
+#: What a remote caller is told of a failure nobody wrote a message for
+#: (athenaeum#4229): its text may name a path on this disk, so it is only logged.
+REMOTE_TOOL_FAILED = "athenaeum: the call failed; the server's log has the detail"
+
+#: Whether the tool call in progress came over HTTP.
+_REMOTE_CALL: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "athenaeum_remote_call", default=False
+)
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """``": <exc>"`` for a local caller, ``""`` for a remote one (athenaeum#4229)."""
+    if _REMOTE_CALL.get():
+        log.error("a remote call failed: %s", exc, exc_info=exc)
+        return ""
+    return f": {exc}"
+
+
+def _is_unexpected_failure(exc: BaseException) -> bool:
+    """Whether *exc* is a failure nobody wrote a message for.
+
+    A ``ToolError`` the server raised itself, a refused scope, an unknown tool and an
+    argument that does not validate are messages. FastMCP wraps anything else a tool
+    raised in a ``ToolError`` caused by it.
+    """
+    from fastmcp.exceptions import FastMCPError, NotFoundError, ToolError
+    from pydantic import ValidationError
+
+    if isinstance(exc, ToolError):
+        cause = exc.__cause__
+        return cause is not None and not isinstance(cause, FastMCPError)
+    return not isinstance(exc, (FastMCPError, NotFoundError, ValidationError))
+
 
 #: What a call whose audit line cannot be written answers: no path, no detail.
 AUDIT_LOG_UNWRITABLE = "athenaeum: the call could not be recorded"
@@ -3416,7 +3451,7 @@ def remember_write(
             screen_note_for_intake,
         )
     except Exception as exc:  # noqa: BLE001 - any import-time failure must fail closed
-        return f"Error: value routing unavailable, nothing was written: {exc}"
+        return f"Error: value routing unavailable, nothing was written{_failure_detail(exc)}"
 
     try:
         screened_content = screen_note_for_intake(
@@ -4765,6 +4800,7 @@ def create_server(
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
             caller = _request_context(context, principal)
+            remote = _REMOTE_CALL.set(_over_http())
             try:
                 with _acting_as(caller), _access.authorizing():
                     _refuse_remote_without_right(context, caller)
@@ -4778,8 +4814,20 @@ def create_server(
                             from fastmcp.exceptions import ToolError
 
                             raise ToolError(REMOTE_NOT_PERMITTED) from None
+                        # athenaeum#4229: the one place a failure nobody wrote a
+                        # message for is kept from a remote caller, for every tool.
+                        if _over_http() and _is_unexpected_failure(exc) and not _is_refusal(exc):
+                            from fastmcp.exceptions import ToolError
+
+                            log.error(
+                                "tool %r failed for a remote caller",
+                                getattr(context.message, "name", None),
+                                exc_info=exc,
+                            )
+                            raise ToolError(REMOTE_TOOL_FAILED) from None
                         raise
             finally:
+                _REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
 
     def _is_refusal(exc: BaseException | None) -> bool:

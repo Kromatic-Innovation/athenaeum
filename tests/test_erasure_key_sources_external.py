@@ -573,3 +573,35 @@ def test_a_cache_with_nothing_to_keep_is_written_although_the_key_fails(
             assert index.by_uid("u1") == contacts / "one.md"
 
     assert len(_calls(op)) - asked == 1
+
+
+@pytest.mark.parametrize("trouble", ["unreadable", "a-record-changed"])
+def test_a_cache_with_digests_is_not_overwritten_when_the_key_fails(
+    trouble: str, op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contacts, cache = tmp_path / "records", tmp_path / "cache"
+    contacts.mkdir()
+    (contacts / "one.md").write_text(
+        "---\nuid: u1\nemails: [a@example.org]\n---\n", encoding="utf-8"
+    )
+    source = _source(CONFIG_1P, tmp_path)
+    with acting_as(Caller.system("cli")):
+        contact_index_cache.load_with_stats(contacts, cache, key_source=source)
+        path = contact_index_cache.cache_path(contacts, cache)
+        stored = path.read_bytes()
+        monkeypatch.setenv("FAKE_OP_MODE", "signedout")
+        if trouble == "unreadable":
+            path.chmod(0)
+        else:
+            (contacts / "one.md").write_text(
+                "---\nuid: u1\nemails: [b@example.org]\n---\n", encoding="utf-8"
+            )
+
+        index, stats = contact_index_cache.load_with_stats(
+            contacts, cache, key_source=source, uid_only=True
+        )
+
+    assert index.by_uid("u1") == contacts / "one.md"
+    assert stats.wrote is False
+    path.chmod(0o600)
+    assert path.read_bytes() == stored

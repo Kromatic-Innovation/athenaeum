@@ -43,6 +43,7 @@ _no_ambient_serve_auth_env = _env_fixture
 issuer = _issuer_fixture
 
 FEW, MANY = 3, 30
+_READ_PAGE = {"uid": "p001", "entity_class": "person"}
 
 
 @pytest.fixture(autouse=True)
@@ -787,6 +788,106 @@ def _audited(tmp_path: Path, issuer: _FakeIssuer, tool: str, **args: Any) -> Any
 
 
 _READ = {"uid": "p001", "entity_class": "person"}
+
+
+def _every_tool(app: Any, issuer: _FakeIssuer) -> list[str]:
+    from tests.test_mcp_oauth_resource_server import _mcp_client
+
+    async def go() -> list[str]:
+        async with app.router.lifespan_context(app):
+            async with _mcp_client(app, issuer.mint(sub=ALLOWED_SUBJECT)) as client:
+                return [tool.name for tool in await client.list_tools()]
+
+    with acting_as(access.context.serve()):
+        return asyncio.run(go())
+
+
+def test_no_tool_tells_a_remote_caller_of_a_failure_nobody_worded(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fastmcp.tools.function_tool import FunctionTool
+
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+    names = _every_tool(app, issuer)
+    secret = f"{tmp_path}/knowledge/wiki/p001.md"
+
+    async def fail(self: Any, arguments: Any) -> Any:
+        raise PermissionError(13, "Permission denied", secret)
+
+    monkeypatch.setattr(FunctionTool, "run", fail)
+    answers = {name: _call(app, issuer, name) for name in names}
+
+    assert {"recall", "read_entity", "enumerate_entities", "remember"} <= set(names)
+    # A tool the caller holds no right to is still refused before it runs.
+    assert set(answers.values()) <= {
+        (True, "athenaeum: the call failed; the server's log has the detail"),
+        (True, "athenaeum: not-permitted"),
+    }, answers
+    assert secret in caplog.text
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [("enumerate_entities", {"entity_type": "person"}), ("read_entity", _READ_PAGE)],
+)
+def test_an_unreadable_page_names_no_path_to_a_remote_caller(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    page = knowledge / "wiki" / "p001.md"
+    page.chmod(0)
+
+    error, text = _call(app, issuer, tool, **args)
+    page.chmod(0o600)
+
+    assert error is True
+    assert text == "athenaeum: the call failed; the server's log has the detail"
+
+
+def test_a_local_caller_keeps_the_detail_of_a_failure(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    server = _server(tmp_path, knowledge, None)
+    page = knowledge / "wiki" / "p001.md"
+    page.chmod(0)
+
+    error, text = _local_call(server, "enumerate_entities", entity_type="person")
+    page.chmod(0o600)
+
+    assert error is True
+    assert "p001.md" in text
+
+
+@pytest.mark.parametrize(
+    "tool, args, answer",
+    [
+        ("read_entity", _READ_PAGE, "athenaeum: the call could not be recorded"),
+        ("remember", {"content": "A note."}, "athenaeum: the call could not be recorded"),
+    ],
+)
+def test_an_audit_log_inside_a_store_is_refused_without_its_path(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    tool: str,
+    args: dict[str, Any],
+    answer: str,
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    log = knowledge / "wiki" / "remote-audit.jsonl"  # the local face refuses a store
+    app = _server(tmp_path, knowledge, issuer, audit_log_path=log)
+
+    assert _call(app, issuer, tool, **args) == (True, answer)
 
 
 def test_an_unwritable_audit_log_tells_a_permitted_caller_nothing_of_this_disk(
