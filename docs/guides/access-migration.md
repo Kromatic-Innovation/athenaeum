@@ -47,6 +47,7 @@ Add this to `athenaeum.yaml`:
 access:
   version: 2
   contact_details: readable
+  drops: owner
   stores:
     main:
       location: wiki-markdown-embedded
@@ -95,6 +96,17 @@ sign-in is refused as one the registry does not list.
 
 What it says:
 
+- `drops: owner` says that a file another program puts under `raw/` (an
+  assistant's memory folder, an importer) is yours. Without it such files are
+  left where they are and not compiled, because a server with more than one
+  principal cannot tell who wrote them. To give one folder to somebody else,
+  write a mapping: `drops: {default: owner, partner-export: "service:partner"}`.
+  With `drops: owner` (or a mapping whose every value is `owner`, with a
+  `default`) your own notes from before they were labelled also keep their rank.
+  Once one folder is given to somebody else, an unlabelled note cannot be told
+  apart from theirs and a `user` claim in it ranks as `claude`.
+  A file behind a linked folder is never labelled, so a linked folder that is not
+  yours is left where it is, whether `storage.intake_roots` lists it or not.
 - `owner` is you on the machine that holds the store: the command line, hooks,
   nightly runs and a local MCP server. It holds every right on the wiki and on
   the `excluded` location, where contact details and other sensitive values live.

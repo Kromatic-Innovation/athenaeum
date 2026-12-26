@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import json
 import logging
 import re
 import threading
@@ -125,6 +126,8 @@ _UNLOGGED_LOCK = threading.RLock()
 def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
     """Count one decision the log did not seal; warn at the first one only."""
     written = isinstance(exc, AuditUnsealed)
+    if not written:
+        _note_lost("access decision log", cache_dir, type(exc).__name__)
     key = (str(cache_dir), str(exc), written)
     with _UNLOGGED_LOCK:
         count = _UNLOGGED[key] = _UNLOGGED.get(key, 0) + 1
@@ -146,6 +149,51 @@ def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
             "reported at exit.",
             exc,
         )
+
+
+#: Rows of an access ledger lost for the local owner in this process, by
+#: ``(cache dir, ledger)`` (athenaeum#4160). Counted, warned about once.
+_LOST: dict[tuple[str, str], int] = {}
+
+
+def _record_lost(cache_dir: Path, detail: str) -> None:
+    """Leave the note ``doctor`` reads, in the hooks' degradation ledger. Never raises.
+
+    Written here because this layer may not import :mod:`athenaeum.hook_status`,
+    which reads it (``read_recent_events``).
+    """
+    row = {
+        "ts": datetime.now(UTC).isoformat(),
+        "hook": "access",
+        "event": "access_row_lost",
+        "detail": detail,
+    }
+    try:
+        local.ledger("hook_degradation", cache_dir=cache_dir).append_line(json.dumps(row) + "\n")
+    except (OSError, local.LocalRefusal):
+        pass
+
+
+def _note_lost(ledger: str, cache_dir: Path | str | None, why: str) -> None:
+    """Count one lost row; at the first, warn and leave a note for ``doctor``."""
+    key = (str(cache_dir), ledger)
+    with _UNLOGGED_LOCK:
+        count = _LOST[key] = _LOST.get(key, 0) + 1
+    if count == 1:
+        _record_lost(local.cache_root(cache_dir), f"{ledger}: {why}")
+
+
+def _report_lost() -> None:
+    """At exit, note how many rows each ledger lost in this process."""
+    with _UNLOGGED_LOCK:
+        lost = dict(_LOST)
+    for (cache_dir, ledger), count in lost.items():
+        if ledger != "access decision log":  # _report_unlogged says that one
+            _LOGGER.warning("%s: %d row(s) not written in this run", ledger, count)
+        _record_lost(Path(cache_dir), f"{ledger}: {count} row(s) in one run")
+
+
+atexit.register(_report_lost)
 
 
 def _forget_unlogged(cache_dir: Path | str | None) -> None:
@@ -926,6 +974,22 @@ class AccessAuthorizer:
             note_unlogged_refusal(location)
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
+
+    def is_local_owner(self, caller: RequestContext) -> bool:
+        """Whether *caller* is the owner working on the machine that holds the store."""
+        return _local_owner(self.resolve_caller(caller))
+
+    def lost_row(self, ledger: str, cache_dir: Path | str | None, exc: Exception) -> None:
+        """Count a row of *ledger* that the local owner's work went on without."""
+        key = (str(cache_dir), ledger)
+        if key not in _LOST:
+            _LOGGER.warning(
+                "%s not written (%s): local work goes on and the lost rows are counted. "
+                "`athenaeum doctor` shows the state.",
+                ledger,
+                type(exc).__name__,
+            )
+        _note_lost(ledger, cache_dir, type(exc).__name__)
 
     def _store_name(self, location: str) -> str | None:
         policy = self.policy
