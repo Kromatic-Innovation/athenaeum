@@ -17105,6 +17105,7 @@ _ROOT_ARGUMENTS = (
     "wiki_root",
     "knowledge_root",
     "raw_folder",
+    "raw_location",
 )
 
 
@@ -17114,23 +17115,18 @@ def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
     if named:
         raise TypeError(
             f"{function}() got an unexpected keyword argument {named[0]!r}: pass the "
-            "open store and name a location with raw_location or wiki_location "
+            "open store and name a wiki location with wiki_location "
             "(athenaeum#3919)"
         )
 
 
 def _run_roots(
     store: _storage.StorageFacade,
-    raw_location: str | None,
     wiki_location: str | None,
 ) -> dict[str, Any]:
     """What :func:`run` is handed for its three roots: the store, or a location's folder."""
     return {
-        "raw_store": (
-            store
-            if raw_location in _DEFAULT_LOCATIONS
-            else _root_arg(store, "raw_root", location=raw_location)
-        ),
+        "raw_store": store,
         "wiki_store": (
             store
             if wiki_location in _DEFAULT_LOCATIONS
@@ -17143,7 +17139,6 @@ def _run_roots(
 def _ingest_raw_targets(
     store: _storage.StorageFacade,
     *,
-    raw_location: str | None = None,
     wiki_location: str | None = None,
     targets: Sequence[str],
     manifest_path: Path,
@@ -17165,7 +17160,7 @@ def _ingest_raw_targets(
     stamp.
     """
     _wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
-    raw_at = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
+    raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
     start = time.monotonic()
     files, unmatched = resolve_raw_targets(raw_at.store, targets, location=raw_at.location)
     outcomes: list[dict[str, Any]] = [
@@ -17191,7 +17186,7 @@ def _ingest_raw_targets(
                 continue
         run_stats: dict[str, Any] = {}
         exit_code = run(
-            **_run_roots(store, raw_location, wiki_location),
+            **_run_roots(store, wiki_location),
             dry_run=dry_run,
             entity_changed_paths=set(files),
             targeted=True,
@@ -17817,7 +17812,6 @@ def _merge_set_aside(
 def ingest(
     store: _storage.StorageFacade,
     *,
-    raw_location: str | None = None,
     wiki_location: str | None = None,
     incremental: bool = True,
     session: str | None = None,
@@ -17864,10 +17858,9 @@ def ingest(
     therefore makes real, durable progress instead of leaving the stamp frozen
     behind a steady backlog.
 
-    *store* is the open store of the knowledge root; *raw_location* and
-    *wiki_location* name a location of it to read raw intake from and to compile
-    into, ``None`` for the default ones (athenaeum#3919). A path raises
-    :class:`TypeError`.
+    *store* is the open store of the knowledge root and *wiki_location* a location
+    of it to compile into, ``None`` for the default one (athenaeum#3919). Raw
+    intake is the store's own. A path raises :class:`TypeError`.
 
     Issue athenaeum#3223: ``raw_targets`` (paths or globs, resolved against
     the raw directory) switches to a targeted compile of exactly those files -- see
@@ -17878,8 +17871,8 @@ def ingest(
     """
     _refuse_root_arguments("ingest", run_kwargs)
     wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
-    raw_at = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
-    raw_root = _root_arg(store, "raw_root", location=raw_location)
+    raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
+    raw_root = _root_arg(store, "raw_root")
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
@@ -17887,7 +17880,6 @@ def ingest(
     if raw_targets is not None:
         return _ingest_raw_targets(
             store,
-            raw_location=raw_location,
             wiki_location=wiki_location,
             targets=raw_targets,
             manifest_path=manifest_path,
@@ -18087,7 +18079,7 @@ def ingest(
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
     exit_code = run(
-        **_run_roots(store, raw_location, wiki_location),
+        **_run_roots(store, wiki_location),
         dry_run=dry_run,
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,
@@ -18856,7 +18848,6 @@ class SessionEndResult:
 def session_end(
     store: _storage.StorageFacade,
     *,
-    raw_location: str | None = None,
     wiki_location: str | None = None,
     session: str | None = None,
     incremental: bool = True,
@@ -18915,10 +18906,9 @@ def session_end(
     caller's responsibility — the CLI wrapper holds the run lock across both
     steps.
 
-    *store* is the open store of the knowledge root; *raw_location* and
-    *wiki_location* name a location of it to read raw intake from and to compile
-    into, ``None`` for the default ones (athenaeum#3919). A path raises
-    :class:`TypeError`.
+    *store* is the open store of the knowledge root and *wiki_location* a location
+    of it to compile into, ``None`` for the default one (athenaeum#3919). Raw
+    intake is the store's own. A path raises :class:`TypeError`.
     """
     _refuse_root_arguments("session_end", run_kwargs)
     wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
@@ -18928,7 +18918,6 @@ def session_end(
 
     ingest_result = ingest(
         store,
-        raw_location=raw_location,
         wiki_location=wiki_location,
         incremental=incremental,
         session=session,

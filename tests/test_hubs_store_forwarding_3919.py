@@ -116,7 +116,7 @@ def test_session_end_forwards_the_stores_it_was_given(
     monkeypatch.setattr(librarian, "reindex", fake_reindex)
     librarian.session_end(store, config={})
     assert seen["ingest_args"] == (store,)
-    assert seen["ingest"]["raw_location"] is seen["ingest"]["wiki_location"] is None
+    assert seen["ingest"]["wiki_location"] is None
     assert seen["reindex_args"] == (store,)
     assert seen["reindex"]["wiki_location"] is None
     assert not {"raw_store", "wiki_store", "raw_root", "wiki_root"} & set(seen["ingest"])
