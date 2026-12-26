@@ -4696,34 +4696,31 @@ def past_cap_updates(
     ]
 
 
-#: A label over a list of names, with a colon or alone on its line.
-_ROSTER_LABEL = re.compile(
+#: What a list of people may carry beside the names: its label, list numbers, times.
+_ROSTER_EXTRAS = re.compile(
     r"(?im)^[\s#>*-]*(?:attendees|participants|present|invitees|guests)\b\**\s*(?::|$)"
+    r"|^\s*\d+[.)]|\b\d{1,2}(?::\d{2}){1,2}\b"
 )
-#: A list number at the start of a line, or a time.
-_NUMBERING = re.compile(r"(?m)^\s*\d+[.)]|\b\d{1,2}(?::\d{2}){1,2}\b")
 
 
 def _only_names(text: str, names: Iterable[str]) -> bool:
-    """Whether *text* holds no word but *names*, numbering and a list's label."""
-    text = _ROSTER_LABEL.sub(" ", text)
+    """Whether *text* holds no word but *names* and what a list of them carries."""
+    text = _ROSTER_EXTRAS.sub(" ", text)
     for name in sorted({unicodedata.normalize("NFC", n) for n in names}, key=len, reverse=True):
         if name.strip():
             text = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", " ", text)
-    return re.search(r"\w", _NUMBERING.sub(" ", text)) is None
+    return re.search(r"\w", text) is None
 
 
 def _with_surroundings(found: set[int], texts: list[str], names: Sequence[str]) -> set[int]:
-    """*found*, and around each piece of it that says nothing, the text next to it.
+    """*found*, with the pieces before and after each.
 
     athenaeum#4307: what is said about a person can stand in the paragraph before or
-    after the one with the name. Pieces that only name people are passed over, up to
-    the first on each side that says something.
+    after the one with the name. Paragraphs that only name people are passed over, up
+    to the first on each side that says something.
     """
     around = set(found)
     for i in found:
-        if not _only_names(texts[i], names):
-            continue
         for step in (-1, 1):
             at = i + step
             while 0 <= at < len(texts):
@@ -4745,9 +4742,9 @@ def hold_past_cap(
 
     A person past the hint cap is matched by name only, so the note was never
     checked for what it says about them. Their update is not written; the
-    passages naming them go into a question instead. *checked* names the people
-    who were checked, so that a passage listing people is told from one that says
-    something.
+    passages naming them, with what stands around them, go into a question
+    instead. *checked* names the people who were checked, so that a paragraph
+    listing people is told from one that says something.
     """
     names = dict(past_cap)
     held = [a for a in actions if a.kind == "update" and a.existing_uid in names]
@@ -4842,10 +4839,11 @@ def left_out_escalations(
 
 
 def _in_parts(text: str) -> list[str]:
-    """*text* in pieces a question can hold, cut at a space where there is one."""
+    """*text* in parts a question can hold, cut between passages where it can be."""
     parts: list[str] = []
     while len(text) > MAX_PARKED_OBSERVATION_CHARS:
-        at = text.rfind(" ", 1, MAX_PARKED_OBSERVATION_CHARS + 1)
+        at = text.rfind("\n\n", 1, MAX_PARKED_OBSERVATION_CHARS + 1)
+        at = at if at > 0 else text.rfind(" ", 1, MAX_PARKED_OBSERVATION_CHARS + 1)
         at = at if at > 0 else MAX_PARKED_OBSERVATION_CHARS
         parts.append(text[:at])
         text = text[at:].lstrip()

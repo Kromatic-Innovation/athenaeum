@@ -231,6 +231,18 @@ def test_a_fact_in_the_paragraph_after_a_name_reaches_the_question(
     assert "I am leaving in May." in _asked(root)
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_list_with_someone_unknown_keeps_the_line_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    names = [*list(_PEOPLE.values())[:_FOURTEEN], "Nobody Unfiled"]
+    note = "Resigned today:\n\n" + "\n".join(f"- {name}" for name in names) + "\n"
+
+    root, _merged = _run(tmp_path, monkeypatch, _FOURTEEN, batch, note=note)
+
+    assert "Resigned today:" in _asked(root)
+
+
 def test_a_loose_list_is_passed_over_to_the_text_on_each_side() -> None:
     content = "Resigned today:\n\n- Ana Brellis\n\n1. Quillon Vastrade\n\nEnd of May."
 
@@ -287,6 +299,8 @@ def test_what_one_question_cannot_hold_goes_into_more_and_none_is_lost() -> None
     assert len(questions) > 1
     said = " ".join(q.description for q in questions)
     assert all(f"point {i}." in said for i in range(30))
+    for paragraph in content.split("\n\n"):
+        assert paragraph.strip() in said
 
 
 def test_a_person_matched_another_way_gets_the_whole_note_into_the_question() -> None:
