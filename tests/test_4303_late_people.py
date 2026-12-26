@@ -210,7 +210,7 @@ def test_passages_that_did_not_fit_are_asked_about(
     root, classified, _merged = _run(tmp_path, monkeypatch, _many_passages(), batch)
 
     assert len(classified) == 2
-    assert len(_document(classified[1])) > tiers.CLASSIFY_CONTENT_CHARS
+    assert len(_document(classified[1])) > 6000
     asked = (root / "wiki" / "_pending_questions.md").read_text()
     assert "Quillon Vastrade point" in asked
 
@@ -242,7 +242,7 @@ def test_a_cut_off_second_answer_is_retried_over_the_same_passages(
     _run(tmp_path, monkeypatch, _many_passages(), False, late=late)
 
     assert len(calls) == 2
-    assert len(calls[0]) > tiers.CLASSIFY_CONTENT_CHARS
+    assert len(calls[0]) > 6000
     assert calls[1] == calls[0]
 
 
