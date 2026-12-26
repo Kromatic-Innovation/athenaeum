@@ -681,10 +681,37 @@ _KEPT_BACKLOG = (
 )
 
 
-def _figures_state(store: storage.StorageFacade) -> local.State:
+def _figures_state(store: storage.StorageFacade, suffix: str = "") -> local.State:
     wiki = local.probe(store.directory("wiki")).resolved
     key = hashlib.sha256(str(wiki).encode("utf-8")).hexdigest()[:16]
-    return local.state("status_corpus", key=key)
+    return local.state("status_corpus", key=key + suffix)
+
+
+def keep_check_figure(store: storage.StorageFacade, name: str, status: str, detail: str) -> None:
+    """Keep the outcome of a ``doctor`` check that read every page (athenaeum#4255).
+
+    *detail* must hold counts only. Saved for the owner's own command line.
+    """
+    caller = current_caller()
+    if caller is None or caller.system_name != "cli":
+        return
+    value = {"measured_at": now_iso(), "status": status, "detail": detail}
+    try:
+        _figures_state(store, f"-{name}").put(value, expect=local.ANY)
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.debug("doctor: figure not kept (%s)", type(exc).__name__)
+
+
+def kept_check_figure(store: storage.StorageFacade, name: str) -> tuple[str, str, str] | None:
+    """``(status, detail, measured at)`` of the last measurement of check *name*."""
+    try:
+        stored = _figures_state(store, f"-{name}").get()
+        value = stored.value if stored is not None else None
+        if not isinstance(value, dict):
+            return None
+        return str(value["status"]), str(value["detail"]), str(value["measured_at"])
+    except (OSError, ValueError, TypeError, KeyError, local.LocalRefusal):
+        return None
 
 
 def _keep_figures(store: storage.StorageFacade, scan: CorpusScan, block: dict[str, object]) -> None:

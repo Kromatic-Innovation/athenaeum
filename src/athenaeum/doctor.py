@@ -2577,6 +2577,31 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
         )
 
 
+def _page_check(
+    name: str, store: StorageFacade, check: Callable[[StorageFacade], CheckResult], scan: bool
+) -> CheckResult:
+    """A check that reads every page: run with *scan*, else what it last found
+    (athenaeum#4255)."""
+    from athenaeum.status import keep_check_figure, kept_check_figure
+
+    command = "`athenaeum doctor --scan`"
+    if scan:
+        result = check(store)
+        # the count before the colon: what follows it names pages
+        keep_check_figure(store, name, result.status, result.detail.split(": ")[0])
+        return result
+    kept = kept_check_figure(store, name)
+    if kept is None:
+        return CheckResult(name, "skip", f"not measured yet; run {command}")
+    status, detail, at = kept
+    return CheckResult(
+        name,
+        "ok" if status == "ok" else "warn" if status == "warn" else "fail",
+        f"{detail}, as of {at}",
+        fix="" if status == "ok" else f"run {command} to measure again and name the pages",
+    )
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2585,10 +2610,14 @@ def run_checks(
     fetch: FetchFn | None = None,
     home: Path | None = None,
     cli_parser: Callable[[], Any] | None = None,
+    scan: bool = True,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
-    Strictly read-only (AC5): every argument is resolved exactly the way the
+    With *scan* false the two checks that read every page report their last
+    measurement instead (athenaeum#4255).
+
+    Read-only on the store (AC5): every argument is resolved exactly the way the
     hooks/MCP server already resolve it (:func:`athenaeum.storage.load_config`,
     :func:`athenaeum.config.resolve_cache_dir`, :func:`default_claude_config_dir`),
     and no check below writes anything. ``home`` (issue athenaeum#2304) is the
@@ -2627,8 +2656,16 @@ def run_checks(
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
         _refusable("access_operator", lambda: check_access_operator(store, config)),
-        _refusable("page_relations", lambda: check_page_relations(store)),
-        _refusable("merge_rejected_with_targets", lambda: check_merge_rejected_with_targets(store)),
+        _refusable(
+            "page_relations",
+            lambda: _page_check("page_relations", store, check_page_relations, scan),
+        ),
+        _refusable(
+            "merge_rejected_with_targets",
+            lambda: _page_check(
+                "merge_rejected_with_targets", store, check_merge_rejected_with_targets, scan
+            ),
+        ),
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
