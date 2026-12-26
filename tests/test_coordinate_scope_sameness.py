@@ -639,3 +639,15 @@ def test_a_later_pair_needing_the_judge_holds_the_whole_answer(tmp_path: Path) -
 
     assert len(held.spend_held) == 1
     assert later.applied == 1
+
+
+def test_a_held_call_is_not_mistaken_for_a_failed_one(tmp_path: Path) -> None:
+    """The judge catches every ``Exception`` of a call; this must get through it."""
+    from athenaeum.decision_answers import PaidCallHeld, _judge_scope_sameness
+
+    for name in ("a", "b"):
+        _write_page(tmp_path / f"{name}.md", name=name, body="A claim.")
+    pages = [page_from_path(tmp_path / f"{name}.md") for name in ("a", "b")]
+
+    with pytest.raises(PaidCallHeld):
+        _judge_scope_sameness(pages[0], pages[1], HeldClient())

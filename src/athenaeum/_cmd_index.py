@@ -973,8 +973,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # athenaeum#3919: the store (the root's own raw intake) is what the evaluation reads.
         try:
             trigger_store = facade_for(knowledge_root, cfg)
+            looked: list[_Answers] = []
             decision, quiesce_state, _facts = _evaluate_ingest_trigger(
-                trigger_store, cfg, args.cache_dir
+                trigger_store, cfg, args.cache_dir, looked
             )
         except (DisabledError, LockHeld, UndeclaredVaultDataError):
             raise
@@ -1034,15 +1035,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             if spend_limit is not None:
                 noop_summary["spend_limit"] = spend_limit
                 # Answers that need no model call do not wait for tomorrow.
+                found = looked[-1] if looked else _answers_to_apply(
+                    local.probe(args.path.expanduser()).resolved, args.cache_dir
+                )
+                left = found.spend_held
                 if raw_targets is None:
-                    answered, refused_lock = _answers_under_limit(args, cfg)
-                    if refused_lock is not None:
-                        return refused_lock
+                    answered = _answers_under_limit(args, cfg, found)
                     if answered is not None:
                         noop_summary["answers"] = answered
-                left = _answers_to_apply(
-                    local.probe(args.path.expanduser()).resolved, args.cache_dir
-                ).spend_held
+                        left = _spend_held(_answer_stamp(args.cache_dir))
                 noop_summary["held_for_spend_limit"] = {
                     "compile": True,
                     "answered_questions": len(left[0]),
@@ -1227,6 +1228,7 @@ def _evaluate_ingest_trigger(
     store: StorageFacade,
     config: dict[str, Any],
     cache_dir: Path | None,
+    looked: "list[_Answers] | None" = None,
 ) -> "tuple[TriggerDecision, QuiesceState | None, dict[str, int | None]]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
@@ -1299,7 +1301,7 @@ def _evaluate_ingest_trigger(
         on_demand=False,
         config=config,
         quiesce=quiesce_state,
-        answers_waiting=_answers_waiting(knowledge_dir, cache_dir),
+        answers_waiting=_answers_waiting(knowledge_dir, cache_dir, looked),
     )
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
@@ -1344,15 +1346,40 @@ class _Answers(NamedTuple):
     @property
     def spend_held(self) -> tuple[set[str], set[str]]:
         """The blocks and files a pass left because a spending limit was reached."""
-        held = self.stamp.get("spend_held")
-        if self.stamp.get("rules") != _ANSWER_PASS_RULES or not isinstance(held, dict):
-            return set(), set()
-        return set(held.get("blocks") or []), set(held.get("files") or [])
+        return _spend_held(self.stamp)
 
 
-def _answers_waiting(knowledge_dir: Path, cache_dir: Path | None) -> bool:
-    """Whether a tick should run for answers: new ones, or ones a limit held back."""
+def _names(value: object) -> set[str]:
+    """*value* when it is a list of strings, else nothing: a damaged stamp is redone."""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return set(value)
+    return set()
+
+
+def _spend_held(stamp: dict[str, Any]) -> tuple[set[str], set[str]]:
+    held = stamp.get("spend_held")
+    if stamp.get("rules") != _ANSWER_PASS_RULES or not isinstance(held, dict):
+        return set(), set()
+    return _names(held.get("blocks")), _names(held.get("files"))
+
+
+def _answer_stamp(cache_dir: Path | None) -> dict[str, Any]:
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
+
+    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
+    return stamp if isinstance(stamp, dict) else {}
+
+
+def _answers_waiting(
+    knowledge_dir: Path, cache_dir: Path | None, looked: "list[_Answers] | None" = None
+) -> bool:
+    """Whether a tick should run for answers: new ones, or ones a limit held back.
+
+    What was found is added to *looked*, so that the tick lists the folder once.
+    """
     answers = _answers_to_apply(knowledge_dir, cache_dir)
+    if looked is not None:
+        looked.append(answers)
     return answers.waiting or any(answers.spend_held)
 
 
@@ -1367,8 +1394,6 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
 
     from athenaeum.answers import block_digest, parse_pending_questions
     from athenaeum.clock import now_iso
-    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
-
     pending_path = knowledge_dir / "wiki" / "_pending_questions.md"
     seen = local.probe(pending_path)
     listing = storage.dir_view(knowledge_dir / "raw" / "answers").files.list()
@@ -1376,8 +1401,7 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     digest = hashlib.sha256(
         json.dumps([_ANSWER_PASS_RULES, seen.mtime_ns, seen.size, names]).encode("utf-8")
     ).hexdigest()
-    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
-    stamp = stamp if isinstance(stamp, dict) else {}
+    stamp = _answer_stamp(cache_dir)
     if str(stamp.get("next_try", "")) > now_iso():
         return _Answers(digest, False, False, False, names, stamp)
     current = stamp.get("rules") == _ANSWER_PASS_RULES
@@ -1566,38 +1590,32 @@ def _answer_pass_due(before: _Answers, *, every_time: bool, hold_paid: bool) -> 
 
 
 def _answers_under_limit(
-    args: argparse.Namespace, cfg: dict[str, Any]
-) -> "tuple[dict[str, Any] | None, int | None]":
+    args: argparse.Namespace, cfg: dict[str, Any], before: _Answers
+) -> dict[str, Any] | None:
     """The answer pass of a tick that a per-day spending limit stops from compiling.
 
-    Returns its summary, ``None`` when there was nothing to do (no lock is taken
-    then), and the exit code of a lock that was not to be had.
+    ``None`` when there was nothing to do (no lock is taken then) or another run
+    holds the lock: the answers wait either way.
     """
     from athenaeum.librarian import librarian_max_runtime
 
-    target = local.probe(args.path.expanduser()).resolved
-    before = _answers_to_apply(target, args.cache_dir)
     if not _answer_pass_due(before, every_time=False, hold_paid=True):
-        return None, None
+        return None
+    target = local.probe(args.path.expanduser()).resolved
     lock = _acquire_or_exit(storage.facade_for(target), args, cfg)
     if isinstance(lock, int):
-        return None, lock
+        return None
     try:
         limit = librarian_max_runtime(cfg)
         started = time.monotonic()
-        return (
-            _apply_answers(
-                args,
-                cfg,
-                lock=lock,
-                every_time=False,
-                deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
-                files_deadline=(
-                    started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None
-                ),
-                hold_paid=True,
-            ),
-            None,
+        return _apply_answers(
+            args,
+            cfg,
+            lock=lock,
+            every_time=False,
+            deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
+            files_deadline=started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None,
+            hold_paid=True,
         )
     finally:
         if lock is not None:

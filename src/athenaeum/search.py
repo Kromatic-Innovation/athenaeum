@@ -1802,6 +1802,10 @@ class FTS5Backend:
         stored_hashes = _manifest_hashes(stored)
         added, changed, removed = _compute_delta(current_hashes, stored_hashes)
 
+        # The file's time is what says when the index was last brought up to date
+        # with the pages. Named files alone do not do that, so it is put back.
+        partial = _named_only(stored, prior, only_files) is not None and bool(prior)
+        built_ns = local.probe(db_path).mtime_ns if partial else None
         conn = _index_conn(cache_dir, read_only=False)
         try:
             conn.execute(self._CREATE_SQL)  # defensive: table may predate a wipe
@@ -1824,6 +1828,8 @@ class FTS5Backend:
             total = int(conn.execute("SELECT count(*) FROM wiki").fetchone()[0])
         finally:
             conn.close()
+        if built_ns is not None:
+            local.set_mtime("wiki_index", built_ns, cache_dir=cache_dir)
         _write_manifest(
             manifest_path,
             current_hashes,
@@ -2514,12 +2520,15 @@ def _publish_manifest(
     *,
     stats: dict[str, tuple[str, str]],
     last_full_rehash_at: float | None,
+    partial: bool = False,
 ) -> None:
     """Record a finished vector build (an atomic replace of the manifest).
 
     *built_at* is ``None`` for an as-of view, which says nothing about the live
     pages. A write that fails is reported, not raised: the index is built, and
-    raising would have every later start embed everything again.
+    raising would have every later start embed everything again. A *partial*
+    build, of named files only, is given the earlier *built_at* and clears no
+    recorded failure.
     """
     stamp = {} if built_at is None else {MANIFEST_BUILT_AT: built_at}
     try:
@@ -2531,11 +2540,13 @@ def _publish_manifest(
             last_full_rehash_at=last_full_rehash_at,
         )
     except (OSError, local.LocalRefusal) as exc:
-        if built_at is None:
+        if built_at is None and not partial:
             raise
+        if built_at is None:
+            return  # no earlier build on record: the next one lists everything
         record_unrecorded_build(cache_dir, type(exc).__name__, built_at)
         return
-    if built_at is not None:
+    if built_at is not None and not partial:
         clear_vector_failures(cache_dir)
 
 
@@ -3439,9 +3450,12 @@ class VectorBackend:
                 [rec for rec in current if rec[0] in reindex],
             )
         total = int(collection.count())
+        # Named files alone say nothing about the other pages: the time of the last
+        # build that listed them stands, and so does what it failed to do.
+        partial = _named_only(stored, prior, only_files) is not None and bool(prior)
         _publish_manifest(
             cache_dir,
-            now,
+            vector_built_at(cache_dir) if partial else now,
             current_hashes,
             {
                 "embedding_model": self.embedding_model,
@@ -3449,6 +3463,7 @@ class VectorBackend:
             },
             stats=current_stats,
             last_full_rehash_at=(now if stale else last_rehash),
+            partial=partial,
         )
         _write_generation(vector_dir)  # athenaeum#489: mark this rebuild for readers
         return total

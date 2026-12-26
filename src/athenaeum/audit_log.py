@@ -124,7 +124,8 @@ def canonical_argument_digest(args: Sequence[Any], kwargs: Mapping[str, Any]) ->
 #: What a requested uid must look like to be written for a read that returned no
 #: page: a minted uid. The argument is a caller's text, so anything else (a name,
 #: a number, a token) is left to the digest.
-_UID_SHAPE = re.compile(r"[0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{32}")
+#: At least one letter, so that a phone or card number is never taken for one.
+_UID_SHAPE = re.compile(r"(?=[0-9]*[a-f])(?:[0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{32})")
 
 
 def _json_answer(result: Any) -> Mapping[str, Any] | None:

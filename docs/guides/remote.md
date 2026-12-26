@@ -864,7 +864,7 @@ refusal that never reached a tool); a SHA-256 digest of the call's canonicalised
 arguments; the outcome (`ok`, `refused` or `error`); the result count; and the page
 uids that came back. A `read_entity` that gave no page (refused, failed or not
 found, the last with the reason `not_found` or `not_answered`) names the uid that
-was asked for in `requested_uid`, when it has the form of a minted uid. Queue listings
+was asked for in `requested_uid`, when it has the form of a minted uid with at least one letter in it. Queue listings
 name pages by name or file, so they record a uid only where an item carries one.
 `request_id` is the call's id, the same one its rows in the
 access decision log carry, so the two files join; it is `null` for a refusal that

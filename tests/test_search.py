@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import sys
 import threading
@@ -3553,3 +3555,148 @@ class TestStoreOpenedAboveTheWiki:
         assert [h[0] for h in FTS5Backend().query("lean", cache)] == ["lean-startup.md"]
         hits = KeywordBackend().query("lean", cache, wiki_store=_store_over(wiki.parent))
         assert [h[0] for h in hits] == ["lean-startup.md"]
+
+
+# -- a build that looks at named files only is not a fresh index ---------------
+
+
+def _indexed_store(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """``(knowledge, cache, a note's path)``: two pages, and a note not yet indexed."""
+    knowledge = tmp_path / "knowledge"
+    (knowledge / "wiki").mkdir(parents=True)
+    notes = knowledge / "raw" / "notes"
+    notes.mkdir(parents=True)
+    for name in ("first", "second"):
+        (knowledge / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\n---\n\nA page.\n", encoding="utf-8"
+        )
+    return knowledge, tmp_path / "cache", notes / "new.md"
+
+
+def _build(backend: Any, knowledge: Path, cache: Path, only: list[Path] | None = None) -> None:
+    from athenaeum.storage import facade_for
+
+    backend.build_index(
+        facade_for(knowledge),
+        cache,
+        indexed_roots=[knowledge / "raw" / "notes"],
+        full_rehash_max_age_days=float("inf"),
+        only_files=only,
+    )
+
+
+def _later_pages(knowledge: Path, note: Path) -> None:
+    """Somebody else writes a page, and then this writer its note."""
+    (knowledge / "wiki" / "elsewhere.md").write_text(
+        "---\nname: elsewhere\n---\n\nNot seen by a one-file build.\n", encoding="utf-8"
+    )
+    note.write_text("A note.\n", encoding="utf-8")
+
+
+class _FakeCollection:
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+
+    def add(self, ids: list[str], **_kwargs: Any) -> None:
+        self.ids.update(ids)
+
+    def get(self, ids: list[str], **_kwargs: Any) -> dict[str, list[str]]:
+        return {"ids": [i for i in ids if i in self.ids]}
+
+    def delete(self, ids: list[str]) -> None:
+        self.ids.difference_update(ids)
+
+    def count(self) -> int:
+        return len(self.ids)
+
+
+@pytest.fixture
+def fake_chromadb(monkeypatch: pytest.MonkeyPatch) -> _FakeCollection:
+    """A stand-in for chromadb: one collection that keeps the ids given to it."""
+    import types
+
+    collection = _FakeCollection()
+    client = types.SimpleNamespace(
+        create_collection=lambda *_a, **_k: collection,
+        get_collection=lambda *_a, **_k: collection,
+    )
+    chromadb = types.ModuleType("chromadb")
+    def persistent(path: str, **_kwargs: Any) -> Any:
+        os.makedirs(path, exist_ok=True)
+        Path(path, "chroma.sqlite3").touch()  # what says a collection is there
+        return client
+
+    chromadb.PersistentClient = persistent  # type: ignore[attr-defined]
+    client_module = types.ModuleType("chromadb.api.client")
+    client_module.SharedSystemClient = types.SimpleNamespace(  # type: ignore[attr-defined]
+        clear_system_cache=lambda: None
+    )
+    for name, module in (
+        ("chromadb", chromadb),
+        ("chromadb.api", types.ModuleType("chromadb.api")),
+        ("chromadb.api.client", client_module),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(VectorBackend, "_get_chromadb", lambda _self: chromadb)
+    monkeypatch.setattr(VectorBackend, "_embedding_function", lambda _self: None)
+    return collection
+
+
+def test_a_one_file_vector_build_is_not_a_fresh_index(
+    tmp_path: Path, fake_chromadb: _FakeCollection
+) -> None:
+    from athenaeum.hook_status import unresolved_vector_failures, vector_built_at
+    from athenaeum.search import _record_vector_failure, vector_refresh_needed
+
+    knowledge, cache, note = _indexed_store(tmp_path)
+    _build(VectorBackend(), knowledge, cache)
+    built = vector_built_at(cache)
+    assert built is not None
+    _record_vector_failure(cache, "vector_refresh_failed", RuntimeError("boom"))
+    time.sleep(1.1)  # the freshness rule compares whole seconds
+    _later_pages(knowledge, note)
+
+    _build(VectorBackend(), knowledge, cache, only=[note])
+
+    assert "notes/new.md" in fake_chromadb.ids
+    assert "elsewhere.md" not in fake_chromadb.ids
+    assert vector_built_at(cache) == built
+    assert [r["event"] for r in unresolved_vector_failures(cache)] == ["vector_refresh_failed"]
+    assert vector_refresh_needed(cache, note.stat().st_mtime)
+
+    _build(VectorBackend(), knowledge, cache)  # the control: a build that lists
+
+    assert "elsewhere.md" in fake_chromadb.ids
+    assert unresolved_vector_failures(cache) == []
+    assert vector_built_at(cache) > built
+
+
+def test_a_one_file_fts5_build_keeps_the_index_file_time(tmp_path: Path) -> None:
+    knowledge, cache, note = _indexed_store(tmp_path)
+    _build(FTS5Backend(), knowledge, cache)
+    index = cache / "wiki-index.db"
+    os.utime(index, (1_000_000, 1_000_000))
+    _later_pages(knowledge, note)
+
+    _build(FTS5Backend(), knowledge, cache, only=[note])
+    assert int(index.stat().st_mtime) == 1_000_000
+
+    _build(FTS5Backend(), knowledge, cache)
+    assert int(index.stat().st_mtime) > 1_000_000
+
+
+def test_a_one_file_build_lists_when_a_page_has_no_recorded_time(tmp_path: Path) -> None:
+    """Taken for complete, that manifest would drop the page from the index."""
+    knowledge, cache, note = _indexed_store(tmp_path)
+    _build(FTS5Backend(), knowledge, cache)
+    manifest = cache / "fts5-manifest.json"
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    del record["stats"]["second.md"]
+    manifest.write_text(json.dumps(record), encoding="utf-8")
+    note.write_text("A note.\n", encoding="utf-8")
+
+    _build(FTS5Backend(), knowledge, cache, only=[note])
+
+    with sqlite3.connect(cache / "wiki-index.db") as conn:
+        names = {row[0] for row in conn.execute("SELECT filename FROM wiki")}
+    assert names == {"first.md", "second.md", "notes/new.md"}

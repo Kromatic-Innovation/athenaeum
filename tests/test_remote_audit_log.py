@@ -759,3 +759,12 @@ def test_a_read_that_gave_no_page_names_the_one_asked_for(outcome: str) -> None:
 
     assert record["requested_uid"] == "ab12cd34"
     assert record["page_uids"] == []
+
+
+@pytest.mark.parametrize("number", ["41555501", "4111111111111111", "0" * 32])
+def test_a_number_is_never_written_as_the_uid_asked_for(number: str) -> None:
+    record = build_audit_record(
+        tool_name="read_entity", outcome="refused", args=(), kwargs={"uid": number}
+    )
+
+    assert "requested_uid" not in record
