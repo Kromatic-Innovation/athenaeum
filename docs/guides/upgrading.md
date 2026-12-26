@@ -74,6 +74,10 @@ and were not written by you.
 
 ## I want to upgrade to 0.37.0
 
+Run `athenaeum doctor` after the upgrade, then work through each section below that
+applies to you. The full list of steps is the 0.37.0 "Upgrading from 0.36.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0370---2026-12-26).
+
 **If you pass `--wiki-root`.** It must name the store's `wiki/` folder or the root of a
 surface declared in `athenaeum.yaml`. Every command refuses any other folder before it
 does anything. `dedupe persons` and `pii-restore` act on the store's own wiki, so they
@@ -82,6 +86,29 @@ that is a link to somewhere else is refused; make it a real folder. That goes fo
 default `wiki/` as well: `run` and `drain` refuse it when it is a link, with or without
 `--wiki-root`. `run` and `drain` also
 need a surface to sit directly under the knowledge directory.
+
+**If your `storage:` settings are invalid.** Read-only commands, dry runs and the Claude
+Code hooks used to work around them. They now stop: a command exits non-zero with the
+reason, and a hook skips its work and shows one line. `athenaeum doctor` reports the
+problem as a failed `knowledge_store` check.
+
+**If your cache directory is inside the knowledge directory.** `athenaeum recall` refuses
+it, as `run` and `storage migrate` already did. Move `--cache-dir` or
+`ATHENAEUM_CACHE_DIR` somewhere else.
+
+**If you copied an example shell hook** (`session-start-recall.sh` or `rebuild-index.sh`).
+Copy it again. The old copy imports a function that is gone.
+
+**If something acts on the exit code of a run.** A run that its deadline stopped after the
+compile now exits `75`, not `0`. Nothing is lost: the next run continues. See
+[Exit codes](../reference/exit-codes.md).
+
+**If your `access:` policy has an `operator:` line.** It may now cover a remote sign-in; see
+[what `operator:` does now](#i-want-to-know-what-operator-in-my-access-policy-does-now).
+
+**If your `access:` policy names more than one principal.** Files that other programs put
+under `raw/` are held until `access.drops` says whose they are; see
+[Moving to an access policy](access-migration.md).
 
 ## I call `athenaeum.run` from my own code
 
