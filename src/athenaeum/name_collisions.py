@@ -76,6 +76,7 @@ from athenaeum.pending_merges import (
 from athenaeum.prior_rulings import all_pairs_rejection_lapsed, load_prior_rulings, match_rulings
 from athenaeum.registry import collect_handles, identity_handle_keys
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
+from athenaeum.stuck_ledger import load_uncompared_names, write_uncompared_names
 from athenaeum.t1_census import T1_UNSCREENED_NAME_COLLISION, get_t1_census
 
 #: Storage failures that mean "this page could not be read" (the old ``OSError`` branches).
@@ -340,7 +341,10 @@ def _normalize_body(body: str) -> str:
 
 
 def scan_name_collisions(
-    store: storage.StorageFacade, *, location: str | None = None
+    store: storage.StorageFacade,
+    *,
+    location: str | None = None,
+    into: list[CollisionPage] | None = None,
 ) -> list[NameCollision]:
     """Scan the store's wiki for pages that share a ``(name, type)`` key.
 
@@ -390,10 +394,11 @@ def scan_name_collisions(
 
     Returns only groups with more than one page, fully deterministically
     ordered: pages within a group sorted by path, and groups themselves
-    sorted by ``(name, type)``.
+    sorted by ``(name, type)``. With *into*, every live named page read is
+    appended to it.
     """
     wiki_path = store.directory("wiki", location=location)
-    groups: dict[tuple[str, str | None], list[CollisionPage]] = {}
+    pages: list[CollisionPage] = [] if into is None else into
     view = dir_view(wiki_path)
     names = sorted(
         m.key.name
@@ -426,10 +431,13 @@ def scan_name_collisions(
         page_type = resolve_page_type(meta)
         entry_type = page_type if page_type else None
 
-        key = (name.strip().lower(), entry_type)
-        groups.setdefault(key, []).append(
+        pages.append(
             CollisionPage(path=fpath, uid=uid, name=name, type=entry_type, body=body)
         )
+    groups: dict[tuple[str, str | None], list[CollisionPage]] = {}
+    for page in pages:
+        key = (page.name.strip().lower(), page.type)
+        groups.setdefault(key, []).append(page)
 
     collisions: list[NameCollision] = []
     for (_name_key, type_key), pages in groups.items():
@@ -1253,3 +1261,109 @@ def resolve_name_collisions(
         **({"edited_left": edited_left} if edited_left else {}),
         **({"not_reached": not_reached} if not_reached else {}),
     }
+
+
+#: Rationale of a pair found for a page that was created without a name comparison.
+_UNCOMPARED_RATIONALE_PREFIX = "athenaeum#4190 late duplicate-name check"
+
+
+def queue_uncompared_names(
+    store: storage.StorageFacade,
+    *,
+    embedder: Callable[[list[str]], Any],
+    config: dict[str, Any] | None = None,
+    location: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, int]:
+    """Compare each page created while names could not be compared (athenaeum#4190).
+
+    The closest near name of the same type is queued for a person as a proposed
+    merge; nothing is merged here and no model is asked. A page stays on the
+    list until the embedder answers for it.
+    """
+    from athenaeum.entity_resolution import (
+        NoMatch,
+        SubjectPage,
+        normalize_name,
+        resolve_same_subject,
+    )
+
+    waiting = load_uncompared_names(store, location)
+    if not waiting:
+        return {}
+    pages: list[CollisionPage] = []
+    scan_name_collisions(store, location=location, into=pages)
+    rulings = load_prior_rulings(store, location=location)
+    cooldown_days = resolve_rejected_merge_cooldown_days(config)
+    done: list[str] = []
+    queued = 0
+    # Two new pages close to each other are one proposal, not one each way.
+    queued_pairs: set[frozenset[str]] = set()
+    for uid in list(waiting):
+        if should_stop is not None and should_stop():
+            break
+        new = next((p for p in pages if p.uid == uid), None)
+        if new is None:
+            done.append(uid)
+            continue
+        others = {
+            p.path: p
+            for p in pages
+            if p.type == new.type
+            and p.path != new.path
+            # The exact-name scan already covers an identical name.
+            and p.name.strip().lower() != new.name.strip().lower()
+        }
+        near: list[tuple[SubjectPage, float]] = []
+
+        def closest(_candidate: SubjectPage, top: Any) -> NoMatch:
+            near.extend(top[:1])
+            return NoMatch()
+
+        if others:
+            names = [new.name, *(p.name for p in others.values())]
+            if embedder([normalize_name(n) for n in names]) is None:
+                break
+            resolve_same_subject(
+                new.name,
+                [SubjectPage(name=p.name, path=path) for path, p in others.items()],
+                embedder=embedder,
+                confirm=closest,
+                config=config,
+            )
+        for subject, score in near:
+            found = others[subject.path]  # type: ignore[index]
+            merges_path = new.path.parent / "_pending_merges.md"
+            sources = [str(found.path), str(new.path)]
+            if match_rulings(rulings, sources, cooldown_days=cooldown_days).in_force:
+                continue
+            if frozenset(sources) in queued_pairs:
+                continue
+            queued_pairs.add(frozenset(sources))
+            pair = NameCollision(name=found.name, type=new.type, pages=(found, new))
+            draft = _merged_draft(pair, found, config)
+            rationale = (
+                f"{_UNCOMPARED_RATIONALE_PREFIX}: {new.name!r} was created while "
+                f"names could not be compared, and is close to {found.name!r}."
+            )
+            if draft.dropped:
+                rationale += f" {DROPPED_FIELDS_MARKER} {json.dumps(list(draft.dropped))}."
+            write_pending_merge(
+                merges_path,
+                merge_target_name=found.path.stem,
+                display_name=found.name,
+                sources=sources,
+                rationale=rationale + digest_sentence(draft.text),
+                draft_merged_body=draft.text,
+                confidence=score,
+                write_kind=None,
+                store=store,
+                location=location,
+            )
+            queued += 1
+        done.append(uid)
+    if done:
+        for uid in done:
+            waiting.pop(uid, None)
+        write_uncompared_names(store, waiting, location)
+    return {"compared": len(done), "queued": queued, "waiting": len(waiting)}
