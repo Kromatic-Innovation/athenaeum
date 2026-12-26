@@ -69,6 +69,7 @@ import sys
 
 from athenaeum._cli_shared import (
     EXIT_LOCK_HELD,  # noqa: F401 — re-exported for `from athenaeum.cli import EXIT_LOCK_HELD`
+    absolute_knowledge_root,
     command_name,
     disabled_noop,
     lock_held_exit,
@@ -701,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
         parser = build_parser()
 
     args = parser.parse_args(argv)
+    absolute_knowledge_root(args)
 
     if args.command is None:
         parser.print_help()

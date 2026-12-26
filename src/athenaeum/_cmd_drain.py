@@ -113,7 +113,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
         _acquire_or_exit,
         _refuse_external_raw_root,
         _refuse_external_wiki_root,
-        wiki_root_location,
+        compile_wiki_location,
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import (
@@ -149,7 +149,9 @@ def cmd_drain(args: argparse.Namespace) -> int:
     # before anything is spent.
     wiki_location: str | None = None
     if args.wiki_root is not None:
-        wiki_location = wiki_root_location("drain", facade_for(knowledge_root, config), wiki_root)
+        wiki_location = compile_wiki_location(
+            "drain", facade_for(knowledge_root, config), wiki_root
+        )
         if wiki_location is None:
             return 1
 

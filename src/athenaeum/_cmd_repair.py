@@ -227,6 +227,16 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_parser.set_defaults(func=cmd_repair)
 
 
+def _wiki_root_refused(args: argparse.Namespace, store: StorageFacade) -> bool:
+    """Whether a ``--wiki-root`` is no location of the store, for a mode that reads no wiki.
+
+    The modes that do read it check it in :func:`_repair_wiki_store`.
+    """
+    if getattr(args, "wiki_root", None) is None:
+        return False
+    return wiki_root_location("repair", store, args.wiki_root) is None
+
+
 def _repair_wiki_store(
     args: argparse.Namespace,
 ) -> tuple[StorageFacade, str | None, RunLock | None] | int:
@@ -292,12 +302,6 @@ def cmd_repair(args: argparse.Namespace) -> int:
     )
     if refused_wiki is not None:
         return refused_wiki
-    # athenaeum#3919: also checked once, for the modes that never read the wiki.
-    if getattr(args, "wiki_root", None) is not None:
-        store = facade_for(local.probe(args.knowledge_root.expanduser()).resolved)
-        if wiki_root_location("repair", store, args.wiki_root) is None:
-            return 1
-
     # Source-backfill (issue athenaeum#328) reads the scope-indexed auto-memory tree, not
     # the wiki, so it branches BEFORE the wiki_root resolution below.
     if getattr(args, "backfill_sources", False):
@@ -447,6 +451,8 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
+    if _wiki_root_refused(args, storage.facade_for(knowledge_root)):
+        return 1
     auto_memory_root = knowledge_root / "raw" / "auto-memory"
     if not local.probe(auto_memory_root).is_dir:
         print(f"Auto-memory root not found: {auto_memory_root}", file=sys.stderr)
@@ -548,6 +554,8 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config, record_destination
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
+    if _wiki_root_refused(args, storage.facade_for(knowledge_root)):
+        return 1
     cfg = load_config(knowledge_root)
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
@@ -755,6 +763,8 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
+    if _wiki_root_refused(args, storage.facade_for(knowledge_root)):
+        return 1
     cfg = load_config(knowledge_root)
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared

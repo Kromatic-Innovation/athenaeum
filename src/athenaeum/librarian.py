@@ -3229,13 +3229,29 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
+def _settings_with_location(
+    config: dict[str, Any], held: dict[str, Any], location: str | None
+) -> dict[str, Any]:
+    """*config*, declaring *location* as *held* does when *config* does not declare it."""
+    declared = ((held.get("storage") or {}).get("adapters") or {}).get(location)
+    storage_block = config.get("storage") or {}
+    adapters = storage_block.get("adapters") or {}
+    if declared is None or location in adapters:
+        return config
+    return {
+        **config,
+        "storage": {**storage_block, "adapters": {**adapters, location: declared}},
+    }
+
+
 def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """Run *fn* while the knowledge root is also open with the call's own ``config``.
 
     *fn* writes through the store it is given, and its ``config`` is a second source of
     refusals: a write that either one denies is refused, as for a ``read_only`` surface
     (athenaeum#3919). A write by path asks every store that is open on its location, so
-    the call's policy is enforced by holding a store opened with it for the call.
+    a ``config`` that differs from the store's is enforced by holding a store opened
+    with it for the call.
     """
     signature = inspect.signature(fn)
 
@@ -3244,8 +3260,15 @@ def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         from athenaeum.store_decisions import open_store_scope
 
         given = signature.bind(*args, **kwargs).arguments
-        root = _compile_wiki(given.get("store"), given.get("wiki_location"))[2]
-        with open_store_scope(root, given.get("config")):
+        store, location = given.get("store"), given.get("wiki_location")
+        root = _compile_wiki(store, location)[2]
+        config = given.get("config")
+        if config is None:
+            config = load_config(root)
+        held = getattr(store, "_config", None) or {}
+        if config == held:
+            return fn(*args, **kwargs)
+        with open_store_scope(root, _settings_with_location(config, held, location)):
             return fn(*args, **kwargs)
 
     return wrapper

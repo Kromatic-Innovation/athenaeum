@@ -113,14 +113,58 @@ def _refuse_external_wiki_root(
         return 1
     if wiki_arg is None or store_arg is None:
         return None
-    return _refuse_outside_store(
-        command,
-        "--wiki-root",
-        wiki_arg,
-        store_arg,
+    advice = (
         "One store owns one wiki: pass a --wiki-root inside the knowledge root, or omit "
-        "it to use <knowledge-root>/wiki.",
+        "it to use <knowledge-root>/wiki."
     )
+    target = _link_target(wiki_arg)
+    if target is not None:
+        advice = f"{wiki_arg} is a link to {target}. {advice}"
+    return _refuse_outside_store(command, "--wiki-root", wiki_arg, store_arg, advice)
+
+
+def absolute_knowledge_root(args: argparse.Namespace) -> None:
+    """Make the knowledge root on *args* absolute, once for every command (athenaeum#4277).
+
+    A store knows its locations by absolute path, so a root given relative to the
+    working folder (or with ``~``) is expanded before any command sees it. Symlinks are
+    left as written, as for an absolute root.
+    """
+    for attr in ("knowledge_root", "path"):
+        given = getattr(args, attr, None)
+        if isinstance(given, Path):
+            setattr(args, attr, given.expanduser().absolute())
+
+
+def _link_target(folder: Path) -> Path | None:
+    """Where *folder* leads when it is itself a link, else ``None``."""
+    try:
+        probed = local.probe(Path(folder).expanduser())
+    except RuntimeError:  # a link loop, which Python before 3.13 raises on
+        return None
+    return probed.resolved if probed.is_symlink else None
+
+
+def compile_wiki_location(command: str, store: storage.StorageFacade, folder: Path) -> str | None:
+    """:func:`wiki_root_location` for a command that compiles into the folder.
+
+    A run reads the schema and names pages from the wiki's parent folder, so it also
+    refuses a surface that is not directly under the knowledge root.
+    """
+    location = wiki_root_location(command, store, folder)
+    if location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return location
+    beside = local.probe(Path(folder).expanduser()).resolved.parent / "wiki"
+    try:
+        storage.location_of(store, beside, "wiki")
+    except TypeError:
+        print(
+            f"error: `{command}` --wiki-root {folder} is not directly under the knowledge "
+            "root, so nothing can be compiled into it.",
+            file=sys.stderr,
+        )
+        return None
+    return location
 
 
 def wiki_root_location(command: str, store: storage.StorageFacade, folder: Path) -> str | None:
@@ -130,11 +174,26 @@ def wiki_root_location(command: str, store: storage.StorageFacade, folder: Path)
     (athenaeum#3919). Any other folder prints why and gives ``None``. Call it right after
     the store opens, before any work.
     """
+    target = _link_target(folder)
     try:
-        return storage.location_of(store, Path(folder).expanduser(), "wiki")
+        location = storage.location_of(store, Path(folder).expanduser(), "wiki")
     except TypeError as exc:
-        print(f"error: `{command}` --wiki-root: {exc}", file=sys.stderr)
-        return None
+        why = str(exc) if target is None else _link_refusal(folder, target)
+    else:
+        # The store's own wiki/ is never reached through a link: the files backend
+        # refuses one part way through a command.
+        if target is None or location != storage.DEFAULT_ADAPTER_NAME:
+            return location
+        why = _link_refusal(folder, target)
+    print(f"error: `{command}` --wiki-root: {why}", file=sys.stderr)
+    return None
+
+
+def _link_refusal(folder: Path, target: Path) -> str:
+    return (
+        f"{folder} is a link to {target}. A linked wiki folder is not accepted: make it a "
+        "real folder."
+    )
 
 
 class RawRootOutsideStore(ValueError):

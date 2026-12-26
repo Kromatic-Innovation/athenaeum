@@ -526,3 +526,68 @@ def test_a_tier0_write_the_call_config_denies_is_refused(tmp_path: Path, exit_: 
             config=call,
         )
     assert {p.name: p.read_bytes() for p in (root / "wiki").glob("*.md")} == pages
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_a_call_config_that_does_not_declare_the_surface_still_compiles_into_it(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    surface = root / "shared"
+    surface.mkdir()
+    held = {
+        "storage": {
+            "history": "none",
+            "adapters": {"shared": {"backing_store": "markdown", "surface_root": "shared"}},
+        }
+    }
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "---\nuid: pt1\ntype: concept\nname: Passthrough Page\n---\nBody.\n", encoding="utf-8"
+    )
+    store = storage.open_facade(held, root)
+    try:
+        reader = store.content_reader()
+        result = process_one(
+            RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader),
+            storage.load_entity_index(store, reader=reader, location="shared"),
+            store,
+            MagicMock(),
+            ["concept"],
+            [],
+            ["internal"],
+            usage=TokenUsage(),
+            config={"storage": {"history": "none"}},
+            wiki_location="shared",
+        )
+    finally:
+        storage.close_facade(store)
+    assert [e.name for e in result.created] == ["Passthrough Page"]
+
+
+@pytest.mark.usefixtures("_no_embedder")
+def test_no_call_config_reads_the_denial_in_athenaeum_yaml(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        json.dumps(_config_granting(["read"])), encoding="utf-8"
+    )
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "---\nuid: pt1\ntype: concept\nname: Passthrough Page\n---\nBody.\n", encoding="utf-8"
+    )
+    with _held(root, None) as store, pytest.raises(AccessDenied):
+        reader = store.content_reader()
+        process_one(
+            RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader),
+            wiki_index(root / "wiki", reader=reader),
+            store,
+            MagicMock(),
+            ["concept"],
+            [],
+            ["internal"],
+            usage=TokenUsage(),
+            config=None,
+        )
+    assert _pages(root) == []

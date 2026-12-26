@@ -10,14 +10,17 @@ nothing written to either directory).
 
 from __future__ import annotations
 
+import argparse
 import os
+import re
 from pathlib import Path
 
 import pytest
 
 from athenaeum import storage
-from athenaeum._cli_shared import _refuse_external_wiki_root
-from athenaeum.cli import main
+from athenaeum._cli_shared import _refuse_external_wiki_root, absolute_knowledge_root
+from athenaeum.cli import build_parser, main
+from tests.test_batch_mode import _FakeClient, _scripted_responder
 
 _MESSAGE = "One store owns one wiki"
 _NO_LOCATION = "is not the wiki/ folder of the store"
@@ -361,3 +364,150 @@ def test_knowledge_root_alone_opens_no_other_store(
 
     assert opened and set(opened) == {root.resolve()}
     assert _pages_of(default_store) == default_before
+
+
+def _leaf_commands(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> list[tuple]:
+    """``(command words, parser)`` of every command that takes a knowledge root."""
+    found: list[tuple] = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, sub in action.choices.items():
+                found += _leaf_commands(sub, (*path, name))
+    if {"--path", "--knowledge-root"} & set(parser._option_string_actions):
+        found.append((path, parser))
+    return found
+
+
+def test_every_knowledge_root_option_is_made_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative, ``~`` and a trailing slash, for every command that has the option
+    (athenaeum#4277)."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    spellings = {
+        "k": tmp_path / "k",
+        "k/": tmp_path / "k",
+        "~/k": tmp_path / "home" / "k",
+        str(tmp_path / "k") + "/": tmp_path / "k",
+    }
+    commands = _leaf_commands(build_parser())
+    assert len(commands) > 100
+    for words, parser in commands:
+        options = parser._option_string_actions
+        action = options.get("--knowledge-root") or options["--path"]
+        for given, expected in spellings.items():
+            args = argparse.Namespace(**{action.dest: action.type(given)})
+            absolute_knowledge_root(args)
+            assert getattr(args, action.dest) == expected, (words, given)
+
+
+_RELATIVE = ["run", "drain", "dedupe-persons", "pii-restore", "surface-divergence", "repair"]
+
+
+@pytest.mark.parametrize("spelling", ["second", "second/", "~/second"])
+@pytest.mark.parametrize("command", _RELATIVE)
+def test_a_relative_knowledge_root_gives_the_absolute_result(
+    command: str,
+    spelling: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    root = _person_store(tmp_path / "second")
+    absolute = main([*_ROOT_ONLY[command], str(root)])
+    capsys.readouterr()
+
+    assert main([*_ROOT_ONLY[command], spelling]) == absolute
+
+
+@pytest.mark.parametrize("mode", [[], ["--dry-run"], ["--batch"]], ids=["live", "dry", "batch"])
+def test_run_writes_the_same_keys_for_a_relative_root(
+    mode: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setattr(
+        "athenaeum.entity_resolution.embed_texts", lambda texts: [[1.0, 0.0] for _ in texts]
+    )
+    monkeypatch.setattr("anthropic.Anthropic", lambda *a, **k: _FakeClient(_scripted_responder))
+    written: list[list[str]] = []
+    for spelled in ("relative", "absolute"):
+        base = tmp_path / spelled
+        root = _person_store(base / "kb")
+        note = root / "raw" / "sessions" / "20261201T000000Z-aaaa0001.md"
+        note.parent.mkdir()
+        note.write_text("Standalone fact about WidgetA gadget.\n", encoding="utf-8")
+        monkeypatch.chdir(base)
+        given = "kb" if spelled == "relative" else str(root)
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(base / "cache"))
+
+        assert main(["run", *mode, "--knowledge-root", given]) == 0
+
+        written.append(
+            sorted(
+                re.sub(r"[0-9a-f]{16}-", "", str(p.relative_to(root)))
+                for p in root.rglob("*")
+                if p.is_file()
+            )
+        )
+    assert written[0] == written[1]
+
+
+@pytest.mark.parametrize("command", ["repair", "run"])
+@pytest.mark.parametrize("target", ["inside", "outside"])
+def test_a_linked_wiki_folder_is_named_as_a_link(
+    target: str, command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, wiki, outside = _layout(tmp_path)
+    other = root / "other" if target == "inside" else outside
+    other.mkdir(exist_ok=True)
+    wiki.rmdir()
+    wiki.symlink_to(other, target_is_directory=True)
+
+    assert main(_argv(command, root, wiki)) == 1
+
+    err = capsys.readouterr().err
+    assert f"is a link to {other.resolve()}" in err
+    assert "Pass <knowledge-root>/wiki" not in err
+
+
+def test_dedupe_persons_names_a_default_wiki_that_is_a_link(
+    tmp_path: Path, default_store: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wiki = default_store / "wiki"
+    wiki.rename(default_store / "pages")
+    wiki.symlink_to(default_store / "pages", target_is_directory=True)
+
+    assert main(["dedupe", "persons", "--find"]) == 1
+
+    assert f"is a link to {(default_store / 'pages').resolve()}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["run", "drain"])
+def test_a_surface_that_cannot_be_compiled_into_is_refused_before_any_write(
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    root, _wiki, _outside = _layout(tmp_path)
+    surface = root / "kb" / "shared"
+    surface.mkdir(parents=True)
+    (root / "raw" / "sessions").mkdir()
+    (root / "raw" / "sessions" / "20261201T000000Z-aaaa0001.md").write_text("A note.\n")
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n    shared:\n"
+        "      backing_store: markdown\n      surface_root: kb/shared\n",
+        encoding="utf-8",
+    )
+    before = _pages_of(root)
+    argv = [a for a in _argv(command, root, surface) if a != "--dry-run"]
+
+    assert main(argv) == 1
+
+    assert "is not directly under the knowledge root" in capsys.readouterr().err
+    assert _pages_of(root) == before

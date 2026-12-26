@@ -26,8 +26,8 @@ from athenaeum._cli_shared import (
     _positive_int,
     _refuse_external_raw_root,
     _refuse_external_wiki_root,
+    compile_wiki_location,
     refresh_index_after_run,
-    wiki_root_location,
 )
 from athenaeum.logconf import configure_logging
 from athenaeum.registry import upgrade_body_email_index
@@ -349,7 +349,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         return refused_raw
     # athenaeum#3919: the run's store, opened from its settings (athenaeum#4109).
     store = storage.facade_for(knowledge_root)
-    if args.wiki_root is not None and wiki_root_location("run", store, args.wiki_root) is None:
+    if args.wiki_root is not None and (
+        compile_wiki_location("run", store, args.wiki_root) is None
+    ):
         return 1
     _warn_removed_config_keys(store)
     # athenaeum#3305: a removed access setting still set refuses the run.

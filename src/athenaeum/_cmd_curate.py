@@ -215,9 +215,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     # and no store is made over a bare folder any more.
     # A surface is not the store's own wiki either, whatever its folder is named.
     if wiki_root.name != "wiki" or location not in (None, DEFAULT_ADAPTER_NAME):
+        named_folder = (wiki_arg or Path("~/knowledge/wiki")).expanduser()
+        advice = "pass --wiki-root <knowledge-root>/wiki."
+        if _local_storage.probe(named_folder).is_symlink:
+            advice = (
+                f"{named_folder} is a link to {wiki_root}, and a linked wiki folder is not "
+                "accepted: make it a real folder."
+            )
         print(
             f"error: `dedupe persons` wiki folder {wiki_root} is not a store's wiki/ "
-            "folder: pass --wiki-root <knowledge-root>/wiki.",
+            f"folder: {advice}",
             file=sys.stderr,
         )
         return 1
