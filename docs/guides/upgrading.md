@@ -102,7 +102,7 @@ different locations are refused with a `PlacementConflictError` naming both; kee
 **If you pass `--wiki-root` or `--raw-root`, or set `KNOWLEDGE_RAW_PATH`.** Each must
 point inside the knowledge directory (`raw/` or a folder in it for raw intake).
 `athenaeum serve` is narrower: `KNOWLEDGE_RAW_PATH` must be `<path>/raw` itself, and
-`KNOWLEDGE_WIKI_PATH` must be `<path>/wiki` or the root of a surface that holds pages. Intake kept
+`KNOWLEDGE_WIKI_PATH` must be `<path>/wiki` or the root of a surface that holds pages directly under `<path>`. Intake kept
 elsewhere is linked under `raw/` and listed in `storage.intake_roots`.
 
 **If your own Python code writes into a knowledge directory.** Open the store first
