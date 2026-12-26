@@ -899,6 +899,24 @@ def _failure_detail(exc: BaseException) -> str:
     return f": {exc}"
 
 
+#: The tools whose answers are the store's own words, never rewritten. Each words
+#: its own answers about the server's disk.
+_CONTENT_TOOLS = frozenset({"recall", "read_entity", "enumerate_entities"})
+
+
+def _without_server_paths(value: Any, roots: Sequence[tuple[str, str]]) -> Any:
+    """*value* with each root of *roots* replaced, in every string it holds."""
+    if isinstance(value, str):
+        for root, shown in roots:
+            value = value.replace(root + "/", shown).replace(root, shown or ".")
+        return value
+    if isinstance(value, dict):
+        return {k: _without_server_paths(v, roots) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_server_paths(v, roots) for v in value]
+    return value
+
+
 def _is_unexpected_failure(exc: BaseException) -> bool:
     """Whether *exc* is a failure nobody wrote a message for.
 
@@ -1092,7 +1110,8 @@ def recall_search(
     top_k = min(top_k, _MAX_TOP_K)
 
     if not local.probe(wiki_path).is_dir:
-        return f"Wiki directory not found at {wiki_path}."
+        where = "" if _REMOTE_CALL.get() else f" at {wiki_path}"
+        return f"Wiki directory not found{where}."
 
     # Issue athenaeum#907: a handle-shaped query (an address, or a registry
     # handle framed as a question) answers by exact reverse lookup rather than
@@ -1250,7 +1269,11 @@ def entity_read(
             reader=content_reader_for(knowledge_path, store_config),
         )
     except AmbiguousPageUidError as exc:
-        return json.dumps({"ok": False, "error": str(exc)}, indent=2)
+        error = str(exc)
+        if _REMOTE_CALL.get():  # athenaeum#4229: the text names files on this disk
+            log.error("a remote call failed: %s", exc)
+            error = f"uid {uid!r} resolves to pages on more than one indexed surface"
+        return json.dumps({"ok": False, "error": error}, indent=2)
     page_path = entity_index.get_by_uid(uid)
     if page_path is None:
         # athenaeum#1394: EntityIndex only scans `wiki_root`, so a `type:
@@ -2334,7 +2357,7 @@ def _recall_via_backend(
         # athenaeum#489: a degraded/unavailable index must surface as an explicit,
         # actionable error — never as silently-wrong flat-scored hits.
         return (
-            f"recall index unavailable: {exc} "
+            f"recall index unavailable{_failure_detail(exc)} "
             "Rebuild it with `athenaeum reindex` and retry."
         )
 
@@ -3461,7 +3484,7 @@ def remember_write(
             knowledge_root=store_root,
         )
     except SensitivityRoutingError as exc:
-        return f"Error: value routing failed, nothing was written: {exc}"
+        return f"Error: value routing failed, nothing was written{_failure_detail(exc)}"
 
     replaced_notes: list[str] = []
     # athenaeum#3293: the engine writes `athenaeum_source`; a caller's own is dropped, and
@@ -4806,7 +4829,8 @@ def create_server(
                 with _acting_as(caller), _access.authorizing():
                     _refuse_remote_without_right(context, caller)
                     try:
-                        return await call_next(context)
+                        result = await call_next(context)
+                        return _as_answered(context, result)
                     except Exception as exc:
                         # The framework wraps what a tool raised; a refusal is
                         # found in the chain. Its text names a location and a
@@ -4820,16 +4844,34 @@ def create_server(
                         if _over_http() and _is_unexpected_failure(exc) and not _is_refusal(exc):
                             from fastmcp.exceptions import ToolError
 
+                            # FastMCP has logged the traceback already.
                             log.error(
-                                "tool %r failed for a remote caller",
+                                "tool %r failed for a remote caller: %s",
                                 getattr(context.message, "name", None),
-                                exc_info=exc,
+                                exc,
                             )
                             raise ToolError(REMOTE_TOOL_FAILED) from None
                         raise
             finally:
                 _REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _as_answered(context: Any, result: Any) -> Any:
+        """*result* as sent: a remote caller is shown no path on this disk (athenaeum#4229)."""
+        if not _over_http() or getattr(context.message, "name", None) in _CONTENT_TOOLS:
+            return result
+        roots: list[tuple[str, str]] = []
+        for root, shown in ((_knowledge_root, ""), (cache_dir, "<cache>/")):
+            if root is not None:
+                found = {str(Path(root)), str(local.probe(root).resolved)}
+                roots.extend((text, shown) for text in found if text not in (".", "/"))
+        roots.sort(key=lambda item: len(item[0]), reverse=True)
+        for block in result.content:
+            if isinstance(getattr(block, "text", None), str):
+                block.text = _without_server_paths(block.text, roots)
+        if result.structured_content is not None:
+            result.structured_content = _without_server_paths(result.structured_content, roots)
+        return result
 
     def _is_refusal(exc: BaseException | None) -> bool:
         """Whether *exc*, or anything it was raised from, is the store refusing the caller."""

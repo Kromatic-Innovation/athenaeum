@@ -976,3 +976,121 @@ def test_a_refusal_inside_a_tool_is_told_from_a_failure(
     (line,), _ = _audited(tmp_path, issuer, "read_entity", **_READ)
 
     assert (line["outcome"], line["reason"]) == (outcome, reason)
+
+
+def _wide_server(tmp_path: Path, knowledge: Path, issuer: _FakeIssuer, monkeypatch: Any) -> Any:
+    """A server whose remote caller holds every right the recipe can give."""
+    from tests import test_access_scan_rows as rows
+
+    config = _person_config()
+    del config["access"]
+    monkeypatch.setattr(rows, "_person_config", lambda: config)
+    return _server(tmp_path, knowledge, issuer)
+
+
+def test_no_answer_of_a_tool_holds_a_path_of_the_server(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _wide_server(tmp_path, _people(tmp_path, FEW), issuer, monkeypatch)
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (name, {}) for name in _every_tool(app, issuer)
+    ]
+    calls += [
+        ("remember", {"content": "A note."}),
+        ("recall", {"query": "Person"}),
+        ("raise_decision", {"question": "Which?", "source": "test", "entity": "p001"}),
+        ("resolve_question", {"id": "nope", "answer": "yes"}),
+        ("resolve_merge", {"id": "nope", "decision": "approve"}),
+    ]
+
+    answers = [(name, _call(app, issuer, name, **args)) for name, args in calls]
+
+    saved = [text for name, (_, text) in answers if name == "remember" and "Saved" in text]
+    assert saved and saved[0].startswith("Saved to raw/"), answers
+    assert [(n, t) for n, (_, t) in answers if str(tmp_path) in t] == []
+
+
+def test_a_missing_wiki_folder_is_named_to_no_remote_caller(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    (knowledge / "wiki").rename(tmp_path / "moved")
+
+    assert _call(app, issuer, "recall", query="x") == (False, "Wiki directory not found.")
+
+
+@pytest.mark.parametrize("remote", [True, False], ids=["remote", "local"])
+def test_a_routing_error_is_told_to_the_local_caller_only(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    remote: bool,
+) -> None:
+    from athenaeum import storage
+
+    knowledge = _people(tmp_path, FEW)
+    server = _server(tmp_path, knowledge, issuer if remote else None)
+
+    def fail(*_a: Any, **_k: Any) -> Any:
+        raise storage.SensitivityRoutingError(f"cannot write {knowledge}/vault/a.md")
+
+    # setitem, not setattr: the name is resolved lazily, and an undone setattr would
+    # leave it set on the package for every later test.
+    monkeypatch.setitem(vars(storage), "screen_note_for_intake", fail)
+    content = "Mail p9@example.org."
+    if remote:
+        answer = _call(server, issuer, "remember", content=content)
+        assert answer == (False, "Error: value routing failed, nothing was written")
+    else:
+        assert "vault/a.md" in _local_call(server, "remember", content=content)[1]
+
+
+def test_a_refusal_keeps_its_words_on_an_install_without_a_policy(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastmcp.tools.function_tool import FunctionTool
+
+    from athenaeum import storage
+
+    app = _wide_server(tmp_path, _people(tmp_path, FEW), issuer, monkeypatch)
+
+    async def refuse(self: Any, arguments: Any) -> Any:
+        raise storage.AccessDenied("read", "vault", "not yours to read")
+
+    monkeypatch.setattr(FunctionTool, "run", refuse)
+
+    error, text = _call(app, issuer, "recall", query="x")
+
+    assert error is True
+    assert "not yours to read" in text
+
+
+def test_a_token_without_the_scope_is_told_so(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    from tests.test_mcp_oauth_resource_server import DEFAULT_READ_SCOPE, _mcp_client
+
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+
+    async def go() -> Any:
+        async with app.router.lifespan_context(app):
+            token = issuer.mint(sub=ALLOWED_SUBJECT, scope=DEFAULT_READ_SCOPE)
+            async with _mcp_client(app, token) as client:
+                return await client.call_tool(
+                    "remember", {"content": "A note."}, raise_on_error=False
+                )
+
+    with acting_as(access.context.serve()):
+        result = asyncio.run(go())
+    text = "".join(getattr(c, "text", "") for c in result.content)
+
+    assert result.is_error
+    assert "the call failed" not in text
