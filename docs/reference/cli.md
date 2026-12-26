@@ -937,7 +937,7 @@ Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). De
 | `--knowledge-root`, `--path` | — | — | Knowledge root the wiki must live inside. Required with --wiki-root (one store owns one wiki). |
 | `--out` | — | — | Path to write the YAML report (default: stdout). --find only. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
+| `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
 
 ## `athenaeum dedupe wiki-pages`
 

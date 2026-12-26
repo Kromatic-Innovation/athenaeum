@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum._cli_shared import _refuse_external_wiki_root
 from athenaeum.cli import main
 
@@ -273,3 +274,90 @@ def test_dedupe_persons_does_not_open_a_store_on_a_surface_parent(
     assert main(_argv("dedupe-persons", root, surface)) == 1
     assert "is not a store's wiki/ folder" in capsys.readouterr().err
     assert _tree(root) == before
+
+
+def _person_store(root: Path) -> Path:
+    """A store whose wiki holds two pages of one person."""
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw" / "auto-memory").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text("storage:\n  history: none\n", encoding="utf-8")
+    for uid in ("u-a", "u-b"):
+        (root / "wiki" / f"{uid}.md").write_text(
+            f"---\nuid: {uid}\nname: Lin Example\ntype: person\n"
+            "emails:\n  - lin@example.org\n---\n\nNotes.\n",
+            encoding="utf-8",
+        )
+    return root
+
+
+def _pages_of(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()
+    }
+
+
+@pytest.fixture
+def default_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A second store sitting where every command's default points."""
+    home = tmp_path / "home"
+    default = _person_store(home / "knowledge")
+    monkeypatch.setenv("HOME", str(home))
+    for module in ("config", "librarian", "_cli_shared", "_cmd_repair"):
+        monkeypatch.setattr(f"athenaeum.{module}.DEFAULT_KNOWLEDGE_ROOT", default)
+    return default
+
+
+def test_dedupe_persons_knowledge_root_alone_means_its_own_wiki(
+    tmp_path: Path, default_store: Path
+) -> None:
+    """``--knowledge-root X`` finds and merges under ``X`` only (athenaeum#4272)."""
+    root = _person_store(tmp_path / "second")
+    default_before = _pages_of(default_store)
+    pairs = tmp_path / "pairs.yaml"
+    before = _pages_of(root)
+    base = ["dedupe", "persons", "--knowledge-root", str(root)]
+
+    assert main([*base, "--find", "--out", str(pairs)]) == 0
+    assert "u-a" in pairs.read_text() and "u-b" in pairs.read_text()
+    assert main([*base, "--apply", "--from", str(pairs)]) == 0
+
+    assert _pages_of(root) != before
+    assert _pages_of(default_store) == default_before
+
+
+_ROOT_ONLY = {
+    "run": ["run", "--dry-run", "--knowledge-root"],
+    "drain": ["drain", "--max-usd", "1", "--knowledge-root"],
+    "dedupe-persons": ["dedupe", "persons", "--find", "--knowledge-root"],
+    "pii-restore": ["pii-restore", "--knowledge-root"],
+    "surface-divergence": ["surface-divergence", "--field", "bounced", "--path"],
+    "repair": ["repair", "--tag-indent", "--apply", "--knowledge-root"],
+    "repair-bounce-fold": ["repair", "--bounce-fold", "--knowledge-root"],
+    "repair-contact-records": ["repair", "--contact-records", "--knowledge-root"],
+    "repair-fold-targets": ["repair", "--fold-targets", "--knowledge-root"],
+    "repair-tombstones": ["repair", "--tombstone-status", "--knowledge-root"],
+    "repair-backfill": ["repair", "--backfill-sources", "--apply", "--knowledge-root"],
+}
+
+
+@pytest.mark.parametrize("command", list(_ROOT_ONLY))
+def test_knowledge_root_alone_opens_no_other_store(
+    command: str, tmp_path: Path, default_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every command that takes both options opens only the store it was given."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    root = _person_store(tmp_path / "second")
+    default_before = _pages_of(default_store)
+    opened: list[Path] = []
+    original = storage.StorageFacade.__init__
+
+    def _record(self: storage.StorageFacade, *args: object, **kwargs: object) -> None:
+        original(self, *args, **kwargs)  # type: ignore[arg-type]
+        opened.append(Path(kwargs["knowledge_root"]).resolve())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(storage.StorageFacade, "__init__", _record)
+
+    main([*_ROOT_ONLY[command], str(root)])
+
+    assert opened and set(opened) == {root.resolve()}
+    assert _pages_of(default_store) == default_before

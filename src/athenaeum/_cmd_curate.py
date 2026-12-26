@@ -66,8 +66,8 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
-        "and must be inside it.",
+        help="Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). "
+        "Needs --knowledge-root, and must be inside it.",
     )
     dedupe_persons.add_argument(
         "--knowledge-root",
@@ -179,10 +179,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         )
         return 2
 
+    # athenaeum#4272: --knowledge-root alone means its own wiki/, never the default one.
+    given_root = getattr(args, "knowledge_root", None)
+    wiki_arg = args.wiki_root
+    if wiki_arg is None and given_root is not None:
+        wiki_arg = given_root / "wiki"
+
     # athenaeum#3646: one store owns one wiki; refuse before any read or write.
     refused_wiki = _refuse_external_wiki_root(
         "dedupe persons",
-        args.wiki_root,
+        wiki_arg,
         getattr(args, "knowledge_root", None),
         requires_store=True,
     )
@@ -190,16 +196,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         return refused_wiki
 
     wiki_root = _local_storage.probe(
-        (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
+        (wiki_arg or Path("~/knowledge/wiki")).expanduser()
     ).resolved
     # athenaeum#3919: an explicit --wiki-root names a location of the --knowledge-root
     # store, checked before a store is opened on its parent.
     location: str | None = None
-    if args.wiki_root is not None:
+    if wiki_arg is not None:
         from athenaeum.storage import facade_for
 
         named = _local_storage.probe(args.knowledge_root.expanduser()).resolved
-        location = wiki_root_location("dedupe persons", facade_for(named), args.wiki_root)
+        location = wiki_root_location("dedupe persons", facade_for(named), wiki_arg)
         if location is None:
             return 1
 
