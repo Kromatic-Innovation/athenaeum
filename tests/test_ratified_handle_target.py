@@ -13,10 +13,12 @@ import pytest
 from athenaeum import corrections
 from athenaeum.cli import main
 from athenaeum.corrections import load_target_registry, process_correction_record
+from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _pending, _run, _seed
+from tests.test_librarian_corrections import _batch, _make_ctx
 
 KEY = "apollo_organization_id"
 CFG: dict[str, Any] = {
@@ -458,3 +460,54 @@ def test_an_address_listed_only_in_the_registry_still_resolves_a_correction(
     )
 
     assert found is not None and found.name == "p1-person-1.md"
+
+
+def _unlisted_target(tmp_path: Path) -> Path:
+    """A page ``registry.json`` does not list, and a queued batch naming it."""
+    wiki = _seed(tmp_path, pages=2)
+    page = _company(wiki, IDS[0])
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {}}), encoding="utf-8"
+    )
+    raw = tmp_path / "raw" / "svc"
+    raw.mkdir(parents=True)
+    (raw / "20260806T030000Z-1a2b3c4d.jsonl").write_text(
+        _batch(
+            {
+                "record": "correction",
+                "target": {"handle": {KEY: IDS[0]}, "type": "company"},
+                "op": "set",
+                "field": "name",
+                "value": "Zebra Works",
+                "source": "api:vendor",
+                "observed_at": date.today().isoformat(),
+            },
+            submitter="svc",
+        ),
+        encoding="utf-8",
+    )
+    return page
+
+
+def test_the_correction_phase_reaches_a_page_the_registry_does_not_list(
+    tmp_path: Path,
+) -> None:
+    page = _unlisted_target(tmp_path)
+    pages = sorted((tmp_path / "wiki").glob("*.md"))
+
+    _run_correction_phase(_make_ctx(tmp_path, CFG))
+
+    assert _name(page) == "Zebra Works"
+    assert sorted((tmp_path / "wiki").glob("*.md")) == pages
+
+
+def test_the_dry_pass_plans_the_page_the_registry_does_not_list(
+    tmp_path: Path,
+) -> None:
+    page = _unlisted_target(tmp_path)
+
+    [outcome] = corrections._dry_pass(store=facade_for(tmp_path), config=CFG)
+
+    [result] = outcome.results
+    assert (result.disposition, result.entity_path) == ("applied", page)
+    assert _name(page) == IDS[0]
