@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -1062,7 +1063,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 cfg,
                 lock=lock,
                 every_time=not getattr(args, "if_triggered", False),
-                deadline=started + limit if limit > 0 else None,
+                deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
             )
             if answers_summary is not None and limit > 0:
                 run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - started))
@@ -1247,27 +1248,40 @@ def _evaluate_ingest_trigger(
 
 
 # athenaeum#4242: bump when a pass would settle a block an earlier one held.
-_ANSWER_PASS_RULES = "2"
+_ANSWER_PASS_RULES = "3"
 #: How long held answers go untried while nothing about them changes.
 _ANSWER_RETRY_HOURS = 24
+#: The share of a tick's time limit the answer pass may use.
+_ANSWER_TIME_SHARE = 0.5
+#: The first wait after a failed pass; it doubles, up to a day.
+_ANSWER_BACKOFF_MINUTES = 5
+# A decision-answer file, as opposed to the note a pass writes beside it.
+_DECISION_FILE_RE = re.compile(
+    r"-(?:question|merge|audit|coordinate|proposed-rule|auto-apply-threshold|"
+    r"dimension-proposal|page-recompile|relevance-policy-edit|quarantine)-[0-9a-f]+"
+)
 
 
 class _Answers(NamedTuple):
-    digest: str
+    digest: str  # of the queue file's stat and the answer file names
     present: bool  # an answered block, or an answer file
-    waiting: bool  # present, and no completed pass has seen exactly this
+    waiting: bool  # something no completed pass has seen
     stale: bool  # present, and the last pass is older than a day
+    names: list[str]  # the answer files now
+    stamp: dict[str, Any]
 
 
 def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     """What an answer pass would find, against what the last one saw.
 
     A tick with nothing new pays one stat of the pending-questions file and one
-    listing of ``raw/answers/``; no file is read unless one of those changed.
+    listing of ``raw/answers/``; no file is read unless one of those changed. A
+    failed pass is tried again after a wait that grows.
     """
     from datetime import datetime, timedelta, timezone
 
-    from athenaeum.answers import parse_pending_questions
+    from athenaeum.answers import block_digest, parse_pending_questions
+    from athenaeum.clock import now_iso
     from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
 
     pending_path = knowledge_dir / "wiki" / "_pending_questions.md"
@@ -1279,29 +1293,46 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     ).hexdigest()
     stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
     stamp = stamp if isinstance(stamp, dict) else {}
-    changed = stamp.get("digest") != digest
-    if changed:
-        present = bool(names) or (
-            seen.exists and any(pq.answered for pq in parse_pending_questions(pending_path))
-        )
+    if str(stamp.get("next_try", "")) > now_iso():
+        return _Answers(digest, False, False, False, names, stamp)
+    current = stamp.get("rules") == _ANSWER_PASS_RULES
+    if current and stamp.get("digest") == digest:
+        present, waiting = bool(stamp.get("present")), False
     else:
-        present = bool(stamp.get("present"))
+        blocks = {
+            block_digest(pq.raw_block)
+            for pq in (parse_pending_questions(pending_path) if seen.exists else [])
+            if pq.answered
+        }
+        present = bool(blocks or names)
+        new_blocks = blocks - set(stamp.get("blocks") or [] if current else [])
+        files = set(stamp.get("files") or [] if current else [])
+        new_files = [n for n in names if n not in files and _DECISION_FILE_RE.search(n)]
+        waiting = bool(new_blocks or new_files or stamp.get("next_try"))
     day_ago = datetime.now(timezone.utc) - timedelta(hours=_ANSWER_RETRY_HOURS)
     stale = str(stamp.get("at", "")) < day_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
-    return _Answers(digest, present, present and changed, present and stale)
+    return _Answers(digest, present, waiting, present and stale, names, stamp)
 
 
-def _stamp_answer_pass(cache_dir: Path | None, seen: _Answers) -> None:
-    from athenaeum.clock import now_iso
+def _write_answer_stamp(cache_dir: Path | None, payload: dict[str, Any]) -> None:
     from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _write_state
 
     try:
-        _write_state(
-            resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME,
-            {"digest": seen.digest, "present": seen.present, "at": now_iso()},
-        )
+        _write_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME, payload)
     except OSError as exc:
         logging.getLogger(__name__).warning("ingest: cannot stamp the answer pass: %s", exc)
+
+
+def _record_answer_failure(cache_dir: Path | None, before: _Answers) -> None:
+    """Nothing is marked as seen; the next try waits longer each time."""
+    from datetime import datetime, timedelta, timezone
+
+    failures = int(before.stamp.get("failures") or 0) + 1
+    minutes = min(_ANSWER_BACKOFF_MINUTES * 2 ** (failures - 1), _ANSWER_RETRY_HOURS * 60)
+    again = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    kept = {k: v for k, v in before.stamp.items() if k != "digest"}
+    kept |= {"failures": failures, "next_try": again.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _write_answer_stamp(cache_dir, kept)
 
 
 def _apply_answers(
@@ -1316,18 +1347,24 @@ def _apply_answers(
 
     *every_time* is a plain ``ingest``; a tick runs it only for answers it has
     not seen, or once a day for held ones. A failure is reported, never raised.
+    What is stamped as seen is what was there before the pass and what the pass
+    itself wrote, never an answer given while it ran.
     """
     from athenaeum._cmd_pending import _build_answer_clients, run_answer_pass
+    from athenaeum.clock import now_iso
     from athenaeum.killswitch import is_disabled
 
     target = local.probe(args.path.expanduser()).resolved
     cache_dir = args.cache_dir
-
     if is_disabled("compile"):
         return None
     before = _answers_to_apply(target, cache_dir)
     if not before.present or not (every_time or before.waiting or before.stale):
         return None
+    # A pass for new answers leaves alone what an earlier one dealt with, so a
+    # limited one gets on; the daily pass tries everything again.
+    current = before.stamp.get("rules") == _ANSWER_PASS_RULES
+    skip = before.stamp.get("blocks") or [] if current and not (every_time or before.stale) else []
     stopped: list[bool] = []
 
     def _out_of_time() -> bool:
@@ -1345,13 +1382,30 @@ def _apply_answers(
             clients=_build_answer_clients(cfg, store),
             quiet=True,
             should_stop=_out_of_time,
+            skip_blocks=frozenset(skip),
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
-        _stamp_answer_pass(cache_dir, before)  # not again until something changes
+        _record_answer_failure(cache_dir, before)
         return {"error": f"{type(exc).__name__}: {exc}"}
-    if not stopped:
-        _stamp_answer_pass(cache_dir, _answers_to_apply(target, cache_dir))
+    after = _answers_to_apply(target, cache_dir).names
+    arrived = {n for n in set(after) - set(before.names) if _DECISION_FILE_RE.search(n)}
+    files = [n for n in after if n not in arrived]
+    if decisions.stopped:
+        files = list(before.stamp.get("files") or [])
+    stamp = {
+        "rules": _ANSWER_PASS_RULES,
+        "blocks": sorted(report.seen_blocks),
+        "files": files,
+        "present": before.present,
+        # A skipped block was not tried: its daily retry stays due from before.
+        "at": before.stamp.get("at") if skip else now_iso(),
+    }
+    _write_answer_stamp(cache_dir, stamp)
+    # The shortcut is recorded only when nothing is left unseen.
+    settled = _answers_to_apply(target, cache_dir)
+    if not settled.waiting:
+        _write_answer_stamp(cache_dir, {**stamp, "digest": settled.digest})
     return {
         "applied": count,
         "decision_files_applied": decisions.applied,

@@ -16,7 +16,6 @@ from tests.test_4242_answers_get_applied import (
     _archive,
     _note_block,
     _queue_text,
-    _resubmitted,
     _root,
     _snapshot,
 )
@@ -56,14 +55,13 @@ def test_a_triggered_tick_applies_an_answer(
 ) -> None:
     root, wiki = _root(home)
     _ingest(root, capsys)  # stamps the intake, so nothing else is new
-    _pending(wiki, [_note_block(ANSWER)])
+    _pending(wiki, [_block(1, {"uid": "p1"}, answer="reject")])
 
     summary = _ingest(root, capsys, "--if-triggered")
 
     assert summary["trigger"] == "answers"
     assert summary["answers"]["applied"] == 1
-    assert len(_resubmitted(root)) == 1
-    assert "Which of these" in _archive(wiki)
+    assert "Apply correction 1" in _archive(wiki)
 
 
 def test_an_unchanged_held_answer_does_not_fire_again(

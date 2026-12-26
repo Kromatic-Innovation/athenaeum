@@ -445,7 +445,7 @@ def test_a_second_line_holds_an_answer_that_would_write(
     _ingest(kb, capsys)  # athenaeum#4242: asked again once
     _answer(kb, answer)
 
-    _assert_held_without_writes(kb, capsys, "not one of the accepted words")
+    _assert_held_without_writes(kb, capsys, "one line only")
 
 
 @pytest.mark.parametrize("answer", ["A refines A", "B refines B."])
@@ -457,7 +457,7 @@ def test_a_side_cannot_refine_itself(
     _ingest(kb, capsys)  # athenaeum#4242: asked again once
     _answer(kb, answer)
 
-    _assert_held_without_writes(kb, capsys, "not one of the accepted words")
+    _assert_held_without_writes(kb, capsys, "not one this question accepts")
 
 
 @pytest.mark.parametrize(

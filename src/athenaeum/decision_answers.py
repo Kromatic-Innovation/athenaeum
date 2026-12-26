@@ -614,6 +614,7 @@ class ApplyReport:
 
     applied: int = 0
     skipped: int = 0
+    stopped: bool = False
     outcomes: list[DecisionAnswerOutcome] = field(default_factory=list)
 
 
@@ -4613,6 +4614,7 @@ def apply_decision_answers(
     lock: "RunLock | None" = None,
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
+    should_stop: "Callable[[], bool] | None" = None,
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4783,6 +4785,10 @@ def apply_decision_answers(
         if answer is None:
             # No decision_id — legacy/non-decision file, not our concern.
             continue
+
+        if should_stop is not None and should_stop():
+            report.stopped = True  # athenaeum#4242: the rest wait for the next pass
+            break
 
         winner = newest_answer_for[answer.decision_id]
         if answer.decision_type == "audit" and _from_a_person(answer):

@@ -879,11 +879,6 @@ def _source_block(
     return block
 
 
-def _names_page(block: str, ref: str) -> str:
-    """*block* naming the page it is about, so a missing page holds it (athenaeum#4242)."""
-    return block.replace("**Conflict type**", f"**Compiled page**: {ref}\n**Conflict type**", 1)
-
-
 def _write_source(path: Path, body: str, *, name: str = "Acme Corp") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -937,7 +932,6 @@ class TestWritebackHold:
             checkbox="[x]",
             answer="They closed Series B in March 2026.",
         )
-        block = _names_page(block, "sessions/never-resolves.md")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
         count = ingest_answers(pending_path, _raw_store(raw_root))
@@ -962,7 +956,6 @@ class TestWritebackHold:
         file."""
         src_rel = "auto-memory/scope/reference_acme.md"
         block = _source_block(source=src_rel, answer="correct_a\nSeries B is right.")
-        block = _names_page(block, "auto-memory/scope/reference_acme.md")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
         first = ingest_answers(pending_path, _raw_store(raw_root))
@@ -996,7 +989,6 @@ class TestWritebackHold:
             checkbox="[x]",
             answer="They closed Series B in March 2026.",
         )
-        block = _names_page(block, "sessions/never-resolves.md")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
         first = ingest_answers(pending_path, _raw_store(raw_root))
@@ -1035,7 +1027,6 @@ class TestWritebackHold:
             checkbox="[x]",
             answer="They closed Series B in March 2026.",
         )
-        block = _names_page(block, "sessions/never-resolves.md")
         original = "# Pending Questions\n\n" + block
         pending_path.write_text(original)
 
@@ -1218,7 +1209,6 @@ class TestWritebackHold:
             "**Description**: field correction.\n"
             "\nratify\n"
         )
-        held_block = _names_page(held_block, "sessions/never-resolves.md")
         pending_path.write_text(
             "# Pending Questions\n\n" + held_block + "\n---\n\n" + correction_block
         )
@@ -2066,7 +2056,6 @@ class TestSourceWriteBack:
             source="auto-memory/scope/gone.md",
             answer="correct_a\nNew value.",
         )
-        block = _names_page(block, "auto-memory/scope/gone.md")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
         count = ingest_answers(pending_path, _raw_store(raw_root))

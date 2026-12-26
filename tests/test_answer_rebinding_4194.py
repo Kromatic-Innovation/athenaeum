@@ -64,16 +64,12 @@ def _git(kb: Path) -> None:
 
 
 def _asked_once(kb: Path) -> None:
-    """Mark the open question as already asked again, so an unknown answer is held.
+    """Mark the question as already asked again, so an unknown answer is held.
 
     athenaeum#4242 asks once more before holding; these tests are about the hold.
     """
-    _edit(
-        _pending(kb),
-        "**Conflict type**",
-        "**Superseded answer**: x -- not applied: not one of the accepted words\n"
-        "**Conflict type**",
-    )
+    mark = "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+    _edit(_pending(kb), "**Conflict type**", mark + "**Conflict type**")
 
 
 def _file_answer(kb: Path, decision_id: str, verdict: str) -> None:
@@ -478,7 +474,7 @@ def _held_folds(kb: Path, capsys: pytest.CaptureFixture[str], count: int) -> Non
         _raise(kb, a, b, CompareOutcome(verdict="duplicate"))
         [pq] = [q for q in parse_pending_questions(_pending(kb)) if not q.answered]
         assert resolve_by_id(_pending(kb), pq.id, "approve")["ok"]
-        b.rename(b.parent / f"gone{i}.md")  # still named, so not gone (athenaeum#4242)
+        b.rename(kb / f"gone{i}.md")
     _ingest(kb, capsys)
 
 
@@ -501,7 +497,7 @@ def test_the_shown_hold_reason_follows_the_current_one(
     _asked_once(kb)
     assert resolve_by_id(_pending(kb), _only(kb).id, "maybe")["ok"]
     _ingest(kb, capsys)
-    assert "not one of the accepted words; answer" in _only(kb).raw_block
+    assert "not one this question accepts" in _only(kb).raw_block
     once = _pending(kb).read_bytes()
     _ingest(kb, capsys)
     assert _pending(kb).read_bytes() == once
@@ -510,7 +506,7 @@ def test_the_shown_hold_reason_follows_the_current_one(
     _ingest(kb, capsys)
 
     raw = _only(kb).raw_block
-    assert "not one of the accepted words" in raw and "not one this question accepts" not in raw
+    assert "one line only" in raw and "not one this question accepts" not in raw
     assert raw.count("**Write-back**:") == 1
     assert _archive(kb) == ""
 

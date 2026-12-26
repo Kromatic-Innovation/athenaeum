@@ -37,6 +37,7 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
+    from athenaeum.answer_targets import Places
     from athenaeum.answers import IngestAnswersReport, PendingQuestion
     from athenaeum.decision_answers import ApplyReport
     from athenaeum.storage import RunLock
@@ -227,6 +228,7 @@ def _resolve_fold_question(
     config: dict | None,
     location: str | None = None,
     pages: _FoldPageLookup | None = None,
+    places: "Places | None" = None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
@@ -286,7 +288,7 @@ def _resolve_fold_question(
     outcomes above.
     """
     from athenaeum.answers import _answer_body, _parse_correction_answer
-    from athenaeum.comparator_answers import MOOT_FORM_RE
+    from athenaeum.comparator_answers import moot_reason
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
@@ -390,15 +392,18 @@ def _resolve_fold_question(
         path_a, path_b = (None if n is None else wiki_dir / n for n in names)
         # athenaeum#4242: with a page gone there is nothing to fold, whatever
         # the answer says.
-        moot = _nothing_to_fold(lookup, listing, wiki_dir, (id_a, id_b), (path_a, path_b))
-        if moot:
-            return "closed", moot
-        words = _answer_body(pq).strip().lower()
-        if MOOT_FORM_RE.match(words) and "\n" not in words:
-            return "closed", f"answered moot: {words[4:].strip(' :.,;-()') or 'nothing to fold'}"
+        settled = _nothing_to_fold(
+            lookup, listing, (id_a, id_b), (path_a, path_b), block=pq.raw_block, places=places
+        )
+        if settled:
+            return settled
+        if why := moot_reason(_answer_body(pq)):
+            return "closed", f"answered moot: {why}"
         answer_token = _parse_correction_answer(pq)
         if answer_token is None:
-            return "reword", 'Answer "approve" or "reject"'
+            return "reword", (
+                'answer is not a recognized approve/reject token; answer "approve" or "reject"'
+            )
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
@@ -701,28 +706,20 @@ def _build_answer_clients(cfg: Any, store: storage.StorageFacade) -> tuple[Any, 
 def _nothing_to_fold(
     lookup: "_FoldPageLookup",
     listing: Any,
-    wiki_dir: Path,
     ids: tuple[str, str],
     paths: tuple[Path | None, Path | None],
-) -> str:
-    """Why this pair has nothing left to fold, else ``""``.
+    *,
+    block: str,
+    places: "Places | None",
+) -> tuple[str, str] | None:
+    """What a pair with nothing left to fold does to its answer, else ``None``.
 
-    A page is gone only when no file has its id and no live page answers to it
-    by name; one folded into the other is said as such.
+    A page folded into the other is proof enough. A page that is only not found
+    closes the question after it has been seen missing twice (athenaeum#4242).
     """
-    from athenaeum.comparator_answers import _UNREADABLE, _link_owners
+    from athenaeum.answers import now_iso
     from athenaeum.models import parse_frontmatter, slugify, tombstone_target
 
-    for page_id, path in zip(ids, paths):
-        if path is None:
-            if lookup.names_of(listing, page_id):
-                continue
-            owners = lookup.link_owners(
-                lambda: _link_owners(wiki_dir / "_pending_questions.md")
-            )
-            named = owners.get(page_id, set()) | owners.get("", set())
-            if not any(o.startswith(_UNREADABLE) for o in named) and not named:
-                return f"nothing to fold: the page {page_id!r} no longer exists"
     for index, path in enumerate(paths):
         if path is None:
             continue
@@ -730,8 +727,16 @@ def _nothing_to_fold(
         target = tombstone_target(meta) if isinstance(meta, dict) else None
         other = ids[1 - index]
         if target and slugify(target) == other:
-            return f"nothing to fold: {ids[index]!r} was folded into {other!r}"
-    return ""
+            return "closed", f"nothing to fold: {ids[index]!r} was folded into {other!r}"
+    for page_id, path in zip(ids, paths):
+        if path is not None or lookup.names_of(listing, page_id) or places is None:
+            continue
+        what = f"the page {page_id!r}"
+        gone, why = places.judge(block, what, places.page_state(page_id), now_iso(), pages=True)
+        if gone:
+            return "closed", f"nothing to fold: {why}"
+        return "held", why
+    return None
 
 
 def run_answer_pass(
@@ -744,12 +749,15 @@ def run_answer_pass(
     quiet: bool,
     progress: "_PassProgress | None" = None,
     should_stop: "Callable[[], bool] | None" = None,
+    skip_blocks: frozenset[str] = frozenset(),
 ) -> "tuple[ApplyReport, int, IngestAnswersReport]":
     """Apply decision-answer files, then answered questions, under *lock*.
 
     The one pass behind ``ingest-answers`` and ``ingest`` (athenaeum#4242).
-    *should_stop* is asked before each block; blocks not reached stay as they are.
+    *should_stop* is asked before each answer file and block; those not reached
+    stay as they are. *skip_blocks* are left for a later pass to retry.
     """
+    from athenaeum.answer_targets import Places
     from athenaeum.answers import (
         IngestAnswersReport,
         ingest_answers,
@@ -762,7 +770,9 @@ def run_answer_pass(
     anthropic_client, classify_client = clients
     pending_path = target / "wiki" / "_pending_questions.md"
     progress = progress or _PassProgress(sys.stderr)
-    # athenaeum#4164, #4242: the classes are read once, and each block parsed once.
+    # athenaeum#4242: what is there is settled before this pass writes anything.
+    places = Places(store, cfg, raw=target / "raw", wiki=target / "wiki")
+    # athenaeum#4164, athenaeum#4242: the classes are read once, and each block parsed once.
     with deciding_enforced_classes_once(), parsing_each_block_once():
         progress.phase("decision answers")
         # athenaeum#908: decision-answer files first. A `question` answer only
@@ -770,7 +780,7 @@ def run_answer_pass(
         # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
         # and the lock lets a merge decision record a verdict entry (athenaeum#712).
         decision_report = apply_decision_answers(
-            store, config=cfg, lock=lock, client=classify_client
+            store, config=cfg, lock=lock, client=classify_client, should_stop=should_stop
         )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
         answers_logger = logging.getLogger("athenaeum.answers")
@@ -790,9 +800,11 @@ def run_answer_pass(
                 quiet=quiet,
                 report=report,
                 should_stop=should_stop,
+                places=places,
+                skip_blocks=skip_blocks,
                 # athenaeum#2518: the fold apply lives here, not in `answers`.
                 fold_applier=lambda pq: _resolve_fold_question(
-                    pq, store, config=cfg, pages=fold_pages
+                    pq, store, config=cfg, pages=fold_pages, places=places
                 ),
                 # athenaeum#4158: the ledger append needs the lock held here.
                 comparator_applier=lambda pq: apply_comparator_answer(

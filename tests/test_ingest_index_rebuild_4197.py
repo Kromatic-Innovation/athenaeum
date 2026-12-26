@@ -87,7 +87,7 @@ def test_held_fold_answers_leave_the_index_built_once(
         _block(3, {"uid": "p3"}),
     )
 
-    assert len(report.closed) == 2  # athenaeum#4242: nothing to fold
+    assert report.held == 2
     assert _title(wiki, 3) == "VP"
     assert len(reads.builds) == 1
 
