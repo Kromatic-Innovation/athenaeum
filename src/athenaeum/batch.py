@@ -156,15 +156,21 @@ from athenaeum.structured_upsert import (
     tier0_structured_upsert,
 )
 from athenaeum.tiers import (
+    PREAMBLE_ONLY_WHY,
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     PreambleOnlyResponseError,
     Tier2ParseStats,
     TruncatedCreateResponseError,
     attach_contradiction_writeback_copy,
+    capped_claim_escalations,
     check_page_size_gate,
     existing_body_needs_full_echo,
+    first_names,
     gate_create_name_classifications,
+    left_out_escalations,
+    note_excerpt,
+    parked,
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
@@ -183,6 +189,8 @@ from athenaeum.tiers import (
     tier3_merge_params,
     tier4_escalate,
     truncated_create_escalation,
+    unwritten_claim_escalation,
+    unwritten_update_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
@@ -1023,8 +1031,15 @@ def execute_batch(
 
 
 #: Provider error types that say something about the request sent (athenaeum#4222).
+#: A classify answer that could not be read: about this file, like a bad request.
+UNREADABLE_CLASSIFICATION = "unreadable_classification"
 _REQUEST_ERROR_TYPES = frozenset(
-    {"invalid_request", "invalid_request_error", "request_too_large"}
+    {
+        "invalid_request",
+        "invalid_request_error",
+        "request_too_large",
+        UNREADABLE_CLASSIFICATION,
+    }
 )
 
 
@@ -2106,11 +2121,7 @@ def process_batch_run(
             if st.hint_set.uids:
                 st.matched = [m for m in st.matched if m[1] not in st.hint_set.uids]
             for name, _uid, fpath in st.matched:
-                if index.has_entity_format(fpath):
-                    log.info("  T1 match (entity format): %s → %s", name, fpath.name)
-                else:
-                    log.info("  T1 match (old format, skip): %s → %s", name, fpath.name)
-                    st.skipped.append(name)
+                log.info("  T1 match: %s → %s", name, fpath.name)
 
             # Deterministic self-resolving-document guard (athenaeum#300 follow-up,
             # athenaeum#304): flag embedded self-confirmation claims BEFORE the
@@ -2415,6 +2426,22 @@ def process_batch_run(
                     t2_stats.repaired += retry_stats.repaired
             result.degraded += t2_stats.degraded
             result.truncated += t2_stats.truncated
+            if t2_stats.degraded or t2_stats.truncated:
+                # athenaeum#4292: kept, and counted toward setting it aside.
+                result.request_errors[st.raw.ref] = (
+                    st.raw,
+                    UNREADABLE_CLASSIFICATION,
+                    "the classifier's answer could not be read",
+                    "",
+                )
+                st.failed = True
+                continue
+            st.address_escalations.extend(
+                unwritten_claim_escalation(
+                    name, st.raw.ref, why, text.strip() or st.raw.content
+                )
+                for name, text, why in t2_stats.unwritten
+            )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
             )
@@ -2498,7 +2525,7 @@ def process_batch_run(
                         f"(reason: {_reason}); no address-named page was "
                         "created (athenaeum#1126). The statement text "
                         f"follows so the fact is not lost:\n\n"
-                        f"{st.raw.content[:2000]}"
+                        f"{parked(st.raw.content, st.raw.ref)}"
                     ),
                 )
             )
@@ -2565,7 +2592,11 @@ def process_batch_run(
             _rel_drops.extend(_rel_outcome.drops)
         # Issue athenaeum#2653: hint-derived claims are capped and built by the
         # same helpers the sync transport uses (the owner is exempt from the cap).
+        _claimed = list(classified)
         classified, _ = cap_hint_claims(classified, st.hint_set.owner_uid, st.raw.ref)
+        st.address_escalations.extend(
+            capped_claim_escalations(_claimed, classified, st.raw.ref)
+        )
         for c in classified:
             if c.from_person_hint:
                 st.actions.append(build_hint_action(c))
@@ -2581,19 +2612,23 @@ def process_batch_run(
                     observations=c.observations or st.raw.content[:2000],
                 )
             )
-        for name, uid_or_name, fpath in st.matched:
-            if index.has_entity_format(fpath):
-                st.actions.append(
-                    EntityAction(
-                        kind="update",
-                        name=name,
-                        entity_type="",
-                        tags=[],
-                        access="",
-                        existing_uid=uid_or_name,
-                        observations=st.raw.content[:2000],
-                    )
+        left_out: dict[str, list[tuple[int, str]]] = {}
+        _firsts = first_names(st.matched, index)
+        for name, uid_or_name, _fpath in st.matched:
+            excerpt, left_out[name] = note_excerpt(
+                st.raw.content, name, first_name=_firsts.get(name, "")
+            )
+            st.actions.append(
+                EntityAction(
+                    kind="update",
+                    name=name,
+                    entity_type="",
+                    tags=[],
+                    access="",
+                    existing_uid=uid_or_name,
+                    observations=excerpt,
                 )
+            )
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``librarian.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
@@ -2607,6 +2642,9 @@ def process_batch_run(
                 discarded=_discarded_types,
             )
             _rel_drops.extend(_rel_update_drops)
+        st.address_escalations.extend(
+            left_out_escalations(st.actions, left_out, st.raw.ref)
+        )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything
             # removed -> one whole-raw row (as the sync transport's ``_is_drop``
@@ -2701,14 +2739,13 @@ def process_batch_run(
                     )
                     st.create_ids.append((cid, action))
                 elif action.kind == "update" and action.existing_uid:
-                    existing_path = index.get_by_uid(action.existing_uid)
+                    existing_path = index.page_for_update(action.existing_uid)
                     existing_text = (
                         _read_page_text(existing_path) if existing_path else None
                     )
                     if existing_path is None or existing_text is None:
-                        log.warning(
-                            "Could not find existing page for uid %s",
-                            action.existing_uid,
+                        st.address_escalations.append(
+                            unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                         )
                         continue
                     if not batch_write or merge_uid_counts.get(
@@ -3099,6 +3136,11 @@ def process_batch_run(
                         st.raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(
+                            action, st.raw.ref, why=PREAMBLE_ONLY_WHY
+                        )
+                    )
                     continue
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: same per-action (never per-file)
@@ -3213,6 +3255,11 @@ def process_batch_run(
                         st.raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(
+                            action, st.raw.ref, why=PREAMBLE_ONLY_WHY
+                        )
+                    )
                     continue
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: tier3_create raises this for a
@@ -3224,12 +3271,11 @@ def process_batch_run(
                     continue
                 new_entities.append(new_entity)
             for action in st.sync_merges:
-                existing_path = index.get_by_uid(action.existing_uid or "")
+                existing_path = index.page_for_update(action.existing_uid or "")
                 page_text = _read_page_text(existing_path) if existing_path else None
                 if existing_path is None or page_text is None:
-                    log.warning(
-                        "Could not find existing page for uid %s",
-                        action.existing_uid,
+                    escalations.append(
+                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
                     continue
                 meta, existing_body = parse_frontmatter(page_text)
@@ -3295,6 +3341,12 @@ def process_batch_run(
                     # batched-merge loop's own comment above for why.
                     target_type=resolve_page_type(meta) or None,
                 )
+                if updated_body is None and action.unwritten_why:
+                    escalations.append(
+                        unwritten_claim_escalation(
+                            action.name, st.raw.ref, action.unwritten_why, action.observations
+                        )
+                    )
                 if esc:
                     # Issue athenaeum#2519: same durable write-back stamp as
                     # the synchronous path (tier3_derive_actions) — this
@@ -3388,6 +3440,7 @@ def process_batch_run(
                             f"correspondent's ({_route.correspondent_uid}), whose "
                             "own page received no write at all. Reasons: "
                             + "; ".join(_route.reasons)
+                            + f"\n\nThe note:\n\n{parked(st.raw.content, st.raw.ref)}"
                         ),
                     )
                 )
@@ -3562,6 +3615,8 @@ def process_batch_run(
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
                 log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
+            elif st.retain_raw:
+                log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
                 remove_file(st.raw.path)
                 log.info("  Deleted: %s", st.raw.path)
@@ -3786,9 +3841,6 @@ def _states_for_classify_handle(
         # bytes either transport would have produced.
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
-        for name, _uid, fpath in st.matched:
-            if not index.has_entity_format(fpath):
-                st.skipped.append(name)
         st.t2_id = custom_id
         states.append(st)
     return states, dropped
@@ -3842,32 +3894,41 @@ def _states_for_write_handle(
             st.sync_merges = [
                 a for a in (_action_from_json(x) for x in sync_merges) if a is not None
             ]
+            if len(st.sync_merges) != len(sync_merges):
+                st.retain_raw = True  # what was lost cannot be said: keep the note
         creates = entry.get("creates")
         if isinstance(creates, dict):
             for cid in sorted(creates):
                 action = _action_from_json(creates[cid])
-                if action is not None:
-                    st.create_ids.append((cid, action))
+                if action is None:
+                    st.retain_raw = True
+                    continue
+                st.create_ids.append((cid, action))
         merges = entry.get("merges")
         if isinstance(merges, dict):
             for cid in sorted(merges):
                 spec = merges[cid]
                 if not isinstance(spec, dict):
+                    st.retain_raw = True
                     continue
                 action = _action_from_json(spec.get("action"))
                 page_path = spec.get("page_path")
                 existing_body = spec.get("existing_body")
                 if action is None or not isinstance(page_path, str):
+                    st.retain_raw = True  # what it held cannot be said: keep the note
                     continue
                 page = Path(page_path)
                 page_text = _read_page_text(page)
                 if page_text is None:
                     log.warning(
-                        "collect: merge target %s is gone, dropping its result "
+                        "collect: merge target %s is gone, escalating its note "
                         "(%s, batch %s)",
                         page_path,
                         ref,
                         handle.batch_id,
+                    )
+                    st.address_escalations.append(
+                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
                     continue
                 # ``meta`` is re-parsed from the page rather than restored from

@@ -799,6 +799,36 @@ def parse_frontmatter_selective(
     return meta, body
 
 
+#: Pages left out because an identity field is there with no value.
+_BLANK_IDENTITY_PAGES: set[Path] = set()
+
+
+def identity_of(path: Path, meta: dict) -> tuple[str, list[str]]:
+    """The uid and aliases of a page to index it by, whatever its YAML holds.
+
+    A uid that is no text reads as none and an alias as text. The page stays in
+    the index under its name, so a later mention finds it instead of creating a
+    second page; it is warned about once and counted.
+    """
+    uid, aliases = meta.get("uid", ""), meta.get("aliases", [])
+    listed = isinstance(aliases, list) and all(a is None or isinstance(a, str) for a in aliases)
+    if (not isinstance(uid, str) or not (listed or isinstance(aliases, str))) and (
+        path not in _BLANK_IDENTITY_PAGES
+    ):
+        log.warning("%s: uid: or aliases: has no usable value; indexed without it", path)
+        _BLANK_IDENTITY_PAGES.add(path)
+    return uid if isinstance(uid, str) else "", aliases_of(meta)
+
+
+def blank_identity_pages() -> int:
+    """Pages :func:`identity_of` found unusably identified since the last reset."""
+    return len(_BLANK_IDENTITY_PAGES)
+
+
+def reset_blank_identity_pages() -> None:
+    _BLANK_IDENTITY_PAGES.clear()
+
+
 def resolve_page_type(meta: dict[str, object] | None) -> str:
     """Return a page's entity class (``type:``), with a documented precedence.
 
@@ -2126,6 +2156,8 @@ class EntityAction:
     # the merge prompt; ``tiers.tier3_merge`` reads it to drop (never
     # full-echo) an action that needs the full-echo fallback.
     from_person_hint: bool = False
+    #: Set by a merge that dropped this action though it should have been written.
+    unwritten_why: str = ""
 
 
 @dataclass
@@ -3797,6 +3829,11 @@ class EntityIndexLocator(Protocol):
     def check_uid_unique(self, uid: str, existing: Path | None, new: Path) -> None: ...
 
 
+#: Page types that are rebuilt whole from their sources and carry no uid: a note
+#: written into one would be gone at the next build (athenaeum#4282).
+GENERATED_PAGE_TYPES = frozenset({"auto-memory"})
+
+
 class EntityIndex:
     """In-memory index of all wiki entities for name/alias lookup.
 
@@ -3844,6 +3881,9 @@ class EntityIndex:
         self.name_vectors: Any = None
         self._uid_also: dict[str, list[Path]] = {}
         self._by_uid: dict[str, Path] = {}
+        # Who carries each name or alias, and the keys a page with no uid carries.
+        self._pages_named: dict[str, set[Path]] = {}
+        self._uidless_keys: set[str] = set()
         self._entity_format_paths: set[Path] = set()
 
     def wiki_directory(self) -> Path:
@@ -3928,6 +3968,7 @@ class EntityIndex:
         name_raw = meta.get("name", "")
         if not name_raw:
             return None
+        uid_raw, aliases = identity_of(fpath, meta)
         # meta is dict[str, object] (arbitrary YAML-scalar values), but
         # uid/name are coerced to str at the frontmatter boundary (see
         # parse_frontmatter's identity-field coercion) — narrow here.
@@ -3943,18 +3984,6 @@ class EntityIndex:
         # explicit IndexEntry.type=None sentinel in _apply_record.
         page_type = resolve_page_type(meta)
 
-        aliases_raw = meta.get("aliases", [])
-        # Iterable (not list) preserves the pre-existing runtime
-        # behavior of tolerating any iterable (e.g. a bare string would
-        # iterate per-character); .lower() assumes str elements,
-        # same assumption the original code made.
-        assert isinstance(aliases_raw, Iterable)
-        aliases: list[str] = []
-        for alias in aliases_raw:
-            if alias:
-                assert isinstance(alias, str)
-                aliases.append(alias)
-
         record = PageIndexRecord(uid_raw, name_raw, page_type, tuple(aliases))
         return record, meta
 
@@ -3965,7 +3994,7 @@ class EntityIndex:
         entry_type = record.type if record.type else None
 
         entry = IndexEntry(uid or name, fpath, entry_type)
-        self._set_name_key(name.lower(), entry)
+        self._set_name_key(name.lower(), entry, uidless=not uid)
         if uid:
             previous = self._by_uid.get(uid)
             self.locator.check_uid_unique(uid, previous, fpath)
@@ -3976,9 +4005,9 @@ class EntityIndex:
             self._entity_format_paths.add(fpath)
 
         for alias in record.aliases:
-            self._set_name_key(alias.lower(), entry)
+            self._set_name_key(alias.lower(), entry, uidless=not uid)
 
-    def _set_name_key(self, key: str, entry: "IndexEntry") -> None:
+    def _set_name_key(self, key: str, entry: "IndexEntry", *, uidless: bool) -> None:
         """Register a name/alias key, last write wins -- except across surfaces.
 
         athenaeum#2617: a page on an extra indexed surface never displaces a
@@ -3986,15 +4015,29 @@ class EntityIndex:
         surface cannot silently re-route an existing name lookup (or a
         structured upsert's target) away from the wiki. With no surfaces this
         is exactly the historical last-write-wins assignment.
+
+        athenaeum#4282: a generated page never displaces another page, and a key
+        that several pages carry, one of them with no uid, gets the key itself
+        as its id, which :meth:`get_by_uid` answers for no page: whichever was
+        read last would otherwise be a guess.
         """
-        if self.locator.surfaces:
-            existing = self._by_name.get(key)
-            if (
-                existing is not None
-                and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
-                and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
-            ):
-                return
+        existing = self._by_name.get(key)
+        if entry.type in GENERATED_PAGE_TYPES:
+            if existing is None or existing.type in GENERATED_PAGE_TYPES:
+                self._by_name[key] = entry
+            return
+        if (
+            self.locator.surfaces
+            and existing is not None
+            and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
+            and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
+        ):
+            return  # athenaeum#2617: nothing on a surface changes what the wiki holds
+        self._pages_named.setdefault(key, set()).add(entry.path)
+        if uidless:
+            self._uidless_keys.add(key)
+        if key in self._uidless_keys and len(self._pages_named[key]) > 1:
+            entry = IndexEntry(key, entry.path, entry.type)
         self._by_name[key] = entry
 
     @classmethod
@@ -4033,6 +4076,27 @@ class EntityIndex:
         """Look up entity file path by UID. Returns None if not found."""
         return self._by_uid.get(uid)
 
+    def page_for_update(self, uid: str) -> Path | None:
+        """The page an update of *uid* is written to, or ``None``.
+
+        athenaeum#4282: as :meth:`get_by_uid`, and also the one page with no uid
+        that is indexed under that name, which is the id :meth:`lookup` gives for
+        it. With a second page of that name there is no telling which is meant,
+        so neither is. A generated page takes no update. Only the writing of an
+        update asks this; every other caller wants a uid.
+        """
+        found = self._by_uid.get(uid)
+        if found is None:
+            entry = self._by_name.get(uid.lower())
+            if (
+                entry is not None
+                and entry.uid == uid
+                and entry.type not in GENERATED_PAGE_TYPES
+                and len(self._pages_named.get(uid.lower(), ())) == 1
+            ):
+                return entry.path
+        return found
+
     def pages_by_uid(self, uid: str) -> list[Path]:
         """Every indexed page carrying *uid*, in path order."""
         current = self._by_uid.get(uid)
@@ -4066,6 +4130,9 @@ class EntityIndex:
             "name": entity.name,
         }
         self._by_uid[entity.uid] = path
+        for carried in (entity.name, *entity.aliases):
+            if carried:
+                self._pages_named.setdefault(carried.lower(), set()).add(path)
         self._entity_format_paths.add(path)
         for alias in entity.aliases:
             if alias:
