@@ -63,6 +63,19 @@ def _git(kb: Path) -> None:
         subprocess.run(["git", "-C", str(kb), *args], check=True)
 
 
+def _asked_once(kb: Path) -> None:
+    """Mark the open question as already asked again, so an unknown answer is held.
+
+    athenaeum#4242 asks once more before holding; these tests are about the hold.
+    """
+    _edit(
+        _pending(kb),
+        "**Conflict type**",
+        "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+        "**Conflict type**",
+    )
+
+
 def _file_answer(kb: Path, decision_id: str, verdict: str) -> None:
     write_decision_answer(
         storage.facade_for(kb),
@@ -128,6 +141,7 @@ def test_a_persons_rewrite_of_an_agents_held_answer_is_the_persons(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     a, b = _direction(kb)
+    _asked_once(kb)
     pq = _only(kb)
     assert resolve_by_id(_pending(kb), pq.id, "maybe", agent="triage-bot")["ok"]
     assert _only(kb).answered_by_agent == "triage-bot"
@@ -464,7 +478,7 @@ def _held_folds(kb: Path, capsys: pytest.CaptureFixture[str], count: int) -> Non
         _raise(kb, a, b, CompareOutcome(verdict="duplicate"))
         [pq] = [q for q in parse_pending_questions(_pending(kb)) if not q.answered]
         assert resolve_by_id(_pending(kb), pq.id, "approve")["ok"]
-        b.rename(kb / f"gone{i}.md")
+        b.rename(b.parent / f"gone{i}.md")  # still named, so not gone (athenaeum#4242)
     _ingest(kb, capsys)
 
 
@@ -484,9 +498,10 @@ def test_the_shown_hold_reason_follows_the_current_one(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     a, b = _direction(kb)
+    _asked_once(kb)
     assert resolve_by_id(_pending(kb), _only(kb).id, "maybe")["ok"]
     _ingest(kb, capsys)
-    assert "not one this question accepts" in _only(kb).raw_block
+    assert "not one of the accepted words; answer" in _only(kb).raw_block
     once = _pending(kb).read_bytes()
     _ingest(kb, capsys)
     assert _pending(kb).read_bytes() == once
@@ -495,7 +510,7 @@ def test_the_shown_hold_reason_follows_the_current_one(
     _ingest(kb, capsys)
 
     raw = _only(kb).raw_block
-    assert "one line only" in raw and "not one this question accepts" not in raw
+    assert "not one of the accepted words" in raw and "not one this question accepts" not in raw
     assert raw.count("**Write-back**:") == 1
     assert _archive(kb) == ""
 
@@ -868,6 +883,7 @@ def test_a_corrected_answer_updates_the_note_written_at_the_hold(
     kb: Path, capsys: pytest.CaptureFixture[str], still_held: bool
 ) -> None:
     _direction(kb)
+    _asked_once(kb)
     _file_answer(kb, _only(kb).id, "maybe")
     _ingest(kb, capsys)
     [note] = _notes(kb)
@@ -884,6 +900,7 @@ def test_a_correction_is_noted_again_when_the_first_note_is_gone(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _direction(kb)
+    _asked_once(kb)
     _file_answer(kb, _only(kb).id, "maybe")
     _ingest(kb, capsys)
     [note] = _notes(kb)
@@ -900,6 +917,7 @@ def test_a_correction_to_a_block_held_before_the_noted_line_is_noted(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _direction(kb)
+    _asked_once(kb)
     _file_answer(kb, _only(kb).id, "maybe")
     _ingest(kb, capsys)
     [note] = _notes(kb)
