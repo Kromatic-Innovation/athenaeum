@@ -1838,6 +1838,8 @@ def _writeback_source(
                 rationale=(
                     f"answered by agent:{pq.answered_by_agent} via pending question"
                     if pq.answered_by_agent
+                    else "answered by an unidentified answerer via pending question"
+                    if pq.answerer_unknown
                     else "human-ratified via pending-question answer"
                 ),
                 confidence=1.0,
@@ -1995,11 +1997,19 @@ def _dead_page_plan(
     )
     redirects: dict[Path, Path] = {}
     for path in paths:
-        if not local.probe(path).resolved.is_relative_to(wiki):
-            continue
+        inside = local.probe(path).resolved.is_relative_to(wiki)
         state = corrections.dead_page_state(path)
         if state is None:
             continue
+        if not inside:
+            # A page of another wiki is dead too (athenaeum#4044). Only a page is
+            # ever folded, and only a page has a uid: a raw memory is not judged.
+            if state != "folded" and not corrections.page_uid(path):
+                continue
+            return (
+                f"page {path.name} is {state} and is not in this wiki; nothing was written",
+                {},
+            )
         if acts_on_the_page:
             return (
                 f"page {path.name} is {state}, so the verdict {verdict!r} is not applied; "
@@ -2410,7 +2420,8 @@ def _apply_one_field_correction(
                 corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, retried next run
                 return "held", f"pending value could not be removed ({type(exc).__name__})"
-        return "rejected", f"operator rejected correction {parsed.correction_id}; no write"
+        who = "answerer unknown:" if pq.answerer_unknown else "operator"
+        return "rejected", f"{who} rejected correction {parsed.correction_id}; no write"
 
     # answer_token == "ratify"
     # athenaeum#3162: a configuration still setting the removed corrections
@@ -2439,6 +2450,10 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
+    elif pq.answerer_unknown:
+        # athenaeum#4044: it may be a person who gave no kind, so the value is
+        # protected as a person's; the source says nobody knows who answered.
+        ratified_source = f"user:pending-question:{pq.id}:answerer-unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -2576,6 +2591,8 @@ class IngestAnswersReport:
     #: One "<id> (<pages>): <effect>" per comparator ruling applied.
     rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
+    #: athenaeum#4044: one line per answer applied that a person should check.
+    notes: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
 
@@ -2809,6 +2826,7 @@ def ingest_answers(
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    on_names_changed: "Callable[[], None] | None" = None,
     answer_files: "Callable[[str], list[str]] | None" = None,
     comparator_stamper: "Callable[[PendingQuestion], str] | None" = None,
     edit: Any = None,
@@ -2879,6 +2897,8 @@ def ingest_answers(
             thread this through degrades safely rather than silently
             dropping the answer.
 
+        on_names_changed: called after a field correction is applied, since it
+            can add a page or change which names a page answers to.
         comparator_applier: Issue athenaeum#4158 — the same seam for a comparator
             pair's ``principled`` / ``ambiguous`` question; returns
             ``("applied" | "held", detail)``. ``None`` holds the block.
@@ -3164,6 +3184,8 @@ def ingest_answers(
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
+            elif on_names_changed is not None:
+                on_names_changed()
         elif writeback_class == "fold" and existing_state != "waived":
             if fold_applier is None:
                 fold_outcome = (
@@ -3207,6 +3229,7 @@ def ingest_answers(
                     report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
         refreshed = reworded = False
+        noted = None
         if existing_state == "held":
             noted = _NOTED_LINE_RE.search(pq.raw_block)
             reworded = bool(noted and noted.group("digest") != _answer_digest(pq))
@@ -3249,9 +3272,12 @@ def ingest_answers(
         # Write raw intake file — retry with a counter if the slug collides
         # within the same second (two answers resolved in the same run).
         # Skipped when provenance was already written on an earlier run
-        # (existing_state is "held" [refs now resolve] or "waived"), unless the
-        # answer was reworded since and no note is left to bring up to date.
-        if existing_state is None or (reworded and not refreshed):
+        # (existing_state is "held" [refs now resolve] or "waived"), unless no
+        # note is left to bring up to date and the answer was reworded since.
+        # A block held before ``**Noted**:`` cannot say, so it is noted again,
+        # except a re-ingest, whose own note carries the answer.
+        unsaid = reworded or (noted is None and writeback_class != "reingest")
+        if existing_state is None or (existing_state == "held" and unsaid and not refreshed):
             slug = _slugify(pq.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
@@ -3339,6 +3365,11 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
+                if outcome == "applied" and pq.answerer_unknown and report is not None:
+                    report.notes.append(
+                        f"{pq.id}: ratified, answerer unknown; the value is protected as a "
+                        "person's. Give --answerer-kind to record who answered"
+                    )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "applied":
@@ -4178,7 +4209,10 @@ def resolve_by_id(
                 rewritten_blocks.append(pq.raw_block)
                 continue
             if pq.answered:
-                msg = f"question {question_id} already answered"
+                msg = (
+                    f"question {question_id} already answered; to change the answer, "
+                    f"edit it under that question in {pending_path}"
+                )
                 return {
                     "ok": False,
                     "error_code": "already_answered",

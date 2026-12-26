@@ -80,6 +80,7 @@ CALIBRATION_LEDGER_FILENAME = "_calibration.jsonl"
 #: Record kinds in the single calibration ledger.
 AUDIT_KIND = "audit"
 REVIEW_KIND = "review"
+RECOMMENDATION_KIND = "recommendation"
 
 #: The watched verdict(s) per tier — the direction(s) that never escalate and
 #: so would otherwise go unaudited. A T1 *reject* is the false-reject risk; a
@@ -649,6 +650,55 @@ def record_audit_review(
     return record
 
 
+def record_audit_recommendation(
+    store: storage.StorageFacade,
+    *,
+    audit_id: str,
+    verdict: str,
+    recommended_by: str,
+    note: str = "",
+    location: str | None = None,
+    answer_file: str = "",
+) -> dict[str, Any]:
+    """Record what an answerer who is not a person would decide.
+
+    Not a review: the item stays open for a person and no calibration count
+    moves (athenaeum#4044). Raises ``ValueError`` as
+    :func:`record_audit_review` does.
+    """
+    records = read_calibration_ledger(store, location=location)
+    if not any(r.get("kind") == AUDIT_KIND and str(r.get("id")) == audit_id for r in records):
+        raise ValueError(f"unknown audit item id: {audit_id!r}")
+    if audit_id in _reviewed_ids(records):
+        raise ValueError(f"audit item already reviewed: {audit_id!r}")
+    record = {
+        "v": CALIBRATION_LEDGER_VERSION,
+        "kind": RECOMMENDATION_KIND,
+        "id": audit_id,
+        "created_at": now_iso(),
+        "verdict": verdict,
+        "recommended_by": recommended_by,
+        "note": note,
+    }
+    if answer_file:
+        record["answer_file"] = answer_file
+    _append_jsonl_line(
+        default_calibration_ledger_path(store, location=location),
+        json.dumps(record, separators=(",", ":")) + "\n",
+    )
+    return record
+
+
+def recommendation_recorded(
+    store: storage.StorageFacade, answer_file: str, *, location: str | None = None
+) -> bool:
+    """Whether the recommendation *answer_file* carries is already in the ledger."""
+    return any(
+        r.get("kind") == RECOMMENDATION_KIND and r.get("answer_file") == answer_file
+        for r in read_calibration_ledger(store, location=location)
+    )
+
+
 def record_audit_not_applicable(
     store: storage.StorageFacade,
     *,
@@ -1172,6 +1222,7 @@ __all__ = [
     "CALIBRATION_LEDGER_FILENAME",
     "AUDIT_KIND",
     "REVIEW_KIND",
+    "RECOMMENDATION_KIND",
     "ATTRIBUTION_TIER_NAME",
     "ATTRIBUTION_THRESHOLD_ACTION_PREFIX",
     "attribution_threshold_action_id",
@@ -1188,6 +1239,8 @@ __all__ = [
     "triage_confirmed_wrong_threshold_breached",
     "list_pending_audit",
     "record_audit_review",
+    "record_audit_recommendation",
+    "recommendation_recorded",
     "calibration_summary",
     "DEFAULT_ACCEPTANCE_TIER",
     "HUMAN_ANSWER_SOURCES",
