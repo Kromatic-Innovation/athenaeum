@@ -409,15 +409,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
     # athenaeum#3919: run() takes the store and locations of it. A --raw-root names a
-    # folder inside raw/ (refused above otherwise); the --wiki-root location was
-    # settled when the store opened.
+    # folder inside raw/ or raw/ itself, and any other folder is refused just below;
+    # the --wiki-root location was settled when the store opened.
     raw_folder = None
     if args.raw_root is not None:
-        raw_folder = local_storage.subfolder_of(args.raw_root.expanduser(), knowledge_root / "raw")
+        raw_root = args.raw_root.expanduser()
+        raw_folder = local_storage.subfolder_of(raw_root, knowledge_root / "raw")
         if raw_folder is None:
             # Not a folder inside raw/: only raw/ itself may mean all of the intake.
             try:
-                storage.location_of(store, args.raw_root, "raw")
+                storage.location_of(store, raw_root, "raw")
             except TypeError as exc:
                 print(f"error: `run` --raw-root: {exc}", file=sys.stderr)
                 return 1

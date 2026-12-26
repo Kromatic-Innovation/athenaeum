@@ -111,10 +111,11 @@ After:
 from pathlib import Path
 
 import athenaeum
-from athenaeum.storage import facade_for
+from athenaeum import storage
 
 root = Path("~/knowledge").expanduser()
-athenaeum.run(facade_for(root), dry_run=True)
+store = storage.facade_for(root)
+athenaeum.run(store, dry_run=True)
 ```
 
 | You passed | Pass now |
