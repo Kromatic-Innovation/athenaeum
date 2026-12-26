@@ -1129,7 +1129,7 @@ CATALOG = {
     "signal_mining_progress": ("signal-mining-progress.json", False, "state"),
     "repair_debt_counters": ("repair_debt_counters.json", True, "state"),
     "store_access_evidence": ("store_access_evidence.json", False, "state"),
-    "body_email_index": ("registry-body-emails.json", True, "state"),
+    "body_email_index_unkeyed": ("registry-body-emails.json", True, "state"),
 }
 
 #: (module, constant) that names each catalog file in the writing code today.
@@ -1156,7 +1156,7 @@ SOURCE_CONSTANTS = {
     "signal_mining_progress": ("signal_mining", "PROGRESS_STATE_NAME"),
     "repair_debt_counters": ("unfold", "REPAIR_DEBT_COUNTERS_NAME"),
     "store_access_evidence": ("store_access_evidence", "STATE_NAME"),
-    "body_email_index": ("registry", "BODY_EMAIL_INDEX_NAME"),
+    "body_email_index_unkeyed": ("registry", "BODY_EMAIL_INDEX_NAME"),
 }
 
 #: Files that look machine-local but are deliberately not kinds, and why.

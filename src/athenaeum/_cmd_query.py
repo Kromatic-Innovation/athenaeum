@@ -209,7 +209,8 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
     rename_parser.add_argument(
         "--path",
         type=Path,
-        default=DEFAULT_KNOWLEDGE_ROOT,
+        # athenaeum#4046: a default here would replace a --path given to `entity`.
+        default=argparse.SUPPRESS,
         help="Knowledge directory (default: ~/knowledge)",
     )
     rename_parser.add_argument(

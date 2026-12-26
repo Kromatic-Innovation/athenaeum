@@ -84,7 +84,7 @@ from athenaeum.tiers import (
     tier3_derive_actions,
     tier4_escalate,
 )
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 
 def _store(root: Path) -> Any:
@@ -1083,7 +1083,7 @@ class TestOversizeEscalationDedup:
 
         # First suppressed merge -- creates the one durable block.
         first = _oversize_page_item("Kromatic", "sessions/one.md")
-        tier4_escalate([first], pending)
+        tier4_escalate([first], pending, store=queue_store(pending))
 
         before_count = pending.read_text().count("**Conflict type**: oversize_page")
         assert before_count == 1
@@ -1091,7 +1091,7 @@ class TestOversizeEscalationDedup:
         # Second suppressed merge, same entity -- this is the defect:
         # pre-fix, this appended a SECOND block.
         second = _oversize_page_item("Kromatic", "sessions/two.md")
-        suppressed = tier4_escalate([second], pending)
+        suppressed = tier4_escalate([second], pending, store=queue_store(pending))
 
         after_content = pending.read_text()
         after_count = after_content.count("**Conflict type**: oversize_page")
@@ -1109,7 +1109,7 @@ class TestOversizeEscalationDedup:
         pending = wiki_dir / "_pending_questions.md"
 
         item = _oversize_page_item("Fresh Entity", "sessions/x.md")
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         content = pending.read_text()
@@ -1122,7 +1122,7 @@ class TestOversizeEscalationDedup:
         pending = wiki_dir / "_pending_questions.md"
         item_a = _oversize_page_item("Entity A", "sessions/a.md")
         item_b = _oversize_page_item("Entity B", "sessions/b.md")
-        tier4_escalate([item_a, item_b], pending)
+        tier4_escalate([item_a, item_b], pending, store=queue_store(pending))
         content = pending.read_text()
         assert content.count("**Conflict type**: oversize_page") == 2
 
@@ -1136,7 +1136,7 @@ class TestOversizeEscalationDedup:
         raw_root = wiki_dir.parent / "raw"
 
         first = _oversize_page_item("Kromatic", "sessions/one.md")
-        tier4_escalate([first], pending)
+        tier4_escalate([first], pending, store=queue_store(pending))
         assert pending.read_text().count("**Conflict type**: oversize_page") == 1
 
         # Issue athenaeum#1804: the raw_ref ("sessions/one.md") must resolve, or
@@ -1157,7 +1157,7 @@ class TestOversizeEscalationDedup:
 
         # Next suppressed merge against the SAME entity creates a FRESH block.
         second = _oversize_page_item("Kromatic", "sessions/two.md")
-        suppressed = tier4_escalate([second], pending)
+        suppressed = tier4_escalate([second], pending, store=queue_store(pending))
         assert suppressed == 0
         content = pending.read_text()
         assert content.count("**Conflict type**: oversize_page") == 1
@@ -1176,7 +1176,7 @@ class TestOversizeEscalationDedup:
         }
         pending = wiki_dir / "_pending_questions.md"
         first = _oversize_page_item("Kromatic", "sessions/one.md")
-        tier4_escalate([first], pending)
+        tier4_escalate([first], pending, store=queue_store(pending))
 
         split_item = EscalationItem(
             raw_ref="sessions/two.md",
@@ -1184,7 +1184,7 @@ class TestOversizeEscalationDedup:
             conflict_type="oversize_split",
             description="Page 'Kromatic' was split into linked atomic pages.",
         )
-        suppressed = tier4_escalate([split_item], pending)
+        suppressed = tier4_escalate([split_item], pending, store=queue_store(pending))
         assert suppressed == 1
         content = pending.read_text()
         assert content.count("## [") == 1
@@ -1199,7 +1199,7 @@ class TestOversizeEscalationDedup:
         pending = wiki_dir / "_pending_questions.md"
         item1 = _oversize_page_item("Kromatic", "sessions/one.md")
         item2 = _oversize_page_item("Kromatic", "sessions/two.md")
-        suppressed = tier4_escalate([item1, item2], pending)
+        suppressed = tier4_escalate([item1, item2], pending, store=queue_store(pending))
         assert suppressed == 1
         content = pending.read_text()
         assert content.count("**Conflict type**: oversize_page") == 1

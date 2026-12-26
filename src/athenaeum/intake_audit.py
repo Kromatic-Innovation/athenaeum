@@ -455,8 +455,7 @@ def _render_raise_text(
         "Alternatively (issue athenaeum#1133), an operator rule with "
         "`match: {unclaimed: true, ...}` can give this whole group a "
         "disposition (drop/retain/preserve) directly -- see "
-        "docs/design/shape-rules.md.\n\n"
-        f"**Fingerprint**: {fingerprint}"
+        "docs/design/shape-rules.md."
     )
     return question, context
 
@@ -555,6 +554,7 @@ def raise_unclaimed_files(
             entity=f"unclaimed raw intake: {group_key}",
             source=f"raw/{group_key}",
             now=now,
+            fingerprint=fingerprint,
         )
         if result["ok"]:
             summary["raised_groups"] += 1

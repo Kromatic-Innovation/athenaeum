@@ -100,12 +100,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
     from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.storage import load_config
 
+    # athenaeum#4046: config.env is loaded first, so a model or key set only there counts.
+    _load_cache_config_env()
     config = load_config(knowledge_root)
     model = args.model or resolve_model(
         "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, config
     )
-
-    _load_cache_config_env()
 
     client: Any = None
     if not args.mechanical_dry_run:

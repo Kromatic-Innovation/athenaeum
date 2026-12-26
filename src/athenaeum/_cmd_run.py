@@ -29,6 +29,7 @@ from athenaeum._cli_shared import (
     refresh_index_after_run,
 )
 from athenaeum.logconf import configure_logging
+from athenaeum.registry import upgrade_body_email_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -336,7 +337,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if is_disabled("compile", cache_dir=cache_dir):
         return disabled_noop("run", cache_dir)
 
-    knowledge_root = args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT
+    knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     # athenaeum#3646: one store owns one wiki; refuse before any config read or write.
     refused_wiki = _refuse_external_wiki_root("run", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
@@ -345,7 +346,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused_raw = _refuse_external_raw_root("run", args.raw_root, knowledge_root)
     if refused_raw is not None:
         return refused_raw
-    _warn_removed_config_keys(storage.as_store(knowledge_root))
+    # athenaeum#3919: the run's store, opened from its settings (athenaeum#4109).
+    store = storage.facade_for(knowledge_root)
+    _warn_removed_config_keys(store)
     # athenaeum#3305: a removed access setting still set refuses the run.
     from athenaeum.config import format_removed_access_refusal, removed_access_settings
     from athenaeum.storage import load_config as _load_config
@@ -357,14 +360,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before the lock or any write.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(_load_config(knowledge_root), storage.as_store(knowledge_root))
+    refused = refuse_if_undeclared(_load_config(knowledge_root), store)
     if refused is not None:
         return refused
     # athenaeum#3659: refuse a store that still holds a legacy form a registered
     # migrate step can move. With no step registered this opens no store.
     from athenaeum.layout_migrate import refuse_if_migration_pending
 
-    refused = refuse_if_migration_pending(storage.as_store(knowledge_root))
+    refused = refuse_if_migration_pending(store)
     if refused is not None:
         return refused
     raw_root = args.raw_root or (knowledge_root / "raw")
@@ -401,7 +404,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     log_phase_done("startup_checks", checks)
     lock_wait = phase_clock()
     lock = _acquire_or_exit(
-        storage.as_store(knowledge_root),
+        store,
         args,
         load_config(knowledge_root),
         default_wait=RUN_DEFAULT_LOCK_WAIT_SECONDS,
@@ -411,7 +414,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        _record_intake_roots(storage.as_store(knowledge_root))
+        _record_intake_roots(store)
+        # athenaeum#4046: so no server has to rebuild the index on every lookup.
+        upgrade_body_email_index(store, knowledge_root / "wiki")
         rc = run(
             raw_store=raw_root,
             wiki_store=wiki_root,
@@ -445,8 +450,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             started_monotonic=started,
             startup_clock=startup,
         )
-        refresh_index_after_run(storage.as_store(knowledge_root), cache_dir, wiki=wiki_root)
-        _purge_undo_area(storage.as_store(knowledge_root), cache_dir)
+        # Asked for again: this run may have recorded linked intake folders, which a
+        # store opened before that does not read.
+        store = storage.facade_for(knowledge_root)
+        refresh_index_after_run(store, cache_dir, wiki=wiki_root)
+        _purge_undo_area(store, cache_dir)
         return rc
     finally:
         lock.release()

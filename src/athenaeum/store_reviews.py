@@ -337,5 +337,5 @@ def record_review_run(
     with open_store_scope(root_path):
         dir_view(root_path).files.append(
             _state_name(target_store_id), (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
-        )
+        , whole_lines=True)
     return run

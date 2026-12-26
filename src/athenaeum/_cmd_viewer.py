@@ -108,6 +108,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import athenaeum
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.request_context import acting_as, current_caller
@@ -325,7 +326,9 @@ def _run_tail_contract(
     return records
 
 
-def _liveness_argv(*, path: Path, cache_dir: Path | None) -> list[str]:
+def _liveness_argv(
+    *, path: Path, cache_dir: Path | None, running_version: str | None = None
+) -> list[str]:
     """Build the ``python -m athenaeum.cli push-metrics liveness --json`` argv
     (issue athenaeum#1593) -- same interpreter-pinning rationale as
     :func:`_tail_argv`."""
@@ -341,10 +344,15 @@ def _liveness_argv(*, path: Path, cache_dir: Path | None) -> list[str]:
     ]
     if cache_dir is not None:
         argv += ["--cache-dir", str(cache_dir)]
+    if running_version is not None:
+        # athenaeum#4046: the subprocess only knows what is installed now.
+        argv += ["--running-version", running_version]
     return argv
 
 
-def _run_liveness_contract(*, path: Path, cache_dir: Path | None) -> dict[str, Any]:
+def _run_liveness_contract(
+    *, path: Path, cache_dir: Path | None, running_version: str | None = None
+) -> dict[str, Any]:
     """Best-effort ``stale-server`` signal for the viewer payload (issue
     athenaeum#1593), sourced through the SAME subprocess-CLI contract the
     tail records use -- this module never imports :mod:`athenaeum.push_metrics`
@@ -363,7 +371,7 @@ def _run_liveness_contract(*, path: Path, cache_dir: Path | None) -> dict[str, A
     writing valid JSON to stdout, so a nonzero exit is not itself a contract
     violation the way it is for ``tail``.
     """
-    argv = _liveness_argv(path=path, cache_dir=cache_dir)
+    argv = _liveness_argv(path=path, cache_dir=cache_dir, running_version=running_version)
     try:
         result = local.run(argv, capture_output=True, text=True, check=False)
         payload = json.loads(result.stdout)
@@ -942,11 +950,13 @@ def build_viewer_data(
     cache_dir: Path | None = None,
     recent_sessions: int = DEFAULT_RECENT_SESSIONS,
     store: Any = None,
+    running_version: str | None = None,
 ) -> dict[str, Any]:
     """End-to-end: run the contract, shape the payload, join it to the corpus.
 
     *store* is the knowledge root's store; a server hands the one it opened, a one-shot
-    call opens it here.
+    call opens it here. *running_version* is the version the server started on;
+    a one-shot call is by definition running its own.
     """
     records = _run_tail_contract(session_id=session_id, path=path, cache_dir=cache_dir)
     payload = shape_viewer_payload(session_id=session_id, records=records)
@@ -957,7 +967,9 @@ def build_viewer_data(
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
-    payload["server_state"] = _run_liveness_contract(path=path, cache_dir=cache_dir)
+    payload["server_state"] = _run_liveness_contract(
+        path=path, cache_dir=cache_dir, running_version=running_version or athenaeum.__version__
+    )
     payload["skips"] = _skips_from_records(records)  # athenaeum#3732
     payload["precision"] = session_precision(records) if session_id else None
     payload["recent_precision"] = _run_recent_precision_contract(last=recent_sessions, path=path, cache_dir=cache_dir)  # noqa: E501 -- athenaeum#3733
@@ -992,6 +1004,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
     nonce: str = ""
     editor_command: tuple[str, ...] = DEFAULT_EDITOR_COMMAND
     poll_interval: float = DEFAULT_POLL_INTERVAL
+    running_version: str = ""  # athenaeum#4046: read when the server is built
 
     server_version = "athenaeum-viewer/1"
 
@@ -1116,6 +1129,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
                 path=self.knowledge_path,
                 cache_dir=self.cache_dir,
                 store=self._store(),
+                running_version=self.running_version,
             )
         except ViewerContractError as exc:
             body = json.dumps({"error": str(exc)}).encode("utf-8")
@@ -1188,6 +1202,9 @@ def _make_handler_class(
     _BoundHandler.nonce = nonce
     _BoundHandler.editor_command = editor_command
     _BoundHandler.poll_interval = poll_interval
+    # ``__version__`` is read on first use, so a first read during a request made
+    # after an upgrade would name the new build. Read it now.
+    _BoundHandler.running_version = athenaeum.__version__
     return _BoundHandler
 
 

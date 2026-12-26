@@ -1335,7 +1335,7 @@ def append_redaction_ledger(
     _ledger_location(config)
     target = _require_store(store)
     lines = "".join(json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records)
-    target.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"))
+    target.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"), whole_lines=True)
 
 
 def read_redaction_ledger(

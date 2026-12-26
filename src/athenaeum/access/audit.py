@@ -810,6 +810,10 @@ def _repaired_tail(
     return tail, None
 
 
+# The rewrites below replace files under ``access_decision_lock``, which every
+# append to them also holds. An append can sit up to two seconds between opening
+# the file and writing (``paths.append_turn``), so a rewrite without that outer
+# lock would leave its row on the replaced file.
 def _repair_torn(
     chain: str,
     cache_dir: Path | str | None,
