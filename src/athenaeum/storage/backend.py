@@ -207,6 +207,9 @@ class Meta:
       so diffing listings (the emulated ``changes``) reports only real changes.
       A backend may change a token's form once as the object ages (the files
       backend's racily-clean rule), and a cursor reports that as one change.
+      The exception is an object ``list`` can see and cannot read: its version
+      says it is unknown, differs on every listing and is accepted by no write
+      (athenaeum#4280).
 
     Callers that must not lose an update (leases, fenced writes) take the token
     from ``stat`` or ``put``, which a backend makes as strong as it can.
