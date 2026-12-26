@@ -386,7 +386,6 @@ search,find_personal_page_by_exact_name,1
 shadow_linkage,run_shadow_linkage,1
 signal_mining,_meta_for_page_id,1
 spend,reservation_ledger_path,1
-status,_top_level_page_names,1
 status,_top_level_page_text,1
 status,scan_page_backlog,1
 status,scan_unmarked_sentences,1

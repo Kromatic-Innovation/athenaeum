@@ -35,7 +35,7 @@ def _no_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     def walk(*args: object, **kwargs: object) -> None:
         raise AssertionError("a page was read")
 
-    monkeypatch.setattr(status_mod, "read_top_level_pages", walk)
+    monkeypatch.setattr(status_mod, "_top_level_page_text", walk)
 
 
 def test_an_unmeasured_figure_is_said_with_its_command(
@@ -69,14 +69,14 @@ def test_the_kept_figures_name_no_page(kb: Path, capsys: pytest.CaptureFixture[s
 def test_each_page_is_read_once(
     kb: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    real = status_mod.read_top_level_pages
+    real = status_mod._top_level_page_text
     walks: list[int] = []
 
     def counted(*args: object, **kwargs: object) -> object:
         walks.append(1)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(status_mod, "read_top_level_pages", counted)
+    monkeypatch.setattr(status_mod, "_top_level_page_text", counted)
     _status(kb, capsys, "--scan")
     assert len(walks) == 1
 

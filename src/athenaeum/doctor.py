@@ -2578,7 +2578,11 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
 
 
 def _page_check(
-    name: str, store: StorageFacade, check: Callable[[StorageFacade], CheckResult], scan: bool
+    name: str,
+    store: StorageFacade,
+    wiki: Path,
+    check: Callable[[StorageFacade], CheckResult],
+    scan: bool,
 ) -> CheckResult:
     """A check that reads every page: run with *scan*, else what it last found
     (athenaeum#4255)."""
@@ -2588,9 +2592,9 @@ def _page_check(
     if scan:
         result = check(store)
         # the count before the colon: what follows it names pages
-        keep_check_figure(store, name, result.status, result.detail.split(": ")[0])
+        keep_check_figure(wiki, name, result.status, result.detail.split(": ")[0])
         return result
-    kept = kept_check_figure(store, name)
+    kept = kept_check_figure(wiki, name)
     if kept is None:
         return CheckResult(name, "skip", f"not measured yet; run {command}")
     status, detail, at = kept
@@ -2636,6 +2640,7 @@ def run_checks(
     ).resolved
     config = load_config(knowledge_dir, enforce_spend_ledger=False)
 
+    wiki = knowledge_dir / "wiki"
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
     return [
         check_package_version(fetch=fetch),
@@ -2658,12 +2663,16 @@ def run_checks(
         _refusable("access_operator", lambda: check_access_operator(store, config)),
         _refusable(
             "page_relations",
-            lambda: _page_check("page_relations", store, check_page_relations, scan),
+            lambda: _page_check("page_relations", store, wiki, check_page_relations, scan),
         ),
         _refusable(
             "merge_rejected_with_targets",
             lambda: _page_check(
-                "merge_rejected_with_targets", store, check_merge_rejected_with_targets, scan
+                "merge_rejected_with_targets",
+                store,
+                wiki,
+                check_merge_rejected_with_targets,
+                scan,
             ),
         ),
         check_removed_config_keys(config),

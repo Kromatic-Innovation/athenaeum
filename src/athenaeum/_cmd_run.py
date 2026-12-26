@@ -296,12 +296,12 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
         logging.getLogger(__name__).info("purged %d expired undo entries", len(purged))
 
 
-def _refresh_status_figures(store: StorageFacade) -> None:
+def _refresh_status_figures(store: StorageFacade, wiki: Path) -> None:
     """Keep the page figures a default ``status`` shows (athenaeum#4255)."""
     from athenaeum.status import refresh_corpus_figures
 
     try:
-        refresh_corpus_figures(store)
+        refresh_corpus_figures(store, wiki)
     except Exception as exc:  # noqa: BLE001 - a figure never fails a run
         logging.getLogger(__name__).warning("status figures not refreshed: %s", type(exc).__name__)
 
@@ -461,7 +461,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         # store opened before that does not read.
         store = storage.facade_for(knowledge_root)
         refresh_index_after_run(store, cache_dir, wiki=wiki_root)
-        _refresh_status_figures(store)
+        _refresh_status_figures(store, knowledge_root / "wiki")
         _purge_undo_area(store, cache_dir)
         return rc
     finally:

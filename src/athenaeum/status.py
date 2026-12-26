@@ -72,6 +72,7 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, cast
 
 from athenaeum import storage
@@ -446,7 +447,7 @@ def scan_page_backlog(
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
     if pages is None:
-        pages = read_top_level_pages(store, location=location)
+        pages = _top_level_page_text(store, location=location)
     for page_name, text in pages:
         fpath = wiki_dir / page_name
         if text is None:
@@ -587,7 +588,7 @@ def scan_unmarked_sentences(
     wiki_dir = store.directory("wiki", location=location)
     out: list[tuple[str, int, int]] = []
     if pages is None:
-        pages = read_top_level_pages(store, location=location)
+        pages = _top_level_page_text(store, location=location)
     for page_name, text in pages:
         fpath = wiki_dir / page_name
         if text is None:
@@ -606,7 +607,7 @@ def scan_unmarked_sentences(
 PageTexts = list[tuple[str, "str | None"]]
 
 
-def read_top_level_pages(
+def _top_level_page_text(
     store: storage.StorageFacade, *, location: str | None = None
 ) -> PageTexts:
     """Every page directly inside the store's wiki (no sub-directories), read once.
@@ -642,7 +643,7 @@ class CorpusScan:
 
 def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
     """Count the entities, the recompile backlog and the uncited pages in one walk."""
-    pages = read_top_level_pages(store)
+    pages = _top_level_page_text(store)
     by_type: dict[str, int] = {}
     count = 0
     for _name, text in pages:
@@ -681,13 +682,12 @@ _KEPT_BACKLOG = (
 )
 
 
-def _figures_state(store: storage.StorageFacade, suffix: str = "") -> local.State:
-    wiki = local.probe(store.directory("wiki")).resolved
-    key = hashlib.sha256(str(wiki).encode("utf-8")).hexdigest()[:16]
+def _figures_state(wiki: Path, suffix: str = "") -> local.State:
+    key = hashlib.sha256(str(local.probe(wiki).resolved).encode("utf-8")).hexdigest()[:16]
     return local.state("status_corpus", key=key + suffix)
 
 
-def keep_check_figure(store: storage.StorageFacade, name: str, status: str, detail: str) -> None:
+def keep_check_figure(wiki: Path, name: str, status: str, detail: str) -> None:
     """Keep the outcome of a ``doctor`` check that read every page (athenaeum#4255).
 
     *detail* must hold counts only. Saved for the owner's own command line.
@@ -697,15 +697,15 @@ def keep_check_figure(store: storage.StorageFacade, name: str, status: str, deta
         return
     value = {"measured_at": now_iso(), "status": status, "detail": detail}
     try:
-        _figures_state(store, f"-{name}").put(value, expect=local.ANY)
+        _figures_state(wiki, f"-{name}").put(value, expect=local.ANY)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         log.debug("doctor: figure not kept (%s)", type(exc).__name__)
 
 
-def kept_check_figure(store: storage.StorageFacade, name: str) -> tuple[str, str, str] | None:
+def kept_check_figure(wiki: Path, name: str) -> tuple[str, str, str] | None:
     """``(status, detail, measured at)`` of the last measurement of check *name*."""
     try:
-        stored = _figures_state(store, f"-{name}").get()
+        stored = _figures_state(wiki, f"-{name}").get()
         value = stored.value if stored is not None else None
         if not isinstance(value, dict):
             return None
@@ -714,7 +714,7 @@ def kept_check_figure(store: storage.StorageFacade, name: str) -> tuple[str, str
         return None
 
 
-def _keep_figures(store: storage.StorageFacade, scan: CorpusScan, block: dict[str, object]) -> None:
+def _keep_figures(wiki: Path, scan: CorpusScan, block: dict[str, object]) -> None:
     """Save *scan*'s counts for the next ``status``, when this caller read them all."""
     caller = current_caller()
     if scan.unread or caller is None:
@@ -729,15 +729,15 @@ def _keep_figures(store: storage.StorageFacade, scan: CorpusScan, block: dict[st
         "pages_unmarked_count": len(scan.pages_unmarked),
     }
     try:
-        _figures_state(store).put(value, expect=local.ANY)
+        _figures_state(wiki).put(value, expect=local.ANY)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         log.debug("status: corpus figures not kept (%s)", type(exc).__name__)
 
 
-def _kept_figures(store: storage.StorageFacade) -> dict[str, Any] | None:
+def _kept_figures(wiki: Path) -> dict[str, Any] | None:
     """The counts of the last measurement, or ``None`` when there is none to use."""
     try:
-        stored = _figures_state(store).get()
+        stored = _figures_state(wiki).get()
         value = stored.value if stored is not None else None
         if not isinstance(value, dict):
             return None
@@ -754,16 +754,16 @@ def _kept_figures(store: storage.StorageFacade) -> dict[str, Any] | None:
         return None
 
 
-def refresh_corpus_figures(store: storage.StorageFacade) -> None:
+def refresh_corpus_figures(store: storage.StorageFacade, wiki: Path) -> None:
     """Measure the corpus figures and keep them (``athenaeum run`` does, at its end)."""
-    config = load_config(store.directory())
+    config = load_config(wiki.parent)
     scan = scan_corpus(store, config)
     block = build_page_recompile_backlog(
         scan.recompile,
         threshold_chars=resolve_page_size_threshold_chars(config),
         ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
     )
-    _keep_figures(store, scan, block)
+    _keep_figures(wiki, scan, block)
 
 
 def _record_section_names() -> list[str]:
@@ -866,7 +866,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
 
     # The figures that need every page: one walk, or the last one's counts.
     measured = scan_corpus(store, config) if scan else None
-    kept = None if scan else _kept_figures(store)
+    kept = None if scan else _kept_figures(wiki_root)
     entity_count: int | None = None
     entities_by_type: dict[str, int] = {}
     if measured is not None:
@@ -933,7 +933,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     pages_unmarked = measured.pages_unmarked if measured is not None else []
     unmarked_count: int | None = len(pages_unmarked) if measured is not None else None
     if measured is not None:
-        _keep_figures(store, measured, page_recompile)
+        _keep_figures(wiki_root, measured, page_recompile)
     elif kept is not None:
         page_recompile.update(kept["page_recompile"])
         unmarked_count = kept["pages_unmarked_count"]
