@@ -29,6 +29,7 @@ writing directly under ``wiki_root``, which the fixture already provides.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -259,7 +260,7 @@ class TestTierMovementPhaseDryRun:
 
     def test_enabled_live_writes_a_real_draft(self, tmp_path: Path, monkeypatch, store) -> None:
         """The negative control for the dry-run test above: identical input,
-        ``dry_run=false``, and the proposal IS appended to the ledger."""
+        ``dry_run=false``, and the proposal IS written to the report."""
         _patch_usage_report(monkeypatch, {"low-value": _usage()})
         ctx = _make_ctx(
             tmp_path,
@@ -279,9 +280,9 @@ class TestTierMovementPhaseDryRun:
         assert summary["dry_run"] is False
         assert summary["candidates_seen"] == 1
         assert summary["proposed"] == 1
-        ledger = default_tier_movement_proposals_ledger_path(store)
-        assert ledger.exists()
-        assert len(read_tier_movement_proposals_ledger(store)) == 1
+        report = store.directory("wiki") / "_tier_movement_report.json"
+        assert [r["claim_id"] for r in json.loads(report.read_text())["claims"]] == ["low-value"]
+        assert read_tier_movement_proposals_ledger(store) == []
 
     def test_drafters_own_sub_gate_still_governs_when_master_key_is_on(
         self, tmp_path: Path, monkeypatch, store

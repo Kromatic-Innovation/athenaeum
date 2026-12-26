@@ -27,6 +27,13 @@ def _usage(id_: str = "claim-1", pushed: int = 10, referenced: int = 0) -> Claim
     )
 
 
+def _report(store) -> list[dict]:
+    import json
+
+    path = store.directory("wiki") / "_tier_movement_report.json"
+    return json.loads(path.read_text(encoding="utf-8"))["claims"]
+
+
 class TestDraft:
     def test_draft_is_deterministic(self) -> None:
         usage = _usage()
@@ -93,9 +100,8 @@ class TestRunDrafting:
         assert summary.skipped_below_threshold == 2
         assert [d.claim_id for d in summary.drafts] == ["low-value"]
 
-        pending = list_pending_tier_movement_proposals(store)
-        assert len(pending) == 1
-        assert pending[0]["claim_id"] == "low-value"
+        assert [r["claim_id"] for r in _report(store)] == ["low-value"]
+        assert list_pending_tier_movement_proposals(store) == []
 
     def test_idempotent_on_second_pass(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
@@ -106,7 +112,7 @@ class TestRunDrafting:
         )
         assert summary2.proposed == 0
         assert summary2.skipped_pending == 1
-        assert len(list_pending_tier_movement_proposals(store)) == 1
+        assert len(_report(store)) == 1
 
     def test_rejected_proposal_stays_suppressed(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
@@ -118,6 +124,7 @@ class TestRunDrafting:
         ledger_path = default_tier_movement_proposals_ledger_path(store)
         import json
 
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"v": 1, "kind": REJECT_KIND, "id": item_id}) + "\n")
 
@@ -126,7 +133,7 @@ class TestRunDrafting:
         )
         assert summary2.proposed == 0
         assert summary2.skipped_suppressed == 1
-        assert list_pending_tier_movement_proposals(store) == []
+        assert _report(store) == []
 
     def test_dry_run_computes_but_does_not_ledger(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
@@ -173,17 +180,25 @@ class TestQueueVisibility:
         assert "low-value" in item["summary"]
         assert item["payload"]["claim_id"] == "low-value"
 
-    def test_proposal_reaches_list_pending_decisions(self, store) -> None:
+    def test_a_pending_proposal_is_listed_once_the_type_has_an_answer_path(
+        self, store, monkeypatch
+    ) -> None:
+        import json
+
+        from athenaeum import decision_framing
         from athenaeum.decisions import list_pending_decisions
 
-        config = {"librarian": {"tier_movement_proposals_enabled": True}}
-        run_tier_movement_proposal_drafting(
-            store=store,
-            config=config,
-            usages={"low-value": _usage("low-value", pushed=10, referenced=0)},
+        draft = draft_tier_movement_proposal(
+            _usage("low-value"), window_days=30, pushed_min=5, referenced_max=0
+        )
+        path = default_tier_movement_proposals_ledger_path(store)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(draft.to_ledger_record()) + "\n", encoding="utf-8")
+        assert list_pending_decisions(store) == []
+        monkeypatch.setitem(
+            decision_framing.ANSWERABLE_AS, "tier-movement-proposal", "tier-movement-proposal"
         )
 
-        items = list_pending_decisions(store)
-        tm_items = [i for i in items if i["type"] == "tier-movement-proposal"]
-        assert len(tm_items) == 1
-        assert tm_items[0]["payload"]["claim_id"] == "low-value"
+        [item] = list_pending_decisions(store)
+
+        assert item["payload"]["claim_id"] == "low-value"
