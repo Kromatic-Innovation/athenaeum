@@ -354,6 +354,8 @@ FOLD_CASES = [
     "wiki without pages",
     "unreadable",
     "two files of one id",
+    "renamed with a new name, uid kept",
+    "on a sensitive surface, renamed",
 ]
 
 
@@ -368,8 +370,18 @@ def test_a_fold_whose_page_may_exist_is_not_closed(
     cfg: dict[str, Any] | None = None
     if case == "renamed, uid kept":
         other.rename(wiki / "bbbbbbbb-acme-incorporated.md")
-    elif case == "renamed, name kept":
+    elif case == "renamed with a new name, uid kept":
+        _page(other, "bbbbbbbb", "Something Else")
         other.rename(wiki / "other-file.md")
+    elif case == "on a sensitive surface, renamed":
+        (root / "excluded").mkdir()
+        other.rename(root / "excluded" / "other-file.md")
+    elif case == "renamed, name kept":
+        # Neither the file name nor a uid says so: only the name does.
+        other.rename(wiki / "other-file.md")
+        (wiki / "other-file.md").write_text(
+            "---\ntype: concept\nname: Acme Inc\n---\nB.\n", encoding="utf-8"
+        )
     elif case == "on a second surface":
         cfg = _surface_cfg(tmp_path)
         other.rename(tmp_path / "surf" / other.name)

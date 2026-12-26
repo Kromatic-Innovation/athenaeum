@@ -1064,6 +1064,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 lock=lock,
                 every_time=not getattr(args, "if_triggered", False),
                 deadline=started + limit * _ANSWER_TIME_SHARE if limit > 0 else None,
+                # Half of that, so answer files never crowd out the questions.
+                files_deadline=(
+                    started + limit * _ANSWER_TIME_SHARE / 2 if limit > 0 else None
+                ),
             )
             if answers_summary is not None and limit > 0:
                 run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - started))
@@ -1342,6 +1346,7 @@ def _apply_answers(
     lock: "RunLock",
     every_time: bool,
     deadline: float | None,
+    files_deadline: float | None,
 ) -> dict[str, Any] | None:
     """Run the answer pass under the tick's lock; ``None`` when there was no need.
 
@@ -1365,12 +1370,24 @@ def _apply_answers(
     # limited one gets on; the daily pass tries everything again.
     current = before.stamp.get("rules") == _ANSWER_PASS_RULES
     skip = before.stamp.get("blocks") or [] if current and not (every_time or before.stale) else []
+    skip_files = before.stamp.get("files") or [] if skip else []
     stopped: list[bool] = []
+    asked: set[str] = set()
+
+    def _past(kind: str, moment: float | None) -> bool:
+        # The first of a kind is always dealt with, so every pass gets further.
+        first = kind not in asked
+        asked.add(kind)
+        if first or moment is None or time.monotonic() < moment:
+            return False
+        stopped.append(True)
+        return True
 
     def _out_of_time() -> bool:
-        if deadline is not None and time.monotonic() >= deadline:
-            stopped.append(True)
-        return bool(stopped)
+        return _past("block", deadline)
+
+    def _files_out_of_time() -> bool:
+        return _past("file", files_deadline)
 
     try:
         store = storage.facade_for(target, cfg)
@@ -1383,6 +1400,8 @@ def _apply_answers(
             quiet=True,
             should_stop=_out_of_time,
             skip_blocks=frozenset(skip),
+            should_stop_files=_files_out_of_time,
+            skip_files=frozenset(skip_files),
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
@@ -1392,7 +1411,8 @@ def _apply_answers(
     arrived = {n for n in set(after) - set(before.names) if _DECISION_FILE_RE.search(n)}
     files = [n for n in after if n not in arrived]
     if decisions.stopped:
-        files = list(before.stamp.get("files") or [])
+        handled = {o.path.name for o in decisions.outcomes}
+        files = sorted(handled.union(before.stamp.get("files") or []).intersection(after))
     stamp = {
         "rules": _ANSWER_PASS_RULES,
         "blocks": sorted(report.seen_blocks),

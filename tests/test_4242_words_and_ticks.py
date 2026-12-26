@@ -4,16 +4,18 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_pending, answers, storage
+from athenaeum import _cmd_index, _cmd_pending, answers, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.comparator_answers import _NO_CONFLICT_RE, _opening_form, moot_reason
-from athenaeum.decision_answers import write_decision_answer
+from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from tests.test_4242_answers_get_applied import _root
 from tests.test_4242_ingest_applies_answers import _ingest, home  # noqa: F401
 from tests.test_ingest_answers_pass_4184 import _block, _pending
@@ -188,5 +190,34 @@ def test_a_limited_pass_goes_on_from_where_the_last_one_stopped(
     monkeypatch.setattr(_cmd_pending, "run_answer_pass", two_blocks)
 
     applied = [_ingest(root, capsys, "--if-triggered").get("answers") for _ in range(3)]
+
+    assert sum((a or {}).get("applied", 0) for a in applied) == 1
+
+
+def test_answer_files_already_dealt_with_are_passed_over(tmp_path: Path) -> None:
+    root, wiki = _root(tmp_path)
+    path = _pending(wiki, [_block(1, {"uid": "p1"}, answer="").replace("- [x]", "- [ ]")])
+    [pq] = parse_pending_questions(path)
+    written = write_decision_answer(
+        storage.facade_for(root), decision_id=pq.id, decision_type="question", verdict="reject"
+    )
+
+    passed = apply_decision_answers(storage.facade_for(root), skip=frozenset({written.name}))
+    applied = apply_decision_answers(storage.facade_for(root))
+
+    assert (passed.applied, applied.applied) == (0, 1)
+
+
+def test_a_pass_that_starts_late_still_gets_further_each_time(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _root(home)
+    held = [_block(n, {"uid": "p0"}, answer="perhaps") for n in range(3)]
+    _pending(wiki, [*held, _block(9, {"uid": "p1"}, answer="reject")])
+    clock = itertools.count(0, 10_000)
+    fake = SimpleNamespace(monotonic=lambda: float(next(clock)))
+    monkeypatch.setattr(_cmd_index, "time", fake)
+
+    applied = [_ingest(root, capsys, "--if-triggered").get("answers") for _ in range(6)]
 
     assert sum((a or {}).get("applied", 0) for a in applied) == 1

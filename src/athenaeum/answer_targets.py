@@ -25,7 +25,7 @@ from athenaeum import storage
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify
 from athenaeum.storage import local
-from athenaeum.storage.routing import available_adapters
+from athenaeum.storage.routing import EXCLUDED, available_adapters
 from athenaeum.store_boundary import extra_surface_roots
 
 SIGHTING_HOURS = 24
@@ -62,7 +62,6 @@ class Places:
         for number, root in enumerate(resolve_extra_intake_roots(raw.parent, config)):
             roots[f"intake{number}"] = root
         self.intake = [root for name, root in roots.items() if name.startswith("intake")]
-        self.page_roots = [r for n, r in roots.items() if n == "wiki" or n.startswith("surface")]
         # (the place it matters to, what to call it)
         self._away = [(name, name) for name, root in roots.items() if not _listable(root)]
         for root in resolve_extra_intake_roots(raw.parent, config, include_missing=True):
@@ -70,19 +69,27 @@ class Places:
             # that cannot be read may hold the note (a volume that is away).
             if raw not in root.parents and not _listable(root):
                 self._away.append(("raw", f"the intake folder {root.name}"))
-        # A declared surface that is not indexed is still a place a page can be:
-        # its file names are looked at, its pages are not read.
+        # A declared surface that is not indexed is still a place a page can be.
+        # The pages of a sensitive one are never read, only their file names.
+        sensitive: set[str] = set()
         for adapter_name, adapter in available_adapters(config).items():
             root = adapter.resolve_root(raw.parent)
-            if adapter.sensitive or root == wiki or wiki in root.parents:
+            if root == wiki or wiki in root.parents:
                 continue
-            if root not in roots.values():
-                roots[f"surface-{adapter_name}"] = root
+            name = next((n for n, r in roots.items() if r == root), f"surface-{adapter_name}")
+            if adapter.sensitive:
+                sensitive.add(name)
+                if adapter_name == EXCLUDED.name and not local.probe(root).exists:
+                    continue  # the built-in one is only made when first used
+            if name not in roots:
+                roots[name] = root
                 if not _listable(root):
-                    self._away.append((f"surface-{adapter_name}", f"surface-{adapter_name}"))
+                    self._away.append((name, name))
+        self._sensitive = sensitive
         self._roots = roots
         self._files: dict[str, list[str]] = {}
-        self._pages: tuple[set[str], set[str], bool] | None = None
+        self._counted: dict[str, list[str]] = {}
+        self._pages: tuple[set[str], set[str], str] | None = None
 
     def every_file(self, name: str) -> list[str]:
         """The relative paths of every file under the place called *name*."""
@@ -103,12 +110,14 @@ class Places:
 
     def files(self, name: str) -> list[str]:
         """:meth:`every_file`, without what comes and goes of the engine's own accord."""
-        found = self.every_file(name)
-        if name == "raw":
-            return [f for f in found if not f.startswith(_ENGINE_FOLDERS)]
-        if name == "wiki" or name.startswith("surface"):
-            return [f for f in found if f.endswith(".md") and not f.startswith("_")]
-        return found
+        if name not in self._counted:
+            found = self.every_file(name)
+            if name == "raw":
+                found = [f for f in found if not f.startswith(_ENGINE_FOLDERS)]
+            elif name == "wiki" or name.startswith("surface"):
+                found = [f for f in found if f.endswith(".md") and not f.startswith("_")]
+            self._counted[name] = found
+        return self._counted[name]
 
     def _places_of(self, pages: bool) -> list[str]:
         """The places a page, or else a note, could be."""
@@ -152,33 +161,44 @@ class Places:
                     return f"a file of that name is at {found}"
         return ""
 
-    def _page_index(self) -> tuple[set[str], set[str], bool]:
-        """Every page's file stem, every name it answers to, and whether all parsed."""
+    def _page_index(self) -> tuple[set[str], set[str], str]:
+        """What every page could be found by, built once.
+
+        ``(ids, names, why_not)``: each file stem and frontmatter ``uid`` with
+        every ``-`` prefix of a stem; the slugs of stems, names and aliases; and
+        why a page could be among them unseen, or ``""``.
+        """
         if self._pages is None:
-            stems: set[str] = set()
+            ids: set[str] = set()
             names: set[str] = set()
-            readable = True
-            for place, root in self._roots.items():
-                if root not in self.page_roots:
-                    if place.startswith("surface"):
-                        stems.update(Path(found).stem for found in self.files(place))
-                    continue
-                view = storage.dir_view(root)
+            why_not = ""
+            for place in self._places_of(pages=True):
+                view = storage.dir_view(self._roots[place])
                 for found in self.files(place):
-                    stems.add(Path(found).stem)
+                    stem = Path(found).stem
+                    parts = stem.split("-")
+                    ids.update("-".join(parts[:n]) for n in range(1, len(parts) + 1))
+                    names.add(slugify(stem))
+                    if place in self._sensitive:
+                        # A name carrying no id could be any page renamed.
+                        if not _UID_SLUG_RE.match(stem):
+                            why_not = f"{place} holds a page that may be it and is not read"
+                        continue
                     try:
                         raw = view.files.read(found)
                         text = None if raw is None else raw.decode("utf-8")
                     except _UNREADABLE:
                         text = None
                     if text is None or has_unreadable_frontmatter(text):
-                        readable = False
+                        why_not = "a page cannot be read, and it may be that one"
                         continue
                     meta, _ = parse_frontmatter(text)
+                    if uid := str(meta.get("uid") or "").strip():
+                        ids.add(uid)
                     names.update(
                         slugify(n) for n in [str(meta.get("name") or ""), *aliases_of(meta)] if n
                     )
-            self._pages = stems, names, readable
+            self._pages = ids, names, why_not
         return self._pages
 
     def page_state(self, wanted: str) -> str:
@@ -188,13 +208,12 @@ class Places:
         split = _UID_SLUG_RE.match(wanted)
         uid = split.group("uid") if split else wanted
         slugs = {slugify(wanted), slugify(split.group("rest"))} if split else {slugify(wanted)}
-        stems, names, readable = self._page_index()
-        for stem in stems:
-            if stem == uid or stem.startswith(f"{uid}-") or slugify(stem) == slugify(wanted):
-                return f"the page file {stem}.md may be it"
+        ids, names, why_not = self._page_index()
+        if uid in ids:
+            return f"a page of id {uid} may be it"
         if slugs & names:
             return "a page still answers to its name"
-        return "" if readable else "a page cannot be read, and it may be that one"
+        return why_not
 
     def judge(
         self, raw_block: str, what: str, unclear: str, now: str, *, pages: bool

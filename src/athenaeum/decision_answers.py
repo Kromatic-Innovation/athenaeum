@@ -4615,6 +4615,7 @@ def apply_decision_answers(
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
     should_stop: "Callable[[], bool] | None" = None,
+    skip: frozenset[str] = frozenset(),
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4786,6 +4787,8 @@ def apply_decision_answers(
             # No decision_id — legacy/non-decision file, not our concern.
             continue
 
+        if path.name in skip:
+            continue  # athenaeum#4242: an earlier limited pass dealt with it
         if should_stop is not None and should_stop():
             report.stopped = True  # athenaeum#4242: the rest wait for the next pass
             break
