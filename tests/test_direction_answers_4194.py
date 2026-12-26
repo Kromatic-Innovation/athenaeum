@@ -20,6 +20,7 @@ from athenaeum.comparator import (
     ledger_outcome,
     page_from_path,
 )
+from athenaeum.content_hashing import content_hash
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.dimensions import Relation
 from athenaeum.storage import RunLock
@@ -127,8 +128,13 @@ def test_a_confirm_question_without_a_path_is_bound_too(
     _asked_anew(kb)
 
 
-def _ledger(kb: Path, a: Path, b: Path) -> None:
-    """What the comparison that raises a question records first."""
+def _ledger(kb: Path, a: Path, b: Path, *, legacy: bool = True) -> None:
+    """What the comparison that raises a question records first.
+
+    A question with no page state was queued before athenaeum#4194, so its row
+    is older than athenaeum#4226 too and stores a hash of each whole file.
+    *legacy* False keeps the row as written today: a hash of each body.
+    """
     with RunLock(kb) as lock:
         ledger_outcome(
             storage.facade_for(kb),
@@ -137,6 +143,13 @@ def _ledger(kb: Path, a: Path, b: Path) -> None:
             CompareOutcome(verdict="specialization", separator=["scope"]),
             lock=lock,
         )
+    if not legacy:
+        return
+    whole = [content_hash(page_from_path(path).text) for path in (a, b)]
+    (month,) = (kb / "wiki" / "_verdicts").glob("*.jsonl")
+    rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+    rows[-1]["basis"]["content_hashes"] = whole
+    month.write_text("".join(json.dumps(row) + "\n" for row in rows), "utf-8")
 
 
 def _make_legacy(kb: Path) -> None:
@@ -214,17 +227,19 @@ def test_an_answered_question_with_no_page_state_is_applied_when_the_ledger_prov
 
 
 @pytest.mark.parametrize(
-    "unproven", ["page_changed", "no_ledger_entry", "held_already", "agent_answer"]
+    "unproven",
+    ["page_changed", "no_ledger_entry", "held_already", "agent_answer", "body_hash_row"],
 )
 def test_an_unprovable_answer_is_superseded_and_the_question_put_again(
     kb: Path, capsys: pytest.CaptureFixture[str], unproven: str
 ) -> None:
     a, b = _direction(kb)
     if unproven != "no_ledger_entry":
-        _ledger(kb, a, b)
+        # A hash of each body does not show the frontmatter is as it was asked.
+        _ledger(kb, a, b, legacy=unproven != "body_hash_row")
     before = _only(kb)
     _make_legacy(kb)
-    if unproven != "no_ledger_entry":
+    if unproven not in ("no_ledger_entry", "body_hash_row"):
         _append(b, "Changed after the question was raised.")
     if unproven == "agent_answer":
         assert resolve_by_id(_pending(kb), before.id, "A", agent="triage-bot")["ok"]
