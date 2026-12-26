@@ -8,6 +8,7 @@ mapping in place a local run leaves the store as it does with no policy at all.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import re
@@ -214,6 +215,9 @@ def _everything(root: Path) -> dict[str, str]:
             text = strip_label(text, jsonl=name.endswith(".jsonl"))[0]
             name = re.sub(r"\d{8}T\d{6}Z-[0-9a-f]{8}(?=[^/]*answer)", "STAMP", name)
         text = re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?(Z|[+-]\d\d:\d\d)?", "T", text)
+        if "_witness_anchors" in name:  # made at random, or read off a clock
+            text = re.sub(r'"(ledger_id|line_hash)":"[^"]*"', r'"\1":"X"', text)
+            text = re.sub(r'"monotonic_ns":\d+', '"monotonic_ns":0', text)
         found[re.sub(r"\d{8}T\d{6}Z?", "S", name)] = text
     return found
 
@@ -231,15 +235,27 @@ def test_local_work_leaves_the_same_store_with_the_policy_and_its_mapping(
 ) -> None:
     results: dict[str, tuple[list[int], dict[str, str]]] = {}
     for label, block in (("none", None), ("policy", _policy("owner"))):
+        # Each side its own machine: the witness ledger is one per home folder, so a
+        # second side would mirror the first one's anchors. It is switched on here,
+        # not left to the caller's environment, so that both sides are asked for one.
+        home = tmp_path / label / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("XDG_STATE_HOME", str(home / "state"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "1")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "synthetic-session")
         root = _store(tmp_path / label, block)
         _fixtures(root)
         _fake(monkeypatch)
         codes = _local_work(root, tmp_path / label / "cache", monkeypatch)
+        # the run after a session's end mirrors the anchors that end made
+        codes.append(main(["run", "--path", str(root)]))
         results[label] = codes, _everything(root)
 
     assert results["policy"][0] == results["none"][0]
     assert results["policy"][1] == results["none"][1]
-    assert results["none"][0] == [0, 0, 0, 0]
+    assert results["none"][0] == [0, 0, 0, 0, 0]
+    if importlib.util.find_spec("athenaeum_witness") is not None:
+        assert [n for n in results["policy"][1] if n.startswith("wiki/_witness_anchors/")]
     # and the work was done, not merely done alike
     content = results["policy"][1]
     assert not [n for n in content if n.startswith("raw/") and "aabbccd" in n]
