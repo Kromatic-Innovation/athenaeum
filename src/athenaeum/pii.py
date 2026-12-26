@@ -3850,15 +3850,13 @@ def do_not_email_state(
     **Precedence, not merge** (2026-08-20 AC amendment, operator-ratified):
     the wiki page is checked FIRST. If it carries the mark, its own
     ``source`` / ``observed_at`` / ``reason`` are returned exactly as read
-    from the page — ``surface="wiki"`` — and *record_meta* is never
-    consulted. Only when the page carries no mark does *record_meta*'s own
-    mark answer (``surface="excluded"``), preserving the exact shape issue
-    athenaeum#851 shipped so no existing record-side caller regresses. The
+    from the page (``surface="wiki"``). A page holding only the bare mark,
+    with none of those, gives way to a *record_meta* that is marked too
+    (``surface="excluded"``): the librarian copies a record's mark to the page
+    without its details (athenaeum#4229), and a caller who passes the record may
+    read them. When the page carries no mark, *record_meta*'s own answers. The
     two are never blended: a caller reading ``.source``/``.reason`` never
-    receives a value assembled from both surfaces. Neither is backfilled onto
-    the other — the wiki page remains the sole authoring surface, and a
-    future divergence (the excluded surface newly carrying the field) is
-    athenaeum#963's guard's job to flag, not this function's to resolve.
+    receives a value assembled from both surfaces.
 
     A contact with no mark on EITHER surface returns ``marked=False`` with
     every provenance field (including ``surface``) ``None`` — "nothing
@@ -3871,9 +3869,11 @@ def do_not_email_state(
     consumer's send loop.
     """
     page_state = _do_not_email_from_page(page_frontmatter)
-    if page_state.marked:
-        return replace(page_state, surface="wiki")
     record_state = _do_not_email_from_record_meta(record_meta)
+    # athenaeum#4229: the page's bare mark is a copy of the record's, without its details.
+    bare = page_state.reason is None and page_state.observed_at is None
+    if page_state.marked and not (bare and record_state.marked):
+        return replace(page_state, surface="wiki")
     if record_state.marked:
         return replace(record_state, surface="excluded")
     return DoNotEmailState(marked=False)

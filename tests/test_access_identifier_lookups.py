@@ -203,13 +203,13 @@ def _marked(knowledge: Path) -> None:
     )
 
 
-def _copy_marks(tmp_path: Path, knowledge: Path) -> None:
+def _copy_marks(tmp_path: Path, knowledge: Path, config: Any = None, **ctx_args: Any) -> None:
     from athenaeum import librarian
     from tests.test_librarian_run_phases import _make_ctx
 
-    config = _person_config()
+    config = config or _person_config()
     _store(tmp_path, config)
-    ctx = _make_ctx(tmp_path, knowledge_root=knowledge)
+    ctx = _make_ctx(tmp_path, knowledge_root=knowledge, **ctx_args)
     ctx.config = config
     with acting_as(access.context.cli()):
         librarian._run_do_not_email_copy_phase(ctx)
@@ -394,3 +394,174 @@ def test_a_read_without_the_right_costs_the_same_with_and_without_a_record(
         ]
 
     assert cost("p001") == cost("p002")
+
+
+# -- athenaeum#4229: the copy of a mark -------------------------------------
+
+
+def _records(knowledge: Path) -> Path:
+    return pii.contacts_surface_root(knowledge, _person_config())
+
+
+def _mark_record(knowledge: Path, uid: str, extra: str = "") -> None:
+    (_records(knowledge) / f"{uid}-contact.md").write_text(
+        f"---\nuid: {uid}\npii: true\ndo_not_email: true\n{extra}---\n", encoding="utf-8"
+    )
+
+
+def _is_marked(page: Path) -> bool:
+    return "do_not_email: true" in page.read_text(encoding="utf-8", errors="replace")
+
+
+@pytest.mark.parametrize("trouble", ["not-utf8", "unreadable", "link-out"])
+@pytest.mark.parametrize("where", ["record", "page"])
+def test_one_bad_file_does_not_stop_the_copy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, where: str, trouble: str
+) -> None:
+    knowledge = _knowledge(tmp_path)
+    for uid in ("p000", "p001", "p002"):
+        _mark_record(knowledge, uid)
+    bad = (
+        _records(knowledge) / "p000-contact.md"
+        if where == "record"
+        else knowledge / "wiki" / "p000.md"
+    )
+    if trouble == "not-utf8":
+        bad.write_bytes(b"---\nuid: p000\nname: \xff\ndo_not_email: true\n---\n")
+    elif trouble == "unreadable":
+        bad.chmod(0)
+    else:
+        outside = tmp_path / "outside.md"
+        bad.rename(outside)
+        bad.symlink_to(outside)
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert _is_marked(knowledge / "wiki" / "p001.md")
+    assert _is_marked(knowledge / "wiki" / "p002.md")
+    if trouble != "link-out":
+        assert bad.name in caplog.text or "p000" in caplog.text
+
+
+def test_an_unchanged_store_is_copied_without_reading_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import models
+
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    _copy_marks(tmp_path, knowledge)
+    _copy_marks(tmp_path, knowledge)  # reads the one page the first run wrote
+    opened: list[Any] = []
+    real_record, real_page = pii.read_bounce_record, models.EntityIndex.read_page_record
+
+    def record(path: Path) -> Any:
+        opened.append(path)
+        return real_record(path)
+
+    def page(path: Path, **kwargs: Any) -> Any:
+        opened.append(path)
+        return real_page(path, **kwargs)
+
+    monkeypatch.setattr(pii, "read_bounce_record", record)
+    monkeypatch.setattr(models.EntityIndex, "read_page_record", page)
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert opened == []
+
+
+def test_the_copy_stops_at_the_deadline_and_a_later_run_goes_on(tmp_path: Path) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+
+    _copy_marks(tmp_path, knowledge, run_deadline=0.0)
+    assert not _is_marked(knowledge / "wiki" / "p001.md")
+
+    _copy_marks(tmp_path, knowledge)
+    assert _is_marked(knowledge / "wiki" / "p001.md")
+
+
+def test_every_page_of_a_uid_is_marked_and_the_rest_are_named(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    wiki = knowledge / "wiki"
+    second = wiki / "other-name.md"
+    second.write_text("---\nuid: p001\nname: Person One\ntype: person\n---\n", encoding="utf-8")
+    (wiki / "old").mkdir()
+    (wiki / "old" / "p001-kept.md").write_text(
+        "---\nuid: p001\nname: Old\n---\n", encoding="utf-8"
+    )
+    (wiki / "p001-nameless.md").write_text("---\nuid: p001\n---\n", encoding="utf-8")
+    (wiki / "p001-broken.md").write_text("---\nuid: [p001\n---\n", encoding="utf-8")
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert _is_marked(wiki / "p001.md") and _is_marked(second)
+    for name in ("old/p001-kept.md", "p001-nameless.md", "p001-broken.md"):
+        assert f"{name} is not marked" in caplog.text
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("had", [[], [b"do_not_email: false"]], ids=["no-key", "false"])
+def test_the_copy_writes_one_line(tmp_path: Path, newline: bytes, had: list[bytes]) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    page = knowledge / "wiki" / "p001.md"
+    head = [b"---", b"# kept", b"uid: p001", b"name: 'Person 1'  # mine", b"type: person"]
+    tail = [b"---", b"", b"Notes.", b""]
+    page.write_bytes(newline.join([*head, *had, *tail]))
+
+    _copy_marks(tmp_path, knowledge)
+
+    assert page.read_bytes() == newline.join([*head, b"do_not_email: true", *tail])
+
+
+def test_a_dry_run_says_what_it_would_mark(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+
+    _copy_marks(tmp_path, knowledge, dry_run=True)
+
+    assert not _is_marked(knowledge / "wiki" / "p001.md")
+    assert "would mark the page of uid p001" in caplog.text
+    assert "do-not-email: marked" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "page, reason, surface",
+    [
+        ({"do_not_email": True}, "asked", "excluded"),
+        ({"do_not_email": True, "do_not_email_reason": "page's"}, "page's", "wiki"),
+    ],
+    ids=["bare-copy", "page-with-its-own"],
+)
+def test_a_reader_of_the_record_keeps_the_details_of_a_mark(
+    page: dict[str, Any], reason: str, surface: str
+) -> None:
+    record = {"do_not_email": "asked"}
+
+    state = pii.do_not_email_state(record, page)
+
+    assert (state.reason, state.surface) == (reason, surface)
+    assert pii.do_not_email_state(None, page).surface == "wiki"
+
+
+def test_a_mark_in_the_records_of_another_class_is_copied(tmp_path: Path) -> None:
+    knowledge = _knowledge(tmp_path)
+    config = _person_config()
+    config["storage"]["routes"].append(
+        {"page_type": "company", "fields": ["emails"], "to": [EXCLUDED]}
+    )
+    page = knowledge / "wiki" / "c001.md"
+    page.write_text("---\nuid: c001\nname: Acme\ntype: company\n---\n", encoding="utf-8")
+    _mark_record(knowledge, "c001")
+
+    _copy_marks(tmp_path, knowledge, config=config)
+
+    assert _is_marked(page)
