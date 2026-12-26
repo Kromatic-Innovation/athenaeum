@@ -434,3 +434,40 @@ def test_outside_a_pass_nothing_is_kept(tmp_path: Path) -> None:
 
     assert first[0] is not second[0]
     assert pass_memo.kept("questions") == []
+
+
+@pytest.mark.parametrize("opened", ["the first", "the second"])
+def test_every_block_of_an_id_is_part_of_what_was_judged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opened: str,
+) -> None:
+    root, cache, ids = _emptied(tmp_path, monkeypatch)
+    queue = root / "wiki" / "_pending_merges.md"
+    head, _, rest = queue.read_text(encoding="utf-8").partition("## ")
+    block = ("## " + rest.split("\n---\n")[0]).rstrip()
+    done = block.replace("- [ ]", "- [x]", 1) + "\n**Decision**: reject"
+
+    def two(first: str, second: str) -> str:
+        return f"{head}{first}\n\n---\n\n{second}\n"
+
+    queue.write_text(two(done, done), encoding="utf-8")
+    assert [p.id for p in parse_pending_merges(queue)] == [ids[0], ids[0]]
+    _merge_answer(root / "raw" / "answers", "20260502T000000Z", ids[0], "reject")
+    main(["ingest", "--path", str(root)])
+    queue.write_text(
+        two(block, done) if opened == "the first" else two(done, block), encoding="utf-8"
+    )
+    judged: list[str] = []
+    real = decision_answers._apply_loaded_answer
+
+    def judging(store: Any, path: Path, *args: Any, **kwargs: Any) -> Any:
+        judged.append(path.name)
+        return real(store, path, *args, **kwargs)
+
+    monkeypatch.setattr(decision_answers, "_apply_loaded_answer", judging)
+
+    _daily(root, cache, capsys)
+
+    assert judged == [f"20260502T000000Z-merge-{ids[0]}.md"]

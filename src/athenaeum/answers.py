@@ -1224,10 +1224,13 @@ def parse_pending_questions(pending_path: Path) -> list[PendingQuestion]:
     """
     with reading(str(pending_path)):
         text = _read_text(pending_path)
-        if text is None:
-            return []
-        parsed = _parsed_blocks(text)
-        return [pq for b in _split_blocks(text) if (pq := parsed[b]) is not None]
+        return [] if text is None else parse_pending_questions_text(text)
+
+
+def parse_pending_questions_text(text: str) -> list[PendingQuestion]:
+    """:func:`parse_pending_questions` for a caller that already holds the text."""
+    parsed = _parsed_blocks(text)
+    return [pq for b in _split_blocks(text) if (pq := parsed[b]) is not None]
 
 
 # ---------------------------------------------------------------------------

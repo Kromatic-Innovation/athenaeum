@@ -4753,23 +4753,26 @@ def _settled_signatures(
 ) -> "Callable[[Path, DecisionAnswer], str]":
     """What a refusal of an answer file depends on, as one digest.
 
-    The file itself, the other answers for its decision, and the queue's block
-    for that decision (or that there is none).
+    The file itself, the other answers for its decision, and every queue block
+    of that decision's id (or that there is none).
     """
-    from athenaeum.answers import parse_pending_questions
-    from athenaeum.pending_merges import parse_pending_merges
+    from athenaeum.answers import parse_pending_questions_text
+    from athenaeum.pending_merges import parse_pending_merges_text
 
-    wiki = store.directory("wiki", location=location)
-    state: dict[tuple[str, str], str] = {}
-    questions = wiki / "_pending_questions.md"
-    if _file_present(questions):
-        for pq in parse_pending_questions(questions):
-            # The first of two blocks with one id is the one an answer goes to.
-            state.setdefault(("question", pq.id), pq.raw_block)
-    merges = wiki / "_pending_merges.md"
-    if _file_present(merges):
-        for pm in parse_pending_merges(merges):
-            state.setdefault(("merge", pm.id), repr(pm))
+    def queued(name: str) -> str:
+        try:
+            data = store.queue.read(name, location=location)
+        except storage.NotFoundError:
+            return ""
+        # Line ends as a text read of the file gives them.
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+    # Every block of an id: which of two an answer goes to is the applier's affair.
+    state: dict[tuple[str, str], list[str]] = {}
+    for pq in parse_pending_questions_text(queued("_pending_questions.md")):
+        state.setdefault(("question", pq.id), []).append(pq.raw_block)
+    for pm in parse_pending_merges_text(queued("_pending_merges.md")):
+        state.setdefault(("merge", pm.id), []).append(repr(pm))
     siblings: dict[str, list[str]] = {}
     for path, answer, _error in loaded:
         if answer is not None:
@@ -4780,7 +4783,7 @@ def _settled_signatures(
         parts = [
             _read_text(path),
             "\n".join(sorted(siblings.get(answer.decision_id, []))),
-            state.get((answer.decision_type, answer.decision_id), "absent"),
+            *state.get((answer.decision_type, answer.decision_id), ["absent"]),
         ]
         return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:24]
 
