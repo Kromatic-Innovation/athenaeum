@@ -180,7 +180,7 @@ def proposal_item_id(action: str, current_threshold: float, proposed_threshold: 
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_auto_apply_proposals_ledger(

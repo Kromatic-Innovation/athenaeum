@@ -80,10 +80,14 @@ athenaeum registry [--path ~/knowledge] [--out PATH] [--stdout]
 - `--stdout` — print the JSON instead of writing a file.
 
 The same build also writes the body-address sidecar (athenaeum#2714). It is a private
-cache file (`registry-body-emails.json`, mode `0600`, in the cache directory), not a file
+cache file (`registry-body-emails-<root hash>.json`, mode `0600`, in the cache directory), not a file
 beside `registry.json`, and it is rebuilt on each machine: run `athenaeum registry` on every
 machine that resolves email-shaped queries. A copy left at the knowledge root by an older
 build is removed (athenaeum#3477).
+There is one file per knowledge root, so roots that share a cache directory do not
+replace each other's index (athenaeum#4046). A machine that still has only the older
+`registry-body-emails.json` builds the new file on its first lookup, and leaves the old
+one in place for an older version that may still use it.
 
 It walks `wiki/*.md` (skipping `_`-prefixed non-entity pages), and records
 every entity carrying **at least one** populated source handle. Output is

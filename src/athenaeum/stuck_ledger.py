@@ -290,6 +290,21 @@ def _write_manifest(
     return True
 
 
+def request_errors_needing_a_person(
+    ledger: dict[str, dict[str, Any]], after: int
+) -> list[str]:
+    """Refs whose whole batch has errored *after* or more times in a row (athenaeum#4222).
+
+    They are never set aside and go on being retried, so only a person who
+    reads about them will end it.
+    """
+    return sorted(
+        ref
+        for ref, entry in ledger.items()
+        if isinstance(entry.get("faults"), int) and entry["faults"] >= after
+    )
+
+
 def load_stuck_ledger(
     store: StorageFacade, location: str | None = None
 ) -> dict[str, dict[str, Any]]:

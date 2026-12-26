@@ -29,7 +29,11 @@ from athenaeum.raise_projection import (
     payload_hash,
     render,
 )
-from athenaeum.store_decisions import collect_store_decisions, load_queue
+from athenaeum.store_decisions import (
+    StoreDecisionRefused,
+    collect_store_decisions,
+    load_queue,
+)
 
 ISS = "https://git.example.net"
 PROPOSER = {"iss": ISS, "sub": "1203"}
@@ -118,7 +122,7 @@ class Env:
             self.store,
             record,
             target_store_id=TARGET,
-            target_root=self.root,
+            mounts={TARGET: self.root}, asserter=COMPILER,
             store=self.store,
             location=location,
         )
@@ -186,7 +190,10 @@ def test_ac1_proposer_must_hold_propose_or_compile(env: Env) -> None:
     # a reader alone is not enough
     _declare(
         env.root,
-        roles={"readers": {"rights": ["read"], "members": [PROPOSER]}},
+        roles={
+            "readers": {"rights": ["read"], "members": [PROPOSER]},
+            "owners": {"rights": ["read", "compile", "answer"], "members": [COMPILER]},
+        },
     )
     assert env.submit(env.msg(message_id="rm_aaaaaaaaaaaaaaaaaaaa")).reason == (
         "proposer_lacks_right"
@@ -199,7 +206,11 @@ def test_ac1_compile_alone_suffices(env: Env) -> None:
 
 def test_ac1_no_declaration_fails_closed(env: Env) -> None:
     (env.root / "_store" / "access.yaml").unlink()
-    assert env.submit(env.msg()).reason == "proposer_lacks_right"
+    # the check fails and is recorded; nobody holds compile here, so no decision is filed
+    with pytest.raises(StoreDecisionRefused):
+        env.submit(env.msg())
+    assert _reasons(env) == ["proposer_lacks_right"]
+    assert _kinds(env) == []
 
 
 @pytest.mark.parametrize(

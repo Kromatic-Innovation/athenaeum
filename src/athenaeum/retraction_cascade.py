@@ -115,7 +115,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.append_file` — the single shared storage
     primitive (issue athenaeum#980 S5; athenaeum#3245)."""
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_retraction_reviews(

@@ -109,7 +109,8 @@ _POLICY_NAME = f"_schema/{POLICY_FILENAME}"
 
 def _append_record(path: Path, record: dict[str, Any]) -> None:
     """Append one JSON line to the ledger at *path* (``O_APPEND`` + ``fsync``)."""
-    storage.append_file(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    storage.append_file(path, line, whole_lines=True)
 
 
 RuleKey = tuple[str, "str | None", "str | None", "str | None", "str | None"]

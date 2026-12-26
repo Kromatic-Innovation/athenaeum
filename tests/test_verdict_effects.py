@@ -51,6 +51,7 @@ from athenaeum.verdict_effects import (
     write_refines_declaration,
 )
 from athenaeum.verdicts import make_pair_key
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1135,7 +1136,8 @@ class TestEF17HouseStyle:
         # client and no config, exactly as this module calls it.
         from athenaeum.models import EscalationItem
 
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         tier4_escalate(
             [
                 EscalationItem(
@@ -1145,7 +1147,7 @@ class TestEF17HouseStyle:
                     description="A small question.",
                 )
             ],
-            pending,
+            pending, store=queue_store(pending),
         )
         assert pending.is_file()
 

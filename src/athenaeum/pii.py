@@ -2151,9 +2151,9 @@ def _append_jsonl_line(
         except ValueError:
             pass
         else:
-            view.files.append(relative.as_posix(), data)
+            view.files.append(relative.as_posix(), data, whole_lines=True)
             return
-    append_file(path, data)
+    append_file(path, data, whole_lines=True)
 
 
 def _placement_root(where: "storage.Destination | Path") -> Path:
@@ -2959,6 +2959,14 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     if not _is_directory(root):
         return []
     return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
+
+
+def contact_record_stamps(contacts_root: Path) -> dict[str, tuple[int, int, int, int]] | None:
+    """The file stamps of :func:`iter_contact_records`'s files, by relative name, or ``None``."""
+    root = Path(contacts_root)
+    if not _is_directory(root):
+        return None
+    return dir_view(root).pages.stamps()
 
 
 def _log_collision_summary(
