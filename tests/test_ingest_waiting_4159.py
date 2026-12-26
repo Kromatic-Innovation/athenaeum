@@ -21,6 +21,7 @@ import yaml
 import athenaeum.librarian as librarian
 from athenaeum.cli import main
 from athenaeum.librarian import ingest
+from athenaeum.storage import facade_for
 from tests.test_ingest_reindex import _seed_knowledge_root
 from tests.test_raise_acceptance import _git_identity  # noqa: F401 - autouse fixture
 from tests.test_store_intake_dispatch import Kb
@@ -52,7 +53,7 @@ def _fake_run(
     """Replace ``run``: it compiles nothing; *auto_memory* says the phase finished."""
     calls: list[int] = []
 
-    def _run(**kwargs: Any) -> int:
+    def _run(*args: object, **kwargs: Any) -> int:
         calls.append(1)
         kwargs["out_run_stats"]["store_intake_settled"] = list(store_settled)
         if auto_memory:
@@ -67,9 +68,7 @@ def _fake_run(
 
 def _ingest(root: Path, tmp_path: Path, **kwargs: Any) -> Any:
     return ingest(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=tmp_path / "cache",
         **kwargs,
     )
@@ -178,7 +177,7 @@ def test_auto_memory_rewritten_by_the_phase_is_not_new_again(
     note = _put(root, _AUTO)
     rewritten = "---\nclaim_kind: fact\n---\na note\n"
 
-    def _run(**kwargs: Any) -> int:
+    def _run(*args: object, **kwargs: Any) -> int:
         note.write_text(rewritten, encoding="utf-8")
         kwargs["out_run_stats"]["auto_memory_compiled"] = {
             _AUTO: hashlib.sha256(rewritten.encode()).hexdigest()
@@ -255,7 +254,7 @@ def test_a_reported_file_is_not_reported_again_after_other_ingests(
         _ingest(root, tmp_path, session="some-session")
     elif how == "targeted":
 
-        def _drain(**_k: Any) -> int:
+        def _drain(*args: object, **_k: Any) -> int:
             target.unlink()
             return 0
 

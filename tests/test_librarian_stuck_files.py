@@ -301,9 +301,7 @@ def test_reliably_failing_file_becomes_stuck_and_is_then_skipped(
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=0,  # deadline disabled — isolate the stuck-file behavior
             out_run_stats=stats,

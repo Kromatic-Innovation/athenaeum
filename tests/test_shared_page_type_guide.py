@@ -23,6 +23,7 @@ from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     ReadOnlySurfaceError,
+    facade_for,
     open_store,
     resolve_indexed_surfaces,
     route_for,
@@ -145,7 +146,7 @@ def test_two_installs_from_the_guide(tmp_path: Path) -> None:
     _git(surface, "push", "-q")
     assert "Quince Tart" not in _recall(two, reader_cfg, "quincetart")
     reader_cache = two.with_name(two.name + "-cache")
-    librarian.reindex(two, config=reader_cfg, cache_dir=reader_cache, backend="fts5")
+    librarian.reindex(facade_for(two), config=reader_cfg, cache_dir=reader_cache, backend="fts5")
     assert "Quince Tart" in _recall(two, reader_cfg, "quincetart")
 
     # A write on install 2 is refused, by the local flag...

@@ -434,7 +434,7 @@ class TestRunDrainLoop:
         start = datetime(2026, 7, 10, tzinfo=timezone.utc)
         calls = {"n": 0}
 
-        def fake_run(**_kwargs):
+        def fake_run(*args: object, **_kwargs):
             i = calls["n"]
             calls["n"] += 1
             drained, cost = per_window[i] if i < len(per_window) else (0, 0.0)
@@ -456,8 +456,6 @@ class TestRunDrainLoop:
         ks = self._open_store(tmp_path / "knowledge")
         kwargs = dict(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_files=50,
             ledger_path=ledger,
             run_fn=fake_run,
@@ -466,31 +464,38 @@ class TestRunDrainLoop:
         )
         return kwargs, calls, backlog
 
-    def test_run_fn_gets_the_store_for_a_default_location_and_the_folder_for_a_surface(
+    def test_run_fn_gets_the_store_and_the_surface_wiki_location(
         self, tmp_path: Path
     ) -> None:
-        # athenaeum#3919: a store stands for its default location only, so a surface
-        # (a non-default wiki) must reach ``run_fn`` as its folder or it is lost.
+        # athenaeum#3919: ``run`` takes one store; a surface (a non-default wiki)
+        # must reach ``run_fn`` as its location or it is lost.
         kwargs, _calls, backlog = self._harness(tmp_path, 1, [(1, 0.1)])
         ks = kwargs["store"]
         surface_dir = tmp_path / "surface"
 
         class _Surfaced:
-            def directory(self, namespace: str, *, location: str | None = None) -> Path:
-                assert location == "surface"
-                return surface_dir
+            def directory(
+                self, namespace: str | None = None, *, location: str | None = None
+            ) -> Path:
+                if namespace == "wiki":
+                    assert location == "surface"
+                    return surface_dir
+                return ks.directory(namespace)
+
+        surfaced = _Surfaced()
 
         seen: dict[str, object] = {}
 
-        def run_fn(**kw: object) -> int:
-            seen.update(kw)
+        def run_fn(*args: object, **kw: object) -> int:
+            seen.update(kw, args=args)
             backlog[0] = 0
             return 0
 
-        kwargs.update(run_fn=run_fn, wiki_store=_Surfaced(), wiki_location="surface")
+        kwargs.update(run_fn=run_fn, store=surfaced, wiki_location="surface")
         assert drain.run_drain(max_usd=10.0, **kwargs) == 0
-        assert seen["raw_store"] is ks and seen["store"] is ks
-        assert seen["wiki_store"] == surface_dir
+        assert seen["args"] == (surfaced,)
+        assert seen["raw_location"] is None
+        assert seen["wiki_location"] == "surface"
 
     def test_heartbeat_is_threaded_into_every_window(self, tmp_path: Path) -> None:
         # Issue athenaeum#1230: the drain loop forces max_runtime=0 (unbounded —
@@ -502,7 +507,7 @@ class TestRunDrainLoop:
         received: list[object] = []
         backlog = [20]
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             received.append(kwargs.get("heartbeat"))
             backlog[0] = 0  # this window drains the whole (fake) backlog
             return 0
@@ -516,8 +521,6 @@ class TestRunDrainLoop:
         ks = self._open_store(tmp_path / "knowledge")
         rc = drain.run_drain(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_usd=10.0,
             max_files=50,
             ledger_path=ledger,
@@ -567,7 +570,7 @@ class TestRunDrainLoop:
         seen: list[object] = []
         scripted = kwargs["run_fn"]
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             seen.append(call_kwargs.get("provider_override"))
             return scripted(**call_kwargs)
 
@@ -599,7 +602,7 @@ class TestRunDrainLoop:
         before = dict(os.environ)
         inside: list[dict[str, str]] = []
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             inside.append(dict(os.environ))
             if scenario == "raises":
                 raise RuntimeError("window blew up")
@@ -624,7 +627,7 @@ class TestRunDrainLoop:
         scripted = kwargs["run_fn"]
         seen: list[tuple[object, object]] = []
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             seen.append(
                 (
                     call_kwargs.get("spend_max_usd_per_run_override"),

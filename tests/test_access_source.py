@@ -661,7 +661,7 @@ def test_a_librarian_compile_run_leaves_every_raw_core_byte_identical(
 
     with acting_as(access.context.scheduled()), access.authorizing():
         kb_store = facade_for(kb)  # as the entry point opens it: under authorizing()
-        assert run(kb_store, kb_store, kb_store) == 0
+        assert run(kb_store) == 0
 
     assert list((kb / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md")), "the run compiled the item"
     assert core_of(item.read_bytes()) == before  # still there, label untouched

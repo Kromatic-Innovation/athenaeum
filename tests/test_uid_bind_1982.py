@@ -54,6 +54,7 @@ import pytest
 
 from athenaeum.librarian import process_one, run
 from athenaeum.models import RawFile, TokenUsage
+from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 
 # Reuse the deadline suite's fixtures verbatim -- same run() harness, same
@@ -305,9 +306,7 @@ class TestRunSummarySurfacesUidBound:
         monkeypatch.setattr("athenaeum.librarian.process_one", _fake_process_one)
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -366,9 +365,7 @@ class TestRunSummarySurfacesUidBound:
         try:
             with pytest.raises(SystemExit) as excinfo:
                 run(
-                    raw_store=root / "raw",
-                    wiki_store=root / "wiki",
-                    store=root,
+                    facade_for(root),
                     max_api_calls=100,
                     install_signal_handlers=True,
                 )

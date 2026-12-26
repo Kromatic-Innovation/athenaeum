@@ -238,7 +238,7 @@ def test_both_transports_check_the_quotes(
     store = _store_over(root)
 
     with caplog.at_level("INFO"):
-        assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch_mode) == 0
+        assert run(store, batch_mode=batch_mode) == 0
 
     pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
     assert f"**Conflict type**: {conflict_type}\n" in pending
@@ -607,7 +607,7 @@ def test_the_queue_block_holds_the_whole_raw_file(
     _patch_uids(monkeypatch)
     store = _store_over(root)
 
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch_mode) == 0
+    assert run(store, batch_mode=batch_mode) == 0
 
     pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
     assert "The last line." in pending

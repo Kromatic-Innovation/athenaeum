@@ -41,6 +41,7 @@ from athenaeum.librarian import (
     librarian_stuck_file_backoff_base_seconds,
     run,
 )
+from athenaeum.storage import facade_for
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -213,9 +214,7 @@ class TestBackoffEndToEnd:
 
         stats1: dict = {}
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats1,
@@ -227,9 +226,7 @@ class TestBackoffEndToEnd:
         # 5 minutes later -- well within the default 3600s base window.
         stats2: dict = {}
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats2,
@@ -259,9 +256,7 @@ class TestBackoffEndToEnd:
         t0 = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=0,
             now=t0,
@@ -271,9 +266,7 @@ class TestBackoffEndToEnd:
         # 15 minutes later -- past the 10-minute base window.
         stats: dict = {}
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,
@@ -306,9 +299,7 @@ class TestBackoffEndToEnd:
 
         t = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
         run_kwargs = dict(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            store=facade_for(root),
             max_api_calls=100,
             max_runtime=0,
         )

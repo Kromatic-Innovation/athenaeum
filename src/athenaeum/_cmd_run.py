@@ -34,6 +34,7 @@ from athenaeum._cli_shared import (
 from athenaeum.logconf import configure_logging
 from athenaeum.registry import upgrade_body_email_index
 from athenaeum.storage import dir_view
+from athenaeum.storage import local as local_storage
 
 if TYPE_CHECKING:
     from athenaeum.storage import DirView, StorageFacade
@@ -380,10 +381,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     # athenaeum#3919: the run's store, opened from its settings (athenaeum#4109).
     store = storage.facade_for(knowledge_root)
-    if args.wiki_root is not None and (
-        compile_wiki_location("run", store, args.wiki_root) is None
-    ):
-        return 1
+    wiki_location: str | None = None
+    if args.wiki_root is not None:
+        wiki_location = compile_wiki_location("run", store, args.wiki_root)
+        if wiki_location is None:
+            return 1
     _warn_removed_config_keys(store)
     # athenaeum#3305: a removed access setting still set refuses the run.
     from athenaeum.config import format_removed_access_refusal, removed_access_settings
@@ -406,7 +408,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused = refuse_if_migration_pending(store)
     if refused is not None:
         return refused
-    raw_root = args.raw_root or (knowledge_root / "raw")
+    # athenaeum#3919: run() takes the store and locations of it. A --raw-root names a
+    # folder inside raw/ or raw/ itself, and any other folder is refused just below;
+    # the --wiki-root location was settled when the store opened.
+    raw_folder = None
+    if args.raw_root is not None:
+        raw_root = args.raw_root.expanduser()
+        raw_folder = local_storage.subfolder_of(raw_root, knowledge_root / "raw")
+        if raw_folder is None:
+            # Not a folder inside raw/: only raw/ itself may mean all of the intake.
+            # _refuse_external_raw_root above already refused any folder outside raw/,
+            # so another location of the store is refused here too, never run over
+            # the default raw/ in its place.
+            try:
+                location = storage.location_of(store, raw_root, "raw")
+            except TypeError as exc:
+                print(f"error: `run` --raw-root: {exc}", file=sys.stderr)
+                return 1
+            if location != storage.DEFAULT_ADAPTER_NAME:
+                print(
+                    f"error: `run` --raw-root {raw_root} is raw location {location!r}, "
+                    "not the store's raw/ folder or a folder inside it",
+                    file=sys.stderr,
+                )
+                return 1
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
 
     # Issue athenaeum#309: a --dry-run reads nothing mutating, so it does NOT take the
@@ -414,9 +439,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     # (nightly cron + manual) don't race wiki writes or the API-call budget.
     if args.dry_run:
         return run(
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            store,
+            raw_folder=raw_folder,
+            wiki_location=wiki_location,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,
@@ -454,9 +479,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         # athenaeum#4046: so no server has to rebuild the index on every lookup.
         upgrade_body_email_index(store, knowledge_root / "wiki")
         rc = run(
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            store,
+            raw_folder=raw_folder,
+            wiki_location=wiki_location,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,

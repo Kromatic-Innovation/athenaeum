@@ -927,9 +927,7 @@ class TestClusterOnlyRun:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
         rc = run(
-            raw_store=_store_over(voltaire_near_duplicate_root),
-            wiki_store=_store_over(voltaire_near_duplicate_root),
-            store=_store_over(voltaire_near_duplicate_root),
+            _store_over(voltaire_near_duplicate_root),
             dry_run=False,
             cluster_only=True,
         )
@@ -955,9 +953,7 @@ class TestClusterOnlyRun:
         from athenaeum.librarian import run
 
         rc = run(
-            store=_store_over(voltaire_near_duplicate_root),
-            raw_store=_store_over(voltaire_near_duplicate_root),
-            wiki_store=_store_over(voltaire_near_duplicate_root),
+            _store_over(voltaire_near_duplicate_root),
             dry_run=True,
             cluster_only=True,
         )
@@ -1259,9 +1255,7 @@ class TestRotationPruneNonFatal:
 
         with caplog.at_level("WARNING"):
             rc = run(
-                raw_store=_store_over(voltaire_near_duplicate_root),
-                wiki_store=_store_over(voltaire_near_duplicate_root),
-                store=_store_over(voltaire_near_duplicate_root),
+                _store_over(voltaire_near_duplicate_root),
                 dry_run=False,
                 cluster_only=True,
             )

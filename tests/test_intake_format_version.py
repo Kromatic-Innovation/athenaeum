@@ -96,9 +96,7 @@ def _run(
 ) -> int:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     return run(
-        raw_store=store_at(root),
-        wiki_store=store_at(root),
-        store=store_at(root),
+        store_at(root),
         max_api_calls=100,
         out_run_stats=stats,
     )

@@ -734,22 +734,13 @@ def _default_compile_batch(
     parameter instead of calling this function, so no test here makes a
     real compile call.
 
-    Passes ``raw_root``/``wiki_root`` explicitly, derived from
-    *knowledge_root* the SAME way :func:`athenaeum._cmd_run.cmd_run` and
-    :func:`athenaeum.drain.run_drain` already do (``<knowledge_root>/raw``,
-    ``<knowledge_root>/wiki``). Without them, ``librarian.run`` falls back
-    to its own module-level ``DEFAULT_RAW_ROOT``/``DEFAULT_WIKI_ROOT`` —
-    the operator's home knowledge base — rather than the root *knowledge_root*
-    names, so a run against a throwaway/test root would silently compile the
-    default corpus instead (issue athenaeum#2582).
+    The run compiles *store*'s own raw intake and wiki, so a run against a
+    throwaway/test root never compiles the default corpus (issue athenaeum#2582).
     """
     from athenaeum.librarian import run as librarian_run
 
-    root = store.directory()
     return librarian_run(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        store,
         max_files=max_files,
         max_api_calls=max_api_calls,
         # athenaeum#2736: the staged copies have no originating transcript.

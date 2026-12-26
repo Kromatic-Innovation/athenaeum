@@ -377,7 +377,7 @@ def _run_over_opened_store(knowledge_root: Path, run_options: dict[str, Any]) ->
     with its own config (athenaeum#4201)."""
     store = open_facade(load_config(knowledge_root), knowledge_root)
     try:
-        return librarian_run(raw_store=store, wiki_store=store, store=store, **run_options)
+        return librarian_run(store, **run_options)
     finally:
         close_facade(store)
 

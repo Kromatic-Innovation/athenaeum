@@ -53,7 +53,7 @@ def test_run_refuses_and_does_not_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     started: list[object] = []
-    monkeypatch.setattr("athenaeum.librarian.run", lambda **kw: started.append(kw) or 0)
+    monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **kw: started.append(kw) or 0)
     rc = cli.main(["run", "--dry-run", "--knowledge-root", str(knowledge)])
     _check(rc, capsys, knowledge, inside)
     assert started == []

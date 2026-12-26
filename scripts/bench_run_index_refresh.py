@@ -26,6 +26,7 @@ def main(backend: str, n_pages: int, n_changed: int, root: Path) -> None:
     import athenaeum.librarian as lib
     from athenaeum._cli_shared import refresh_index_after_run
     from athenaeum.init import init_knowledge_dir
+    from athenaeum.storage import facade_for
 
     rng = random.Random(7)
     words = (
@@ -47,12 +48,12 @@ def main(backend: str, n_pages: int, n_changed: int, root: Path) -> None:
     os.environ["ATHENAEUM_CACHE_DIR"] = str(cache)
 
     start = time.perf_counter()
-    lib.reindex(store=knowledge, cache_dir=cache, backend=backend)
+    lib.reindex(facade_for(knowledge), cache_dir=cache, backend=backend)
     full = time.perf_counter() - start
 
     def timed() -> float:
         start = time.perf_counter()
-        refresh_index_after_run(knowledge, wiki, cache)
+        refresh_index_after_run(facade_for(knowledge), cache, wiki=wiki)
         return time.perf_counter() - start
 
     unchanged = [timed() for _ in range(3)]

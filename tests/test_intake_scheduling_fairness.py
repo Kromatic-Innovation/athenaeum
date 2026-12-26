@@ -781,9 +781,7 @@ class TestEndToEndFairness:
                 _recording_process_one(seen, root / "wiki"),
             )
             rc = run(
-                raw_store=store_at(root),
-                wiki_store=store_at(root),
-                store=store_at(root),
+                store_at(root),
                 max_files=10,
                 max_api_calls=1000,
                 out_run_stats=stats,
@@ -829,9 +827,7 @@ class TestEndToEndFairness:
         monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
 
         rc = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=4,
             max_api_calls=100,
             entity_changed_paths={mine},
@@ -884,9 +880,7 @@ class TestEndToEndFairness:
             with caplog.at_level("INFO", logger="athenaeum.librarian"):
                 caplog.clear()
                 rc = run(
-                    raw_store=store_at(root),
-                    wiki_store=store_at(root),
-                    store=store_at(root),
+                    store_at(root),
                     max_files=2,
                     max_api_calls=1000,
                     entity_changed_paths=set(mine),
@@ -975,9 +969,7 @@ class TestEndToEndProcessingStall:
         stats: dict = {}
 
         rc = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=6,
             max_api_calls=2,
             out_run_stats=stats,
@@ -1015,9 +1007,7 @@ class TestEndToEndProcessingStall:
         stats: dict = {}
 
         run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=6,
             max_api_calls=2,
             out_run_stats=stats,
@@ -1054,9 +1044,7 @@ class TestBothChannelsInOneRun:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             rc = run(
-                raw_store=store_at(root),
-                wiki_store=store_at(root),
-                store=store_at(root),
+                store_at(root),
                 # A window narrower than the source count: only 2 of 3
                 # sources get ANY slot at all.
                 max_files=2,
@@ -1119,9 +1107,7 @@ class TestStallStreakEndToEnd:
             with caplog.at_level("INFO", logger="athenaeum.librarian"):
                 caplog.clear()
                 rc = run(
-                    raw_store=store_at(root),
-                    wiki_store=store_at(root),
-                    store=store_at(root),
+                    store_at(root),
                     # 1 pinned + 2 round-robin slots for `backlog`.
                     max_files=3,
                     max_api_calls=1,
@@ -1172,9 +1158,7 @@ class TestStallStreakEndToEnd:
         )
         stats = {}
         rc = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=3,
             max_api_calls=1000,
             entity_changed_paths=set(mine),
@@ -1213,9 +1197,7 @@ class TestTurnOrderAgesInStalledSource:
         )
         stats1: dict = {}
         rc1 = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=2,
             max_api_calls=1,
             out_run_stats=stats1,
@@ -1233,9 +1215,7 @@ class TestTurnOrderAgesInStalledSource:
         )
         stats2: dict = {}
         rc2 = run(
-            raw_store=store_at(root),
-            wiki_store=store_at(root),
-            store=store_at(root),
+            store_at(root),
             max_files=2,
             max_api_calls=1,
             out_run_stats=stats2,
@@ -1274,9 +1254,7 @@ class TestStallSignalUnchangedOnHealthyRuns:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             rc = run(
-                raw_store=store_at(root),
-                wiki_store=store_at(root),
-                store=store_at(root),
+                store_at(root),
                 max_files=10,
                 max_api_calls=1000,
                 out_run_stats=stats,

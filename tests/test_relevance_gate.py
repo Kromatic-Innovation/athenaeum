@@ -189,9 +189,7 @@ def _run(root: Path, monkeypatch, *, batch: bool):
         store = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
         try:
             return run(
-                raw_store=store,
-                wiki_store=store,
-                store=store,
+                store,
                 max_api_calls=100,
                 batch_mode=batch,
             ), client

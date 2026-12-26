@@ -1990,9 +1990,7 @@ class TestRunIntegration:
         # Set max_api_calls=2 — processing first file uses ~2 calls (1 classify + 1 create)
         # so the second file should be skipped
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=2,
         )
 
@@ -2032,7 +2030,7 @@ class TestRunIntegration:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: mock_client)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
-        run(raw_store=_store_over(root), wiki_store=_store_over(root), store=_store_over(root))
+        run(_store_over(root))
 
         call_args = mock_client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -2069,9 +2067,7 @@ class TestRunIntegration:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key")
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         assert captured_kwargs.get("max_retries") == 3
@@ -2110,9 +2106,7 @@ class TestRunIntegration:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         # Contract 1: raw intake preserved for retry on next run
@@ -2196,9 +2190,7 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         assert exit_code == 0
@@ -2242,9 +2234,7 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         assert exit_code == 0
@@ -2302,9 +2292,7 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         assert exit_code == 0
@@ -2355,9 +2343,7 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
         )
 
         # The run completes (does not raise, returns 0) and logs the degrade.

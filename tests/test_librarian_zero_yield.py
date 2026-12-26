@@ -423,9 +423,7 @@ class TestAllCallsFailedRegression:
         caplog.clear()
         caplog.set_level(logging.INFO, logger="athenaeum")
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -516,9 +514,7 @@ class TestKeylessDryRunAnnouncesItself:
         caplog.clear()
         caplog.set_level(logging.INFO, logger="athenaeum")
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=True,
             max_api_calls=100,
             max_runtime=1000,

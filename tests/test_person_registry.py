@@ -59,6 +59,7 @@ from athenaeum.intake import tier0_passthrough
 from athenaeum.librarian import process_one, tier0_handle_upsert
 from athenaeum.models import RawFile
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import facade_for
 from athenaeum.tiers import tier1_programmatic_match
 from tests.store_support import wiki_index, wiki_store
 
@@ -682,9 +683,7 @@ class TestProductionRoundTrip:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         exit_code = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_api_calls=10,
         )
 

@@ -30,7 +30,7 @@ import pytest
 
 from athenaeum import doctor, index_rebuild_marker
 from athenaeum.cli import main
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 from tests.store_support import scratch_store
 from tests.test_session_end import (  # noqa: F401 - mock_anthropic is a fixture
     _seed_knowledge_root,
@@ -46,9 +46,7 @@ def _session_end(root: Path, cache: Path, backend: str):  # type: ignore[no-unty
 
     with scratch_store(root) as store:
         return session_end(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             cache_dir=cache,
             backend=backend,
         )
@@ -191,9 +189,7 @@ def test_dry_run_records_nothing(tmp_path: Path) -> None:
     _roll_fts5_db_back(cache)
 
     result = session_end(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
         cache_dir=cache,
         backend="fts5",
         dry_run=True,
@@ -327,7 +323,7 @@ def test_failing_rebuilds_are_counted_and_surface_in_doctor(
         assert check.status == "warn"
         assert "failed" not in check.detail.split(";")[0]
         with pytest.raises(OSError, match="disk full"):
-            reindex(store=root, cache_dir=cache, backend="fts5")
+            reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
         marker = index_rebuild_marker.read_marker(cache)
         assert marker is not None
         assert marker.attempts == attempt
@@ -347,7 +343,7 @@ def test_failing_rebuilds_are_counted_and_surface_in_doctor(
 
     # A rebuild that finally completes clears the marker and the warning.
     monkeypatch.undo()
-    reindex(store=root, cache_dir=cache, backend="fts5")
+    reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
     assert index_rebuild_marker.read_marker(cache) is None
     assert doctor.check_index_rebuild(cache).status == "ok"
 
@@ -393,7 +389,7 @@ def test_nightly_rebuild_without_a_prior_session_end_is_still_tracked(
 
     monkeypatch.setattr(search, "build_fts5_index", _fail)
     with pytest.raises(RuntimeError):
-        reindex(store=root, cache_dir=cache, backend="fts5")
+        reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
 
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None
@@ -406,7 +402,7 @@ def test_incremental_reindex_of_a_healthy_index_records_nothing(tmp_path: Path) 
     from athenaeum.librarian import reindex
 
     root, cache = _built_store(tmp_path, "fts5")
-    reindex(store=root, cache_dir=cache, backend="fts5")
+    reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
     assert index_rebuild_marker.read_marker(cache) is None
 
 
@@ -577,7 +573,7 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
 
     monkeypatch.setattr(search, "build_fts5_index", _killed)
     with pytest.raises(KeyboardInterrupt):
-        reindex(store=root, cache_dir=cache, backend="fts5")
+        reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
     monkeypatch.undo()
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None and marker.attempt_started_at is not None
@@ -606,41 +602,52 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
         return real_build(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(search, "build_fts5_index", _recording)
-    reindex(store=root, cache_dir=cache, backend="fts5")
+    reindex(store=facade_for(root), cache_dir=cache, backend="fts5")
     assert builds == [False], "the build after a killed attempt must run full"
     assert index_rebuild_marker.read_marker(cache) is None
 
 
 def test_run_refresh_indexes_the_wiki_the_run_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``run --wiki-root`` inside the store: the refresh indexes that wiki (athenaeum#3919).
+    """``run --wiki-root`` at a surface: the refresh indexes that location (athenaeum#3919).
 
-    Without *wiki* the store's own wiki is indexed.
+    Without *wiki* the default wiki is indexed. A folder that is no location of the store
+    is reported and not indexed.
     """
     from athenaeum._cli_shared import refresh_index_after_run
+    from athenaeum.storage import facade_for
 
     root = tmp_path / "kr"
     (root / "wiki").mkdir(parents=True)
-    named = root / "mywiki"
-    named.mkdir()
+    (root / "shared").mkdir()
+    (root / "stray").mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    shared:\n"
+        "      backing_store: markdown\n      surface_root: shared\n",
+        encoding="utf-8",
+    )
     cache = tmp_path / "cache"
     seen: list[object] = []
 
-    def _would_change(store: object, wiki_store: object, **_kw: object) -> int:
-        seen.append(wiki_store)
+    def _would_change(store: object, *, wiki_location: object, **_kw: object) -> int:
+        seen.append(wiki_location)
         return 1
 
-    def _reindex(store: object, wiki_store: object = None, **_kw: object) -> tuple[str, int]:
-        seen.append(wiki_store)
+    def _reindex(store: object, *, wiki_location: object, **_kw: object) -> tuple[str, int]:
+        seen.append(wiki_location)
         return ("fts5", 0)
 
     monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
     monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
 
-    store = open_test_store(root)
-    refresh_index_after_run(store, cache, wiki=named)
-    assert seen == [named, named]
+    store = facade_for(root)
+    refresh_index_after_run(store, cache, wiki=root / "shared")
+    assert seen == ["shared", "shared"]
     seen.clear()
     refresh_index_after_run(store, cache)
-    assert seen == [store, store]
+    assert seen == [None, None]
+    seen.clear()
+    refresh_index_after_run(store, cache, wiki=root / "stray")
+    assert seen == []
+    assert "stray" in capsys.readouterr().err
