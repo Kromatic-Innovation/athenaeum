@@ -32,6 +32,8 @@ no I/O — a pure function over a source string/dict.
 
 from __future__ import annotations
 
+import re
+
 from athenaeum.provenance import parse_source
 
 #: One entry per precedence tier, highest first; index + 1 is the rank.
@@ -63,8 +65,16 @@ _RANK_BY_TYPE: dict[str, int] = {
 }
 
 
+# A ratification by an answerer of unknown kind (athenaeum#4044). It may have been
+# a person, so its value is kept as a person's ratification is; the record says
+# unknown rather than naming the user.
+_UNKNOWN_RATIFIER_RE = re.compile(r"^pending-question:[^:]+:unknown$")
+
+
 def source_rank(source: str | dict | None) -> int:
     """Return the 1-based precedence rank for a `SourceRef` shorthand.
+
+    ``agent-observed:pending-question:<id>:unknown`` ranks 1: see above.
 
     A source type absent from every tier ranks 9, as does ``None`` or an
     unparseable value (:func:`athenaeum.provenance.parse_source` raising
@@ -82,4 +92,6 @@ def source_rank(source: str | dict | None) -> int:
         return UNKNOWN_SOURCE_RANK
     if ref is None:
         return UNKNOWN_SOURCE_RANK
+    if ref.type == "agent-observed" and _UNKNOWN_RATIFIER_RE.match(ref.ref):
+        return 1
     return _RANK_BY_TYPE.get(ref.type, UNKNOWN_SOURCE_RANK)

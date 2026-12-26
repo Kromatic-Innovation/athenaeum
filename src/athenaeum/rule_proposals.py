@@ -179,7 +179,7 @@ def proposal_item_id(source: str, key_fingerprint: str) -> str:
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), through
     :func:`athenaeum.storage.append_file`."""
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 _REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)

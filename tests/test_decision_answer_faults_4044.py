@@ -14,6 +14,7 @@ from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome
 from athenaeum.decision_digest import _headline, queue_digest
+from athenaeum.librarian import _run_correction_phase
 from tests.test_answer_rebinding_4194 import _file_answer, _only
 from tests.test_comparator_question_answers import (
     _direction,
@@ -25,6 +26,7 @@ from tests.test_comparator_question_answers import (
 )
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _seed
 from tests.test_ingest_answers_pass_4184 import _pending as _queue
+from tests.test_librarian_corrections import _batch, _make_ctx
 
 BAD_FILES = {
     "invalid utf-8": b"---\ndecision_id: abc\ndecision_type: question\nverdict: \xff\xfe\n---\n",
@@ -193,6 +195,7 @@ DAMAGED = {
     "quoted alias list": b'---\nname: B\naliases: [Foo, "Acme, Inc"]\n---\n\xff\n',
     "utf-16": "---\nname: Acme, Inc\n---\n".encode("utf-16"),
     "no name to read": b"---\nt: [\n---\n",
+    "quoted alias key": b'---\nname: B\n"aliases": ["Acme, Inc"]\n---\n\xff\n',
     "no permission": None,
 }
 
@@ -245,6 +248,23 @@ def test_a_damaged_page_with_another_name_holds_only_by_its_file_name(
     assert ("refines" in _meta(general)) is not held
 
 
+def test_next_json_says_how_many_answers_are_held(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    _cli(capsys, kb, "answer", "--id", _only(kb).id, "--type", "question",
+         "--answer", '{"verdict": "maybe"}')
+    _ingest(kb, capsys)
+
+    only_held = json.loads(_cli(capsys, kb, "next", "--json"))
+    other = _page(kb / "wiki", "o1", "o1", "One."), _page(kb / "wiki", "o2", "o2", "Two.")
+    _raise(kb, *other, CompareOutcome(verdict="specialization", separator=["scope"]))
+    with_one_open = json.loads(_cli(capsys, kb, "next", "--json"))
+
+    assert only_held == {"id": None, "type": None, "held": 1}
+    assert (with_one_open["type"], with_one_open["held"]) == ("question", 1)
+
+
 def test_a_damaged_notify_entry_does_not_stop_the_notifications(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -292,8 +312,23 @@ def test_a_ratification_by_an_unknown_answerer_is_kept_and_noted(
 
     out = capsys.readouterr().out
     page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
-    assert f"user:pending-question:{question.id}" in page
+    source = (
+        f"agent-observed:pending-question:{question.id}:unknown"
+        if kind == "unknown"
+        else f"user:pending-question:{question.id}"
+    )
+    assert source in page
     assert ("answerer of unknown kind" in out) is (kind == "unknown")
+
+    later = {"record": "correction", "target": {"uid": "p1"}, "op": "set"}
+    later |= {"field": "current_title", "value": "INTERN", "source": "api:vendor"}
+    later["observed_at"] = "2099-01-01T00:00:00Z"
+    batch = root / "raw" / "svc"
+    batch.mkdir()
+    (batch / "20260806T030000Z-1a2b3c4d.jsonl").write_text(_batch(later, submitter="svc"))
+    _run_correction_phase(_make_ctx(root, CONFIG))
+
+    assert "current_title: VP" in (wiki / "p1-person-1.md").read_text(encoding="utf-8")
 
 
 def test_an_applied_field_correction_drops_the_link_owner_table(

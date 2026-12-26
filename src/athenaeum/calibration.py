@@ -228,7 +228,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.storage.filestore.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_calibration_ledger(
@@ -658,6 +658,7 @@ def record_audit_recommendation(
     recommended_by: str,
     note: str = "",
     location: str | None = None,
+    answer_file: str = "",
 ) -> dict[str, Any]:
     """Record what an answerer who is not a person would decide.
 
@@ -679,11 +680,23 @@ def record_audit_recommendation(
         "recommended_by": recommended_by,
         "note": note,
     }
+    if answer_file:
+        record["answer_file"] = answer_file
     _append_jsonl_line(
         default_calibration_ledger_path(store, location=location),
         json.dumps(record, separators=(",", ":")) + "\n",
     )
     return record
+
+
+def recommendation_recorded(
+    store: storage.StorageFacade, answer_file: str, *, location: str | None = None
+) -> bool:
+    """Whether the recommendation *answer_file* carries is already in the ledger."""
+    return any(
+        r.get("kind") == RECOMMENDATION_KIND and r.get("answer_file") == answer_file
+        for r in read_calibration_ledger(store, location=location)
+    )
 
 
 def record_audit_not_applicable(
@@ -1227,6 +1240,7 @@ __all__ = [
     "list_pending_audit",
     "record_audit_review",
     "record_audit_recommendation",
+    "recommendation_recorded",
     "calibration_summary",
     "DEFAULT_ACCEPTANCE_TIER",
     "HUMAN_ANSWER_SOURCES",

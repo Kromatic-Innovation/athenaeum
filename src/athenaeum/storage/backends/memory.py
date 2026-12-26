@@ -40,6 +40,7 @@ from athenaeum.storage.backend import (
     emulate_fenced_put,
     emulate_release_lease,
     emulate_renew_lease,
+    line_break,
     name_sort_key,
     page_names,
 )
@@ -166,11 +167,17 @@ class MemoryBackend:
         data = self.read(key)
         return (data[i : i + chunk_size] for i in range(0, len(data), chunk_size))
 
-    def append(self, key: Key, data: bytes) -> None:
+    #: :meth:`append` honours ``whole_lines`` (athenaeum#4219).
+    appends_whole_lines = True
+
+    def append(self, key: Key, data: bytes, *, whole_lines: bool = False) -> None:
         payload = check_data(data)
         with self._lock:
             current = self._objects.get((key.namespace, key.name))
-            self._store(key, (current.data if current else b"") + payload)
+            old = current.data if current else b""
+            if whole_lines:
+                payload = line_break(old[-1:], payload) + payload
+            self._store(key, old + payload)
 
     def move(self, src: Key, dst: Key) -> None:
         with self._lock:

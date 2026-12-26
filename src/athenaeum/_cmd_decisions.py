@@ -1129,7 +1129,10 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         print(f"answer recorded for {args.id} ({decision_type}): {path}")
         if result.status == "applied":
             pending = result.outcome is not None and result.outcome.pending_write
-            print(f"{'recorded' if pending else 'applied'}: {result.message}")
+            if result.message.startswith("recorded as "):
+                print(result.message)  # athenaeum#4044: nothing was applied
+            else:
+                print(f"{'recorded' if pending else 'applied'}: {result.message}")
         elif result.status == "refused":
             print(
                 f"refused by the applier ({result.error_code}): {result.message}",

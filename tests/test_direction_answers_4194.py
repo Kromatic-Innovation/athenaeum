@@ -426,6 +426,7 @@ def test_triage_submits_a_comparator_answer_verbatim() -> None:
 def test_a_ratified_correction_is_attributed_to_who_ratified_it(
     tmp_path: Path, kind: str
 ) -> None:
+    from athenaeum.precedence import source_rank
     from tests.test_ingest_answers_pass_4184 import _block, _pending, _run, _seed
 
     root = tmp_path / "knowledge"
@@ -444,6 +445,11 @@ def test_a_ratified_correction_is_attributed_to_who_ratified_it(
     assert _run(root).corrections_applied == 1
 
     page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
+    # An unknown answerer may be a person who gave no kind: the record says
+    # unknown, never the user, and the value is kept like a person's
+    # (athenaeum#4044).
+    ratified = source_rank(f"agent-observed:pending-question:{'x'}:unknown")
+    assert (ratified, source_rank("api:vendor") > ratified) == (1, True)
     assert ("agent-observed:pending-question:" in page) is (kind != "human")
     assert (":agent:triage-bot" in page) is (kind == "agent")
     assert ("user:pending-question:" in page) is (kind == "human")

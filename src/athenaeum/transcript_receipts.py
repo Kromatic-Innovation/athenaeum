@@ -484,8 +484,10 @@ def list_ledger_names(
 def append_ledger_bytes(
     store: StorageFacade, name: str, data: bytes, *, location: str | None = None
 ) -> None:
-    """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
-    dir_view(store.directory("wiki", location=location)).files.append(name, data)
+    """Append the complete lines *data* to the ledger file *name*, durably (``0644`` when
+    new). They start a new line when the file ends part way through one."""
+    files = dir_view(store.directory("wiki", location=location)).files
+    files.append(name, data, whole_lines=True)
 
 
 def _read_jsonl_tolerant(
@@ -652,7 +654,9 @@ class ReceiptRun:
             raw = read_ledger_bytes(store, name, location=location)
             if raw is None:
                 continue
-            self._line_counts[self.wiki_root / name] = len(_complete_lines(raw))
+            # an unterminated tail counts: the next append ends it (athenaeum#4219)
+            lines = raw.count(b"\n") + bool(raw and not raw.endswith(b"\n"))
+            self._line_counts[self.wiki_root / name] = lines
             for record in _parse_jsonl_text(raw.decode("utf-8", errors="replace")):
                 self._index(ReceiptEntry.from_dict(record))
 

@@ -116,7 +116,7 @@ def claim_id(decision_id: str, decision_type: str) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_resolution_claims(

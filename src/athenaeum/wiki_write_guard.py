@@ -148,6 +148,7 @@ def guard_entity_write_type(
     view.files.append(
         TYPE_REJECTED_LEDGER_NAME,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+        whole_lines=True,
     )
     log.warning(
         "wiki write REJECTED (issue athenaeum#1196): type=%r not in declared "

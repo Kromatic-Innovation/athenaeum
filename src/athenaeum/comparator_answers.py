@@ -223,7 +223,9 @@ def _recorded_names(raw: bytes) -> list[str] | None:
     names: list[str] = []
     named = False
     for start, line in enumerate(lines):
-        key = line.partition(":")[0]
+        if line[:1] in (" ", "\t"):
+            continue
+        key = line.partition(":")[0].strip().strip("\"'")
         if key not in ("name", "aliases"):
             continue
         end = start + 1
