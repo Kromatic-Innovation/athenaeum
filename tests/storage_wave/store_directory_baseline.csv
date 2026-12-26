@@ -203,7 +203,6 @@ layout_migrate,refuse_if_migration_pending,1
 librarian,_root_arg,3
 librarian,_write_never_ingest_holdouts,1
 librarian,_write_stuck_ledger,1
-librarian,process_one,1
 mcp_server,_LinkNameIndex.__init__,1
 mcp_server,_corpus_relative_saved_reply,1
 mcp_server,_excluded_block_for_hit,1
