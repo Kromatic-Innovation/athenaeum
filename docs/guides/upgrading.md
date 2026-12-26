@@ -74,7 +74,7 @@ and were not written by you.
 
 ## I call `athenaeum.run` from my own code
 
-From 0.37.0 `run` takes the open store of the knowledge root, not three folders
+From 0.37.0 `run` takes the open store of the knowledge directory, not three folders
 (athenaeum#3919). It has no default root, everything after the store is
 keyword-only, and a folder raises `TypeError`.
 
@@ -110,7 +110,7 @@ athenaeum.run(facade_for(root), dry_run=True)
 | --- | --- |
 | `raw_store=root / "raw" / "notes"` (a folder inside `raw/`) | `raw_folder="notes"` |
 | `wiki_store=root / "team"` (a declared surface) | `wiki_location=storage.location_of(store, root / "team", "wiki")` |
-| A raw or wiki folder outside the knowledge root | Nothing: a store owns its raw intake and its wiki |
+| A raw or wiki folder outside the knowledge directory | Nothing: a store owns its raw intake and its wiki |
 
 `athenaeum run`, `drain` and `import-memory` do this for you. `athenaeum run
 --wiki-root` must name the `wiki/` folder or the root of a declared surface; any

@@ -456,8 +456,6 @@ class TestRunDrainLoop:
         ks = self._open_store(tmp_path / "knowledge")
         kwargs = dict(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_files=50,
             ledger_path=ledger,
             run_fn=fake_run,
@@ -479,10 +477,12 @@ class TestRunDrainLoop:
             def directory(
                 self, namespace: str | None = None, *, location: str | None = None
             ) -> Path:
-                if namespace is None:
-                    return ks.directory()
-                assert location == "surface"
-                return surface_dir
+                if namespace == "wiki":
+                    assert location == "surface"
+                    return surface_dir
+                return ks.directory(namespace)
+
+        surfaced = _Surfaced()
 
         seen: dict[str, object] = {}
 
@@ -491,9 +491,9 @@ class TestRunDrainLoop:
             backlog[0] = 0
             return 0
 
-        kwargs.update(run_fn=run_fn, wiki_store=_Surfaced(), wiki_location="surface")
+        kwargs.update(run_fn=run_fn, store=surfaced, wiki_location="surface")
         assert drain.run_drain(max_usd=10.0, **kwargs) == 0
-        assert seen["args"] == (ks,)
+        assert seen["args"] == (surfaced,)
         assert seen["raw_location"] is None
         assert seen["wiki_location"] == "surface"
 
@@ -521,8 +521,6 @@ class TestRunDrainLoop:
         ks = self._open_store(tmp_path / "knowledge")
         rc = drain.run_drain(
             store=ks,
-            raw_store=ks,
-            wiki_store=ks,
             max_usd=10.0,
             max_files=50,
             ledger_path=ledger,
@@ -572,7 +570,7 @@ class TestRunDrainLoop:
         seen: list[object] = []
         scripted = kwargs["run_fn"]
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             seen.append(call_kwargs.get("provider_override"))
             return scripted(**call_kwargs)
 
@@ -604,7 +602,7 @@ class TestRunDrainLoop:
         before = dict(os.environ)
         inside: list[dict[str, str]] = []
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             inside.append(dict(os.environ))
             if scenario == "raises":
                 raise RuntimeError("window blew up")
@@ -629,7 +627,7 @@ class TestRunDrainLoop:
         scripted = kwargs["run_fn"]
         seen: list[tuple[object, object]] = []
 
-        def recording_run(**call_kwargs):
+        def recording_run(*args: object, **call_kwargs):
             seen.append(
                 (
                     call_kwargs.get("spend_max_usd_per_run_override"),

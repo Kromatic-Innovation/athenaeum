@@ -95,7 +95,7 @@ class TestRunHoldsTheOverrides:
         monkeypatch.setenv(_PROVIDER_ENV, "claude-cli")
         seen: list[object] = []
 
-        def fake_pipeline(**kw: object) -> int:
+        def fake_pipeline(*args: object, **kw: object) -> int:
             held = run_overrides.active()
             assert held is not None
             seen.append(
@@ -127,7 +127,7 @@ class TestRunHoldsTheOverrides:
     ) -> None:
         seen: list[object] = []
         monkeypatch.setattr(
-            librarian, "_run_pipeline", lambda **_kw: seen.append(run_overrides.active()) or 0
+            librarian, "_run_pipeline", lambda *_a, **_kw: seen.append(run_overrides.active()) or 0
         )
         assert librarian.run(facade_for(tmp_path)) == 0
         assert seen == [None]

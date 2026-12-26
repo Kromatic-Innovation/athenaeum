@@ -1259,7 +1259,7 @@ class TestRunRemovedConfigKeys:
         import athenaeum.librarian as librarian_mod
         from athenaeum import config as config_mod
 
-        monkeypatch.setattr(librarian_mod, "run", lambda **kw: 0)
+        monkeypatch.setattr(librarian_mod, "run", lambda *a, **kw: 0)
         # No ignored-only removed key is left in the table since 0.36.0, so
         # the test registers a stand-in one.
         monkeypatch.setitem(
@@ -1283,7 +1283,7 @@ class TestRunRemovedConfigKeys:
     ) -> None:
         import athenaeum.librarian as librarian_mod
 
-        monkeypatch.setattr(librarian_mod, "run", lambda **kw: 0)
+        monkeypatch.setattr(librarian_mod, "run", lambda *a, **kw: 0)
         rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
         assert rc == 0
         assert "removed" not in capsys.readouterr().err
@@ -1301,7 +1301,7 @@ class TestRunMaxApiCallsFlag:
 
         captured: dict[str, object] = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 
@@ -1318,7 +1318,7 @@ class TestRunMaxApiCallsFlag:
 
         captured: dict[str, object] = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 
@@ -1353,8 +1353,8 @@ def _capture_librarian_run(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]
 
     captured: dict[str, object] = {}
 
-    def fake_run(**kwargs):
-        captured.update(kwargs)
+    def fake_run(*args: object, **kwargs):
+        captured.update(kwargs, args=args)
         return 0
 
     monkeypatch.setattr(librarian_mod, "run", fake_run)
@@ -1370,7 +1370,7 @@ class TestRunPathAlias:
         captured = _capture_librarian_run(monkeypatch)
         rc = main(["run", "--path", str(tmp_path), "--dry-run"])
         assert rc == 0
-        assert captured["store"] == tmp_path
+        assert captured["args"][0].directory() == tmp_path
 
     def test_knowledge_root_still_accepted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1378,7 +1378,7 @@ class TestRunPathAlias:
         captured = _capture_librarian_run(monkeypatch)
         rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
         assert rc == 0
-        assert captured["store"] == tmp_path
+        assert captured["args"][0].directory() == tmp_path
 
     def test_help_mentions_both_spellings(
         self, capsys: pytest.CaptureFixture[str]
@@ -1592,7 +1592,7 @@ class TestRunPushFlag:
 
         captured: dict[str, object] = {}
 
-        def fake_run(**kwargs: object) -> int:
+        def fake_run(*args: object, **kwargs: object) -> int:
             captured.update(kwargs)
             return 0
 
@@ -1610,7 +1610,7 @@ class TestRunPushFlag:
 
         captured: dict[str, object] = {}
 
-        def fake_run(**kwargs: object) -> int:
+        def fake_run(*args: object, **kwargs: object) -> int:
             captured.update(kwargs)
             return 0
 

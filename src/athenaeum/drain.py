@@ -246,10 +246,8 @@ def drain_spend_usd(ledger_path: Path, *, since: datetime) -> float:
 def run_drain(
     *,
     store: StorageFacade,
-    raw_store: StorageFacade,
     raw_location: str | None = None,
     raw_folder: str | None = None,
-    wiki_store: StorageFacade,
     wiki_location: str | None = None,
     max_usd: float,
     max_files: int | None,
@@ -277,10 +275,10 @@ def run_drain(
     *run_fn* / *backlog_fn* are injectable seams for testing; they default to
     :func:`athenaeum.librarian.run` and a live ``discover_raw_files`` count.
 
-    *store* is the knowledge store; *raw_store* with *raw_location* is its raw intake and
-    *wiki_store* with *wiki_location* its wiki. Each is a store and the location in it
-    (``None`` for the store's default one, a surface's name otherwise), so a caller may
-    set them independently (athenaeum#3919).
+    *store* is the knowledge store. *raw_location* is the location of it that holds the
+    raw intake and *wiki_location* the one that holds the wiki (``None`` for the default
+    one, a surface's name otherwise), so a caller may set them independently
+    (athenaeum#3919).
 
     *heartbeat* (issue athenaeum#1230) is the caller's already-acquired run
     lock's :meth:`~athenaeum.storage.runlock.RunLock.heartbeat`, forwarded straight
@@ -299,18 +297,13 @@ def run_drain(
     run_fn = run_fn or librarian_run
     from athenaeum.storage import content_reader_for
 
-    raw_dir = raw_store.directory("raw", location=raw_location)
-    wiki_dir = wiki_store.directory("wiki", location=wiki_location)
-
-    # athenaeum#3919: ``librarian.run`` takes one store and locations of it.
-    home = store.directory()
-    if raw_store.directory() != home or wiki_store.directory() != home:
-        raise ValueError("raw_store and wiki_store must be over the knowledge store's root")
+    raw_dir = store.directory("raw", location=raw_location)
+    wiki_dir = store.directory("wiki", location=wiki_location)
 
     def _raw_backlog(intake_dir: Path) -> int:
         return len(
             discover_raw_files(
-                raw_store,
+                store,
                 config,
                 reader=content_reader_for(intake_dir.parent, config),
                 location=raw_location,

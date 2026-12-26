@@ -377,6 +377,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     raw_folder = None
     if args.raw_root is not None:
         raw_folder = local_storage.subfolder_of(args.raw_root.expanduser(), knowledge_root / "raw")
+        if raw_folder is None:
+            # Not a folder inside raw/: only raw/ itself may mean all of the intake.
+            try:
+                storage.location_of(store, args.raw_root, "raw")
+            except TypeError as exc:
+                print(f"error: `run` --raw-root: {exc}", file=sys.stderr)
+                return 1
     wiki_location = None
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
     if args.wiki_root is not None:

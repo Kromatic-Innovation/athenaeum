@@ -172,6 +172,13 @@ def cmd_drain(args: argparse.Namespace) -> int:
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
     # A folder inside raw/ limits the drain to it; the intake stays <knowledge-root>/raw.
     raw_folder = _local_storage.subfolder_of(raw_root, knowledge_root / "raw")
+    if raw_folder is None:
+        # Not a folder inside raw/: only raw/ itself may mean all of the intake.
+        try:
+            location_of(facade_for(knowledge_root, config), raw_root, "raw")
+        except TypeError as exc:
+            print(f"error: `drain` --raw-root: {exc}", file=sys.stderr)
+            return 1
     backlog = len(
         discover_raw_files(
             facade_for(knowledge_root, config),
@@ -242,9 +249,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     try:
         return drain.run_drain(
             store=knowledge_store,
-            raw_store=knowledge_store,
             raw_folder=raw_folder,
-            wiki_store=knowledge_store,
             wiki_location=wiki_location,
             max_usd=args.max_usd,
             max_files=args.max_files,

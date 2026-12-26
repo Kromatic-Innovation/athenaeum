@@ -187,7 +187,7 @@ def test_drain_command_counts_and_drains_the_folder(
     assert code == 0
     assert "raw backlog:      1 file(s)" in capsys.readouterr().out
     assert captured["raw_folder"] == "notes/deep"
-    assert captured["raw_location"] is None
+    assert captured.get("raw_location") is None
 
 
 def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
@@ -195,7 +195,7 @@ def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
     store = storage.facade_for(root)
     windows: list[dict] = []
 
-    def one_window(**kwargs) -> int:
+    def one_window(*args: object, **kwargs) -> int:
         windows.append(kwargs)
         for ref in (_IN_FOLDER, _DEEPER):
             (root / "raw" / ref).unlink()
@@ -203,9 +203,7 @@ def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
 
     code = drain.run_drain(
         store=store,
-        raw_store=store,
         raw_folder="notes",
-        wiki_store=store,
         max_usd=1.0,
         max_files=None,
         config={},
@@ -256,3 +254,39 @@ def test_every_phase_of_a_run_is_handed_the_folder(
     root = _knowledge_root(tmp_path)
     _compiled_refs(monkeypatch, root, "notes")
     assert handed == {name: {"notes"} for name in walks}
+
+
+def test_run_takes_an_open_store_and_keyword_arguments(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    with pytest.raises(TypeError, match="open StorageFacade"):
+        run(root, dry_run=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="positional"):
+        run(facade_for(root), True)  # type: ignore[misc]
+
+
+def test_run_refuses_a_surface_as_the_raw_location(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    (root / "team").mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n"
+        "    team: {backing_store: markdown, surface_root: team}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(TypeError):
+        run(facade_for(root), raw_location="team", dry_run=True)
+
+
+@pytest.mark.parametrize("command", ["run", "drain"])
+def test_a_raw_root_that_cannot_be_walked_never_means_all_of_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    root = _knowledge_root(tmp_path)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one", lambda raw, *a, **k: seen.append(raw.ref)
+    )
+    monkeypatch.setattr(drain, "run_drain", lambda **_kw: seen.append("drain") or 0)
+    odd = root / "raw" / "missing" / ".." / "notes"
+    extra = ["--max-usd", "1", "--yes"] if command == "drain" else []
+    main([command, "--knowledge-root", str(root), "--raw-root", str(odd), *extra])
+    assert seen == []

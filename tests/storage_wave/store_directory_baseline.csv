@@ -7,7 +7,6 @@ _cmd_access,_reindex_after_migrate,1
 _cmd_attribution,_merge_proposer,1
 _cmd_authority,_load_manifest_or_exit,1
 _cmd_import_memory,_CompiledPages.__init__,1
-_cmd_import_memory,_default_compile_batch,1
 _cmd_import_memory,_stage_file,1
 _cmd_import_memory,_staged_path,1
 _cmd_index,_cmd_ingest_evaluate_only,1

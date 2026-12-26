@@ -10,10 +10,6 @@ librarian,_reindex_would_change,param:store,1
 librarian,_reindex_would_change,param:wiki_store,1
 librarian,_root_arg,resolve_store_arg,3
 librarian,_root_res,resolve_store_arg,1
-librarian,_run_pipeline,as_store,1
-librarian,_run_pipeline,param:raw_store,1
-librarian,_run_pipeline,param:store,1
-librarian,_run_pipeline,param:wiki_store,1
 librarian,_wiki_res,resolve_store_arg,1
 librarian,ingest,param:raw_store,1
 librarian,ingest,param:store,1
