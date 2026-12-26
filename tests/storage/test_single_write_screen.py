@@ -25,7 +25,7 @@ from athenaeum.init import init_knowledge_dir
 from athenaeum.librarian import process_one
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 FIXTURE = (
@@ -235,7 +235,7 @@ def _compile(raw_path: Path, wiki_root: Path, reader: Any) -> MagicMock:
     process_one(
         raw,
         wiki_index(wiki_root, reader=reader),
-        wiki_root,
+        wiki_store(wiki_root),
         client,
         valid_types=["reference"],
         valid_tags=[],

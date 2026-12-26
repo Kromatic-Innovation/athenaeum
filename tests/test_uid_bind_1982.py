@@ -54,7 +54,7 @@ import pytest
 
 from athenaeum.librarian import process_one, run
 from athenaeum.models import RawFile, TokenUsage
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 # Reuse the deadline suite's fixtures verbatim -- same run() harness, same
 # "mock process_one, read the git-commit subject back" idiom
@@ -138,7 +138,7 @@ class TestUidBindPicksRightPage:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             _asserting_classify_client(),
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -201,7 +201,7 @@ class TestUidBindUnknownFallsBack:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             MagicMock(),
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -255,7 +255,7 @@ class TestUidBindNameMismatch:
         result = process_one(
             raw,
             index,
-            wiki,
+            wiki_store(wiki),
             _asserting_classify_client(),
             valid_types=VALID_TYPES,
             valid_tags=[],

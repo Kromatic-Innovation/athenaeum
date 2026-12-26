@@ -34,7 +34,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     type_guidance_state,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 _DATA = Path(__file__).resolve().parent / "data" / "type_guidance_2590"
 _GUIDANCE = "Keep each stated rule word for word. Keep oven and stovetop methods apart.\n"
@@ -389,7 +389,7 @@ class TestFallbackAndParity:
         process_one(
             raw_s,
             wiki_index(wiki_s, reader=content_reader),
-            wiki_s,
+            wiki_store(wiki_s),
             sync_client,
             types,
             tags,

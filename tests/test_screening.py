@@ -274,7 +274,7 @@ class TestScreenerAccessPropagation:
         result = process_one(
             raw,
             wiki_index(wiki_root, reader=content_reader),
-            wiki_root,
+            wiki_store(wiki_root),
             mock_client,
             valid_types=["reference", "person"],
             valid_tags=[],
