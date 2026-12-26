@@ -1458,6 +1458,9 @@ def _apply_answers(
             should_stop_files=_files_out_of_time,
             skip_files=frozenset(skip_files),
             cache_dir=cache_dir,
+            # athenaeum#4242: a file refused for good is not judged again while
+            # what it was judged against is the same.
+            settled=before.stamp.get("settled") or {} if current else {},
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
@@ -1467,13 +1470,18 @@ def _apply_answers(
     arrived = {n for n in set(after) - set(before.names) if _DECISION_FILE_RE.search(n)}
     files = [n for n in after if n not in arrived]
     if decisions.stopped:
-        handled = {o.path.name for o in decisions.outcomes}
+        handled = {o.path.name for o in decisions.outcomes} | set(decisions.settled)
         files = sorted(handled.union(skip_files).intersection(after))
     stamp = {
         "rules": _ANSWER_PASS_RULES,
         "blocks": sorted(report.seen_blocks),
         "files": files,
         "unfinished": bool(stopped),
+        # A pass that stopped has not looked at everything: keep what it did not reach.
+        "settled": {
+            **((before.stamp.get("settled") or {}) if current and stopped else {}),
+            **decisions.settled,
+        },
         "present": before.present,
         # A skipped block was not tried: its daily retry stays due from before.
         "at": before.stamp.get("at") if skip else now_iso(),

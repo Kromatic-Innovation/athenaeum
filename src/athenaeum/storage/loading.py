@@ -21,6 +21,7 @@ load_config``), which imports nothing at module scope.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from athenaeum.models import (
     parse_schema_list,
     underscore_segment_excluded,
 )
+from athenaeum.pass_memo import once
 from athenaeum.storage import paths
 from athenaeum.storage.wiki_dir import scan_checks
 
@@ -76,7 +78,10 @@ def load_config(
         except OSError:
             pass  # fall back to defaults
 
-    config = parse_config(text, knowledge_root)
+    # One answer pass reads the same file many times over.
+    config = copy.deepcopy(
+        once(("config", str(knowledge_root), text), lambda: parse_config(text, knowledge_root))
+    )
     check_extra_intake_roots(config)
     if enforce_spend_ledger:
         check_spend_per_day_needs_ledger(config)

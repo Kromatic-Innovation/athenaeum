@@ -89,14 +89,6 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec
 
-# Issue athenaeum#716 (lane 716-B): reuse the ALREADY-EXISTING coordinate
-# widening primitive rather than writing a second one (comparator.py's own
-# docstring, athenaeum#715 AC9). `comparator` and `pending_merges` are both
-# declared L4 (tests/fixtures/layer_declarations.py) -- a same-layer import
-# is not an upward edge (test_layer_boundary.py only forbids importer_layer
-# < imported_layer), and comparator.py never imports pending_merges (or
-# anything that transitively does), so this introduces no cycle either --
-# see tests/test_import_graph_acyclic.py, which this change keeps green.
 from athenaeum.answers import (
     _answer_body,
     parse_pending_questions,
@@ -146,6 +138,16 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.page_relations import RelationError, set_relation
+
+# Issue athenaeum#716 (lane 716-B): reuse the ALREADY-EXISTING coordinate
+# widening primitive rather than writing a second one (comparator.py's own
+# docstring, athenaeum#715 AC9). `comparator` and `pending_merges` are both
+# declared L4 (tests/fixtures/layer_declarations.py) -- a same-layer import
+# is not an upward edge (test_layer_boundary.py only forbids importer_layer
+# < imported_layer), and comparator.py never imports pending_merges (or
+# anything that transitively does), so this introduces no cycle either --
+# see tests/test_import_graph_acyclic.py, which this change keeps green.
+from athenaeum.pass_memo import once
 from athenaeum.sidecar_blocks import escape_block_text, escape_draft_text, one_line
 
 if TYPE_CHECKING:
@@ -1146,6 +1148,11 @@ def render_block(
 
 
 def _split_blocks(text: str) -> list[str]:
+    """:func:`_split_blocks_text`, done once per text within an answer pass."""
+    return list(once(("merge blocks", text), lambda: _split_blocks_text(text)))
+
+
+def _split_blocks_text(text: str) -> list[str]:
     """Split ``_pending_merges.md`` text into per-merge blocks.
 
     A block's ``**Draft**:`` field is a fenced ```` ```markdown ... ``` ````
@@ -1336,6 +1343,12 @@ def _archive_trailer(
 
 
 def _parse_block(block_text: str) -> PendingMerge | None:
+    """:func:`_parse_block_text`, done once per block within an answer pass."""
+    # No caller changes a parsed proposal in place, so the object is shared.
+    return once(("merge", block_text), lambda: _parse_block_text(block_text))
+
+
+def _parse_block_text(block_text: str) -> PendingMerge | None:
     lines = block_text.splitlines()
     if not lines:
         return None
@@ -1517,7 +1530,12 @@ def parse_pending_merges_text(text: str) -> list[PendingMerge]:
     hold the text (athenaeum#2929: the record merge reads two versions of the
     file from a store and has no path to hand).
     """
-    return [pm for b in _split_blocks(text) if (pm := _parse_block(b)) is not None]
+    return list(
+        once(
+            ("merges", text),
+            lambda: [pm for b in _split_blocks(text) if (pm := _parse_block(b)) is not None],
+        )
+    )
 
 
 def unparsed_pending_merge_block_count(text: str) -> int:

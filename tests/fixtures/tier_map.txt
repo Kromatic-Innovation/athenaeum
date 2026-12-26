@@ -280,6 +280,7 @@ page_settings 1 settings
 page_text 0 foundation
 pagination 0 foundation
 parked_recovery 6 routines
+pass_memo 0 foundation
 pending_merges 4 records
 pending_merges_pii 6 routines
 person_hints 6 routines

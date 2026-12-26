@@ -27,7 +27,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
@@ -756,6 +756,7 @@ def run_answer_pass(
     should_stop_files: "Callable[[], bool] | None" = None,
     skip_files: frozenset[str] = frozenset(),
     cache_dir: Path | None = None,
+    settled: "Mapping[str, str] | None" = None,
 ) -> "tuple[ApplyReport, int, IngestAnswersReport]":
     """Apply decision-answer files, then answered questions, under *lock*.
 
@@ -771,6 +772,7 @@ def run_answer_pass(
     )
     from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
     from athenaeum.decision_answers import answer_file_names, apply_decision_answers
+    from athenaeum.pass_memo import one_pass
     from athenaeum.pii_attribution import deciding_enforced_classes_once
 
     anthropic_client, classify_client = clients
@@ -781,7 +783,7 @@ def run_answer_pass(
         store, cfg, raw=target / "raw", wiki=target / "wiki", cache_dir=cache_dir
     )
     # athenaeum#4164, athenaeum#4242: the classes are read once, and each block parsed once.
-    with deciding_enforced_classes_once(), parsing_each_block_once():
+    with deciding_enforced_classes_once(), parsing_each_block_once(), one_pass():
         progress.phase("decision answers")
         # athenaeum#908: decision-answer files first. A `question` answer only
         # flips the checkbox here; ingest_answers below completes it. The classify
@@ -794,6 +796,7 @@ def run_answer_pass(
             client=classify_client,
             should_stop=should_stop_files or should_stop,
             skip=skip_files,
+            settled=settled,
         )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
         answers_logger = logging.getLogger("athenaeum.answers")

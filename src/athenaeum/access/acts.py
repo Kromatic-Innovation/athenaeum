@@ -57,6 +57,7 @@ from athenaeum.access.authorization import AccessAuthorizer, ActVerdict, authori
 from athenaeum.access.decision import LOCAL_CHANNELS
 from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.vocab import Channel, IdentityProof, Right
+from athenaeum.pass_memo import once
 from athenaeum.request_context import RequestContext
 
 log = logging.getLogger(__name__)
@@ -242,7 +243,7 @@ def config_unusable(store: storage.StorageFacade | None) -> str | None:
         raw = read_file(config_file)
         if raw is None:
             return None
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = once(("config yaml", raw), lambda: yaml.safe_load(raw.decode("utf-8")))
     except (OSError, ValueError, yaml.YAMLError) as exc:
         return f"{type(exc).__name__}: {exc}"
     if data is not None and not isinstance(data, dict):

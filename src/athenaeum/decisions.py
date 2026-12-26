@@ -2194,7 +2194,10 @@ def migrate_legacy_queues(
     by_id: dict[str, str] = {}
     records: list[dict] = []
 
-    for pm in parse_pending_merges(merges_path):
+    merges = parse_pending_merges(merges_path)
+    # Which surfaces are more private than the wiki does not differ by merge.
+    hidden = _more_private_than_wiki(store, location) if merges else None
+    for pm in merges:
         disposition = _merge_disposition(pm)
         by_id[pm.id] = disposition
         records.append(
@@ -2212,7 +2215,7 @@ def migrate_legacy_queues(
                     max_sources=max_sources_per_merge,
                     may_read=resolver.may_read,
                     resolve=lambda s: resolve_source_path(s, store=store, location=location),
-                    hidden=_more_private_than_wiki(store, location),
+                    hidden=hidden,
                 ),
             }
         )
