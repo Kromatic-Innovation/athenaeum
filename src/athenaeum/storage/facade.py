@@ -1443,7 +1443,8 @@ def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
     found: list[Path] = []
     for link in _intake_roots.linked_folders(home):
         place = home / link.link
-        if any(place.is_relative_to(root) for root in intake):
+        # The link itself sits under an intake root; where it leads is judged below.
+        if any(_paths.is_within_path(place.parent, root) for root in intake):
             try:
                 if _paths.is_within_path(link.target, projects):
                     found.append(Path(link.target))
@@ -1536,9 +1537,15 @@ class CheckedFiles:
 _CHECKED: ContextVar[CheckedFiles | None] = ContextVar("athenaeum_checked_files", default=None)
 
 
+def _where(path: str | os.PathLike[str]) -> str:
+    """Where *path* leads now, to tell later whether it moved. No containment is
+    decided from it (that is :mod:`athenaeum.storage.paths`)."""
+    return os.fspath(local.probe(path).resolved)
+
+
 def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> None:
     """Record in *found* the real path *path* is being checked at."""
-    found[os.path.abspath(path)] = os.path.realpath(path)
+    found[os.path.abspath(path)] = _where(path)
 
 
 def pin_checked(path: str | os.PathLike[str]) -> None:
@@ -1568,7 +1575,7 @@ def refuse_if_any_moved() -> None:
     if checked is None:
         return
     for path, pinned in checked.found.items():
-        if os.path.realpath(path) != pinned:
+        if _where(path) != pinned:
             checked.moved.append(path)
             raise ConflictError(f"{path} moved since it was checked")
 
@@ -1585,7 +1592,7 @@ def refuse_if_moved(path: str | os.PathLike[str]) -> None:
     if not checked.written:
         refuse_if_any_moved()
     pinned = checked.found.get(os.path.abspath(path))
-    if pinned is not None and os.path.realpath(path) != pinned:
+    if pinned is not None and _where(path) != pinned:
         checked.moved.append(os.fspath(path))
         raise ConflictError(f"{os.fspath(path)} moved since it was checked")
     checked.written.append(os.fspath(path))

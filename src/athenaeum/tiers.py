@@ -8682,16 +8682,9 @@ def tier4_escalate(
         item_fingerprint = fingerprint_from_description(lookup, item.conflict_type)
 
         # Issue athenaeum#211: per-item member_key and pair_text for fuzzy matching.
-        # member_key is derived from _pair_key_from_description — only use it
-        # when the key is a REAL member tuple (not a __passage_hash__ fallback).
-        _item_raw_key = _pair_key_from_description(stored)
-        item_member_key: str | None = None
-        if (
-            isinstance(_item_raw_key, tuple)
-            and _item_raw_key
-            and _item_raw_key[0] != "__passage_hash__"
-        ):
-            item_member_key = _member_key_str(_item_raw_key)
+        # The members are the ones the item was raised with, never a line read
+        # out of its text, which can be quoted.
+        item_member_key = _member_key_str(getattr(item, "members", None) or [])
         _item_passages = extract_passages(lookup)
         item_pair_text: str | None = (
             _pair_text_from_passages(_item_passages[0], _item_passages[1])
