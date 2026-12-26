@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -101,3 +102,24 @@ def test_a_run_over_a_blank_identity_page_finishes(
 
     assert code == 0
     assert "pages_with_unusable_identity=1" in caplog.text
+
+
+@pytest.mark.parametrize("surface_uid", ["", "uid: s1\n"], ids=["no-uid", "uid"])
+def test_a_surface_page_does_not_make_a_wiki_name_ambiguous(
+    tmp_path: Path, surface_uid: str
+) -> None:
+    (tmp_path / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    shared: {backing_store: markdown, surface_root: shared}\n"
+    )
+    for folder, uid_line in (("wiki", "uid: w1\n"), ("shared", surface_uid)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / f"{folder}.md").write_text(
+            f"---\n{uid_line}name: Same Name\ntype: concept\n---\n"
+        )
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    surfaces = (SimpleNamespace(prefix="shared", root=tmp_path / "shared"),)
+
+    index = storage.load_entity_index(store, surfaces, reader=store.content_reader())
+
+    entry = index.lookup("Same Name")
+    assert entry is not None and entry.uid == "w1"
