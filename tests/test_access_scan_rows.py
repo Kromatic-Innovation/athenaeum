@@ -136,12 +136,32 @@ def _remote(tmp_path: Path, issuer: _FakeIssuer, count: int, tool: str, **args: 
     return _rows_of(base, lambda: _call(app, issuer, tool, **args))
 
 
+def _permitted_server(
+    base: Path, count: int, issuer: _FakeIssuer, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """A server whose remote identity may read the contact records."""
+    from tests.test_access_identifier_lookups import grant_contacts
+
+    knowledge = _people(base, count)
+    grant_contacts(monkeypatch, knowledge)
+    return _server(base, knowledge, issuer)
+
+
 def test_a_remote_read_of_one_person_does_not_grow_with_the_store(
-    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    args = {"uid": "p001", "entity_class": "person"}
-    few, few_audit, (error, text) = _remote(tmp_path, issuer, FEW, "read_entity", **args)
-    many, many_audit, (many_error, _) = _remote(tmp_path, issuer, MANY, "read_entity", **args)
+    def read(count: int) -> Any:
+        base = tmp_path / str(count)
+        with monkeypatch.context() as patch:
+            app = _permitted_server(base, count, issuer, patch)
+            args = {"uid": "p001", "entity_class": "person"}
+            return _rows_of(base, lambda: _call(app, issuer, "read_entity", **args))
+
+    few, few_audit, (error, text) = read(FEW)
+    many, many_audit, (many_error, _) = read(MANY)
 
     assert (error, many_error) == (False, False), text
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
@@ -581,7 +601,7 @@ def test_a_read_of_one_entity_uses_the_persisted_index(
     _no_ambient_serve_auth_env: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _server(tmp_path, _people(tmp_path, MANY), issuer)
+    app = _permitted_server(tmp_path, MANY, issuer, monkeypatch)
     args = {"uid": "p001", "entity_class": "person"}
     _call(app, issuer, "read_entity", **args)
     parsed: list[Path] = []
@@ -636,8 +656,7 @@ def test_a_read_of_unchanged_records_loads_no_erasure_key(
 ) -> None:
     from athenaeum import erasure
 
-    knowledge = _people(tmp_path, FEW)
-    app = _server(tmp_path, knowledge, issuer)
+    app = _permitted_server(tmp_path, FEW, issuer, monkeypatch)
     erasure.load_or_create_erasure_key(tmp_path / "cache")
     loads: list[str] = []
     real = erasure.LocalFileKeySource.load

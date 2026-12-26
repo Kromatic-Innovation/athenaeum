@@ -544,10 +544,16 @@ class TestInternalListingsDisposition:
         assert granted["do_not_email"]["marked"] is True
         for principal in (BOB, NOBODY, None):
             denied = json.loads(_read(served, principal, "alex", "person"))
-            assert denied["do_not_email"]["marked"] is True
-            assert denied["do_not_email"]["reason"] is None
+            # athenaeum#4229: no record is opened for this caller, so a mark only the
+            # record holds is not reported until it is on the page.
+            assert denied["do_not_email"]["marked"] is False
             assert denied["contact"] == {} and denied["redactions"] == []
             assert not any(v in json.dumps(denied) for v in ALL_VALUES)
+        page = knowledge / "wiki" / "alex.md"
+        text = page.read_text(encoding="utf-8")
+        page.write_text(text.replace("---\n", "---\ndo_not_email: true\n", 1), encoding="utf-8")
+        denied = json.loads(_read(served, NOBODY, "alex", "person"))
+        assert denied["do_not_email"]["marked"] is True
 
     def test_a_request_principal_calling_the_store_directly_is_still_refused(
         self, served: _Served, knowledge: Path

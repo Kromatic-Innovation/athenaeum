@@ -53,6 +53,31 @@ def _knowledge(tmp_path: Path) -> Path:
     return knowledge
 
 
+def grant_contacts(monkeypatch: pytest.MonkeyPatch, knowledge: Path) -> None:
+    """Give the remote identity read on the contact records, before a server starts."""
+    from tests import test_access_scan_rows as rows
+
+    config = _person_config()
+    config["access"]["grants"].append(
+        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
+    )
+    monkeypatch.setattr(rows, "_person_config", lambda: config)
+    # A served process also asks the location's own declaration (athenaeum#3176).
+    declared = pii.contacts_surface_root(knowledge, _person_config()) / "_store"
+    declared.mkdir()
+    reader = {"iss": ISSUER, "sub": ALLOWED_SUBJECT}
+    (declared / "access.yaml").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "roles": {"reader": {"rights": ["read"], "members": [reader]}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def _recall(app: Any, issuer: _FakeIssuer, query: str, **args: Any) -> str:
     error, text = _call(app, issuer, "recall", query=query, **args)
     assert error is False, text
@@ -123,7 +148,7 @@ def test_an_address_a_readable_page_carries_is_found_as_before(
     )
     store = _store(tmp_path, _person_config())
     with acting_as(access.context.cli()):
-        local.state("body_email_index").put(
+        registry.body_email_index_state(knowledge / "wiki").put(
             registry.build_body_email_index(store), expect=local.ANY
         )
     app = _server(tmp_path, knowledge, issuer)
@@ -261,28 +286,8 @@ def test_a_caller_who_may_read_the_records_resolves_as_before(
     _no_ambient_serve_auth_env: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests import test_access_scan_rows as rows
-
-    config = _person_config()
-    config["access"]["grants"].append(
-        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
-    )
-    monkeypatch.setattr(rows, "_person_config", lambda: config)
     knowledge = _knowledge(tmp_path)
-    # A served process also asks the location's own declaration (athenaeum#3176).
-    declared = pii.contacts_surface_root(knowledge, _person_config()) / "_store"
-    declared.mkdir()
-    reader = {"iss": ISSUER, "sub": ALLOWED_SUBJECT}
-    (declared / "access.yaml").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "store_id": "st_q7m2xk4vwz5d",
-                "roles": {"reader": {"rights": ["read"], "members": [reader]}},
-            }
-        ),
-        encoding="utf-8",
-    )
+    grant_contacts(monkeypatch, knowledge)
     app = _server(tmp_path, knowledge, issuer)
 
     found = json.loads(_recall(app, issuer, SECOND))
@@ -356,3 +361,36 @@ def test_remembering_an_address_answers_alike(
         return error, re.sub(r"[0-9a-fTZ-]{6,}(\.md)?", "#", text)
 
     assert remembered(KNOWN) == remembered(UNKNOWN)
+
+
+@pytest.mark.parametrize("rights", [None, ["read"]], ids=["may-file", "read-only"])
+def test_a_read_without_the_right_costs_the_same_with_and_without_a_record(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    rights: list[str] | None,
+) -> None:
+    from tests import test_access_scan_rows as rows
+
+    if rights is not None:
+        config = _person_config()
+        config["access"]["roles"]["remote"] = rights
+        monkeypatch.setattr(rows, "_person_config", lambda: config)
+    knowledge = _knowledge(tmp_path)
+    (pii.contacts_surface_root(knowledge, _person_config()) / "p002-contact.md").unlink()
+    _marked(knowledge)
+    app = _server(tmp_path, knowledge, issuer)
+    args = {"entity_class": "person"}
+    _call(app, issuer, "read_entity", uid="p000", **args)  # the indexes are built once
+
+    def cost(uid: str) -> list[Any]:
+        decisions, audit, _ = _rows_of(
+            tmp_path, lambda: _call(app, issuer, "read_entity", uid=uid, **args)
+        )
+        return [
+            [(r.get("resource"), r.get("location"), r.get("outcome")) for r in part]
+            for part in (decisions, audit)
+        ]
+
+    assert cost("p001") == cost("p002")
