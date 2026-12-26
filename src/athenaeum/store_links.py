@@ -300,6 +300,7 @@ def _refuse_write(
     view.files.append(
         STORE_LINK_REJECTED_LEDGER_NAME,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+        whole_lines=True,
     )
 
 

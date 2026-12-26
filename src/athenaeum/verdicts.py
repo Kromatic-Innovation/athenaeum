@@ -509,7 +509,7 @@ def _append_jsonl_line(
     """Append one line to the ledger file *name* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.dir_view` — the single shared storage primitive
     (issue athenaeum#980 S5; athenaeum#3245)."""
-    _files(store, location=location).append(name, line.encode("utf-8"))
+    _files(store, location=location).append(name, line.encode("utf-8"), whole_lines=True)
 
 
 def _parse_jsonl_tolerant(raw: bytes) -> list[dict[str, Any]]:

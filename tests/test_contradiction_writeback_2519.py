@@ -47,7 +47,7 @@ from athenaeum.tiers import (
     tier3_merge,
     tier4_escalate,
 )
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -175,7 +175,7 @@ class TestRaiseStoresCopyEndToEnd:
         )
 
         pending = wiki / "_pending_questions.md"
-        tier4_escalate([esc], pending)
+        tier4_escalate([esc], pending, store=queue_store(pending))
 
         text = pending.read_text(encoding="utf-8")
         assert "**Compiled page**: acme-corp.md" in text

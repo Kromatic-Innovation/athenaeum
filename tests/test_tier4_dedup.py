@@ -23,6 +23,7 @@ from athenaeum.tiers import (
     tier4_escalate,
 )
 from tests.conftest import as_stored_plain
+from tests.store_support import queue_store
 
 
 def _desc_with_members(a: str, b: str, extra: str = "") -> str:
@@ -153,12 +154,13 @@ class TestAppendAlsoAffects:
 
 class TestTier4Dedup:
     def test_dedup_happy_path(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         # One block, not two.
@@ -169,37 +171,40 @@ class TestTier4Dedup:
         assert 'Entity: "Beta"' not in content
 
     def test_no_dedup_for_distinct_pairs(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Gamma", _desc_with_members("c.md", "d.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 2
         assert "**Also affects**" not in content
 
     def test_order_independent_pair_collapse(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("b.md", "a.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
 
     def test_triple_collapse(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
             _item("Gamma", _desc_with_members("a.md", "b.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
@@ -211,13 +216,14 @@ class TestTier4Dedup:
         assert "Alpha" not in affects_line
 
     def test_idempotent_same_entity_twice(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         affects_line = next(
@@ -228,11 +234,20 @@ class TestTier4Dedup:
 
     def test_cross_batch_file_merge(self, tmp_path: Path) -> None:
         """Batch 2 with the same pair as an open block in the file merges in-place."""
-        pending = tmp_path / "_pending_questions.md"
-        tier4_escalate([_item("Alpha", _desc_with_members("a.md", "b.md"))], pending)
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
+        tier4_escalate(
+            [_item("Alpha", _desc_with_members("a.md", "b.md"))],
+            pending,
+            store=queue_store(pending),
+        )
         as_stored_plain(pending)
         # New batch — same pair, different entity.
-        tier4_escalate([_item("Beta", _desc_with_members("a.md", "b.md"))], pending)
+        tier4_escalate(
+            [_item("Beta", _desc_with_members("a.md", "b.md"))],
+            pending,
+            store=queue_store(pending),
+        )
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
@@ -250,7 +265,8 @@ class TestTier4Dedup:
         instead of resurrected — which is the whole point of athenaeum#198 (a settled
         claim-pair stops re-surfacing as a fresh pending question).
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         raw_root = tmp_path / "raw"
         # Issue athenaeum#1804: the default `_item` raw_ref ("wiki/x.md") must
         # resolve, or this non-empty-answer/detector-raised block is now
@@ -259,7 +275,11 @@ class TestTier4Dedup:
         (raw_root / "wiki").mkdir(parents=True, exist_ok=True)
         (raw_root / "wiki" / "x.md").write_text("Alpha notes.\n", encoding="utf-8")
 
-        tier4_escalate([_item("Alpha", _desc_with_members("a.md", "b.md"))], pending)
+        tier4_escalate(
+            [_item("Alpha", _desc_with_members("a.md", "b.md"))],
+            pending,
+            store=queue_store(pending),
+        )
         as_stored_plain(pending)
         # Flip the checkbox to [x] and let ingest archive the block.
         text = pending.read_text().replace("- [ ]", "- [x]", 1)
@@ -273,7 +293,10 @@ class TestTier4Dedup:
 
         # Same pair re-fires — athenaeum#198 suppresses it (no new block).
         suppressed = tier4_escalate(
-            [_item("Alpha", _desc_with_members("a.md", "b.md"))], pending
+            [_item(
+                "Alpha",
+                _desc_with_members("a.md", "b.md"),
+            )], pending, store=queue_store(pending)
         )
         as_stored_plain(pending)
         content = pending.read_text()
@@ -281,24 +304,26 @@ class TestTier4Dedup:
         assert content.count("## [") == 0
 
     def test_unsourced_fallback_dedup(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_unsourced("payload-X", "payload-Y")),
             _item("Beta", _desc_unsourced("payload-X", "payload-Y")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
 
     def test_unsourced_distinct_passages_no_dedup(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_unsourced("payload-X", "payload-Y")),
             _item("Beta", _desc_unsourced("other-A", "other-B")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 2
@@ -309,12 +334,13 @@ class TestTier4Dedup:
         """athenaeum#2461: ``ATHENAEUM_TIER4_DEDUP`` is removed; setting it
         must have no effect — dedup still collapses the pair."""
         monkeypatch.setenv("ATHENAEUM_TIER4_DEDUP", "false")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         # Still deduped — one block, Also affects line present.
@@ -323,12 +349,13 @@ class TestTier4Dedup:
 
     def test_deduped_block_round_trips_through_parser(self, tmp_path: Path) -> None:
         """The **Also affects**: line must NOT leak into answer_lines."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             _item("Alpha", _desc_with_members("a.md", "b.md")),
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         pqs = parse_pending_questions(pending)
         assert len(pqs) == 1
@@ -362,7 +389,8 @@ class TestTier4DedupAutoApply:
         """A low-confidence first item + a high-confidence second item with the
         same source pair should produce a single block that is auto-applied
         using the second item's proposal."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
 
         low = _item("Alpha", _desc_with_members("a.md", "b.md"))
@@ -370,7 +398,7 @@ class TestTier4DedupAutoApply:
         high = _item("Beta", _desc_with_members("a.md", "b.md"))
         high.proposal = _make_proposal(0.95, rationale="HIGH-CONF rationale")
 
-        tier4_escalate([low, high], pending, config=cfg)
+        tier4_escalate([low, high], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
         content = pending.read_text()
 
@@ -399,12 +427,13 @@ class TestTier4DedupAutoApply:
         """An existing [ ] block in the file with a low-confidence/no-op
         proposal gets rewritten to [x] when a fresh batch arrives with a
         high-confidence proposal for the same source pair (Path A)."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
 
         # Batch 1: no proposal → block written as [ ].
         first = _item("Alpha", _desc_with_members("a.md", "b.md"))
-        tier4_escalate([first], pending, config=cfg)
+        tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
         first_text = pending.read_text()
         assert "- [ ]" in first_text
@@ -413,7 +442,7 @@ class TestTier4DedupAutoApply:
         # Batch 2: high-conf proposal for the SAME source pair.
         second = _item("Beta", _desc_with_members("a.md", "b.md"))
         second.proposal = _make_proposal(0.97, rationale="HIGH-CONF cross-batch")
-        tier4_escalate([second], pending, config=cfg)
+        tier4_escalate([second], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
         content = pending.read_text()
 
@@ -429,17 +458,18 @@ class TestTier4DedupAutoApply:
         """If the file block is already [x] (auto-resolved), a new
         high-confidence proposal for the same pair must NOT clobber the
         existing answer. It just merges the entity name in."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
 
         first = _item("Alpha", _desc_with_members("a.md", "b.md"))
         first.proposal = _make_proposal(0.93, rationale="FIRST rationale")
-        tier4_escalate([first], pending, config=cfg)
+        tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
 
         second = _item("Beta", _desc_with_members("a.md", "b.md"))
         second.proposal = _make_proposal(0.99, rationale="SECOND rationale")
-        tier4_escalate([second], pending, config=cfg)
+        tier4_escalate([second], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
         content = pending.read_text()
 
@@ -461,7 +491,8 @@ class TestTier4DedupAutoApply:
         Raw answer files under ``raw/answers/`` only carry the user-facing
         answer body by design — the audit-trail home for ``Also affects``
         is the archive, which preserves the original block verbatim."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         raw_root = tmp_path / "raw"
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
         # Issue athenaeum#1804: the default `_item` raw_ref ("wiki/x.md") must
@@ -475,7 +506,7 @@ class TestTier4DedupAutoApply:
         low.proposal = _make_proposal(0.50)
         high = _item("Beta", _desc_with_members("a.md", "b.md"))
         high.proposal = _make_proposal(0.95)
-        tier4_escalate([low, high], pending, config=cfg)
+        tier4_escalate([low, high], pending, store=queue_store(pending), config=cfg)
         as_stored_plain(pending)
 
         ingested = ingest_answers(pending, store)

@@ -15,6 +15,7 @@ import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -306,21 +307,23 @@ class TestNoStepRegistered:
         assert layout_migrate.registered_steps() == ()
         assert layout_migrate.current_layout_version() == 0
 
-    @pytest.mark.parametrize("dry_run", [False, True])
-    def test_run_opens_no_store(
-        self,
-        knowledge: Path,
-        run_calls: list[dict[str, object]],
-        monkeypatch: pytest.MonkeyPatch,
-        dry_run: bool,
+    def test_the_run_check_neither_opens_nor_reads_a_store(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _seed_legacy(knowledge, "a")
-
         def refuse(*args: object, **kwargs: object) -> None:
             raise AssertionError("the run check opened a store with no step registered")
 
         monkeypatch.setattr("athenaeum.storage.facade.facade_for", refuse)
         monkeypatch.setattr("athenaeum.storage.facade.open_store", refuse)
+        store = MagicMock()
+        assert layout_migrate.refuse_if_migration_pending(store) is None
+        assert store.mock_calls == []
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_run_goes_on_with_a_legacy_form_and_no_step(
+        self, knowledge: Path, run_calls: list[dict[str, object]], dry_run: bool
+    ) -> None:
+        _seed_legacy(knowledge, "a")
         assert _run(knowledge, *(["--dry-run"] if dry_run else [])) == 0
         assert len(run_calls) == 1
 
