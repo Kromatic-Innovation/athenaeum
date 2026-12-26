@@ -40,6 +40,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -232,6 +233,7 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
         "deferred": result.deferred,
         "applied": result.status == "applied",
         "apply_status": result.status,
+        "pending_write": bool(result.outcome and result.outcome.pending_write),
         "answer_file": str(result.path),
         "decision_id": decision_id,
     }
@@ -257,7 +259,7 @@ def _answer_record_kwargs(
     version, host ``unknown``) under whatever the caller supplied. *actor* is
     the athenaeum#2523 placeholder. It is dropped only for a named human
     answerer, whose id becomes the actor; an answerer of kind ``unknown``
-    keeps it, so a merge it decides is still stamped as human-originated
+    keeps it, so a merge it decides is stamped ``unknown:unattributed``
     rather than as a pipeline decision (and an ``agent`` answerer is stamped
     ``agent:<id>`` regardless, see ``decision_answers._decided_by``).
     """
@@ -4733,20 +4735,23 @@ def create_server(
             return
         from fastmcp.exceptions import ToolError
 
+        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
         if audit_log_path is not None and serve_auth is not None:
             # athenaeum#4229: refused before any tool runs, so recorded here.
             from fastmcp.server.dependencies import get_access_token
 
             token = get_access_token()
-            _record_or_raise(
-                tool_name=name,
-                outcome="refused",
-                claims=token.claims if token is not None else None,
-                args=(),
-                kwargs=dict(getattr(context.message, "arguments", None) or {}),
-                reason="not_permitted",
-            )
-        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+            # The call is refused whether or not this line can be written, and the
+            # caller is told so either way; the failure is logged where it happens.
+            with contextlib.suppress(OSError, storage.local.LocalRefusal):
+                _record_or_raise(
+                    tool_name=name,
+                    outcome="refused",
+                    claims=token.claims if token is not None else None,
+                    args=(),
+                    kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                    reason="not_permitted",
+                )
         raise ToolError(REMOTE_NOT_PERMITTED)
 
     _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
@@ -6442,7 +6447,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

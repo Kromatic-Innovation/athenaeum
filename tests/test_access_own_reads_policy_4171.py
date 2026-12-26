@@ -273,9 +273,10 @@ def test_an_audit_ledger_that_stops_opening_still_refuses_the_owners_next_read(
     tmp_path: Path,
 ) -> None:
     store = _store(tmp_path, _config())
-    store._gate(_CLI, "read", [EXCLUDED])
     ledger = tmp_path / "cache" / "access-audit.jsonl"
-    assert ledger.is_file()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.touch()  # a counted read asks, and does not create it (athenaeum#3181)
+    store._gate(_CLI, "read", [EXCLUDED])
     ledger.unlink()
     ledger.mkdir()
     with pytest.raises(OSError):

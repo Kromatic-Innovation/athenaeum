@@ -71,6 +71,8 @@ from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
+from athenaeum.decision_digest import held_notice
+from athenaeum.decision_framing import STATE_HELD
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -556,11 +558,10 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     store = facade_for(knowledge_root)
     config = load_config(knowledge_root)
-    actionable_ids = [
-        str(i["id"]) for i in queue_digest(store, config=config)["actionable_now"]
-    ]
+    digest = queue_digest(store, config=config)
+    actionable_ids = [str(i["id"]) for i in digest["actionable_now"]]
     if not actionable_ids:
-        print("No decisions need you")
+        print(digest["headline"])
         return 0
     by_id = {
         str(d.get("id")): d
@@ -737,9 +738,13 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
-        # athenaeum#4195: only the listing shows held answers.
-        include_held=sub == "list",
+        # athenaeum#4195: only the listing shows held answers; ``next`` counts them.
+        include_held=sub in ("list", "next"),
     )
+    held = 0
+    if sub == "next":
+        open_ones = [d for d in decisions if d.get("state") != STATE_HELD]
+        held, decisions = len(decisions) - len(open_ones), open_ones
 
     if sub == "count":
         total, questions, merges, retractions, audits, confirmations, oldest = _counts(
@@ -780,13 +785,21 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     if sub == "next":
         if not decisions:
             if args.json:
-                sys.stdout.write("null\n")
+                # athenaeum#4044: nothing to answer is not the same as nothing held.
+                empty = {"id": None, "type": None, "held": held} if held else None
+                sys.stdout.write(json.dumps(empty) + "\n")
+            elif held:
+                print(held_notice(held))
             return 0
         decision = decisions[0]
+        if held and args.json:
+            decision = {**decision, "held": held}
         if args.json:
             sys.stdout.write(json.dumps(decision) + "\n")
         else:
             print(_format_block(decision))
+            if held:
+                print(held_notice(held))
         return 0
 
     # sub == "list"
@@ -984,8 +997,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     if not answerer_id or answerer_kind != "human":
         # Issue athenaeum#2523's placeholder. Dropped only for a named human
         # answerer, whose id becomes the actor: an answerer of unknown kind
-        # keeps it, so a merge it decides is still stamped human-originated
-        # rather than as a pipeline decision.
+        # keeps it, so a merge it decides is stamped `unknown:unattributed`
+        # (athenaeum#4044) rather than as a pipeline decision.
         record_kwargs["actor"] = "unattributed"
 
     knowledge_root = _resolve_knowledge_root(args)
@@ -1019,24 +1032,21 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         record_kwargs["acted_by"] = access.acts.attribution(act_verdict)
 
     refuse_on_conflict = getattr(args, "refuse_on_pending_conflict", False)
+    skipped: list[str] = []
     try:
         conflicts = check_pending_conflicts(
-            store, decision_id=args.id, decision_type=applier_type
+            store, decision_id=args.id, decision_type=applier_type, skipped=skipped
         )
     except Exception as exc:  # noqa: BLE001 - best-effort visibility only (issue
-        # athenaeum#2544): a stray unreadable file elsewhere in raw/answers/
-        # (e.g. invalid UTF-8 — `_load_decision_answer` reads it with
-        # `encoding="utf-8"` and that raises `UnicodeDecodeError`, not
-        # caught by its own `except OSError`) must never take down an
-        # otherwise-valid answer for THIS id — same "lookup is best-effort"
-        # posture decision_answers.py's own `_raised_at_for` already takes,
-        # and the same guard triage.submit_answer already has around its
-        # own check_pending_conflicts call.
+        # athenaeum#2544): a failed lookup must never take down an otherwise-valid
+        # answer for THIS id.
         conflicts = []
         print(
             f"warning: pending-conflict scan skipped ({type(exc).__name__}): {exc}",
             file=sys.stderr,
         )
+    for reason in skipped:
+        print(f"warning: pending-conflict scan skipped a file: {reason}", file=sys.stderr)
     if conflicts:
         conflict_descriptions = [
             f"{c.decision_type} answer at {c.path} ({c.resolved_at}): {c.verdict!r}"
@@ -1106,6 +1116,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                     "apply_status": result.status,
                     "applied": result.status == "applied",
                     "deferred": result.deferred,
+                    "pending_write": bool(result.outcome and result.outcome.pending_write),
                     "error_code": result.error_code,
                     "message": result.message,
                 }
@@ -1115,7 +1126,11 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     else:
         print(f"answer recorded for {args.id} ({decision_type}): {path}")
         if result.status == "applied":
-            print(f"applied: {result.message}")
+            pending = result.outcome is not None and result.outcome.pending_write
+            if result.message.startswith("recorded as "):
+                print(result.message)  # athenaeum#4044: nothing was applied
+            else:
+                print(f"{'recorded' if pending else 'applied'}: {result.message}")
         elif result.status == "refused":
             print(
                 f"refused by the applier ({result.error_code}): {result.message}",

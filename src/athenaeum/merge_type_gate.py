@@ -58,7 +58,7 @@ reasoning_tiers}`` residual import SCC.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -134,7 +134,11 @@ class CrossClassRejection:
 CROSS_CLASS_REJECTED = "cross_class_incompatible"
 
 
-def cross_class_precheck(member_paths: Sequence[str | Path]) -> CrossClassRejection | None:
+def cross_class_precheck(
+    member_paths: Sequence[str | Path],
+    *,
+    read_class: Callable[[Path], str | None] | None = None,
+) -> CrossClassRejection | None:
     """Return a rejection record when *member_paths* span >1 ``memory_class``.
 
     Issue athenaeum#433, part 1. Reads each member's ``memory_class:`` frontmatter
@@ -159,7 +163,7 @@ def cross_class_precheck(member_paths: Sequence[str | Path]) -> CrossClassReject
     classes_seen: dict[str, list[str]] = {}
     for raw_path in member_paths:
         path = Path(raw_path)
-        cls = read_memory_class(path)
+        cls = (read_class or read_memory_class)(path)
         if cls is None:
             continue
         classes_seen.setdefault(cls, []).append(str(path))

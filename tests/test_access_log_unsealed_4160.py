@@ -159,17 +159,18 @@ def test_a_tail_row_that_does_not_chain_is_refused(
 
 
 @pytest.mark.parametrize("position", [2, -1], ids=["middle", "end"])
-def test_a_garbage_line_in_the_unsealed_stretch_is_refused(
+def test_a_garbage_line_in_the_unsealed_stretch_stops_no_append(
     cache: Path, monkeypatch: pytest.MonkeyPatch, position: int
 ) -> None:
     _unseal(cache, monkeypatch)
     lines = _file(cache).read_text().splitlines()
     lines.insert(len(lines) if position < 0 else position + 1, "not json")
     _file(cache).write_text("\n".join(lines) + "\n")
-    with pytest.raises(AuditUnwritable) as info:
+    with pytest.raises(AuditUnsealed):
         _row(cache)
-    assert not isinstance(info.value, AuditUnsealed)
-    assert not reseal_chain(cache_dir=cache, apply=True).ok
+    assert not verify_chain(cache_dir=cache).ok
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok
 
 
 def test_a_log_shorter_than_its_head_record_is_refused(cache: Path) -> None:

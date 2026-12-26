@@ -1103,6 +1103,8 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
                     "total": result.total,
                     "compared": result.compared,
                     "skipped_fresh": result.skipped_fresh,
+                    "skipped_waiting": result.skipped_waiting,
+                    "skipped_unstated": result.skipped_unstated,
                     "skipped_missing_source": result.skipped_missing_source,
                     "reopened_legacy_scope": result.reopened_legacy_scope,
                     "verdict_counts": _verdict_counts(result),
@@ -1133,6 +1135,16 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         f"{result.compared} pair comparison(s), {result.skipped_fresh} skipped "
         f"as already-fresh, {result.skipped_missing_source} unreadable source(s)."
     )
+    if result.skipped_waiting:
+        print(
+            f"{result.skipped_waiting} pair(s) wait for the wiki comparison pass: "
+            "changed pages, or a second try of an unshown conflict."
+        )
+    if result.skipped_unstated:
+        print(
+            f"{result.skipped_unstated} pair(s) set aside: neither try stated its "
+            "claims, so they wait for a page to change."
+        )
     if result.reopened_legacy_scope:
         print(
             f"{result.reopened_legacy_scope} pair(s) re-decided: their memoized "
