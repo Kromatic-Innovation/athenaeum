@@ -403,13 +403,30 @@ def _stored_addresses(state: local.State) -> tuple[bool, dict[str, Any] | None]:
     """``(present, addresses)``: *addresses* is ``None`` when the file is damaged."""
     try:
         stored = state.get()
-    except ValueError:
+    except (ValueError, OSError):
         return True, None
     if stored is None:
         return False, None
     value = stored.value
     addresses = value.get("addresses") if isinstance(value, dict) else None
     return True, addresses if isinstance(addresses, dict) else None
+
+
+def drop_gone_body_email_entries(wiki: Path) -> int | None:
+    """Take the pages that are gone from *wiki* out of its index file, keeping the
+    rest of the last build; how many addresses it still holds, ``None`` with no usable file."""
+    state = body_email_index_state(wiki)
+    addresses = _stored_addresses(state)[1]
+    if addresses is None:
+        return None
+    kept = {
+        key: live
+        for key, entries in addresses.items()
+        if (live := [e for e in entries if local.probe(wiki / str(e[1])).is_file])
+    }
+    if kept != addresses:
+        state.put({"version": REGISTRY_VERSION, "addresses": kept}, expect=local.ANY)
+    return len(kept)
 
 
 def body_email_retry_state(wiki: Path) -> local.State:
@@ -432,9 +449,10 @@ def body_email_index_needs_build(wiki: Path) -> bool:
     try:
         failed = retry.get()
         at = float(failed.value["at"]) if failed is not None else 0.0
-    except (ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return True
-    return now_epoch() - at >= _RETRY_AFTER_SECONDS
+    # a time ahead of the clock, or no time at all, holds nothing back
+    return not 0 <= now_epoch() - at < _RETRY_AFTER_SECONDS
 
 
 def upgrade_body_email_index(store: storage.StorageFacade, wiki: Path) -> None:

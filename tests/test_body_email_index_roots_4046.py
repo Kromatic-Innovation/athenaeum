@@ -323,3 +323,98 @@ def test_a_damaged_index_of_this_root_is_rebuilt(tmp_path: Path, damaged: str) -
     body_email_index_state(root / "wiki").path.write_text(damaged, encoding="utf-8")
     assert _lookup(root) == ["aaaa0001"]
     assert json.loads(body_email_index_state(root / "wiki").path.read_text())["addresses"]
+
+
+@pytest.mark.parametrize("what", ["mode-000", "directory"])
+def test_an_unreadable_file_of_the_index_fails_no_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    root = _upgraded(tmp_path, monkeypatch)
+    for state in (body_email_index_state, registry.body_email_retry_state):
+        path = state(root / "wiki").path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if what == "directory":
+            path.mkdir()
+        else:
+            path.write_text("{}", encoding="utf-8")
+            path.chmod(0)
+    assert _command(root, "ingest") == 0
+    assert _command(root, "run") == 0
+
+
+def test_a_failing_look_at_the_index_fails_no_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _upgraded(tmp_path, monkeypatch)
+
+    def broken(wiki: Path) -> bool:
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(registry, "body_email_index_needs_build", broken)
+    assert _command(root, "ingest") == 0
+    assert [m for m in caplog.messages if "was not built" in m]
+
+
+@pytest.mark.parametrize("at", ["1e400", "NaN", "99999999999", '"soon"', "-1e400"])
+def test_a_retry_time_that_cannot_be_right_holds_nothing_back(tmp_path: Path, at: str) -> None:
+    root = _root(tmp_path, "one", "aaaa0001")
+    _old_file()
+    path = registry.body_email_retry_state(root / "wiki").path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'{{"at": {at}}}', encoding="utf-8")
+    assert registry.body_email_index_needs_build(root / "wiki")
+
+
+def test_a_damaged_retry_file_holds_nothing_back(tmp_path: Path) -> None:
+    root = _root(tmp_path, "one", "aaaa0001")
+    _old_file()
+    path = registry.body_email_retry_state(root / "wiki").path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json", encoding="utf-8")
+    assert registry.body_email_index_needs_build(root / "wiki")
+
+
+def test_a_tick_rebuilds_a_damaged_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _upgraded(tmp_path, monkeypatch)
+    path = body_email_index_state(root / "wiki").path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json", encoding="utf-8")
+    assert _command(root, "run") == 0
+    assert json.loads(path.read_text(encoding="utf-8"))["addresses"]
+
+
+def test_a_failed_save_holds_back_only_its_own_root(tmp_path: Path) -> None:
+    one = _root(tmp_path, "one", "aaaa0001")
+    two = _root(tmp_path, "two", "bbbb0002")
+    _old_file()
+    retry = registry.body_email_retry_state(one / "wiki")
+    retry.put({"at": registry.now_epoch()}, expect=local.ANY)
+    assert not registry.body_email_index_needs_build(one / "wiki")
+    assert registry.body_email_index_needs_build(two / "wiki")
+
+
+def test_registry_with_a_refused_page_keeps_the_index_but_not_the_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path, "one", "aaaa0001")
+    other = root / "wiki" / "bbbb0002-page.md"
+    other.write_text(
+        "---\nuid: bbbb0002\ntype: person\n---\n\nsecond@example.org\n", encoding="utf-8"
+    )
+    _build(root)
+    other.unlink()
+    real = registry._top_level_pages
+
+    def refusing(store: Any, refused: list[str] | None = None) -> list[tuple[str, str]]:
+        if refused is None:
+            return real(store)
+        refused.append("aaaa0001-page.md")
+        return []
+
+    monkeypatch.setattr(registry, "_top_level_pages", refusing)
+    capsys.readouterr()
+    _build(root)
+    err = capsys.readouterr().err
+    assert "aaaa0001-page.md" in err and "1 address(es) remain" in err
+    text = body_email_index_state(root / "wiki").path.read_text(encoding="utf-8")
+    assert "aaaa0001" in text and "bbbb0002" not in text
