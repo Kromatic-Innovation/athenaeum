@@ -215,7 +215,7 @@ class TestKeyedIdentifiers:
     ) -> None:
         cic.load_contact_index(contacts_root, cache_dir)
         payload = json.loads(cic.cache_path(contacts_root, cache_dir).read_text(encoding="utf-8"))
-        for _rel, (_stamp, _uid, hmacs) in payload["records"].items():
+        for _rel, (_stamp, _uid, hmacs, _mark) in payload["records"].items():
             for digest in hmacs:
                 assert len(digest) == 64
                 assert all(c in "0123456789abcdef" for c in digest)
@@ -249,7 +249,7 @@ class TestKeyedIdentifiers:
 
         recomputed = erasure_content_hash("ada@example.org", key=new_key)
         all_old_digests = {
-            d for (_s, _u, hmacs) in old_payload["records"].values() for d in hmacs
+            d for (_s, _u, hmacs, _m) in old_payload["records"].values() for d in hmacs
         }
         assert recomputed not in all_old_digests
 
@@ -297,7 +297,7 @@ class TestErasureIntegration:
         key = load_or_create_erasure_key(cache_dir)
         erased_digest = erasure_content_hash("ada@example.org", key=key)
         payload = json.loads(cic.cache_path(contacts_root, cache_dir).read_text(encoding="utf-8"))
-        all_digests = {d for (_s, _u, hmacs) in payload["records"].values() for d in hmacs}
+        all_digests = {d for (_s, _u, hmacs, _m) in payload["records"].values() for d in hmacs}
         assert erased_digest not in all_digests
         assert "aaaa1111-ada.md" not in payload["records"]
 
