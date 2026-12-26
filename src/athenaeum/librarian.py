@@ -13071,7 +13071,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 )
                             continue
                         except NameModelUnavailable:
-                            log.warning(
+                            # One line per run says how many (after the loop).
+                            log.debug(
                                 "librarian: embedding model unavailable; deferring %s "
                                 "before any model call",
                                 raw.ref,
@@ -13590,6 +13591,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # strict key=value grep target) -- named here once, after
                     # the loop, rather than per-drop, so a healthy run with no
                     # drops stays quiet.
+                    if ctx.name_model_refs:
+                        log.warning(
+                            "librarian: embedding model unavailable; deferred %d file(s) "
+                            "before any model call",
+                            len(ctx.name_model_refs),
+                        )
                     if ctx.total_drops:
                         log.info(
                             "  %d file(s) dropped this run (created/updated "

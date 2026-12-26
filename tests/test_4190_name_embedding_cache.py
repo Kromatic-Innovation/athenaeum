@@ -1267,6 +1267,9 @@ def test_a_model_that_is_down_defers_before_any_model_call(
     assert [r.exists() for r in raws] == [True, True]
     assert len(stats["deferred_refs"]) == 2
     assert "name_model_down=2" in caplog.text
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert sum("deferred 2 file(s) before any model call" in m for m in warned) == 3
+    assert not any("; deferring " in m for m in warned)
     assert [(e["failures"], e["model_waits"]) for e in _stuck_entries(root)] == [(0, 3), (0, 3)]
 
 
