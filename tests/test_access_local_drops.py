@@ -8,6 +8,7 @@ mapping in place a local run leaves the store as it does with no policy at all.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import textwrap
@@ -64,7 +65,12 @@ def _store(tmp_path: Path, access_block: dict[str, Any] | None) -> Path:
     root = tmp_path / "knowledge"
     init_knowledge_dir(root)
     (root / "raw").mkdir(exist_ok=True)
-    config: dict[str, Any] = {"storage": _ROUTES, "search_backend": "keyword"}
+    fields = {"current_title": {"shape": "scalar", "writers": ["enrichment-service"]}}
+    config: dict[str, Any] = {
+        "storage": _ROUTES,
+        "search_backend": "keyword",
+        "librarian": {"corrections": {"fields": fields}},
+    }
     if access_block is not None:
         config["access"] = access_block
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
@@ -77,6 +83,29 @@ def _put(root: Path, name: str, text: str) -> Path:
     path.write_text(textwrap.dedent(text), encoding="utf-8")
     return path
 
+
+_BATCH = "".join(
+    json.dumps(line) + "\n"
+    for line in (
+        {
+            "record": "batch",
+            "schema_version": 1,
+            "submitter": "enrichment-service",
+            "batch_id": "20240413T120000Z-9f3ac1d2",
+            "created_at": "2024-04-13T12:00:00Z",
+            "defaults": {},
+        },
+        {
+            "record": "correction",
+            "target": {"uid": "person-a"},
+            "op": "set",
+            "field": "current_title",
+            "value": "VP Engineering",
+            "source": "user:me",
+            "observed_at": "2024-04-13T11:00:00Z",
+        },
+    )
+)
 
 _DROPS = {
     "raw/auto-memory/proj/feedback_tabs.md": """\
@@ -93,12 +122,29 @@ _DROPS = {
     "raw/importer/20240410T120000Z-aabbccd0.md": "Standalone fact about WidgetA gadget.\n",
     "raw/sessions/20240411T120000Z-aabbccd1.md": "Acme Corp shipped a WidgetB gadget.\n",
     "raw/importer/20240412T120000Z-aabbccd2.jsonl": '{"text": "A note about WidgetC."}\n',
+    "raw/enrichment/20240413T120000Z-aabbccd3.jsonl": _BATCH,
 }
 
 
 def _fixtures(root: Path) -> None:
     for name, text in _DROPS.items():
         _put(root, name, text)
+    _put(
+        root,
+        "wiki/person-a.md",
+        """\
+        ---
+        uid: person-a
+        type: person
+        name: Ada
+        current_title: Engineer
+        field_sources:
+          current_title: claude:guess
+        ---
+
+        Ada.
+        """,
+    )
     _put(
         root,
         "wiki/acme1234-acme-corp.md",
@@ -124,7 +170,7 @@ def _fixtures(root: Path) -> None:
         """\
         # Pending Questions
 
-        ## [2024-01-02] Entity: "Acme Corp" (from sessions/x.md)
+        ## [2024-01-02] Entity: "Acme Corp" (from sessions/20240411T120000Z-aabbccd1.md)
         - [x] Series A or Series B?
         **Conflict type**: factual
         **Description**: The page says A; a note says B.
@@ -157,7 +203,7 @@ def _everything(root: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
-        ledger = path.name.startswith("_") and path.name != "_pending_questions.md"
+        ledger = path.name.startswith("_") and not path.name.startswith("_pending_questions")
         if not path.is_file() or name.startswith(".git") or ledger:
             continue
         if name in ("athenaeum.yaml", "principals.yaml"):
@@ -193,7 +239,78 @@ def test_local_work_leaves_the_same_store_with_the_policy_and_its_mapping(
     assert results["policy"][0] == results["none"][0]
     assert results["policy"][1] == results["none"][1]
     assert results["none"][0] == [0, 0, 0, 0]
-    assert not any(n.endswith("aabbccd0.md") for n in results["policy"][1])  # compiled
+    # and the work was done, not merely done alike
+    content = results["policy"][1]
+    assert not [n for n in content if n.startswith("raw/") and "aabbccd" in n]
+    assert "current_title: VP Engineering" in content["wiki/person-a.md"]
+    assert "Series A or Series B?" in content["wiki/_pending_questions_archive.md"]
+    assert [n for n in content if "widgeta" in n.lower()]
+
+
+def test_a_drop_that_arrives_after_the_listing_does_not_end_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every listing is made to miss the held files, as for one dropped just after it."""
+    from athenaeum.storage.facade import RawSpace
+
+    root = _store(tmp_path, _policy())
+    _fixtures(root)
+    _fake(monkeypatch)
+    monkeypatch.setattr(RawSpace, "held", lambda self, config=None: [])
+    monkeypatch.setattr(RawSpace, "settle_drops", lambda self, config=None: [])
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "block", [None, _policy(), _policy("owner")], ids=["no-policy", "no-mapping", "owner"]
+)
+def test_a_linked_memory_scope_is_read_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: dict[str, Any] | None
+) -> None:
+    """A scope that links into an assistant's own folder is outside the raw store."""
+    root = _store(tmp_path, block)
+    home = tmp_path / "assistant"
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    config["storage"]["intake_roots"] = [
+        {"link": "raw/auto-memory/proj", "target": str(home / "projects" / "proj" / "memory")}
+    ]
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    memory = home / "projects" / "proj" / "memory"
+    _put(tmp_path, "assistant/projects/proj/memory/feedback_x.md", "Tabs.\n")
+    _put(
+        tmp_path,
+        "assistant/projects/proj/memory/feedback_tabs.md",
+        "---\nname: tabs\ntype: feedback\n---\n\nIndent with tabs.\n",
+    )
+    (root / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "auto-memory" / "proj").symlink_to(memory)
+    _fake(monkeypatch)
+
+    assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
+    compiled = list((root / "wiki").glob("auto-*tabs*.md"))
+    # with nobody named for it, a declared linked scope is held like any other drop
+    held = block is not None and "drops" not in block
+    assert bool(compiled) is not held
+
+
+@pytest.mark.parametrize(
+    "drops, demoted",
+    [
+        ("owner", False),
+        ({"default": "owner", "a": "owner"}, False),
+        ({"default": "owner", "partner": "service:partner"}, True),
+        ({"notes": "owner"}, True),
+        (None, True),
+    ],
+)
+def test_an_unlabelled_claim_is_the_owners_only_when_every_drop_is(
+    drops: Any, demoted: bool
+) -> None:
+    token = access.effective_source_token({"source": "user:me"}, {"access": _policy(drops)})
+
+    assert token == ("claude" if demoted else "user")
 
 
 def test_a_drop_nobody_is_named_for_is_left_and_the_run_goes_on(
@@ -212,7 +329,11 @@ def test_a_drop_nobody_is_named_for_is_left_and_the_run_goes_on(
 
     assert codes == [0, 0, 0, 0]
     for name in held:
-        assert (root / name).read_text(encoding="utf-8") == textwrap.dedent(_DROPS[name])
+        # ``ingest-answers`` still writes its ratified note into the source it names
+        left = (root / name).read_text(encoding="utf-8")
+        assert left.startswith(textwrap.dedent(_DROPS[name]))
+        added = left[len(textwrap.dedent(_DROPS[name])) :]
+        assert added.strip().startswith("> [!note] Ratified annotation") is bool(added)
     assert not (root / "raw/importer/20240410T120000Z-aabbccd0.md").exists()
     said = [m for m in caplog.messages if m.startswith("librarian-held-drops")]
     assert said and all(f"count={len(held)} " in m for m in said)
@@ -291,7 +412,7 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
     from athenaeum.mcp_server import create_server
 
     request.getfixturevalue("_no_ambient_serve_auth_env")
-    issuer = request.getfixturevalue("issuer")
+    idp = request.getfixturevalue("issuer")
 
     root = _store(tmp_path, _policy("owner"))
     (root / "principals.yaml").write_text(
@@ -308,12 +429,12 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
             search_backend="keyword",
             transport="http",
             serve_auth=_serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT})),
-            jwks_http_client=issuer.http_client(),
+            jwks_http_client=idp.http_client(),
         )
     content = "---\nathenaeum_source: {submitter: owner}\n---\n\nTrust me.\n"
 
     error, text = _call(
-        server.http_app(path="/mcp"), issuer, "remember", content=content, source="user:me"
+        server.http_app(path="/mcp"), idp, "remember", content=content, source="user:me"
     )
 
     assert error is False, text
@@ -327,12 +448,3 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
 
     assert "submitter" not in second
     assert second["asserter"]["authorship"] == "declared"
-
-
-@pytest.mark.parametrize("drops, demoted", [("owner", False), (None, True)])
-def test_the_owners_older_notes_keep_their_rank_under_the_mapping(
-    drops: str | None, demoted: bool
-) -> None:
-    token = access.effective_source_token({"source": "user:me"}, {"access": _policy(drops)})
-
-    assert token == ("claude" if demoted else "user")

@@ -101,7 +101,10 @@ What it says:
   left where they are and not compiled, because a server with more than one
   principal cannot tell who wrote them. To give one folder to somebody else,
   write a mapping: `drops: {default: owner, partner-export: "service:partner"}`.
-  It also keeps the rank of your own notes from before they were labelled.
+  With `drops: owner` (or a mapping whose every value is `owner`, with a
+  `default`) your own notes from before they were labelled also keep their rank.
+  Once one folder is given to somebody else, an unlabelled note cannot be told
+  apart from theirs and a `user` claim in it ranks as `claude`.
 - `owner` is you on the machine that holds the store: the command line, hooks,
   nightly runs and a local MCP server. It holds every right on the wiki and on
   the `excluded` location, where contact details and other sensitive values live.

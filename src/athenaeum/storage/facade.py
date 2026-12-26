@@ -1873,8 +1873,16 @@ class RawSpace(Space):
             from athenaeum.storage.loading import load_config
 
             config = load_config(facade._knowledge_root)
-        if not (config or {}).get("access"):
+        access = (config or {}).get("access")
+        if not access:
             return None
+        drops = access.get("drops") if isinstance(access, Mapping) else None
+        if isinstance(drops, Mapping) and "default" in drops:
+            owners = set(map(str, drops.values()))
+        else:
+            owners = {drops} if isinstance(drops, str) else set()
+        if owners == {"owner"}:
+            return None  # every drop is the owner's: none is held, none is labelled apart
         opened = open_store(config, facade._knowledge_root, cache_dir=facade._cache_dir)
         return RawSpace(opened, self.namespace)
 
@@ -2785,7 +2793,7 @@ class StorageFacade:
             return self._stamper.stamp(caller, ref, data)
         if self._raw_unadopted(ref.name, location or ref.location, existing):
             if self._holds_drop(caller, ref):
-                raise ScreeningError(
+                raise _screen.HeldFileError(
                     f"raw:{ref.name} is held in quarantine: no principal is mapped to it"
                 )
             return self._stamper.stamp(_dropped(caller), ref, data)
@@ -3349,7 +3357,7 @@ class StorageFacade:
     def _require_adoptable(self, name: str, data: bytes) -> None:
         """Raise :class:`ScreeningError` for a raw file adoption would leave unadopted."""
         if self._holds_drop(self._caller(), Ref("raw", name, None, DEFAULT_ADAPTER_NAME)):
-            raise ScreeningError(
+            raise _screen.HeldFileError(
                 f"raw:{name} is held in quarantine: no principal is mapped to it"
             )
         from athenaeum.models import parse_frontmatter

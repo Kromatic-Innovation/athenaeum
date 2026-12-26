@@ -169,10 +169,10 @@ class Policy:
 
     @property
     def drops_are_the_owners(self) -> bool:
-        """Whether ``drops:`` gives every unmapped dropped file to the owner."""
+        """Whether ``drops:`` gives every dropped file, named folders too, to the owner."""
         drops = self.data.get("drops")
         if isinstance(drops, Mapping):
-            drops = drops.get("default")
+            return "default" in drops and all(who == "owner" for who in drops.values())
         return bool(drops == "owner")
 
     @classmethod
