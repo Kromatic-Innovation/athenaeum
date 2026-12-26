@@ -8037,6 +8037,20 @@ def _disambiguation_question(options: list[str]) -> str | None:
     return "Which is correct: " + ", ".join(parts) + "?"
 
 
+def _stored_key(description: str, observation: str) -> tuple[str, ...] | None:
+    """The dedup key of a block as it is stored: its pair, or else, for a block
+    whose text runs past a blank line, exactly that text.
+
+    *description* is what the block keeps before the blank line and *observation*
+    what it keeps after it. Only the former names a pair; the latter is quoted.
+    """
+    pair = _pair_key_from_description(description)
+    if pair is not None or not observation.strip():
+        return pair
+    text = " ".join(description.split()) + "\0" + " ".join(observation.split())
+    return ("__stored__", hashlib.sha1(text.encode("utf-8")).hexdigest())
+
+
 def _pair_key_from_description(description: str) -> tuple[str, ...] | None:
     """Compute the dedup key for an escalation description (issue athenaeum#157).
 
@@ -8140,19 +8154,19 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     return "\n".join(lines) + ("\n" if block.endswith("\n") else "")
 
 
-def _pending_wiki(pending_path: Path) -> storage.Resolved:
-    """The wiki store and location behind *pending_path* (athenaeum#3919).
+def _pending_wiki(store: storage.StorageFacade, pending_path: Path) -> str:
+    """The location of *store* behind *pending_path* (athenaeum#3919).
 
     ``_pending_questions.md`` sits at the top of its wiki, so its folder IS that wiki
     (default or a surface); the resolver seam functions take the store and the location.
-    Called at each use, not up front: a folder inside a store's location is refused, and
-    a run that never reaches a resolver call must not trip it.
+    Called at each use, not up front: a folder that is no wiki of *store* is refused,
+    and a run that never reaches a resolver call must not trip it.
     """
-    return storage.resolve_store_arg(pending_path.parent, "wiki_root")
+    return storage.location_of(store, pending_path.parent, "wiki")
 
 
 def _correct_gate_wiki(
-    pending_path: Path, config: dict[str, Any] | None
+    store: storage.StorageFacade, pending_path: Path, config: dict[str, Any] | None
 ) -> tuple[storage.StorageFacade | None, str | None]:
     """The store and location the correct-gate reads receipts from, or ``(None, None)``.
 
@@ -8164,8 +8178,7 @@ def _correct_gate_wiki(
 
     if not resolve_transcript_receipts_enabled(config):
         return None, None
-    wiki = _pending_wiki(pending_path)
-    return wiki.store, wiki.location
+    return store, _pending_wiki(store, pending_path)
 
 
 def tier4_escalate(
@@ -8174,15 +8187,13 @@ def tier4_escalate(
     *,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    store: storage.StorageFacade | None = None,
+    store: storage.StorageFacade,
 ) -> int:
     """Append escalation items to ``_pending_questions.md``.
 
-    ``store`` (athenaeum#3919) is the store whose knowledge root the resolved-record
-    cache is read from and written to; a caller passes it only when *pending_path* is
-    that store's ``wiki/_pending_questions.md``. It is a store, never a path: a folder
-    raises :class:`TypeError`. Without it the knowledge root is derived from
-    *pending_path* as before.
+    ``store`` (athenaeum#3919) is the store *pending_path* belongs to: the
+    resolved-record cache is read from and written to it. It is a store, never a
+    path: anything else raises :class:`TypeError`.
 
     ``projects_root`` overrides the transcript home used by the
     ``correct_a``/``correct_b`` authorship gate (issue athenaeum#752); tests inject a
@@ -8219,22 +8230,19 @@ def tier4_escalate(
     Callers that pass ``config=None`` (test fixtures, legacy callers)
     get the pre-athenaeum#156 behavior: every block is written as ``- [ ]``.
     """
-    if store is not None and not isinstance(store, storage.StorageFacade):
+    if not isinstance(store, storage.StorageFacade):
         raise TypeError(
-            "tier4_escalate(store=) takes a StorageFacade, not "
-            f"{type(store).__name__}; to read the cache beside the pending file's own "
-            "knowledge root, leave store out (athenaeum#3919)"
+            f"tier4_escalate(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
         )
     if not items:
         return 0
 
-    # Issue athenaeum#198/#211: resolved-contradiction suppression. Derive the knowledge
-    # root from the pending-questions path (``<root>/wiki/_pending_questions.md``).
+    # Issue athenaeum#198/#211: resolved-contradiction suppression. Read through
+    # *store*.
     # Issue athenaeum#211 replaces the bare set-membership gate with find_resolved_record
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
-    knowledge_root = knowledge_root_from_pending(pending_path)
-    resolved_store = store if store is not None else storage.as_store(knowledge_root)
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
@@ -8317,7 +8325,7 @@ def tier4_escalate(
             _pair_text_from_passages(norms2[0], norms2[1]) if norms2 else None
         )
         record_resolution(
-            resolved_store,
+            store,
             fingerprint=fp,
             verdict=str(getattr(prop, "action", "") or "auto-applied"),
             resolved_by="auto",
@@ -8348,9 +8356,9 @@ def tier4_escalate(
         """
         if config is None:
             return None
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         return resolve_auto_apply_threshold_for(
-            config, action, store=wiki.store, location=wiki.location
+            config, action, store=store, location=wiki_location
         )
 
     def _should_auto_apply(
@@ -8388,7 +8396,7 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -8461,7 +8469,7 @@ def tier4_escalate(
                 continue
             if pq.conflict_type in OVERSIZE_ESCALATION_CONFLICT_TYPES:
                 open_oversize_entities.add(pq.entity)
-            key = _pair_key_from_description(pq.description)
+            key = _stored_key(pq.description, pq.observation)
             if key is not None and key not in open_index:
                 # First-seen wins — if the file already has duplicates from a
                 # pre-athenaeum#157 run, only the first is merged into.
@@ -8648,7 +8656,8 @@ def tier4_escalate(
         # regardless of which page surfaced it.
         # Keys and the settled-pair lookup read the description as it is
         # stored, so a line quoted in it never stands in for one of its own.
-        stored = escape_block_text(item.description)
+        stored_head, _, stored_tail = item.description.partition("\n\n")
+        stored = escape_block_text(stored_head)
         item_fingerprint = fingerprint_from_description(stored, item.conflict_type)
 
         # Issue athenaeum#211: per-item member_key and pair_text for fuzzy matching.
@@ -8674,7 +8683,7 @@ def tier4_escalate(
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
         record = find_resolved_record(
-            resolved_store,
+            store,
             fingerprint=item_fingerprint,
             member_key=item_member_key,
             pair_text=item_pair_text,
@@ -8815,7 +8824,7 @@ def tier4_escalate(
             # Auto-only cache hit, OR un-appliable human verdict -> fall
             # through to normal escalation.
 
-        key = _pair_key_from_description(stored)
+        key = _stored_key(stored, stored_tail)
         if key is not None and item_fingerprint and key not in key_fingerprints:
             key_fingerprints[key] = item_fingerprint
             item_passages = extract_passages(stored)
@@ -9084,6 +9093,17 @@ def _block_has_proposal(raw_block: str) -> bool:
     )
 
 
+def _held_open(raw_block: str, why: str) -> str | None:
+    """*raw_block* with the line saying why it is left open, or ``None`` when it
+    already carries a write-back line of its own (the reason is written once)."""
+    if any(
+        line.startswith("**Write-back**:") for line in outside_fences(raw_block).splitlines()
+    ):
+        return None
+    note = f"**Write-back**: held — {one_line(why)}\n**Noted**: left open"
+    return f"{raw_block.rstrip()}\n\n{note}\n"
+
+
 def _member_refs_from_block(pq: Any) -> list[str]:
     """Recover the member refs a proposal-less block was escalated from.
 
@@ -9254,6 +9274,7 @@ def reresolve_open_questions(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve open proposal-less questions; first close moot notices.
 
@@ -9265,6 +9286,7 @@ def reresolve_open_questions(
     closed = close_moot_notices(pending_path)
     return closed + _reresolve_open_questions_impl(
         pending_path,
+        store=store,
         client=client,
         config=config,
         usage=usage,
@@ -9283,6 +9305,7 @@ def _reresolve_open_questions_impl(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve OPEN, PROPOSAL-LESS pending questions (issue athenaeum#188).
 
@@ -9385,7 +9408,7 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        own_store := storage.as_store(knowledge_root),
+        store,
         config=disk_config,
         reader=content_reader_for(knowledge_root, disk_config),
     )
@@ -9427,7 +9450,7 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, resolved_config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, resolved_config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -9451,12 +9474,12 @@ def _reresolve_open_questions_impl(
                     channel_ref,
                 )
             return authorized
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         thr = resolve_auto_apply_threshold_for(
             resolved_config,
             action,
-            store=wiki.store,
-            location=wiki.location,
+            store=store,
+            location=wiki_location,
             as_of=as_of,
         )
         if thr is None:
@@ -9479,6 +9502,9 @@ def _reresolve_open_questions_impl(
     )
     heartbeat.start()
 
+    # Read once for the pass: a question acts only on files of its own store.
+    may_act = storage.own_files(store, config=disk_config)
+
     for pq in targets:
         heartbeat.tick(pq.entity)
         if calls >= budget:
@@ -9497,8 +9523,7 @@ def _reresolve_open_questions_impl(
             (
                 p
                 for p in [*named, *(m.path for m in members)]
-                if local.probe(p).exists
-                and not storage.question_may_act_on(own_store, p, config=disk_config)
+                if local.probe(p).exists and not may_act(p)
             ),
             None,
         )
@@ -9509,6 +9534,13 @@ def _reresolve_open_questions_impl(
                 pq.entity,
                 foreign,
             )
+            noted = _held_open(
+                pq.raw_block,
+                f"{foreign} is not a file of this store, and a question acts only on "
+                "files of its own store",
+            )
+            if noted is not None:
+                rewrites[pq.raw_block] = noted
             continue
         if len(passages) < 2 or len(members) < 2:
             log.info(
@@ -9519,6 +9551,12 @@ def _reresolve_open_questions_impl(
                 len(members),
             )
             continue
+
+        # Held to where they are now: the model call below takes long enough for
+        # a folder to be swapped.
+        checked: dict[str, str] = {}
+        for member in members:
+            storage.remember_checked(checked, member.path)
 
         result = ContradictionResult(
             detected=True,
@@ -9593,11 +9631,16 @@ def _reresolve_open_questions_impl(
                     confidence,
                 )
                 if action in ENACTING_ACTIONS:
-                    checked: dict[str, str] = {}
-                    for member in member_paths:
-                        storage.remember_checked(checked, member)
-                    with storage.checked_files(checked):
+                    with storage.checked_files(checked) as seen:
                         enact_resolution(proposal, member_paths)
+                    if seen.moved:
+                        noted = _held_open(
+                            pq.raw_block,
+                            f"{seen.moved[0]} moved since it was checked",
+                        )
+                        if noted is not None:
+                            rewrites[pq.raw_block] = noted
+                        continue
             block = applied
         else:
             log.info(

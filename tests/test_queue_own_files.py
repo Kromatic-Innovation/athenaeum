@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 
-from athenaeum import answers, decisions, storage
-from athenaeum.answers import ingest_answers
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum import answers, corrections, decisions, storage
+from athenaeum.answers import ingest_answers, parse_pending_questions
+from athenaeum.pending_merges import parse_pending_merges, render_block, resolve_merge
+from athenaeum.storage import facade as storage_facade
 from athenaeum.storage import load_config
 from athenaeum.tiers import reresolve_open_questions
+from tests.test_reresolve_open_questions import _fake_client, _payload
 
 
 def _root(tmp_path: Path, config: str = "") -> Path:
@@ -277,10 +279,12 @@ def test_the_re_resolve_pass_leaves_such_a_question_open(
     )
     before = (pending.read_text(encoding="utf-8"), other.read_text(encoding="utf-8"))
 
-    reresolve_open_questions(pending, client=None)
-    reresolve_open_questions(pending, client=object())
+    reresolve_open_questions(pending, store=_open(root), client=None)
+    reresolve_open_questions(pending, store=_open(root), client=object())
 
-    assert (pending.read_text(encoding="utf-8"), other.read_text(encoding="utf-8")) == before
+    after = pending.read_text(encoding="utf-8")
+    assert before[0].split("\n\n", 1)[1].rstrip() in after and "**Write-back**: held" in after
+    assert other.read_text(encoding="utf-8") == before[1]
     assert f"{other} is not a file of this store" in caplog.text
 
 
@@ -328,3 +332,286 @@ def test_a_folder_swapped_after_the_check_is_not_written_through(
 
     assert swapped == [True]
     assert other.read_text(encoding="utf-8") == before
+
+
+def _refused(tmp_path: Path, config: str = "") -> Any:
+    root = _root(tmp_path, config)
+    return root, storage.own_files(_open(root), config=load_config(root))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "wiki/_calibration.jsonl",
+        "wiki/_pending_merges.md",
+        "wiki/_schema/policy.md",
+        "wiki/_verdicts/s.jsonl",
+        "wiki/principals.yaml",
+        "wiki/.obsidian/app.md",
+        "wiki/.git/config",
+        "raw/answers/old.md",
+        "raw/_stores/s1/m.md",
+        "raw/sessions/notes.txt",
+    ],
+)
+def test_the_stores_working_files_are_never_acted_on(name: str, tmp_path: Path) -> None:
+    root, may_act = _refused(tmp_path)
+
+    assert not may_act(_page(root / name))
+
+
+def test_the_unscoped_notes_intake_reads_are_acted_on(tmp_path: Path) -> None:
+    root, may_act = _refused(tmp_path)
+
+    assert may_act(_page(root / "raw" / "auto-memory" / "_unscoped" / "n.md"))
+
+
+def test_a_path_that_cannot_be_resolved_is_refused(tmp_path: Path) -> None:
+    root, may_act = _refused(tmp_path)
+    loop = root / "wiki" / "loop.md"
+    loop.symlink_to(loop)
+
+    assert not may_act(loop)
+
+
+_VAULT = (
+    "storage:\n  adapters:\n    v:\n      backing_store: markdown\n      sensitive: true\n"
+    "      corpus_policy:\n        embedded: false\n        recallable: false\n"
+    "        merge_eligible: false\n      surface_root: {where}\n"
+)
+
+
+@pytest.mark.parametrize("where", ["wiki/vault", "raw/vault", "elsewhere"])
+def test_a_sensitive_location_is_refused_wherever_it_is(where: str, tmp_path: Path) -> None:
+    place = tmp_path / "vault" if where == "elsewhere" else where
+    root, may_act = _refused(tmp_path, _VAULT.format(where=place))
+
+    assert not may_act(_page(root / place / "c.md"))
+
+
+@pytest.mark.parametrize("entry", [".", ".."])
+def test_an_intake_root_that_holds_the_store_is_not_one_of_its_places(
+    entry: str, tmp_path: Path
+) -> None:
+    root, may_act = _refused(tmp_path, f"recall:\n  extra_intake_roots: ['{entry}']\n")
+    beside = root / "notes.md" if entry == "." else tmp_path / "sibling.md"
+
+    assert not may_act(_page(beside))
+
+
+def test_the_check_is_built_once_for_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    pending = _ask(root, str(other), "deprecate: old")
+    block = pending.read_text(encoding="utf-8").split("# Pending Questions\n\n", 1)[1]
+    pending.write_text(
+        "# Pending Questions\n\n"
+        + "\n---\n\n".join(block.replace("Build time", f"B{n}") for n in range(5)),
+        encoding="utf-8",
+    )
+    built: list[int] = []
+    real = storage_facade._own_roots
+
+    def counted(*args: Any) -> Any:
+        built.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(storage_facade, "_own_roots", counted)
+
+    ingest_answers(pending, _open(root))
+
+    assert len(built) == 1
+    assert pending.read_text(encoding="utf-8").count("**Write-back**: held") == 5
+
+
+def test_a_waived_question_about_another_file_is_archived(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    _answer(root, str(other), "deprecate: old")
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        pending.read_text(encoding="utf-8").replace(
+            "**Write-back**: held", "**Write-back**: waived"
+        ),
+        encoding="utf-8",
+    )
+
+    ingest_answers(pending, _open(root))
+
+    assert parse_pending_questions(pending) == []
+
+
+def test_a_surviving_page_outside_the_store_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "survivor.md")
+    (root / "wiki" / "u1-old.md").write_text(
+        "---\nuid: u1\nname: Old\ntype: concept\nstatus: folded\nfolded_into: u2\n---\nx\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(corrections, "live_page", lambda *a, **k: (other, None))
+    before = other.read_text(encoding="utf-8")
+
+    left = _answer(root, "../wiki/u1-old.md", "the build takes five minutes")
+
+    assert "**Write-back**: held" in left
+    assert other.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "typed", ["**Write-back**: waived", "**Member paths**: {other}"], ids=["waived", "member"]
+)
+def test_a_line_typed_after_an_unclosed_fence_is_not_a_field(
+    typed: str, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    _page(root / "raw" / "sessions" / "own.md")
+    ref = str(other) if "waived" in typed else "sessions/own.md"
+    answer = "deprecate: x\n```\n" + typed.format(other=other)
+
+    left = _answer(root, ref, answer)
+
+    if "waived" in typed:
+        assert "**Write-back**: held" in left
+    else:
+        assert "is not a file of this store" not in left
+
+
+def test_a_refused_write_keeps_the_question_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "raw" / "sessions" / "note.md")
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    real = answers._writeback_source
+
+    def swap_then_write(*args: Any, **kwargs: Any) -> int:
+        own.parent.rename(tmp_path / "moved")
+        own.parent.symlink_to(other.parent)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(answers, "_writeback_source", swap_then_write)
+
+    left = _answer(root, "sessions/note.md", "deprecate: old")
+
+    assert "moved since it was checked" in left
+    assert len(parse_pending_questions(root / "wiki" / "_pending_questions.md")) == 1
+
+
+def _open_question(root: Path, members: str) -> Path:
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Build time" (from scope/feedback_a.md)\n'
+        "- [ ] Which is right?\n\n**Conflict type**: factual\n"
+        "**Description**: Two notes disagree.\n"
+        'Passage 1: "ten minutes"\nPassage 2: "five minutes"\n'
+        f"Members involved: {members}\n",
+        encoding="utf-8",
+    )
+    return pending
+
+
+def test_a_folder_swapped_during_the_model_call_is_not_written_through(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    scope = root / "raw" / "auto-memory" / "scope"
+    other = tmp_path / "elsewhere"
+    for name in ("feedback_a.md", "feedback_b.md"):
+        _page(scope / name)
+        _page(other / name)
+    pending = _open_question(root, "scope/feedback_a.md, scope/feedback_b.md")
+    client = _fake_client(_payload("forget_a", confidence=0.99))
+    reply = client.messages.create.return_value
+
+    def swap(*_args: Any, **_kwargs: Any) -> Any:
+        scope.rename(tmp_path / "moved")
+        scope.symlink_to(other)
+        return reply
+
+    client.messages.create.side_effect = swap
+
+    reresolve_open_questions(
+        pending, store=_open(root), client=client, config={"resolve": {"auto_apply": True}}
+    )
+
+    assert sorted(p.name for p in other.iterdir()) == ["feedback_a.md", "feedback_b.md"]
+    text = pending.read_text(encoding="utf-8")
+    assert "- [ ]" in text and "moved since it was checked" in text
+
+
+def test_a_question_left_open_says_why_once(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    _page(root / "raw" / "auto-memory" / "scope" / "feedback_a.md")
+    pending = _open_question(root, f"{other}, scope/feedback_a.md")
+
+    for _ in range(3):
+        reresolve_open_questions(pending, store=_open(root), client=object())
+
+    text = pending.read_text(encoding="utf-8")
+    assert text.count("is not a file of this store") == 1 and "- [ ]" in text
+
+
+def test_a_merge_whose_source_moved_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    folder = root / "wiki" / "sub"
+    first = _page(folder / "a.md")
+    second = _page(root / "wiki" / "b.md")
+    other = _page(tmp_path / "elsewhere" / "a.md")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="note",
+            sources=[str(first), str(second)],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+    real = storage.pin_checked
+
+    def pin_then_swap(path: Path) -> None:
+        real(path)
+        if Path(path) == second and not folder.is_symlink():
+            folder.rename(tmp_path / "moved")
+            folder.symlink_to(other.parent)
+
+    monkeypatch.setattr(storage, "pin_checked", pin_then_swap)
+    before = (other.read_text(encoding="utf-8"), merges.read_text(encoding="utf-8"))
+
+    result = resolve_merge(merges, pm.id, "reject", store=_open(root))
+
+    assert (result["ok"], result["error_code"]) == (False, "source_moved")
+    assert (other.read_text(encoding="utf-8"), merges.read_text(encoding="utf-8")) == before
+
+
+def test_a_detached_store_reads_its_sensitive_locations_from_the_settings(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path, _VAULT.format(where="wiki/vault"))
+    page = _page(root / "wiki" / "vault" / "c.md")
+
+    assert not storage.question_may_act_on(
+        storage.as_store(root), page, config=load_config(root)
+    )
+
+
+def test_a_sensitive_location_the_store_was_opened_with_stays_refused(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path, _VAULT.format(where="wiki/vault"))
+    page = _page(root / "wiki" / "vault" / "c.md")
+
+    assert not storage.question_may_act_on(_open(root), page, config={})

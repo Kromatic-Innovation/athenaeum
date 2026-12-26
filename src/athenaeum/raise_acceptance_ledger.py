@@ -387,7 +387,8 @@ def record_acceptance(
     if problem is not None:
         raise ValueError(f"not a valid acceptance row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    store.ledgers.append(ACCEPTANCE_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
+    data = (line + "\n").encode("utf-8")
+    store.ledgers.append(ACCEPTANCE_LEDGER_FILENAME, data, whole_lines=True)
     return row
 
 

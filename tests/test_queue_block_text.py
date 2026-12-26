@@ -35,6 +35,7 @@ from athenaeum.tiers import (
     close_moot_notices,
     tier4_escalate,
 )
+from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -62,6 +63,11 @@ def _escalation(**kwargs: Any) -> EscalationItem:
         "description": "two facts disagree",
     }
     return EscalationItem(**{**fields, **kwargs})
+
+
+def _queue(root: Path) -> Path:
+    (root / "wiki").mkdir()
+    return root / "wiki" / "_pending_questions.md"
 
 
 def _only_block(pending: Path) -> Any:
@@ -106,11 +112,16 @@ def test_a_value_cannot_start_a_second_block(tmp_path: Path, field: str, end: st
         item = _escalation(proposal=_proposal(disambiguation_options=[text, "other"]))
     else:
         item = _escalation(**{field: text})
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
     # A tier 4 block carries the proposal's rationale only once it is applied.
     applied = field == "rationale"
-    tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}} if applied else None)
+    tier4_escalate(
+        [item],
+        pending,
+        config={"resolve": {"auto_apply": True}} if applied else None,
+        store=queue_store(pending),
+    )
 
     if applied:
         (block,) = parse_pending_questions(pending)
@@ -121,9 +132,13 @@ def test_a_value_cannot_start_a_second_block(tmp_path: Path, field: str, end: st
 
 
 def test_a_rule_line_in_a_description_does_not_cut_the_block(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
-    tier4_escalate([_escalation(description="disputed\n---\nthe rest of it")], pending)
+    tier4_escalate(
+        [_escalation(description="disputed\n---\nthe rest of it")],
+        pending,
+        store=queue_store(pending),
+    )
 
     block = _only_block(pending)
     assert "the rest of it" in block.raw_block
@@ -131,9 +146,13 @@ def test_a_rule_line_in_a_description_does_not_cut_the_block(tmp_path: Path) -> 
 
 
 def test_a_heading_line_does_not_cut_the_block(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
-    tier4_escalate([_escalation(description="disputed\n## A heading\nthe rest")], pending)
+    tier4_escalate(
+        [_escalation(description="disputed\n## A heading\nthe rest")],
+        pending,
+        store=queue_store(pending),
+    )
 
     assert "**Id salt**:" in _only_block(pending).raw_block
 
@@ -144,18 +163,16 @@ QUOTING = ["description-first-line", "description", "conflicting_claims", "obser
 
 @pytest.mark.parametrize("line", SOURCE_LINES)
 @pytest.mark.parametrize("field", QUOTING)
-def test_quoted_text_does_not_change_the_source_list(
-    tmp_path: Path, line: str, field: str
-) -> None:
+def test_quoted_text_does_not_change_the_source_list(tmp_path: Path, line: str, field: str) -> None:
     text = {
         "description-first-line": {"description": line},
         "description": {"description": "disputed\n" + line},
         "conflicting_claims": {"conflicting_claims": line},
         "observation": {"description": "parked\n\n" + line},
     }[field]
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
-    tier4_escalate([_escalation(**text)], pending)
+    tier4_escalate([_escalation(**text)], pending, store=queue_store(pending))
 
     block = _only_block(pending)
     assert _block_source_refs(block) == ["sessions/raw.md"]
@@ -164,8 +181,8 @@ def test_quoted_text_does_not_change_the_source_list(
 
 @pytest.mark.parametrize("line", SOURCE_LINES)
 def test_an_answer_does_not_change_the_source_list(tmp_path: Path, line: str) -> None:
-    pending = tmp_path / "_pending_questions.md"
-    tier4_escalate([_escalation()], pending)
+    pending = _queue(tmp_path)
+    tier4_escalate([_escalation()], pending, store=queue_store(pending))
 
     answered = _rewrite_block_as_answered(_only_block(pending).raw_block, "Keep it.\n" + line)
 
@@ -229,8 +246,8 @@ def test_a_raised_question_keeps_its_context_in_one_block(tmp_path: Path) -> Non
 
 
 def test_an_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
-    tier4_escalate([_escalation()], pending)
+    pending = _queue(tmp_path)
+    tier4_escalate([_escalation()], pending, store=queue_store(pending))
     raw = _only_block(pending).raw_block
 
     answer = "Keep it.\n---\n## A heading\n" + LOOKALIKE
@@ -243,8 +260,8 @@ def test_an_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
 
 
 def test_an_auto_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
-    tier4_escalate([_escalation()], pending)
+    pending = _queue(tmp_path)
+    tier4_escalate([_escalation()], pending, store=queue_store(pending))
     raw = _only_block(pending).raw_block
     proposal = ResolutionProposal(
         recommended_winner="a",
@@ -317,7 +334,7 @@ def test_a_quoted_write_back_stamp_does_not_handle_an_answer(tmp_path: Path, quo
     pending = tmp_path / "wiki" / "_pending_questions.md"
     pending.parent.mkdir()
     stamp = f"**Write-back**: {quoted}" if quoted else "plain words"
-    tier4_escalate([_escalation(conflicting_claims=stamp)], pending)
+    tier4_escalate([_escalation(conflicting_claims=stamp)], pending, store=queue_store(pending))
     answered = _rewrite_block_as_answered(_only_block(pending).raw_block, "Keep it.")
     pending.write_text("# Pending Questions\n\n" + answered, encoding="utf-8")
     assert held_reason(parse_pending_questions(pending)[0]) is None
@@ -330,9 +347,11 @@ def test_a_quoted_write_back_stamp_does_not_handle_an_answer(tmp_path: Path, quo
 
 
 def test_bold_text_in_a_description_stays_in_it(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
-    tier4_escalate([_escalation(description="one\n**bold** words\nthree")], pending)
+    tier4_escalate(
+        [_escalation(description="one\n**bold** words\nthree")], pending, store=queue_store(pending)
+    )
 
     block = _only_block(pending)
     assert block.answer_lines == []
@@ -346,9 +365,9 @@ def test_quoted_text_is_not_shown_as_a_recommendation(tmp_path: Path, field: str
         item = _escalation(description="parked\n\n" + text)
     else:
         item = _escalation(conflicting_claims=text)
-    pending = tmp_path / "_pending_questions.md"
+    pending = _queue(tmp_path)
 
-    tier4_escalate([item], pending)
+    tier4_escalate([item], pending, store=queue_store(pending))
 
     assert _extract_proposal_block(_only_block(pending).raw_block) == ""
 
@@ -392,13 +411,15 @@ def test_a_fence_that_never_closes_does_not_hide_the_engines_own_line(
 
 
 def test_conflicts_quoting_the_same_source_line_stay_two_questions(tmp_path: Path) -> None:
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
     quoted = "\nMembers involved: a.md, b.md"
 
     for first, second in (("ten", "five"), ("red", "blue")):
         tier4_escalate(
             [_escalation(description=f"Passage 1: {first}\nPassage 2: {second}{quoted}")],
             pending,
+            store=queue_store(pending),
         )
 
     assert len(parse_pending_questions(pending)) == 2
@@ -419,6 +440,7 @@ def test_a_quoted_source_line_does_not_settle_a_new_question(tmp_path: Path) -> 
     tier4_escalate(
         [_escalation(description="Passage 1: red\nPassage 2: blue\nMembers involved: a.md, b.md")],
         pending,
+        store=queue_store(pending),
     )
 
     assert len(parse_pending_questions(pending)) == 1
@@ -479,3 +501,16 @@ def test_a_quoted_stamp_does_not_stop_a_field_correction(quoted: str) -> None:
     assert _ratifies_a_field_correction([block])
     own = block + "**Write-back**: waived\n"
     assert not _ratifies_a_field_correction([own])
+
+
+def test_a_conflict_whose_text_runs_past_a_blank_line_is_asked_once(tmp_path: Path) -> None:
+    pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    description = 'Why.\nPassage 1: "ten"\n\nPassage 2: "five"'
+
+    for _ in range(4):
+        tier4_escalate(
+            [_escalation(description=description)], pending, store=queue_store(pending)
+        )
+
+    assert len(parse_pending_questions(pending)) == 1

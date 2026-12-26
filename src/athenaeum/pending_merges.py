@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -270,6 +271,7 @@ def _write_text(path: Path, text: str, *, expect: Any = ANY) -> str:
     Replaces only *expect*'s version when one is named. Parents are created.
     """
     door, name = _door(path)
+    storage.refuse_if_moved(path)
     return door.put(name, text.encode("utf-8"), expect=expect)
 
 
@@ -3849,6 +3851,32 @@ def supersede_pending_merges(
 CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 
 
+def _holding_sources(fn: Callable[..., dict]) -> Callable[..., dict]:
+    """Run *fn* holding each file it pins to where it was checked; one that moved
+    since refuses the whole decision, and the proposal stays pending."""
+
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> dict:
+        with storage.checked_files() as seen:
+            try:
+                result = fn(*args, **kwargs)
+            except ConflictError:
+                if not seen.moved:
+                    raise
+            else:
+                if not seen.moved:
+                    return result
+        return {
+            "ok": False,
+            "error_code": "source_moved",
+            "message": f"{seen.moved[0]} moved since it was checked; nothing was applied",
+            "resolved_block": None,
+        }
+
+    return run
+
+
+@_holding_sources
 def resolve_merge(
     merges_path: Path,
     merge_id: str,
@@ -4086,13 +4114,14 @@ def resolve_merge(
         }
 
     # A question acts only on files of its own store. Refused before any write.
+    may_act = storage.own_files(store)
     for src in target_pm.sources:
         named = Path(src).expanduser()
         places = [named if named.is_absolute() else wiki_path / named, named]
-        if any(
-            _file_present(p) and not storage.question_may_act_on(store, p)
-            for p in places
-        ):
+        present = [p for p in places if _file_present(p)]
+        for p in present:
+            storage.pin_checked(p)
+        if not all(may_act(p) for p in present):
             return {
                 "ok": False,
                 "error_code": "source_outside_store",

@@ -2919,10 +2919,6 @@ def ingest_answers(
     # auto-memory root and any configured extra intake roots so those refs
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
-    # The knowledge root above (the raw folder's parent) as a store, resolved as the path
-    # form did: a store over a bare raw folder would name the folder itself, so the
-    # access gate would read another config (athenaeum#3919).
-    root_store = storage.as_store(knowledge_root)
     cfg: dict | None = config
     if cfg is None:
         # athenaeum#3295: the approve gate below reads the config, so a config that
@@ -2930,7 +2926,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(root_store)
+            cfg = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -2949,26 +2945,15 @@ def ingest_answers(
     except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
 
-    # A question acts only on files of its own store: the knowledge root's, the
-    # answer store's, and the one that holds the pending file.
-    own_stores = [root_store, store]
-    pending_store: storage.Resolved | None = None
-    wiki_refused: TypeError | None = None
-    try:
-        pending_store = storage.resolve_store_arg(pending_path.parent, "wiki_root")
-        own_stores.append(pending_store.store)
-    except TypeError as exc:
-        wiki_refused = exc  # a folder inside a store's location: the field branch raises
-
-    def _may_act(path: Path) -> bool:
-        return any(storage.question_may_act_on(s, path, config=cfg) for s in own_stores)
+    # A question acts only on files of its own store. Read once for the pass.
+    _may_act = storage.own_files(store, config=cfg)
 
     # athenaeum#3295: the checkbox answers are the recorded actor's, not the
     # librarian's; with no right to approve, none of them is applied.
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=root_store
+        "ingest-answers", edit, config=cfg, store=store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "
@@ -3194,23 +3179,16 @@ def ingest_answers(
                     pq, store, config=config, shared=shared
                 )
             else:
-                # The pending file's folder names the wiki: the store that holds it, and
-                # the location in it. A folder no store owns has no knowledge root of its
-                # own, so the run's knowledge root is used.
-                if pending_store is None:
-                    raise wiki_refused or TypeError(str(pending_path))
-                wiki_res = pending_store
-                if wiki_res.store._detached is None:
-                    field_correction_outcome = _apply_field_correction(
-                        pq,
-                        wiki_res.store,
-                        location=wiki_res.location,
-                        config=config,
-                        shared=shared,
-                    )
+                # The pending file's folder names the wiki location of this store. A
+                # folder that is none of its wikis is refused: the block stays pending
+                # rather than correcting a page of another wiki (athenaeum#3919).
+                try:
+                    found = storage.location_of(store, pending_path.parent, "wiki")
+                except TypeError as exc:
+                    field_correction_outcome = ("held", str(exc))
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, root_store, config=config, shared=shared
+                        pq, store, location=found, config=config, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -3538,7 +3516,7 @@ def ingest_answers(
             writes_wiki = shared.indexes_any(
                 _resolve_source_files(_block_source_refs(pq), source_roots)
             )
-            with storage.checked_files(checked):
+            with storage.checked_files(checked) as seen:
                 edited = _writeback_source(
                     pq,
                     source_roots,
@@ -3553,6 +3531,25 @@ def ingest_answers(
             # part-way returns 0.
             if writes_wiki:
                 shared.invalidate()  # a later correction reads the page as it is now
+            if seen.moved:
+                # A write refused because its file moved: the answer is not applied,
+                # so the question stays open rather than being archived.
+                if existing_state == "held":
+                    unanswered.append(pq)
+                else:
+                    held_line = (
+                        f"**Write-back**: held — {seen.moved[0]} moved since it was "
+                        f'checked as of {iso_ts}; change "held" to "waived" to archive '
+                        "without a write"
+                    )
+                    held_line = f"{one_line(held_line)}\n{_NOTED_PREFIX} {_answer_digest(pq)}"
+                    new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
+                    unanswered.append(replace(pq, raw_block=new_raw_block))
+                    held_rewrites[pq.raw_block] = new_raw_block
+                    primary_dirty = True
+                if report is not None:
+                    report.held += 1
+                continue
         if edited:
             log.info(
                 "answers: wrote ratified verdict back to %d source file(s) "
@@ -3605,7 +3602,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                root_store,
+                store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 # athenaeum#4194: an agent's answer is never a human verdict.

@@ -41,7 +41,7 @@ import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
@@ -107,6 +107,7 @@ from athenaeum.storage.routing import (
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
+from athenaeum.storage.wiki_dir import scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -1361,8 +1362,15 @@ def location_of(
     )
 
 
-def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]:
-    """Every folder *store* and its settings name as holding pages or intake."""
+#: The one underscore folder intake reads: the auto-memory scope with no project.
+_INTAKE_SCOPES = frozenset({"_unscoped"})
+
+
+def _own_roots(
+    store: StorageFacade, config: dict[str, Any] | None
+) -> tuple[list[str], list[str]]:
+    """``(roots, barred)``: where *store*'s pages and intake are, and what inside
+    them a question never acts on (the answer records, sensitive locations)."""
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.storage.loading import load_config
     from athenaeum.storage.routing import available_adapters
@@ -1372,19 +1380,21 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]
     # A detached store over one wiki/ or raw/ folder holds its names at its top.
     whole = store._detached is None or default.layout is KNOWLEDGE_ROOT_LAYOUT
     roots = [home / "wiki", home / "raw"] if whole else [home]
+    barred = [home / "raw" / "answers"] if whole else []
     for name, loc in store._locations.items():
         root = loc.root if loc.root is not None else loc.token
-        # A sensitive location holds records, not pages a question acts on.
-        if name != DEFAULT_ADAPTER_NAME and root is not None and not loc.adapter.sensitive:
+        if root is not None and loc.adapter.sensitive:
+            barred.append(Path(root))
+        elif root is not None and name != DEFAULT_ADAPTER_NAME:
             roots.append(Path(root))
     if whole:
         if config is None:
             config = store._config if store._config is not None else load_config(home)
-        roots += [
-            adapter.resolve_root(home)
-            for name, adapter in available_adapters(config).items()
-            if name != DEFAULT_ADAPTER_NAME and not adapter.sensitive
-        ]
+        for name, adapter in available_adapters(config).items():
+            if adapter.sensitive:
+                barred.append(adapter.resolve_root(home))
+            elif name != DEFAULT_ADAPTER_NAME:
+                roots.append(adapter.resolve_root(home))
         extras = resolve_extra_intake_roots(home, config)
         roots += extras
         roots += _linked_memory(home, extras)
@@ -1394,12 +1404,9 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]
                 config, home, store._cache_dir
             )
         ]
-    # The store's own directory is not one of them: it also holds settings and history.
-    return [
-        os.fspath(root)
-        for root in roots
-        if not (whole and os.path.realpath(root) == os.path.realpath(home))
-    ]
+        # A root that holds the whole store would take its settings and history in.
+        roots = [root for root in roots if not _paths.is_within_path(home, root)]
+    return [os.fspath(r) for r in roots], [os.fspath(r) for r in barred]
 
 
 def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
@@ -1423,6 +1430,39 @@ def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
     return found
 
 
+def _is_own_page(names: Sequence[str]) -> bool:
+    """Whether *names*, the path below a root, is a page or note and not a working file."""
+    return (
+        bool(names)
+        and names[-1].lower().endswith(".md")
+        and not any(
+            name.startswith((".", "_")) and name not in _INTAKE_SCOPES for name in names
+        )
+    )
+
+
+def own_files(
+    store: StorageFacade, *, config: dict[str, Any] | None = None
+) -> Callable[[str | os.PathLike[str]], bool]:
+    """:func:`question_may_act_on` for many paths: *store*'s roots are read once."""
+    try:
+        roots, barred = _own_roots(store, config)
+    except (_paths.PathRefused, OSError):
+        return lambda path: False
+
+    def may_act(path: str | os.PathLike[str]) -> bool:
+        try:
+            found = _paths.names_within(os.fspath(path), roots)
+            if any(names is not None for names in _paths.names_within(os.fspath(path), barred)):
+                return False
+        except (_paths.PathRefused, OSError):
+            return False
+        inside = [names for names in found if names is not None]
+        return bool(inside) and _is_own_page(min(inside, key=len))
+
+    return may_act
+
+
 def question_may_act_on(
     store: StorageFacade,
     path: str | os.PathLike[str],
@@ -1432,20 +1472,26 @@ def question_may_act_on(
     """Whether a queued question may act on *path*: a question acts only on files
     of its own store.
 
-    True when *path*, with symlinks followed, is under a wiki, a raw root, a declared
-    surface or an intake root of *store*. *config* is the store's settings; ``None``
-    uses the ones it was opened with, or reads them from its directory. A path that
+    True when *path*, with symlinks followed, is a Markdown page or note under a
+    wiki, a raw root, a declared surface or an intake root of *store*, and no name
+    below that root marks a working file (``.`` or ``_``). Answer records and
+    sensitive locations never are. *config* is the store's settings; ``None`` uses
+    the ones it was opened with, or reads them from its directory. A path that
     cannot be resolved answers ``False``.
     """
-    try:
-        found = _paths.names_within(os.fspath(path), _own_roots(store, config))
-    except (_paths.PathRefused, OSError):
-        return False
-    return any(names is not None for names in found)
+    return own_files(store, config=config)(path)
 
 
-#: ``absolute path -> real path`` of the files a question was checked against.
-_CHECKED: ContextVar[Mapping[str, str]] = ContextVar("athenaeum_checked_files", default={})
+@dataclass
+class CheckedFiles:
+    """The files a question was checked against, and those found moved since."""
+
+    #: ``absolute path -> real path`` at the check.
+    found: dict[str, str] = field(default_factory=dict)
+    moved: list[str] = field(default_factory=list)
+
+
+_CHECKED: ContextVar[CheckedFiles | None] = ContextVar("athenaeum_checked_files", default=None)
 
 
 def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> None:
@@ -1453,12 +1499,20 @@ def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> Non
     found[os.path.abspath(path)] = os.path.realpath(path)
 
 
+def pin_checked(path: str | os.PathLike[str]) -> None:
+    """Hold *path* to where it is now, inside a :func:`checked_files` block."""
+    checked = _CHECKED.get()
+    if checked is not None:
+        remember_checked(checked.found, path)
+
+
 @contextlib.contextmanager
-def checked_files(found: Mapping[str, str]) -> Iterator[None]:
+def checked_files(found: dict[str, str] | None = None) -> Iterator[CheckedFiles]:
     """Hold each file of *found* to the real path it was checked at."""
-    token = _CHECKED.set(found)
+    checked = CheckedFiles({} if found is None else found)
+    token = _CHECKED.set(checked)
     try:
-        yield
+        yield checked
     finally:
         _CHECKED.reset(token)
 
@@ -1468,8 +1522,12 @@ def refuse_if_moved(path: str | os.PathLike[str]) -> None:
 
     Called right before a write or a delete. A path nothing was checked for passes.
     """
-    pinned = _CHECKED.get().get(os.path.abspath(path))
+    checked = _CHECKED.get()
+    if checked is None:
+        return
+    pinned = checked.found.get(os.path.abspath(path))
     if pinned is not None and os.path.realpath(path) != pinned:
+        checked.moved.append(os.fspath(path))
         raise ConflictError(f"{os.fspath(path)} moved since it was checked")
 
 
@@ -1665,8 +1723,10 @@ class Space:
         *,
         page_type: str | None = None,
         location: str | None = None,
+        whole_lines: bool = False,
     ) -> None:
-        self._facade.append(self.ref(name, page_type=page_type, location=location), data)
+        ref = self.ref(name, page_type=page_type, location=location)
+        self._facade.append(ref, data, whole_lines=whole_lines)
 
     def delete(
         self,
@@ -2169,6 +2229,14 @@ class StorageFacade:
             return (self._config or {}).get("access") is None
         return bool(asks(caller, op, location))
 
+    def _counts_read(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether this granted *op* is recorded in a count rather than as a row."""
+        return (
+            self._ledger_settings()[1]
+            and ledger_bounds.is_own_read(caller, op)
+            and self._may_summarise(caller, op, location)
+        )
+
     def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
         """The access ledgers' bounds, and whether the engine's own reads are counted."""
         from athenaeum.config import resolve_access_own_reads
@@ -2304,7 +2372,19 @@ class StorageFacade:
             if op in ("put", "append", "answer"):
                 note_discard(targets.rule)
             return None
-        self._gate(caller, op, [loc for loc, _ in targets])
+        locations = [loc for loc, _ in targets]
+        # A keyed read inside a scan (athenaeum#4229) is decided once per location,
+        # by the rules a view's read follows. No other operation is remembered.
+        once = scan_memo() if op == "read" else None
+        if once is not None:
+            locations = [n for n in locations if (caller, op, self._serial, n) not in once]
+        self._gate(caller, op, locations)  # a refusal raises, so none is remembered
+        if once is not None:
+            once.update(
+                ((caller, op, self._serial, n), caller)
+                for n in locations
+                if not self._counts_read(caller, op, n)
+            )
         return caller, targets
 
     # -- keyed operations -------------------------------------------------------
@@ -3023,7 +3103,9 @@ class StorageFacade:
         screening.save(ledger)
         return report
 
-    def append(self, ref: Ref, data: bytes) -> None:
+    def append(self, ref: Ref, data: bytes, *, whole_lines: bool = False) -> None:
+        """Append *data* to *ref*. *whole_lines*: see
+        :func:`athenaeum.storage.backend.append`."""
         caller = self._caller()
         targets = self._resolve(ref, None)
         if isinstance(targets, Discard):
@@ -3038,13 +3120,13 @@ class StorageFacade:
             # A value can be split across two appends, so the whole resulting object
             # is screened and written by compare-and-swap, never a chunk on its own.
             self._gate(caller, "append", locs)
-            self._append_screened(caller, ref, data, targets)
+            self._append_screened(caller, ref, data, targets, whole_lines)
             return
         if ref.namespace == "raw" and (self._classifier is not None or self._rules):
             # The same for a raw file, which must also stay listed: the whole file is
             # screened, so it is adopted by the append (athenaeum#3457).
             self._gate(caller, "append", locs)
-            self._append_raw_screened(caller, ref, data, targets)
+            self._append_raw_screened(caller, ref, data, targets, whole_lines)
             return
         job = self._screen_job(ref, data, locs)
         self._gate(caller, "append", locs)
@@ -3061,16 +3143,22 @@ class StorageFacade:
                 # Only the write that creates an item is stamped: a chunk appended to
                 # an existing item is not a new item (athenaeum#3293).
                 chunk = self._stamper.stamp(caller, ref, data)
-            _backend.append(backend, key, chunk)
+            _backend.append(backend, key, chunk, whole_lines=whole_lines)
 
     def _append_screened(
-        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        targets: list[tuple[str, Key]],
+        whole_lines: bool,
     ) -> None:
         for location, key in targets:
             backend = self._locations[location].backend
             meta = backend.stat(key)
             current = b"" if meta is None else backend.read(key)
-            whole = current + data
+            gap = _backend.line_break(current[-1:], data) if whole_lines else b""
+            whole = current + gap + data
             job = self._screen_job(ref, whole, [location])
             if job is not None:
                 self._gate(caller, "put", list(job.vault_locations))
@@ -3078,7 +3166,12 @@ class StorageFacade:
             backend.put(key, whole, expect=None if meta is None else meta.version)
 
     def _append_raw_screened(
-        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        targets: list[tuple[str, Key]],
+        whole_lines: bool,
     ) -> None:
         """Append to a raw file by screening the whole resulting file and swapping it in.
 
@@ -3104,7 +3197,8 @@ class StorageFacade:
             )
             if adopting:
                 self._require_adoptable(key.name, current)
-            whole = current + data
+            gap = _backend.line_break(current[-1:], data) if whole_lines else b""
+            whole = current + gap + data
             job = self._screen_job(ref, whole, [location])
             screened = whole
             if job is not None:

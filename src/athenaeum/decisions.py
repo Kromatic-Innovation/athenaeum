@@ -320,6 +320,7 @@ class SubjectResolver:
     ) -> None:
         self.wiki_root: Path | None = None
         self._store = store
+        self._may_act: Callable[..., bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
         self._merges: dict[str, list[str]] | None = None
@@ -331,7 +332,9 @@ class SubjectResolver:
         path = Path(source).expanduser()
         if self._store is None or not storage.local.probe(path).is_file:
             return True
-        return storage.question_may_act_on(self._store, path)
+        if self._may_act is None:
+            self._may_act = storage.own_files(self._store)
+        return self._may_act(path)
 
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""

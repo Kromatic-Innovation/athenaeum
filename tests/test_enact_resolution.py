@@ -28,6 +28,7 @@ from athenaeum.resolutions import (
     enact_resolution,
 )
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -222,7 +223,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "transient.md")
         b = _make_member(scope, "keeper.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}  # defaults → 0.90 floor.
 
         item = _item(
@@ -232,7 +234,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/transient.md",
             b_ref="scope/keeper.md",
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text  # recorded
@@ -257,7 +259,8 @@ class TestTier4EnactsOnAutoApply:
             "---\noriginSessionId: sess1\noriginTurn: 3\n---\nthe correct claim",
         )
         b = _make_member(scope, "wrong.md", "the wrong claim")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         projects_root = tmp_path / "projects"
@@ -281,7 +284,13 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/right.md",
             b_ref="scope/wrong.md",
         )
-        tier4_escalate([item], pending, config=cfg, projects_root=projects_root)
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config=cfg,
+            projects_root=projects_root,
+        )
 
         # correct_a: a is right (transcript-verified user-stated), b's wrong
         # claim is removed.
@@ -292,7 +301,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         item = _item(
@@ -302,7 +312,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         text = pending.read_text(encoding="utf-8")
         assert "- [ ]" in text  # left for the human
@@ -316,7 +326,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         item = _item(
@@ -326,7 +337,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text  # recorded
@@ -337,7 +348,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": False}}
 
         item = _item(
@@ -347,7 +359,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         assert a.exists()
         assert b.exists()
@@ -361,7 +373,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         low = _item(
@@ -378,7 +391,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([low, high], pending, config=cfg)
+        tier4_escalate([low, high], pending, store=queue_store(pending), config=cfg)
 
         text = pending.read_text(encoding="utf-8")
         assert text.count("## [") == 1  # collapsed
@@ -394,7 +407,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         first = _item(
@@ -404,7 +418,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([first], pending, config=cfg)
+        tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
         assert "- [ ]" in pending.read_text(encoding="utf-8")
         assert a.exists()  # not yet enacted
 
@@ -415,7 +429,7 @@ class TestTier4EnactsOnAutoApply:
             a_ref="scope/a.md",
             b_ref="scope/b.md",
         )
-        tier4_escalate([second], pending, config=cfg)
+        tier4_escalate([second], pending, store=queue_store(pending), config=cfg)
 
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text

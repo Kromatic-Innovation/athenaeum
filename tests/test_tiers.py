@@ -70,7 +70,7 @@ from athenaeum.tiers import (
     tier4_escalate,
 )
 from tests.conftest import as_stored_plain
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -4650,8 +4650,9 @@ class TestTier3PrincipledEscalationIsAnswerable:
 
         # Route the producer's EscalationItem through the single canonical
         # renderer — no config (legacy path), so no auto-apply interferes.
-        pending = tmp_path / "_pending_questions.md"
-        tier4_escalate([esc], pending)
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
+        tier4_escalate([esc], pending, store=queue_store(pending))
         as_stored_plain(pending)
 
         text = pending.read_text(encoding="utf-8")
@@ -5459,7 +5460,8 @@ class TestTier3Provenance:
 
 class TestTier4:
     def test_creates_new_file(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             EscalationItem(
                 raw_ref="sessions/20240406T120000Z-aabb0011.md",
@@ -5468,7 +5470,7 @@ class TestTier4:
                 description="Conflicting info about Acme's Series status.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         assert pending.exists()
         content = pending.read_text()
@@ -5477,7 +5479,8 @@ class TestTier4:
         assert "# Pending Questions" in content
 
     def test_appends_to_existing(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         pending.write_text("# Pending Questions\n\nExisting content here.\n")
 
         items = [
@@ -5488,7 +5491,7 @@ class TestTier4:
                 description="Unclear classification.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert "Existing content here." in content
@@ -5496,18 +5499,20 @@ class TestTier4:
         assert "ambiguous" in content
 
     def test_empty_items_noop(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
-        tier4_escalate([], pending)
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
+        tier4_escalate([], pending, store=queue_store(pending))
         as_stored_plain(pending)
         assert not pending.exists()
 
     def test_multiple_items(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             EscalationItem("ref1", "Entity Alpha", "principled", "Conflict Alpha"),
             EscalationItem("ref2", "Entity Beta", "ambiguous", "Conflict Beta"),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert "Entity Alpha" in content
@@ -5520,7 +5525,8 @@ class TestTier4:
         `resolve_question` tool. Without it, an answered block cannot
         round-trip back into raw intake.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             EscalationItem(
                 raw_ref="sessions/test.md",
@@ -5529,7 +5535,7 @@ class TestTier4:
                 description="Conflicting info about Acme's Series status.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         lines = content.splitlines()
@@ -5550,7 +5556,8 @@ class TestTier4:
 
     def test_checkbox_fallback_for_empty_description(self, tmp_path: Path) -> None:
         """If description is empty, the checkbox line still renders a prompt."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         items = [
             EscalationItem(
                 raw_ref="sessions/test.md",
@@ -5559,7 +5566,7 @@ class TestTier4:
                 description="",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         as_stored_plain(pending)
         content = pending.read_text()
         assert "- [ ] Resolve ambiguous conflict for Silent Co" in content
@@ -6445,8 +6452,9 @@ class TestPendingRewriteConflictRetry:
     ) -> None:
         from athenaeum import tiers
 
-        pending = tmp_path / "_pending_questions.md"
-        archive = tmp_path / "_pending_questions_archive.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
+        archive = pending.parent / "_pending_questions_archive.md"
         archive.write_text("# Answered Questions\n\nolder block\n", encoding="utf-8")
         real_write = tiers._write_text
         raced: list[bool] = []
@@ -6501,7 +6509,7 @@ class TestTier4EscalateConflict:
     def _open_block(self, pending: Path) -> None:
         from athenaeum.tiers import tier4_escalate
 
-        tier4_escalate([_two_member_item("First")], pending)
+        tier4_escalate([_two_member_item("First")], pending, store=queue_store(pending))
         assert "- [ ]" in pending.read_text(encoding="utf-8")
 
     def test_unrelated_concurrent_append_is_kept_and_merge_applied(
@@ -6509,12 +6517,13 @@ class TestTier4EscalateConflict:
     ) -> None:
         from athenaeum.tiers import tier4_escalate
 
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         self._open_block(pending)
         raced = _race_first_write(
             monkeypatch, pending, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
         )
-        tier4_escalate([_two_member_item("Second")], pending)
+        tier4_escalate([_two_member_item("Second")], pending, store=queue_store(pending))
         as_stored_plain(pending)
 
         text = pending.read_text(encoding="utf-8")
@@ -6529,10 +6538,11 @@ class TestTier4EscalateConflict:
         from athenaeum.answers import parse_pending_questions
         from athenaeum.tiers import tier4_escalate
 
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         self._open_block(pending)
         _race_first_write(monkeypatch, pending, lambda t: t.replace("- [ ]", "- [x]", 1))
-        tier4_escalate([_two_member_item("Second")], pending)
+        tier4_escalate([_two_member_item("Second")], pending, store=queue_store(pending))
         as_stored_plain(pending)
 
         parsed = parse_pending_questions(pending)
@@ -6556,7 +6566,12 @@ class TestReresolveConflict:
         pending = _escalate_proposalless(tmp_path)
         _race_first_write(monkeypatch, pending, change)
         client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
-        return reresolve_open_questions(pending, client=client, config={}), pending
+        return reresolve_open_questions(
+            pending,
+            store=queue_store(pending),
+            client=client,
+            config={},
+        ), pending
 
     def test_unrelated_concurrent_append_is_kept_and_drop_applied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6708,7 +6723,7 @@ def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given
     elsewhere = tmp_path / "elsewhere"
     control = elsewhere / "control" / "wiki" / "_pending_questions.md"
     control.parent.mkdir(parents=True)
-    assert tier4_escalate([_item()], control) == 0
+    assert tier4_escalate([_item()], control, store=queue_store(control)) == 0
     as_stored_plain(control)
     assert "AcmeElsewhere" in control.read_text(encoding="utf-8")
 
@@ -6735,7 +6750,7 @@ def test_tier4_escalate_refuses_a_folder_for_its_store(
     )
     folder: Any = str(store.directory()) if as_text else store.directory()
     for items in ([item], []):
-        with pytest.raises(TypeError, match=r"takes a StorageFacade.*leave store out"):
+        with pytest.raises(TypeError, match=r"takes a StorageFacade"):
             tier4_escalate(items, pending, store=folder)
             as_stored_plain(pending)
     assert not pending.exists()
