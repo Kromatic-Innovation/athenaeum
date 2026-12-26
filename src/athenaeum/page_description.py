@@ -257,7 +257,8 @@ class PageOutcome:
     ``no-frontmatter`` / ``empty-frontmatter`` / ``unparseable-frontmatter`` /
     ``retired`` / ``thin-body`` / ``undecided`` (skips). The stale pass assigns
     ``stale`` and skips ``needs-a-person`` / ``restored-by-a-person`` /
-    ``written-by-a-person`` / ``unsafe-edit``.
+    ``written-by-a-person`` / ``unsafe-edit``, and with a list ``not-listed`` /
+    ``text-differs``.
     """
 
     path: Path
@@ -268,6 +269,7 @@ class PageOutcome:
     #: Why the stale pass left a page, and the history's held entries.
     why: str = ""
     held: str = ""
+    source: str = ""
 
     @property
     def assigned(self) -> bool:
@@ -613,8 +615,10 @@ _REST_RE = re.compile(
     re.IGNORECASE,
 )
 #: ``field_sources`` / ``source`` types that name a script or a model.
-_MACHINE_SOURCES = frozenset(
-    {"script", "claude", "agent-observed", "api", "apollo", "linkedin", "google"}
+_MACHINE_SOURCES = frozenset({"script", "claude", "agent-observed", "api", "apollo"})
+#: A title that is a role beside a job rather than a job.
+_SIDE_ROLE_RE = re.compile(
+    r"\b(?:board|trustee|advisor|adviser|advisory|member|volunteer)\b", re.IGNORECASE
 )
 
 
@@ -738,19 +742,31 @@ def _judge(meta: dict[str, Any]) -> tuple[str | None, str]:
         return None, "not a known shape"
     jobs: dict[tuple[str, str], str] = {}
     organisations: list[str] = []
+    titles: list[str] = []
+    employer: tuple[str, str] | None = None
+    company = _text(meta.get("current_company"))
     for entry in _held_entries(meta):
         title = _text(entry.get("title"))
         organisation = _text(entry.get("organization_name"))
         if title and organisation:
             organisations.append(organisation)
             key = (title.casefold(), _short_names(organisation)[-1].casefold())
+            titles.append(title)
             jobs.setdefault(key, f"{title} at {organisation}")
+            if employer is None and company and _same_organisation(company, organisation):
+                employer = key
     if not jobs:
         return None, "no held job to name"
-    company = _text(meta.get("current_company"))
-    if company and not any(_same_organisation(company, o) for o in organisations):
+    if company and employer is None:
         return None, "current company is not among the held jobs"
-    value = "; ".join(list(jobs.values())[:_MAX_JOBS]).rstrip(".") + "."
+    if not company and all(_SIDE_ROLE_RE.search(t) for t in titles):
+        return None, "only board, advisory, member or volunteer roles are held"
+    ordered = list(jobs.values())
+    if employer is not None:
+        # The job at the current company leads, however new the side roles are.
+        ordered.remove(jobs[employer])
+        ordered.insert(0, jobs[employer])
+    value = "; ".join(ordered[:_MAX_JOBS]).rstrip(".") + "."
     if normalize_description(value) != value or _ended_opening(value, meta):
         return None, "the new text would be cut or altered"
     return value, ""
@@ -765,6 +781,14 @@ def current_role_description(meta: dict[str, Any]) -> str | None:
     return _judge(meta)[0]
 
 
+def _description_source(meta: dict[str, Any]) -> object:
+    """``field_sources.description``, else the page's ``source:``."""
+    fields = meta.get("field_sources")
+    if isinstance(fields, dict) and "description" in fields:
+        return fields["description"]
+    return meta.get("source")
+
+
 def _left_alone(meta: dict[str, Any]) -> str | None:
     """Why a stale description is nevertheless not this pass's to change."""
     previous = meta.get(PREVIOUS_FIELD)
@@ -773,7 +797,7 @@ def _left_alone(meta: dict[str, Any]) -> str | None:
     fields = meta.get("field_sources")
     if fields is not None and not isinstance(fields, dict):
         return "written-by-a-person"
-    source = fields["description"] if fields and "description" in fields else meta.get("source")
+    source = _description_source(meta)
     if source is None or source == "":
         return None
     if isinstance(source, str):
@@ -881,13 +905,18 @@ def _skipped(meta: dict[str, Any], include_retired: bool) -> bool:
 
 
 def build_stale_description_report(
-    store: StorageFacade, *, include_retired: bool = False, limit: int | None = None
+    store: StorageFacade,
+    *,
+    include_retired: bool = False,
+    limit: int | None = None,
+    only: dict[str, str | None] | None = None,
 ) -> DescriptionReport:
     """Scan the wiki for descriptions that name an ended employer.
 
     ``stale`` pages are the ones :func:`current_role_description` replaces;
-    every other page that names one is recorded ``needs-a-person``. Writes
-    nothing.
+    every other page that names one is recorded ``needs-a-person``. With *only*
+    (page file name to the approved new text, or ``None`` for any), a page not
+    in it, or that would now get another text, is not ``stale``. Writes nothing.
     """
     report = DescriptionReport()
     for path in discover_wiki_pages(store):
@@ -909,6 +938,14 @@ def build_stale_description_report(
                 if left == "restored-by-a-person"
                 else "written by a person or an unknown source"
             )
+        elif only is not None and path.name not in only:
+            reason, value, why = "not-listed", None, "not in the list"
+        elif only is not None and only[path.name] not in (None, value):
+            reason, value, why = (
+                "text-differs",
+                None,
+                f"would now get {value!r}, not the listed text",
+            )
         elif replace_description(text, value) is None:
             reason, value, why = "unsafe-edit", None, "cannot be edited safely"
         elif limit is not None and len(report.assignments) >= limit:
@@ -920,8 +957,17 @@ def build_stale_description_report(
             for e in _history(meta)
             if e.get("current") is True
         )
+        source = _description_source(meta)
         report.record(
-            PageOutcome(path, value, reason, previous=previous, why=why, held=held or "none")
+            PageOutcome(
+                path,
+                value,
+                reason,
+                previous=previous,
+                why=why,
+                held=held or "none",
+                source="none" if source in (None, "") else " ".join(str(source).split()),
+            )
         )
     return report
 
@@ -941,7 +987,10 @@ def apply_stale_descriptions(report: DescriptionReport) -> tuple[int, list[str]]
             continue
         meta, _body = parse_frontmatter(text)
         value = current_role_description(meta) if meta and not _left_alone(meta) else None
-        updated = replace_description(text, value) if value else None
+        # Only the text that was reported is written.
+        updated = (
+            replace_description(text, value) if value and value == outcome.description else None
+        )
         if updated is None:
             continue
         try:

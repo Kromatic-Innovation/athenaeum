@@ -51,6 +51,9 @@ def cmd_description(args: argparse.Namespace) -> int:
 
     client: Any = None
     config: dict[str, Any] | None = None
+    if args.only is not None and not args.stale:
+        print("error: --only is for --stale", file=sys.stderr)
+        return 2
     if args.stale:
         return _cmd_stale(args, knowledge_root, should_write)
 
@@ -158,11 +161,27 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
         apply_stale_descriptions,
         build_stale_description_report,
     )
-    from athenaeum.storage import facade_for, load_config
+    from athenaeum.storage import facade_for, load_config, read_file
+
+    only: dict[str, str | None] | None = None
+    if args.only is not None:
+        try:
+            data = read_file(args.only.expanduser())
+            if data is None:
+                raise FileNotFoundError("no such file")
+            listed_text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"error: cannot read the list {args.only}: {exc}", file=sys.stderr)
+            return 1
+        only = {}
+        for line in listed_text.splitlines():
+            name, _tab, new = line.partition("\t")
+            if name.strip() and not name.startswith("#"):
+                only[name.strip()] = new.strip() or None
 
     store = facade_for(knowledge_root, None)
     report = build_stale_description_report(
-        store, include_retired=args.include_retired, limit=args.limit
+        store, include_retired=args.include_retired, limit=args.limit, only=only
     )
     lock: "RunLock | int | None" = None
     if should_write:
@@ -177,8 +196,10 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
         listed = [
             o
             for o in report.outcomes
-            if o.reason == "stale" or (args.needs_person and o.previous is not None)
+            if o.reason in ("stale", "not-listed", "text-differs") or args.needs_person
         ]
+        found = {o.path.name for o in report.outcomes}
+        unknown = sorted(set(only or ()) - found)
         if args.json:
             payload = report.to_dict()
             payload["applied"] = should_write
@@ -192,9 +213,11 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
                     "from": o.previous,
                     "to": o.description,
                     "held": o.held,
+                    "source": o.source,
                 }
                 for o in listed
             ]
+            payload["listed_without_a_change"] = unknown
             sys.stdout.write(json.dumps(payload) + "\n")
             return 1 if failed else 0
         print(f"scanned: {report.scanned} page(s) under {knowledge_root / 'wiki'}")
@@ -208,10 +231,14 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
         for o in listed:
             old = " ".join((o.previous or "").split())
             if o.description is not None:
-                print(f"  {o.path.name}: {old!r} -> {o.description!r}")
+                print(f"  {o.path.name}: {old!r} -> {o.description!r} | source: {o.source}")
             else:
                 held = " ".join(o.held.split())
-                print(f"  {o.path.name} ({o.why}): {old!r} | held: {held}")
+                print(
+                    f"  {o.path.name} ({o.why}): {old!r} | held: {held} | source: {o.source}"
+                )
+        for name in unknown:
+            print(f"  {name} (listed, but it has no description naming an ended employer)")
         print(
             f"applied: {changed} file(s) written"
             if should_write
@@ -266,6 +293,14 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Instead of filling empty descriptions, replace one that says no more "
         "than a job the history says has ended with the jobs it says are held, "
         "keeping the first old text in description_previous. No LLM call.",
+    )
+    backfill.add_argument(
+        "--only",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="With --stale, change only the pages named in FILE, one file name per "
+        "line. A tab and a new text after the name allows that text only.",
     )
     backfill.add_argument(
         "--needs-person",

@@ -147,7 +147,7 @@ def test_a_page_that_names_no_ended_employer_is_not_reported(
     assert "rowan-vale.md" not in capsys.readouterr().out
 
 
-def test_the_new_text_names_two_held_jobs_newest_first(tmp_path: Path) -> None:
+def test_the_job_at_the_current_company_leads_then_the_newest_other(tmp_path: Path) -> None:
     history = (
         _job(ENDED)
         + _job("Old Board", "true", "Member", "2019-01-01")
@@ -159,7 +159,7 @@ def test_the_new_text_names_two_held_jobs_newest_first(tmp_path: Path) -> None:
     assert _run(tmp_path, "--apply") == 0
 
     assert _meta(page)["description"] == (
-        "Coach at Acme; Independent advisor at Vale Advisory."
+        "Independent advisor at Vale Advisory; Coach at Acme."
     )
 
 
@@ -333,7 +333,7 @@ def _case(
     page.write_text(
         f"---\ntype: person\nname: R\ndescription: {json.dumps(description)}\n{extra}"
         f"{company}apollo_employment_history:\n"
-        f"{history or _job('Northwind') + _job('Vale', 'true', 'Advisor')}---\nBody.\n",
+        f"{history or _job('Northwind') + _job('Vale', 'true', 'Director')}---\nBody.\n",
         encoding="utf-8",
     )
     before = page.read_bytes()
@@ -400,7 +400,7 @@ def test_anything_but_a_known_shape_stays(description: str, tmp_path: Path) -> N
     ],
 )
 def test_a_known_shape_is_replaced(description: str, tmp_path: Path) -> None:
-    assert _case(tmp_path, description) == "Advisor at Vale."
+    assert _case(tmp_path, description) == "Director at Vale."
 
 
 @pytest.mark.parametrize(
@@ -408,9 +408,9 @@ def test_a_known_shape_is_replaced(description: str, tmp_path: Path) -> None:
     [
         ("Analyst at Smith.", "Smith, Jones & Partners", "Vale", None),
         ("Teacher at Washington state archive.", "Washington, DC Schools", "Vale", None),
-        ("Lead at Acme.", "Acme Inc.", "Vale", "Advisor at Vale."),
-        ("Lead at Acme, Inc.", "Acme", "Vale", "Advisor at Vale."),
-        ("Lead at Acme.", "Acme", "Acme Labs", "Advisor at Acme Labs."),
+        ("Lead at Acme.", "Acme Inc.", "Vale", "Director at Vale."),
+        ("Lead at Acme, Inc.", "Acme", "Vale", "Director at Vale."),
+        ("Lead at Acme.", "Acme", "Acme Labs", "Director at Acme Labs."),
         ("Lead at Acme Labs.", "Acme", "Acme Labs", None),
         ("Lead at Acme.", "Acme Labs", "Acme, Inc.", None),
         ("Speaker at target practice events.", "Target", "Vale", None),
@@ -421,7 +421,7 @@ def test_a_known_shape_is_replaced(description: str, tmp_path: Path) -> None:
 def test_which_organisation_is_named(
     description: str, ended: str, held: str, new: str | None, tmp_path: Path
 ) -> None:
-    history = _job(ended) + _job(held, "true", "Advisor")
+    history = _job(ended) + _job(held, "true", "Director")
     assert _case(tmp_path, description, history) == new
 
 
@@ -443,7 +443,7 @@ _VALE = _job("Vale", "true", "Coach")
             "",
             "coach at VALE, Inc..",
         ),
-        (_job("Vale", "true", "Advisor at Large"), "", "Advisor at Large at Vale."),
+        (_job("Vale", "true", "Head at Large"), "", "Head at Large at Vale."),
         (_job("Alumni Club", "true", "Member", "2009-01-01"), "Newco", None),
         (_VALE + "    end_date: 2021-01-01\n", "", None),
         (_job("Vale", "true", "Coach", "2099-01-01"), "", None),
@@ -494,7 +494,7 @@ def test_only_a_machines_text_is_rewritten(
     extra: str, rewritten: bool, tmp_path: Path
 ) -> None:
     got = _case(tmp_path, "Lead at Northwind.", extra=extra)
-    assert got == ("Advisor at Vale." if rewritten else None)
+    assert got == ("Director at Vale." if rewritten else None)
 
 
 def test_front_matter_that_would_not_read_back_is_not_written(
@@ -505,3 +505,97 @@ def test_front_matter_that_would_not_read_back_is_not_written(
 
     assert _case(tmp_path, "Lead at Northwind.", extra=extra) is None
     assert "unsafe edit: 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "title", ["Board member", "Trustee", "Advisor", "Volunteer coach", "Member"]
+)
+def test_only_side_roles_and_no_current_company_is_left_to_a_person(
+    title: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    history = _job("Northwind") + _job("Vale", "true", title)
+
+    assert _case(tmp_path, "Lead at Northwind.", history) is None
+    assert _run(tmp_path, "--needs-person") == 0
+    assert "only board, advisory, member or volunteer roles" in capsys.readouterr().out
+
+
+def test_an_employer_outranks_two_newer_side_roles(tmp_path: Path) -> None:
+    history = (
+        _job("Northwind")
+        + _job("Vale", "true", "Director", "2020-01-01")
+        + _job("Club", "true", "Member", "2025-01-01")
+        + _job("Trust", "true", "Trustee", "2026-01-01")
+    )
+
+    got = _case(tmp_path, "Lead at Northwind.", history, company="current_company: Vale\n")
+
+    assert got == "Director at Vale; Trustee at Trust."
+
+
+@pytest.mark.parametrize("source", ["linkedin:rowan", "google:contacts"])
+def test_an_imported_profile_text_is_left(source: str, tmp_path: Path) -> None:
+    assert _case(tmp_path, "Lead at Northwind.", extra=f"source: '{source}'\n") is None
+
+
+def test_both_lists_show_the_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _page(tmp_path, "Lead at Northwind.", extra="source: 'script:import'\n")
+    _page(tmp_path, "Met at Northwind.", extra="source: 'user:me'\n", name="q.md")
+
+    assert _run(tmp_path, "--needs-person") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    changed = next(x for x in lines if x.startswith("  rowan-vale.md: "))
+    left = next(x for x in lines if x.startswith("  q.md ("))
+    assert changed.endswith("source: script:import")
+    assert left.endswith("source: user:me")
+
+
+def test_only_the_approved_list_is_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pages = {
+        n: _page(tmp_path, "Lead at Northwind.", name=f"{n}.md")
+        for n in ("any", "exact", "other", "unlisted")
+    }
+    before = {n: p.read_bytes() for n, p in pages.items()}
+    listed = tmp_path / "approved.txt"
+    listed.write_text(
+        f"# approved\nany.md\nexact.md\t{NEW}\nother.md\tSomething else.\nmissing.md\n\n",
+        encoding="utf-8",
+    )
+
+    assert _run(tmp_path, "--apply", "--only", str(listed)) == 0
+
+    out = capsys.readouterr().out
+    assert _meta(pages["any"])["description"] == NEW
+    assert _meta(pages["exact"])["description"] == NEW
+    assert pages["other"].read_bytes() == before["other"]
+    assert pages["unlisted"].read_bytes() == before["unlisted"]
+    assert "applied: 2 file(s) written" in out
+    assert "other.md (would now get " in out
+    assert "unlisted.md (not in the list)" in out
+    assert "missing.md (listed, but" in out
+
+
+def test_a_list_that_cannot_be_read_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = _page(tmp_path)
+    before = page.read_bytes()
+
+    assert _run(tmp_path, "--apply", "--only", str(tmp_path / "none.txt")) == 1
+    assert page.read_bytes() == before
+    assert "cannot read the list" in capsys.readouterr().err
+
+
+def test_a_page_that_changed_since_the_list_is_not_written(tmp_path: Path) -> None:
+    _page(tmp_path)
+    report = build_stale_description_report(facade_for(tmp_path, {}))
+    page = _page(tmp_path, history=_job(ENDED) + _job("Vale Advisory", "true", "Director"))
+    before = page.read_bytes()
+
+    assert apply_stale_descriptions(report) == (0, [])
+    assert page.read_bytes() == before
