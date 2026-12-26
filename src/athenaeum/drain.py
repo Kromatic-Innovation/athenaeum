@@ -428,7 +428,11 @@ def run_drain(
                 backlog,
                 new_backlog,
                 day_note
-                or "Inspect wiki/_deferred_work.md and any failed files.",
+                or (
+                    "Inspect wiki/_deferred_work.md and any failed files."
+                    if raw_folder is None
+                    else f"Inspect any failed files under raw/{raw_folder}."
+                ),
             )
             return 1
         if rc not in (0, EXIT_GRACEFUL_PARTIAL):
