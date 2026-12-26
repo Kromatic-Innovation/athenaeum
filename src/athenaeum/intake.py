@@ -1123,10 +1123,17 @@ def discover_auto_memory_files(
                 # A link into the raw folder that ``storage.intake_roots`` does not
                 # declare: the listing follows it and the store's reader refuses it,
                 # which ended the run. Keep the text just read, and say so.
+                # Only a linked scope or file is asked: a reader over another store
+                # refuses an ordinary path of this one, which is not this case.
                 kept: str | None = None
+                linked = any(local.probe(p).is_symlink for p in (scope_dir, fpath))
                 try:
-                    reader.size(fpath)
+                    if linked:
+                        reader.size(fpath)
                 except _LINK_REFUSALS:
+                    # The listing of raw files does not show it, so it is asked by name.
+                    if store.raw.would_hold(f"auto-memory/{scope}/{fpath.name}", config):
+                        continue
                     kept = text
                     if scope not in undeclared:
                         undeclared.add(scope)

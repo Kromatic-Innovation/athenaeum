@@ -23,6 +23,7 @@ from athenaeum.access.policy import PolicyError, compile_policy
 from athenaeum.access.source import read_label, strip_label
 from athenaeum.cli import main
 from athenaeum.init import init_knowledge_dir
+from athenaeum.models import asserter_identity_key
 from athenaeum.request_context import AccessDenied, acting_as
 from athenaeum.storage import load_config, open_facade
 from tests.test_access_scan_rows import _call
@@ -454,7 +455,9 @@ def test_a_note_of_a_remote_caller_never_becomes_the_owners(
 
 
 @pytest.mark.parametrize(
-    "block", [None, _policy(), _policy("owner")], ids=["no-policy", "no-mapping", "owner"]
+    "block",
+    [None, _policy(), _policy({"partner": "service:partner"}), _policy("owner")],
+    ids=["no-policy", "no-mapping", "partner-only", "owner"],
 )
 def test_a_linked_scope_that_is_not_declared_does_not_end_the_run(
     tmp_path: Path,
@@ -476,7 +479,11 @@ def test_a_linked_scope_that_is_not_declared_does_not_end_the_run(
     _fake(monkeypatch)
 
     assert _local_work(root, tmp_path / "cache", monkeypatch) == [0, 0, 0, 0]
-    assert "storage.intake_roots does not declare" in caplog.text
+    # nobody is named for it, so it is held from the first ingest on
+    drops = None if block is None else block.get("drops")
+    held = block is not None and drops != "owner"
+    assert bool(list((root / "wiki").glob("auto-*tabs*.md"))) is not held
+    assert ("storage.intake_roots does not declare" in caplog.text) is not held
 
 
 def test_serve_says_at_the_start_that_local_drops_are_held(
@@ -512,14 +519,14 @@ def _break(cache: Path, ledger: str, how: str, monkeypatch: pytest.MonkeyPatch) 
     if how == "unreadable":
         target.chmod(0o000)
     elif how == "full-disk":
-        real = local.Ledger.append
+        real = local._append_bytes  # every row of either ledger goes through it
 
-        def full(self: Any, *args: Any, **kwargs: Any) -> Any:
-            if _AT[ledger] in str(self._path):
+        def full(k: Any, path: Path, anchor: Path, payload: bytes) -> None:
+            if _AT[ledger] in str(path):
                 raise OSError(28, "No space left on device")
-            return real(self, *args, **kwargs)
+            real(k, path, anchor, payload)
 
-        monkeypatch.setattr(local.Ledger, "append", full)
+        monkeypatch.setattr(local, "_append_bytes", full)
     else:  # a torn line at the end of the ledger, and a torn head where there is one
         path = target if ledger == "audit" else target / "main.jsonl"
         with path.open("ab") as handle:
@@ -529,14 +536,21 @@ def _break(cache: Path, ledger: str, how: str, monkeypatch: pytest.MonkeyPatch) 
     return target
 
 
-def _read_and_write(root: Path, caller: Any) -> None:
+def _read_and_write(root: Path, caller: Any, *, write: bool = True) -> None:
     """A read and a write of the sensitive location, which both ledgers record."""
     from athenaeum.storage import Ref
 
     with acting_as(caller), access.authorizing():
-        store = open_facade(load_config(root), root)
+        # as a server opens its store: the policy's grant is the whole gate on a vault
+        store = open_facade(
+            load_config(root),
+            root,
+            vault_read_allowed=lambda _caller, _location: True,
+            class_read_policy_unrestricted=True,
+        )
         ref = Ref("pages", "person/u1.md", None, "excluded")
-        store.put(ref, b"---\nuid: u1\n---\n")
+        if write:
+            store.put(ref, b"---\nuid: u1\n---\n")
         assert store.read(ref)
 
 
@@ -546,8 +560,6 @@ def _read_and_write(root: Path, caller: Any) -> None:
 def test_a_ledger_that_fails_refuses_only_a_remote_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str, ledger: str, how: str
 ) -> None:
-    from athenaeum.request_context import Caller
-
     block = _policy("owner")
     block["grants"][1]["on"] = ["main", "excluded"]
     root = _store(tmp_path, block)
@@ -558,25 +570,26 @@ def test_a_ledger_that_fails_refuses_only_a_remote_caller(
     )
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    key = asserter_identity_key({"iss": "https://idp.example.org/", "sub": "sub-1"})
     caller = {
         "cli": access.context.cli,
         "hook": access.context.hook,
         "scheduled": access.context.scheduled,
-    }.get(who, lambda: None)() or Caller(
-        principal=("https://idp.example.org/", "sub-1"),
-        kind="person",
-        proof="oauth",
-        channel="http",
-        transport="http",
-    )
+        "remote": lambda: access.context.http(key, "client-1"),
+    }[who]()
+    with acting_as(access.context.cli()), access.authorizing():
+        # as a server does at start: the registry is the engine's own file to read
+        open_facade(load_config(root), root)._authorizer.preload_principals()
     _read_and_write(root, access.context.cli())  # both ledgers exist and are sound
+    write = who != "remote"  # the remote role reads a contact record, and no more
+    _read_and_write(root, caller, write=write)  # allowed while the ledgers are sound
     target = _break(cache, ledger, how, monkeypatch)
     try:
         if who == "remote":
             # a torn line leaves the audit ledger appendable, and its rows are kept
             if not (ledger == "audit" and how == "torn"):
                 with pytest.raises(OSError):
-                    _read_and_write(root, caller)
+                    _read_and_write(root, caller, write=False)
         else:
             _read_and_write(root, caller)
     finally:
@@ -592,16 +605,16 @@ def test_doctor_shows_the_rows_local_work_went_on_without(
     root = _store(tmp_path, _policy("owner"))
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    real = local.Ledger.append
+    real = local._append_bytes
 
-    def full(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if "degradation" in str(self._path):
-            return real(self, *args, **kwargs)
+    def full(k: Any, path: Path, anchor: Path, payload: bytes) -> None:
+        if "degradation" in str(path):
+            return real(k, path, anchor, payload)
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(local.Ledger, "append", full)
+    monkeypatch.setattr(local, "_append_bytes", full)
     _read_and_write(root, access.context.cli())
-    monkeypatch.setattr(local.Ledger, "append", real)
+    monkeypatch.setattr(local, "_append_bytes", real)
     capsys.readouterr()
 
     main(["doctor", "--path", str(root), "--cache-dir", str(cache)])
@@ -729,3 +742,38 @@ def test_the_count_opens_no_file_nobody_could_hold(
     assert held == ["other/b.md"]
     assert "named/a.md" not in opened
     assert read or opened == []
+
+
+def test_the_held_count_without_a_scan_opens_no_raw_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.doctor import check_local_drops
+    from athenaeum.status import _held_drop_count
+    from athenaeum.storage import Ref
+    from athenaeum.storage.backends.files import FilesBackend
+
+    root = _store(tmp_path, _policy({"named": "owner"}))
+    _put(root, "raw/other/new.md", "Never taken in.\n")
+    opened: list[str] = []
+    real = FilesBackend.read
+
+    def seen(self: Any, key: Any, *args: Any, **kwargs: Any) -> Any:
+        if key.namespace == "raw":
+            opened.append(key.name)
+        return real(self, key, *args, **kwargs)
+
+    with acting_as(access.context.cli()), access.authorizing():
+        config = load_config(root)
+        store = open_facade(config, root)
+        # one the store wrote itself: an exact count opens it to see it is unchanged
+        note = Ref("raw", "other/written.md", None, "wiki-markdown-embedded")
+        store.put(note, b"A fact.\n")
+        monkeypatch.setattr(FilesBackend, "read", seen)
+        check_local_drops(store, config, scan=True)
+        assert opened == ["other/written.md"]
+        opened.clear()
+
+        assert _held_drop_count(store, config, read=False) == 1
+        check_local_drops(store, config, scan=False)
+
+    assert opened == []

@@ -1883,6 +1883,15 @@ class RawSpace(Space):
         backend = facade._locations[DEFAULT_ADAPTER_NAME].backend
         return sorted(m.key.name for m in _backend.list_all(backend, "raw", ""))
 
+    def would_hold(self, name: str, config: dict[str, Any] | None = None) -> bool:
+        """Whether nobody is named for *name*, for a file the raw listing cannot show."""
+        under = self._under(config)
+        if under is None or getattr(under._facade._stamper, "holds_drop", None) is None:
+            return False
+        facade = under._facade
+        ref = Ref("raw", name, None, DEFAULT_ADAPTER_NAME)
+        return facade._screening.active and facade._holds_drop(facade._caller(), ref)
+
     def settle_drops(self, config: dict[str, Any] | None = None) -> list[str]:
         """Label the dropped files given to somebody else, and return the held ones.
 
@@ -1908,10 +1917,11 @@ class RawSpace(Space):
             from athenaeum.storage.loading import load_config
 
             config = load_config(facade._knowledge_root)
-        access = (config or {}).get("access")
-        if not access:
+        from athenaeum.config import resolve_access_drops
+
+        policy, drops = resolve_access_drops(config)
+        if not policy:
             return None
-        drops = access.get("drops") if isinstance(access, Mapping) else None
         if isinstance(drops, Mapping) and "default" in drops:
             owners = set(map(str, drops.values()))
         else:
@@ -2347,7 +2357,7 @@ class StorageFacade:
         """
         try:
             self._audit_row(caller, op, location, decision)
-        except Exception as exc:
+        except (OSError, local.LocalRefusal) as exc:  # the row could not be written
             local_owner = getattr(self._authorizer, "is_local_owner", None)
             if local_owner is None or not local_owner(caller):
                 raise

@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import json
 import logging
 import re
 import threading
@@ -94,7 +95,6 @@ from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
 from athenaeum.config import resolve_access_own_reads
-from athenaeum.hook_status import record_degradation
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
@@ -156,15 +156,31 @@ def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
 _LOST: dict[tuple[str, str], int] = {}
 
 
+def _record_lost(cache_dir: Path, detail: str) -> None:
+    """Leave the note ``doctor`` reads, in the hooks' degradation ledger. Never raises.
+
+    Written here because this layer may not import :mod:`athenaeum.hook_status`,
+    which reads it (``read_recent_events``).
+    """
+    row = {
+        "ts": datetime.now(UTC).isoformat(),
+        "hook": "access",
+        "event": "access_row_lost",
+        "detail": detail,
+    }
+    try:
+        local.ledger("hook_degradation", cache_dir=cache_dir).append_line(json.dumps(row) + "\n")
+    except (OSError, local.LocalRefusal):
+        pass
+
+
 def _note_lost(ledger: str, cache_dir: Path | str | None, why: str) -> None:
     """Count one lost row; at the first, warn and leave a note for ``doctor``."""
     key = (str(cache_dir), ledger)
     with _UNLOGGED_LOCK:
         count = _LOST[key] = _LOST.get(key, 0) + 1
     if count == 1:
-        record_degradation(
-            local.cache_root(cache_dir), "access", "access_row_lost", f"{ledger}: {why}"
-        )
+        _record_lost(local.cache_root(cache_dir), f"{ledger}: {why}")
 
 
 def _report_lost() -> None:
@@ -172,10 +188,9 @@ def _report_lost() -> None:
     with _UNLOGGED_LOCK:
         lost = dict(_LOST)
     for (cache_dir, ledger), count in lost.items():
-        _LOGGER.warning("%s: %d row(s) not written in this run", ledger, count)
-        record_degradation(
-            Path(cache_dir), "access", "access_row_lost", f"{ledger}: {count} row(s) in one run"
-        )
+        if ledger != "access decision log":  # _report_unlogged says that one
+            _LOGGER.warning("%s: %d row(s) not written in this run", ledger, count)
+        _record_lost(Path(cache_dir), f"{ledger}: {count} row(s) in one run")
 
 
 atexit.register(_report_lost)
