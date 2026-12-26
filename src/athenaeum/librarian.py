@@ -12091,13 +12091,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = _raw_res(ctx)
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
         ctx.raw_files = discover_raw_files(
-            _rstore,
-            ctx.config,
-            reader=_raw_reader,
-            unsupported=_unsupported,
-            location=_rloc,
-            raw_folder=_raw_folder(ctx),
+            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable

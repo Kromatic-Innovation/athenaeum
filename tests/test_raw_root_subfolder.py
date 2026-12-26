@@ -219,7 +219,8 @@ def test_a_ref_in_the_exempt_manifest_is_skipped_by_both_runs(
         root = _knowledge_root(tmp_path / name)
         mark_exempt(storage.facade_for(root), [_IN_FOLDER])
         refs, _keys = _compiled_refs(monkeypatch, root, root.joinpath("raw", *folder))
-        assert _DEEPER in refs
+        # A file of a source's subfolder has the ref "<source>/<name>".
+        assert "notes/20261201T000000Z-cccc3333.md" in refs
         assert _IN_FOLDER not in refs
 
 
