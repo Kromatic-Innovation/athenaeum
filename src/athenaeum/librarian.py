@@ -4288,11 +4288,7 @@ def process_one(
         result.matched = len(matched)
 
         for name, uid_or_name, fpath in matched:
-            if index.has_entity_format(fpath):
-                log.info("  T1 match (entity format): %s → %s", name, fpath.name)
-            else:
-                log.info("  T1 match (old format, skip): %s → %s", name, fpath.name)
-                result.skipped.append(name)
+            log.info("  T1 match: %s → %s", name, fpath.name)
 
         if dry_run:
             log.info(
@@ -4518,19 +4514,20 @@ def process_one(
                 )
             )
 
-        for name, uid_or_name, fpath in matched:
-            if index.has_entity_format(fpath):
-                actions.append(
-                    EntityAction(
-                        kind="update",
-                        name=name,
-                        entity_type="",
-                        tags=[],
-                        access="",
-                        existing_uid=uid_or_name,
-                        observations=raw.content[:2000],
-                    )
+        # Every match is an update, a page with no uid included: one that cannot
+        # be told apart is escalated, never dropped (athenaeum#4282).
+        for name, uid_or_name, _fpath in matched:
+            actions.append(
+                EntityAction(
+                    kind="update",
+                    name=name,
+                    entity_type="",
+                    tags=[],
+                    access="",
+                    existing_uid=uid_or_name,
+                    observations=raw.content[:2000],
                 )
+            )
 
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by
         # that page's own type/tags/uid -- the Tier-3 relevance gate, shared
@@ -12064,7 +12061,7 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
     if ctx.names_not_compared:
         fields["names_not_compared"] = str(ctx.names_not_compared)
     if blank_identity_pages():
-        fields["pages_skipped_blank_identity"] = str(blank_identity_pages())
+        fields["pages_with_unusable_identity"] = str(blank_identity_pages())
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields

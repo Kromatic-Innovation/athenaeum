@@ -772,19 +772,21 @@ def parse_frontmatter_selective(
 _BLANK_IDENTITY_PAGES: set[Path] = set()
 
 
-def has_blank_identity(path: Path, meta: dict) -> bool:
-    """Whether *meta* has ``uid:`` with no value, or ``aliases:`` that is no list.
+def identity_of(path: Path, meta: dict) -> tuple[str, list[str]]:
+    """The uid and aliases of a page to index it by, whatever its YAML holds.
 
-    Such a page is skipped with a warning and counted: it cannot be indexed, and
-    one page must not stop a run.
+    A uid that is no text reads as none and an alias as text. The page stays in
+    the index under its name, so a later mention finds it instead of creating a
+    second page; it is warned about once and counted.
     """
-    aliases = meta.get("aliases", [])
-    if meta.get("uid", "") is not None and isinstance(aliases, Iterable):
-        return False
-    if path not in _BLANK_IDENTITY_PAGES:
-        log.warning("skipping %s: uid: or aliases: has no value", path)
+    uid, aliases = meta.get("uid", ""), meta.get("aliases", [])
+    listed = isinstance(aliases, list) and all(a is None or isinstance(a, str) for a in aliases)
+    if (not isinstance(uid, str) or not (listed or isinstance(aliases, str))) and (
+        path not in _BLANK_IDENTITY_PAGES
+    ):
+        log.warning("%s: uid: or aliases: has no usable value; indexed without it", path)
         _BLANK_IDENTITY_PAGES.add(path)
-    return True
+    return uid if isinstance(uid, str) else "", aliases_of(meta)
 
 
 def blank_identity_pages() -> int:
@@ -3833,6 +3835,7 @@ class EntityIndex:
         #: whoever owns the run sets it, else the gate makes a memory-only one.
         self.name_vectors: Any = None
         self._by_uid: dict[str, Path] = {}
+        self._pages_named: dict[str, set[Path]] = {}
         self._entity_format_paths: set[Path] = set()
 
     def wiki_directory(self) -> Path:
@@ -3917,8 +3920,7 @@ class EntityIndex:
         name_raw = meta.get("name", "")
         if not name_raw:
             return None
-        if has_blank_identity(fpath, meta):
-            return None
+        uid_raw, aliases = identity_of(fpath, meta)
         # meta is dict[str, object] (arbitrary YAML-scalar values), but
         # uid/name are coerced to str at the frontmatter boundary (see
         # parse_frontmatter's identity-field coercion) — narrow here.
@@ -3934,18 +3936,6 @@ class EntityIndex:
         # explicit IndexEntry.type=None sentinel in _apply_record.
         page_type = resolve_page_type(meta)
 
-        aliases_raw = meta.get("aliases", [])
-        # Iterable (not list) preserves the pre-existing runtime
-        # behavior of tolerating any iterable (e.g. a bare string would
-        # iterate per-character); .lower() assumes str elements,
-        # same assumption the original code made.
-        assert isinstance(aliases_raw, Iterable)
-        aliases: list[str] = []
-        for alias in aliases_raw:
-            if alias:
-                assert isinstance(alias, str)
-                aliases.append(alias)
-
         record = PageIndexRecord(uid_raw, name_raw, page_type, tuple(aliases))
         return record, meta
 
@@ -3957,6 +3947,7 @@ class EntityIndex:
 
         entry = IndexEntry(uid or name, fpath, entry_type)
         self._set_name_key(name.lower(), entry)
+        self._pages_named.setdefault(name.lower(), set()).add(fpath)
         if uid:
             self.locator.check_uid_unique(uid, self._by_uid.get(uid), fpath)
             self._entities[uid] = meta
@@ -4019,7 +4010,19 @@ class EntityIndex:
 
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""
-        return self._by_uid.get(uid)
+        found = self._by_uid.get(uid)
+        if found is None:
+            # A page with no uid is indexed under its name, which is also the id
+            # :meth:`lookup` gives for it. With a second page of that name there
+            # is no telling which is meant, so neither is (athenaeum#4282).
+            entry = self._by_name.get(uid.lower())
+            if (
+                entry is not None
+                and entry.uid == uid
+                and len(self._pages_named.get(uid.lower(), ())) == 1
+            ):
+                return entry.path
+        return found
 
     def uid_pages(self) -> list[tuple[str, str, Path]]:
         """``(uid, name, path)`` of every indexed entity page."""
@@ -4047,6 +4050,7 @@ class EntityIndex:
             "name": entity.name,
         }
         self._by_uid[entity.uid] = path
+        self._pages_named.setdefault(entity.name.lower(), set()).add(path)
         self._entity_format_paths.add(path)
         for alias in entity.aliases:
             if alias:

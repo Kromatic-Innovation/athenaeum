@@ -183,6 +183,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     tier4_escalate,
     truncated_create_escalation,
+    unwritten_update_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
@@ -2025,11 +2026,7 @@ def process_batch_run(
             if st.hint_set.uids:
                 st.matched = [m for m in st.matched if m[1] not in st.hint_set.uids]
             for name, _uid, fpath in st.matched:
-                if index.has_entity_format(fpath):
-                    log.info("  T1 match (entity format): %s → %s", name, fpath.name)
-                else:
-                    log.info("  T1 match (old format, skip): %s → %s", name, fpath.name)
-                    st.skipped.append(name)
+                log.info("  T1 match: %s → %s", name, fpath.name)
 
             # Deterministic self-resolving-document guard (athenaeum#300 follow-up,
             # athenaeum#304): flag embedded self-confirmation claims BEFORE the
@@ -2500,19 +2497,18 @@ def process_batch_run(
                     observations=c.observations or st.raw.content[:2000],
                 )
             )
-        for name, uid_or_name, fpath in st.matched:
-            if index.has_entity_format(fpath):
-                st.actions.append(
-                    EntityAction(
-                        kind="update",
-                        name=name,
-                        entity_type="",
-                        tags=[],
-                        access="",
-                        existing_uid=uid_or_name,
-                        observations=st.raw.content[:2000],
-                    )
+        for name, uid_or_name, _fpath in st.matched:
+            st.actions.append(
+                EntityAction(
+                    kind="update",
+                    name=name,
+                    entity_type="",
+                    tags=[],
+                    access="",
+                    existing_uid=uid_or_name,
+                    observations=st.raw.content[:2000],
                 )
+            )
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``librarian.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
@@ -2625,9 +2621,8 @@ def process_batch_run(
                         _read_page_text(existing_path) if existing_path else None
                     )
                     if existing_path is None or existing_text is None:
-                        log.warning(
-                            "Could not find existing page for uid %s",
-                            action.existing_uid,
+                        st.address_escalations.append(
+                            unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                         )
                         continue
                     if not batch_write or merge_uid_counts.get(
@@ -3145,9 +3140,8 @@ def process_batch_run(
                 existing_path = index.get_by_uid(action.existing_uid or "")
                 page_text = _read_page_text(existing_path) if existing_path else None
                 if existing_path is None or page_text is None:
-                    log.warning(
-                        "Could not find existing page for uid %s",
-                        action.existing_uid,
+                    escalations.append(
+                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
                     continue
                 meta, existing_body = parse_frontmatter(page_text)
@@ -3703,9 +3697,6 @@ def _states_for_classify_handle(
         # bytes either transport would have produced.
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
-        for name, _uid, fpath in st.matched:
-            if not index.has_entity_format(fpath):
-                st.skipped.append(name)
         st.t2_id = custom_id
         states.append(st)
     return states, dropped
@@ -3775,16 +3766,20 @@ def _states_for_write_handle(
                 page_path = spec.get("page_path")
                 existing_body = spec.get("existing_body")
                 if action is None or not isinstance(page_path, str):
+                    st.retain_raw = True  # what it held cannot be said: keep the note
                     continue
                 page = Path(page_path)
                 page_text = _read_page_text(page)
                 if page_text is None:
                     log.warning(
-                        "collect: merge target %s is gone, dropping its result "
+                        "collect: merge target %s is gone, escalating its note "
                         "(%s, batch %s)",
                         page_path,
                         ref,
                         handle.batch_id,
+                    )
+                    st.address_escalations.append(
+                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
                     continue
                 # ``meta`` is re-parsed from the page rather than restored from

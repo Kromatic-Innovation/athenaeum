@@ -4539,6 +4539,28 @@ def tier3_entity_from_text(
     )
 
 
+def unwritten_update_escalation(
+    action: EntityAction, source_ref: str, note: str
+) -> EscalationItem:
+    """The escalation for an update whose page cannot be found or read (athenaeum#4282).
+
+    The raw file is removed once its pass returns, so this carries the whole note:
+    it is the only copy left.
+    """
+    log.warning("No page to update for %s; escalating the note from %s", action.name, source_ref)
+    return EscalationItem(
+        raw_ref=source_ref,
+        entity_name=action.name,
+        conflict_type="principled",
+        description=(
+            f"The page this note updates ({action.existing_uid or 'no id'}) could not be "
+            "found or read, or more than one page carries that name, so nothing was "
+            "written. The note follows in full so nothing is lost:\n\n"
+            f"{note.strip()}"
+        ),
+    )
+
+
 def truncated_create_escalation(
     action: EntityAction, source_ref: str
 ) -> EscalationItem:
@@ -7846,7 +7868,7 @@ def tier3_derive_actions(
 
                 text = None if existing_path is None else _read_page_text(existing_path)
                 if existing_path is None or text is None:
-                    log.warning("Could not find existing page for uid %s", action.existing_uid)
+                    escalations.append(unwritten_update_escalation(action, raw.ref, raw.content))
                     continue
 
                 meta, existing_body = parse_frontmatter(text)

@@ -81,7 +81,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from athenaeum.models import has_blank_identity, parse_frontmatter, resolve_page_type
+from athenaeum.models import identity_of, parse_frontmatter, resolve_page_type
 from athenaeum.storage import BackendKeyError, dir_view, local, scan_checks
 
 log = logging.getLogger(__name__)
@@ -151,17 +151,12 @@ class PersonRegistry:
                 continue
             if resolve_page_type(meta) != PERSON_TYPE:
                 continue
-            uid_raw = meta.get("uid", "")
             name_raw = meta.get("name", "")
-            if has_blank_identity(fpath, meta) or not uid_raw or not name_raw:
+            uid_raw, listed = identity_of(fpath, meta)
+            if not uid_raw or not name_raw:
                 continue
-            assert isinstance(uid_raw, str)
             assert isinstance(name_raw, str)
-            aliases_raw = meta.get("aliases", [])
-            assert isinstance(aliases_raw, Iterable)
-            aliases = tuple(alias for alias in aliases_raw if alias)
-            for alias in aliases:
-                assert isinstance(alias, str)
+            aliases = tuple(listed)
 
             entry = PersonRegistryEntry(uid=uid_raw, path=fpath, name=name_raw, aliases=aliases)
             self._by_uid[uid_raw] = entry
