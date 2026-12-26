@@ -761,7 +761,11 @@ exits 4, `status`, `doctor` and the session-start notice say the log is damaged,
 and `reseal --apply` restores `start` and appends a row recording it. Restart the
 older process first. The archived files are checked by the sha256 of each
 compressed file as it lies, against the list the removal row covers; they are not
-unpacked. `verify --archived` is the full read. If any of them disagrees, the chain is broken as for any
+unpacked. `verify --archived` is the full read, and is what shows an archive with
+wrong contents. A removal row the head record has not reached is not accepted.
+The dry run prints the rows removed, by kind, and when; stop there if the log was
+not archived then. Remote callers stay allowed while only the note is missing,
+since rows are still recorded and sealed. If any of them disagrees, the chain is broken as for any
 removal. A dropped segment has no archive file, so there the other three decide.
 
 ### A torn line

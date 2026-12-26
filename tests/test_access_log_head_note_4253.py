@@ -73,7 +73,10 @@ def test_the_note_is_named_and_restored(
     before = (cache / "access-decisions" / "main.jsonl").read_bytes()
     capsys.readouterr()
     assert _log_cli(cache, "reseal") == 0
-    assert "would restore" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "would restore" in said and "Stop here if you did not archive" in said
+    kind = "DROPPED" if mode == "drop" else "archived"
+    assert f"seq 1-{removed} {kind}" in said and "newest removal recorded 2" in said
     assert (cache / "access-decisions" / "main.jsonl").read_bytes() == before
     assert _log_cli(cache, "reseal", "--apply") == 0
     assert _head().get().value["start"][0] == removed
@@ -168,3 +171,55 @@ def test_any_disagreement_stays_broken(cache: Path, harm: Any) -> None:
     assert (result.ok, result.head_note_lost) == (False, False)
     assert reseal_chain(cache_dir=cache, apply=True).head_start == 0
     assert "start" not in _head().get().value
+
+
+@pytest.mark.parametrize("mode", ["drop", "archive"])
+def test_a_removal_row_the_head_record_has_not_reached_is_refused(
+    cache: Path, mode: str
+) -> None:
+    for _ in range(6):
+        _row(cache)
+    log = audit_mod.Segments(cache, "main")
+    lines = log.active().path.read_bytes().splitlines(keepends=True)
+    third, newest = json.loads(lines[2]), json.loads(lines[-1])
+    end = third["seq"], audit_mod._hash(third)
+    packed = gzip.compress(b"".join(lines[:3]))
+    entry = {
+        "name": log.name(1),
+        "first_seq": 1,
+        "start_hash": audit_mod.GENESIS,
+        "last_seq": end[0],
+        "last_hash": end[1],
+        "newest": third["ts"],
+        "mode": mode,
+    }
+    if mode == "archive":
+        target = log.archive(entry["name"])
+        target.path.parent.mkdir(parents=True, exist_ok=True)
+        target.path.write_bytes(packed)
+        entry["sha256"] = target.digest()
+    manifest: dict[str, Any] = log.manifest()
+    manifest.update(start=list(end), archives=[entry])
+    log._state().put(manifest, expect=local.ANY)
+    forged = audit_mod._maintenance_row(
+        (newest["seq"], audit_mod._hash(newest)),
+        resource=f"access-log:archive/{mode}/{entry['name']}/-",
+        reason_ref=audit_mod._witness(*end),
+        store_id=audit_mod._list_digest([entry]),
+    )
+    log.active().path.write_bytes(
+        b"".join(lines[3:]) + audit_mod._canonical(forged).encode("ascii") + b"\n"
+    )
+    result = verify_chain(cache_dir=cache)
+    assert (result.ok, result.head_note_lost) == (False, False)
+    assert reseal_chain(cache_dir=cache, apply=True).head_start == 0
+    assert not verify_chain(cache_dir=cache).ok
+
+
+@pytest.mark.parametrize("harm", [_missing_archive, _first_row_gone])
+def test_doctor_never_advises_an_apply_that_would_do_nothing(cache: Path, harm: Any) -> None:
+    _archived(cache)
+    _old_append(cache)
+    harm(cache)
+    checked = check_access_log(cache)
+    assert checked.status == "fail" and "--apply" not in str(checked.fix)

@@ -255,10 +255,15 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
         verb = "restored" if result.applied else "would restore"
         print(
             f"chain {result.chain}: the head record lost its archive note, written by an "
-            f"older version; {verb} it (rows through seq {result.head_start} were archived)"
+            f"older version; {verb} it"
         )
+        print(f"  rows removed before the log as it stands: {'; '.join(result.removed_rows)}")
+        print(f"  newest removal recorded {result.removed_at}")
         if not result.applied:
-            print("Restart the older process first, then re-run with --apply.")
+            print(
+                "Stop here if you did not archive the log then. Otherwise restart the "
+                "older process, then re-run with --apply."
+            )
     if not result.rows:
         if result.torn or result.applied or result.head_start:
             return 0

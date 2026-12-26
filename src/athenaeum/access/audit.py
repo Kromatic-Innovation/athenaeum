@@ -1256,16 +1256,15 @@ def _starts_past(manifest_start: tuple[int, str], sealed_start: tuple[int, str])
     return past or seq > sealed_start[0]
 
 
-def _recorded_for(log: Segments, start: tuple[int, str]) -> str | None:
-    """What the newest retained row recording the removal through *start* says."""
+def _recorded_for(log: Segments, start: tuple[int, str]) -> dict[str, Any] | None:
+    """The newest retained row recording the removal through *start*."""
     needle = _witness(*start).encode("ascii")
     for line in log.iter_lines_reversed():
         if needle not in line:
             continue
-        rows = filter(None, map(_strict_row, _row_lines(line)))
-        recorded = next(filter(None, (_witnessed(r, start) for r in rows)), None)
-        if recorded is not None:
-            return recorded
+        for row in filter(None, map(_strict_row, _row_lines(line))):
+            if _witnessed(row, start) is not None:
+                return row
     return None
 
 
@@ -1298,7 +1297,14 @@ def _lost_start(
         first = _strict_row(next(iter(_row_lines(line)), b""))
         if first is None or (first["seq"], first["prev"]) != (start[0] + 1, start[1]):
             return None
-        if _recorded_for(log, start) != _list_digest(archives):
+        removal = _recorded_for(log, start)
+        # a row the head record has not reached proves nothing: anyone can append one
+        if removal is None or removal["seq"] > stored.value["seq"]:
+            return None
+        if _witnessed(removal, start) != _list_digest(archives):
+            return None
+        kept = [entry["name"] for entry in archives if entry.get("mode") != "drop"]
+        if not all(log.archive(name).present() for name in kept):
             return None
         if read_archive and _archive_files_problem(log, manifest) is not None:
             return None
@@ -1307,21 +1313,41 @@ def _lost_start(
         return None
 
 
+def _removed_ranges(archives: list[dict[str, Any]]) -> tuple[str, ...]:
+    """``seq a-b archived`` or ``seq a-b DROPPED`` for each run of one kind."""
+    runs: list[tuple[str, int, int]] = []
+    for entry in archives:
+        kind = "DROPPED" if entry.get("mode") == "drop" else "archived"
+        if runs and runs[-1][0] == kind:
+            runs[-1] = kind, runs[-1][1], entry["last_seq"]
+        else:
+            runs.append((kind, entry["first_seq"], entry["last_seq"]))
+    return tuple(f"seq {first}-{last} {kind}" for kind, first, last in runs)
+
+
 def _restore_start(
     chain: str, cache_dir: Path | str | None, *, apply: bool, principal: object
-) -> int:
-    """The seq the head record lost, restored with *apply*; 0 when it lost none."""
+) -> dict[str, Any] | None:
+    """What the head record's lost note covers, restored with *apply*: the Reseal
+    fields describing it, or ``None`` when it lost none."""
     if not verify_chain(chain, cache_dir=cache_dir).head_note_lost:
-        return 0
+        return None
     with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
         with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
             if nested:
                 raise AuditUnwritable("the re-seal interrupted an append; run it again")
             start = _lost_start(chain, cache_dir, read_archive=True)
             if start is None:
-                return 0
+                return None
+            log = Segments(cache_dir, chain)
+            removal = _recorded_for(log, start)
+            covers = {
+                "head_start": start[0],
+                "removed_rows": _removed_ranges(log.manifest()["archives"]),
+                "removed_at": removal["ts"] if removal is not None else "",
+            }
             if not apply:
-                return start[0]
+                return covers
             tail, record, problem, torn = _check_tail(chain, cache_dir, use_cursor=False)
             if problem is not None or torn or tail != record:
                 raise AuditUnwritable("the log changed during the re-seal; run it again")
@@ -1336,7 +1362,29 @@ def _restore_start(
             led.append_line(_canonical(marker) + "\n")
             _save_head(chain, cache_dir, marker, start=start)
             _forget_positions(chain, cache_dir)
-    return start[0]
+    return covers
+
+
+def _unreached_removal(chain: str, cache_dir: Path | str | None) -> str | None:
+    """Why a re-seal must not run: the only row backing the manifest's start is one
+    the head record has not reached. Sealing it would make it evidence."""
+    try:
+        with held_lock("access_decision_lock", cache_dir=cache_dir):
+            record = _record(chain, cache_dir)
+            log = Segments(cache_dir, chain)
+            begins = log.manifest()["start"]
+            start = begins[0], begins[1]
+            if record is None or not _starts_past(start, _head_start(chain, cache_dir)):
+                return None
+            row = _recorded_for(log, start)
+    except Exception:  # noqa: BLE001 - the re-seal reports what it cannot read
+        return None
+    if row is None or row["seq"] <= record[0]:
+        return None
+    return (
+        f"the row at seq {row['seq']} recording a removal is past the head record, "
+        "so nothing vouches for it"
+    )
 
 
 def reseal_would_repair(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> bool:
@@ -1537,7 +1585,8 @@ def _may_advance(
         manifest = log.manifest()
         sealed_start = _head_start(chain, cache_dir)
         start = manifest["start"][0], manifest["start"][1]
-        recorded = _recorded_for(log, start) if start[0] else None
+        row = _recorded_for(log, start) if start[0] else None
+        recorded = _witnessed(row, start) if row is not None else None
     problem = _start_problem(manifest, sealed_start, recorded)
     if problem is not None:
         return problem
@@ -2094,7 +2143,12 @@ def log_status(
     sealed = max(record[0], 0) if record is not None else 0
     if problem is not None:
         return LogStatus(
-            "broken", sealed, problem=problem, torn=torn, refuses=refuses, head_note_lost=lost
+            "broken",
+            sealed,
+            problem=problem,
+            torn=torn,
+            refuses=refuses,
+            head_note_lost=lost and problem == _HEAD_NOTE_LOST,
         )
     behind = _unsealed_rows(tail, record) if record is not None or not torn else tail[0]
     state = "unsealed" if behind >= 2 or torn else "sealed"
@@ -2168,8 +2222,11 @@ class Reseal:
     broken_segments: tuple[str, ...] = ()
     #: Whole JSON values (none of them a row) among the removed bytes.
     removed_values: int = 0
-    #: The seq the head record's lost archive note ends at, restored by ``apply``.
+    #: The seq the head record's lost archive note ends at, restored by ``apply``,
+    #: the rows it covers by kind, and when the newest removal was recorded.
     head_start: int = 0
+    removed_rows: tuple[str, ...] = ()
+    removed_at: str = ""
 
 
 def reseal_chain(
@@ -2185,17 +2242,20 @@ def reseal_chain(
     (athenaeum#4199), by appending a ``resource="access-log:repair"`` row and
     saving the head record with it. Every other disagreement is left as it is.
     """
+    refusal = _unreached_removal(chain, cache_dir)
+    if refusal is not None:
+        return Reseal(chain, False, problem=refusal)
     found = _reseal_rows(chain, cache_dir=cache_dir, apply=apply, principal=principal)
     if not found.ok:
         return found
     who = _key("principal", principal)
     try:
-        start = _restore_start(chain, cache_dir, apply=apply, principal=who)
+        covers = _restore_start(chain, cache_dir, apply=apply, principal=who)
     except Exception as exc:
         raise AuditUnwritable(f"the re-seal was not completed: {type(exc).__name__}") from exc
-    if not start:
+    if covers is None:
         return found
-    return replace(found, head_start=start, applied=found.applied or apply)
+    return replace(found, applied=found.applied or apply, **covers)
 
 
 def _reseal_rows(

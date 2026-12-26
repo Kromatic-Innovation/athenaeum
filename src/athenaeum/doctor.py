@@ -2429,7 +2429,8 @@ def check_access_log(cache_dir: Path) -> CheckResult:
             "fail",
             f"the access decision log is broken: {status.problem}. An athenaeum process "
             "from a release without log archiving is still writing; restart it",
-            fix="restart that process, then run `athenaeum access log reseal --apply`",
+            fix="restart that process, then run `athenaeum access log reseal`: it shows "
+            "what was removed, and offers the repair only when the rest agrees",
         )
     if status.state == "broken":
         return CheckResult(
