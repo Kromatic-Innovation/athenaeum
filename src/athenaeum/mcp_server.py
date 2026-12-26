@@ -55,7 +55,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.access.filing import FILING_RIGHTS
 from athenaeum.config import (
     resolve_cache_dir,
     resolve_person_registry_root,
@@ -1124,7 +1123,6 @@ def entity_read(
     cache_dir: Path | None = None,
     sensitive_reads: bool = True,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    may_file: bool = False,
     contacts_pinned_off: bool = False,
 ) -> str:
     """Read one entity's page by uid, with excluded-field inclusion gated by a flag.
@@ -1273,8 +1271,7 @@ def entity_read(
         vault_read_allowed,
         pinned_off=contacts_pinned_off,
     )
-    looks_up = not contacts_withheld or may_file
-    if looks_up and cache_dir is not None and is_excluded(surface_class, config):
+    if not contacts_withheld and cache_dir is not None and is_excluded(surface_class, config):
         from athenaeum.identity_resolution import prepare_excluded_index
 
         excluded_index = prepare_excluded_index(
@@ -1296,7 +1293,6 @@ def entity_read(
         usage_classes=usage_classes,
         entity_index=entity_index,
         contacts_withheld=contacts_withheld,
-        disclose_do_not_email=may_file,
     )
     if result is None:
         return json.dumps(
@@ -6398,28 +6394,12 @@ def create_server(
             vault_read_allowed=(
                 _new_vault_gate("read_entity") if include_sensitive_value else None
             ),
-            may_file=_may_file(),
             contacts_pinned_off=_contacts_pinned_off(),
         )
 
     def _contacts_pinned_off() -> bool:
         """Whether this server resolves no contact detail for a remote call."""
         return remote_policy is not None and not remote_policy.sensitive_reads and _over_http()
-
-    def _may_file() -> bool:
-        """Whether this call's caller may add to the store: ``write`` or ``propose``."""
-        caller = _current_caller()
-        if caller is None:
-            return False
-        held = _access.listing_rights(_tool_authorizer, caller)
-        if held is not None:
-            return bool(held & FILING_RIGHTS)
-        if serve_auth is None:
-            return True
-        from fastmcp.server.dependencies import get_access_token
-
-        token = get_access_token()
-        return token is not None and serve_auth.write_scope in token.scopes
 
     read_entity.__doc__ = read_entity_tool_docstring()
     _register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)(read_entity)

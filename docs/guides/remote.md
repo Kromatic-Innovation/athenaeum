@@ -827,11 +827,13 @@ Without the right:
 - `recall` of an exact email address, or of another handle, answers from the wiki
   alone. An address that only a contact record holds is answered exactly as an
   unknown one.
-- `read_entity` says `contact_details_withheld: true` and nothing about a record: no
-  value, field name, count or record name, the same whether or not there is one. A
-  `do_not_email` mark that the page itself carries is reported as page content. One
-  that only the record carries is reported, as `marked` alone, to a caller who holds
-  `write` or `propose`.
+- `read_entity` says `contact_details_withheld: true` and looks up no record: no
+  value, field name, count or record name, and the same work whether or not there
+  is one. A `do_not_email` mark is reported when the page carries it. The nightly
+  run copies a record's mark onto the entity's page (`do_not_email: true`, with no
+  reason, date or source); an entity with no page has no mark to show, and taking a
+  mark off a record does not take it off the page. Send checks that may read the
+  records read them as before.
 
 Page text is not a contact record. An address written in the body of a page the caller
 may read is found as before.

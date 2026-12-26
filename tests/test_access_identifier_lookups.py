@@ -169,16 +169,34 @@ def test_an_entity_read_says_only_that_contact_details_are_withheld(
     assert with_record["do_not_email"]["marked"] is False
 
 
-@pytest.mark.parametrize(
-    "rights, marked", [(None, True), (["read", "propose"], True), (["read"], False)]
-)
-def test_the_do_not_email_fact_reaches_a_caller_who_may_file(
+def _marked(knowledge: Path) -> None:
+    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
+    record.write_text(
+        "---\nuid: p001\npii: true\nemails:\n  - p1@example.org\n"
+        'do_not_email: "asked at p1@example.org"\n---\n',
+        encoding="utf-8",
+    )
+
+
+def _copy_marks(tmp_path: Path, knowledge: Path) -> None:
+    from athenaeum import librarian
+    from tests.test_librarian_run_phases import _make_ctx
+
+    config = _person_config()
+    _store(tmp_path, config)
+    ctx = _make_ctx(tmp_path, knowledge_root=knowledge)
+    ctx.config = config
+    with acting_as(access.context.cli()):
+        librarian._run_do_not_email_copy_phase(ctx)
+
+
+@pytest.mark.parametrize("rights", [None, ["read"]], ids=["may-file", "read-only"])
+def test_a_record_mark_is_shown_from_the_page_and_no_record_is_opened(
     tmp_path: Path,
     issuer: _FakeIssuer,
     _no_ambient_serve_auth_env: Any,
     monkeypatch: pytest.MonkeyPatch,
     rights: list[str] | None,
-    marked: bool,
 ) -> None:
     from tests import test_access_scan_rows as rows
 
@@ -187,21 +205,54 @@ def test_the_do_not_email_fact_reaches_a_caller_who_may_file(
         config["access"]["roles"]["remote"] = rights
         monkeypatch.setattr(rows, "_person_config", lambda: config)
     knowledge = _knowledge(tmp_path)
-    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
-    record.write_text(
-        "---\nuid: p001\npii: true\nemails:\n  - p1@example.org\n"
-        'do_not_email: "asked at p1@example.org"\n---\n',
-        encoding="utf-8",
-    )
+    _marked(knowledge)
+    _copy_marks(tmp_path, knowledge)
     app = _server(tmp_path, knowledge, issuer)
+
+    def opened(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a contact record was opened")
+
+    monkeypatch.setattr(pii, "read_bounce_record", opened)
 
     error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
 
     assert error is False, text
     state = json.loads(text)["do_not_email"]
-    assert state["marked"] is marked
-    assert (state["reason"], state["source"], state["surface"]) == (None, None, None)
+    assert state["marked"] is True
+    assert (state["reason"], state["observed_at"]) == (None, None)
     assert KNOWN not in text
+
+
+def test_the_copy_of_a_mark_is_a_page_change_made_once(tmp_path: Path) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    pages = sorted((knowledge / "wiki").glob("p*.md"))
+    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
+    kept = record.read_bytes()
+
+    _copy_marks(tmp_path, knowledge)
+    once = [page.read_text(encoding="utf-8") for page in pages]
+    _copy_marks(tmp_path, knowledge)
+
+    assert [page.read_text(encoding="utf-8") for page in pages] == once
+    assert ["do_not_email: true" in text for text in once] == [False, True, False]
+    assert "asked at" not in once[1] and "do_not_email_" not in once[1]
+    assert record.read_bytes() == kept  # the send guards read it as before
+
+
+def test_the_engine_still_reads_a_mark_from_the_record(tmp_path: Path) -> None:
+    knowledge = _knowledge(tmp_path)
+    _marked(knowledge)
+    store = _store(tmp_path, _person_config())
+
+    with acting_as(access.context.cli()):
+        found = identity_resolution.resolve_handle_query(
+            store, store, KNOWN, config=_person_config(), with_pii=True
+        )
+
+    assert found is not None
+    assert [v.do_not_email.marked for v in found.contact_values] != []
+    assert all(v.do_not_email.marked for v in found.contact_values)
 
 
 def test_a_caller_who_may_read_the_records_resolves_as_before(

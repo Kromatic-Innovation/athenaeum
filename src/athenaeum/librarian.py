@@ -98,6 +98,7 @@ from typing import Any, Callable, ParamSpec, TypeVar
 from athenaeum import (
     batch_state,
     entity_resolution,
+    pii,
     pii_attribution,
     push_state,
     raw_screening,
@@ -10433,6 +10434,64 @@ def _entity_page_type(entity_path: Path | None) -> str:
     return str(meta.get("type") or "").strip()
 
 
+def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
+    """Put each record's do-not-email mark on the entity's own page (athenaeum#4229).
+
+    A served caller with no right to the records reads the mark from the page, so a
+    mark only a record holds is copied there: ``do_not_email: true``, and no reason,
+    date or source. A page already marked is left as it is, so a second run changes
+    nothing. A record with no page has no mark to show. The record keeps its mark,
+    which the send guards read as before; taking a mark off is not copied.
+    """
+    wiki_at = _wiki_res(ctx)
+    surface = pii.surface_class_for_page_class("person", ctx.config)
+    if not surface or not _storage.is_excluded(surface, ctx.config):
+        return  # the records are the pages
+    contacts_root = _storage.records_root_for_read(
+        wiki_at.store, ctx.config, surface_class=surface
+    )
+    index: EntityIndex | None = None
+    once: dict[Any, Any] = {}  # looking for marks is one scan of the records
+    for record in pii.iter_contact_records(contacts_root):
+        with _storage.scan_checks(once):
+            meta = pii.read_bounce_record(record)
+        uid = str(meta.get("uid") or "").strip()
+        if not uid or not pii.do_not_email_state(meta).marked:
+            continue
+        if index is None:
+            index = load_entity_index(
+                wiki_at.store,
+                resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+                reader=ctx.content_reader(),
+                location=wiki_at.location,
+            )
+        page = index.get_by_uid(uid)
+        if page is None or not _path_exists(page):
+            continue
+        page_meta, body = parse_frontmatter(_read_text(page))
+        if not page_meta or pii.do_not_email_state(None, page_meta).marked:
+            continue
+        merged = {**page_meta, pii.DO_NOT_EMAIL_FIELD: True, "updated": date.today().isoformat()}
+        try:
+            validate_wiki_meta(merged, config=ctx.config)
+            if not ctx.dry_run:
+                require_writable_path(
+                    page,
+                    ctx.knowledge_root,
+                    ctx.config,
+                    op="do-not-email mark",
+                )
+                _write_page_text(page, render_frontmatter(merged) + "\n" + body)
+        except (ReadOnlySurfaceError, ValueError, OSError) as exc:
+            log.warning(
+                "do-not-email: the mark was not copied to the page of uid %s: %s",
+                uid,
+                type(exc).__name__,
+            )
+            continue
+        log.info("do-not-email: marked the page of uid %s", uid)
+
+
 def _run_correction_phase(ctx: RunContext) -> None:
     """Field-correction fast path (issue athenaeum#797, `docs/design/field-corrections.md`).
 
@@ -16315,6 +16374,10 @@ def _run_pipeline(
     # LLM-free; the discovery that feeds classify skips raw/_stores/.
     if not narrow:
         _timed_phase(ctx, "store_intake", _run_store_intake_phase)
+
+    # Phase: athenaeum#4229 -- a record's do-not-email mark onto the entity's page.
+    if not narrow:
+        _timed_phase(ctx, "do_not_email_copy", _run_do_not_email_copy_phase)
 
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
     # phase below (`_run_entity_tier_phase`), not as its own standalone

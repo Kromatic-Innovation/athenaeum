@@ -6885,15 +6885,13 @@ def read_entity(
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     contacts_withheld: bool = False,
-    disclose_do_not_email: bool = False,
 ) -> EntityRead | None:
     """Read one entity's wiki page, with excluded data gated by *include_excluded*.
 
     With *contacts_withheld* the caller has no right to the records behind the entity
-    (athenaeum#4229): the result is the same whether or not there is a record, with no
-    value, count or record name, and the caller says that contact details are withheld.
-    *disclose_do_not_email* then still reports that the entity is marked do-not-email,
-    and nothing else about the mark that came from a record.
+    (athenaeum#4229): no record is looked up or opened, so the result, the work done
+    and the rows written are the same whether or not there is one. A do-not-email mark
+    is then the page's own (the librarian copies a record's mark onto its page).
 
     The entity-class-generic form of the person-shaped read that preceded it
     (issue athenaeum#883; the ``read_person`` wrapper itself was removed in
@@ -6995,8 +6993,7 @@ def read_entity(
     """
     if contacts_withheld:
         include_excluded = False
-        if not disclose_do_not_email:
-            excluded_index = None
+        excluded_index = None
     if include_excluded:
         # athenaeum#3170: with undeclared vault data a field the read was never
         # told about cannot be told apart from an absent one, so refuse.
@@ -7013,7 +7010,7 @@ def read_entity(
         if record_path is None and _normalize_frontmatter_uid(uid):
             with internal_listing():  # whether the index named any record at all
                 stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
-    if (excluded_index is None or stale) and not (contacts_withheld and not disclose_do_not_email):
+    if (excluded_index is None or stale) and not contacts_withheld:
         contacts_root = storage.records_root_for_read(
             store, config, surface_class=surface_class
         )
@@ -7044,10 +7041,6 @@ def read_entity(
     if read is None:
         return _vault_page_read(uid, store, include_excluded, config)
     if contacts_withheld:
-        # A mark the page itself carries is page content and is reported as it is.
-        state = do_not_email_state(None, read.frontmatter)
-        if not state.marked and disclose_do_not_email and read.do_not_email.marked:
-            state = DoNotEmailState(marked=True)
         return replace(
             read,
             redactions=(),
@@ -7056,7 +7049,7 @@ def read_entity(
             validity={},
             sections={},
             section_redactions=(),
-            do_not_email=state,
+            do_not_email=do_not_email_state(None, read.frontmatter),
         )
     return read
 
