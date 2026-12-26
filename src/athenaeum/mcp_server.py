@@ -1316,7 +1316,7 @@ def entity_read(
         # athenaeum#4295: over the wiki folder itself the registry holds only pages the
         # index above has already looked among, and building it parses every page.
         registry_root = resolve_person_registry_root(knowledge_path, config)
-        wiki_pages = local.probe(knowledge_store.directory("wiki")).resolved
+        wiki_pages = local.probe(entity_index.locator.wiki_root).resolved
         entry = (
             None
             if local.probe(registry_root).resolved == wiki_pages

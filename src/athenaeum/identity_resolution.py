@@ -85,7 +85,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -861,19 +861,23 @@ def warm_record_indexes(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
     *,
+    surfaces: Sequence[Any],
+    reader: ContentReader,
     cache_dir: Path,
     stop: Callable[[], bool] | None = None,
     records: bool = True,
 ) -> None:
     """Build the persisted indexes uid look-ups read, before a caller waits on one.
 
-    For ``reindex`` and server start (athenaeum#4295). Only what changed is parsed, no
+    For ``reindex`` and server start (athenaeum#4295). *surfaces* and *reader* are the
+    extra indexed surfaces and the page reader a look-up would use. Only what changed is parsed, no
     erasure key is created, and nothing new is read once *stop* answers true. A failure
     is logged and leaves the look-up to read for itself, as it did before. *records*
     false leaves the excluded locations closed, for a server that looks up no record.
     """
     from athenaeum import contact_index_cache, entity_index_cache
     from athenaeum.erasure import key_source_from_config
+    from athenaeum.request_context import internal_listing
 
     def skipped(path: Path, exc: Exception) -> None:
         log.warning("index warm-up: a file was passed over (%s)", type(exc).__name__)
@@ -890,12 +894,11 @@ def warm_record_indexes(
             )
 
     def pages() -> None:
-        root = store.directory()
         entity_index_cache.page_records(
             store,
             cache_dir,
-            storage.resolve_locator_surfaces(root, config),
-            reader=storage.content_reader_for(root, config),
+            surfaces,
+            reader=reader,
             stop=stop or (lambda: False),
             skipped=skipped,
         )
@@ -903,7 +906,9 @@ def warm_record_indexes(
     builds = [("record", contacts)] if records else []
     for name, build in [*builds, ("page", pages)]:
         try:
-            build()
+            # No value leaves: what is built is what a look-up would build for itself.
+            with internal_listing():
+                build()
         except Exception as exc:  # noqa: BLE001 - an optimisation, never fails its caller
             log.warning("index warm-up: the %s index was not built (%s)", name, type(exc).__name__)
 
@@ -912,6 +917,8 @@ def start_warming_record_indexes(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
     *,
+    surfaces: Sequence[Any],
+    reader: ContentReader,
     cache_dir: Path,
     seconds: float = 120.0,
     records: bool = True,
@@ -920,20 +927,18 @@ def start_warming_record_indexes(
 
     A server's start: it serves at once, and a look-up that arrives first reads for itself.
     """
-    from athenaeum import access
-    from athenaeum.request_context import acting_as
-
     deadline = time.monotonic() + seconds
 
     def run() -> None:
-        with acting_as(access.context.scheduled()):
-            warm_record_indexes(
-                store,
-                config,
-                cache_dir=cache_dir,
-                stop=lambda: time.monotonic() >= deadline,
-                records=records,
-            )
+        warm_record_indexes(
+            store,
+            config,
+            surfaces=surfaces,
+            reader=reader,
+            cache_dir=cache_dir,
+            stop=lambda: time.monotonic() >= deadline,
+            records=records,
+        )
 
     thread = threading.Thread(
         target=contextvars.copy_context().run,

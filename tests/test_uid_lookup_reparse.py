@@ -226,6 +226,17 @@ def test_a_look_up_of_a_uid_with_no_page_parses_no_unchanged_page(
 # -- built before a caller waits ---------------------------------------------------------
 
 
+def _warm(store: Any, tmp_path: Path, cache: Path, **kwargs: Any) -> None:
+    identity_resolution.warm_record_indexes(
+        store,
+        _person_config(),
+        surfaces=[],
+        reader=storage.content_reader_for(tmp_path / "knowledge", _person_config()),
+        cache_dir=cache,
+        **kwargs,
+    )
+
+
 def _first_read_parses(
     store: Any, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[list[str], list[str]]:
@@ -253,7 +264,7 @@ def test_the_warm_up_builds_both_indexes(
     store, _knowledge, _records = _corpus(tmp_path)
     cache = tmp_path / "cache"
     with acting_as(access.context.cli()):
-        identity_resolution.warm_record_indexes(store, _person_config(), cache_dir=cache)
+        _warm(store, tmp_path, cache)
 
     records, pages = _first_read_parses(store, cache, monkeypatch)
 
@@ -267,9 +278,7 @@ def test_a_warm_up_out_of_time_parses_nothing_and_leaves_reads_right(
     cache = tmp_path / "cache"
     parsed = _parsed_records(monkeypatch)
     with acting_as(access.context.cli()):
-        identity_resolution.warm_record_indexes(
-            store, _person_config(), cache_dir=cache, stop=lambda: True
-        )
+        _warm(store, tmp_path, cache, stop=lambda: True)
 
     assert parsed == []
     records, _pages = _first_read_parses(store, cache, monkeypatch)
@@ -280,9 +289,7 @@ def test_a_warm_up_that_cannot_read_a_record_does_not_fail(tmp_path: Path) -> No
     store, _knowledge, records = _corpus(tmp_path)
     (records / "bad.md").write_bytes(b"---\nuid: \xff\n---\n")
     with acting_as(access.context.cli()):
-        identity_resolution.warm_record_indexes(
-            store, _person_config(), cache_dir=tmp_path / "cache"
-        )
+        _warm(store, tmp_path, tmp_path / "cache")
 
     assert list((tmp_path / "cache" / "contact-index").glob("*.json"))
 

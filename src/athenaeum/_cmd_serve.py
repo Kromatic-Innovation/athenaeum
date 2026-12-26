@@ -786,12 +786,20 @@ def _serve(args: argparse.Namespace) -> int:
         return _refuse_storage(target, linked_reason if linked_wiki else exc)
     # athenaeum#4295: build the record indexes now, so no caller waits on a cold one.
     from athenaeum.identity_resolution import start_warming_record_indexes
+    from athenaeum.storage import content_reader_for, resolve_locator_surfaces
 
     # A server that returns no sensitive value looks up no record, so it opens none.
     pinned_off = (
         transport == "http" and remote_policy is not None and not remote_policy.sensitive_reads
     )
-    start_warming_record_indexes(store, cfg, cache_dir=cache_dir, records=not pinned_off)
+    start_warming_record_indexes(
+        store,
+        cfg,
+        surfaces=resolve_locator_surfaces(target, cfg),
+        reader=content_reader_for(target, cfg),
+        cache_dir=cache_dir,
+        records=not pinned_off,
+    )
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL
