@@ -22,6 +22,7 @@ from tests.evals.live_probe import TRIALS_PER_PAIR, ProbeClient, Trial
 from tests.evals.test_comparator_conflict_eval import (
     CONTRADICTION_PAIRS,
     PERMISSION_PAIRS,
+    assert_contradictions,
     assert_no_question,
     assert_question,
     run_comparator_group,
@@ -174,3 +175,14 @@ def test_the_supplied_first_answer_reaches_the_order_check(
 
     assert all(t.passed is passes for t in trials)
     assert all("order_check=" in t.detail for t in trials)
+
+
+@pytest.mark.parametrize("misses, passes", [(0, True), (2, True), (3, False), (15, False)])
+def test_the_contradiction_group_allows_two_misses_and_no_more(misses: int, passes: bool) -> None:
+    trials = [Trial("p", number >= misses, "o", "") for number in range(195)]
+
+    if passes:
+        assert_contradictions(trials)
+    else:
+        with pytest.raises(AssertionError):
+            assert_contradictions(trials)
