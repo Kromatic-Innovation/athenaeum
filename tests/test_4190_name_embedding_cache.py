@@ -1515,7 +1515,13 @@ def test_doctor_does_not_pass_a_name_check_it_could_not_read(
             (wiki / name).write_text("{not json")
             damaged = check_name_comparison(store)
             assert (damaged.status, name in damaged.detail) == ("warn", True)
+            for wrong in ("[]", '{"files": []}', '{"files": {"a.md": 2}}'):
+                (wiki / name).write_text(wrong)
+                assert check_name_comparison(store).status == "warn", wrong
             (wiki / name).unlink()
+            (wiki / name).mkdir()
+            assert check_name_comparison(store).status == "warn"
+            (wiki / name).rmdir()
         monkeypatch.setattr("athenaeum.storage.wiki_dir.DirView._access", refused)
         with pytest.raises(storage.AccessDenied):
             check_name_comparison(store)

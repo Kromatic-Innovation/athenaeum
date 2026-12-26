@@ -212,14 +212,19 @@ def _read_manifest(
     try:
         found = dir_view(wiki_dir).files.read_versioned(name)
     except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError) as exc:
-        if strict and isinstance(exc, AccessDenied):
-            raise
+        if strict:
+            if isinstance(exc, AccessDenied):
+                raise
+            raise ValueError(f"{name} cannot be opened") from exc
         with _LOADED_LOCK:
             _LOADED.pop(key, None)
         return None
     with _LOADED_LOCK:
         _LOADED[key] = None if found is None else found[1]
     if found is None:
+        # A folder in the file's place reads as nothing there.
+        if strict and dir_view(wiki_dir / name).present():
+            raise ValueError(f"{name} is not a file")
         return None
     try:
         data = json.loads(found[0].decode("utf-8"))
@@ -227,8 +232,10 @@ def _read_manifest(
         if strict:
             raise
         return None
-    if strict and not (isinstance(data, dict) and isinstance(data.get("files"), dict)):
-        raise ValueError(f"{name} holds no list")
+    if strict:
+        files = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(files, dict) or not all(isinstance(e, dict) for e in files.values()):
+            raise ValueError(f"{name} holds no list")
     return data
 
 
@@ -498,7 +505,7 @@ def check_manifest(store: StorageFacade, name: str) -> None:
     """Raise when manifest *name* cannot be read; the loaders call that empty.
 
     :class:`~athenaeum.storage.AccessDenied` for a refused read, ``ValueError``
-    for a file that is there but holds no list.
+    for a file that cannot be opened or holds no list of entries.
     """
     _read_manifest(store, name, strict=True)
 
