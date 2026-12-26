@@ -684,17 +684,10 @@ def _is_recall_inactive(meta: dict[str, Any] | None, as_of: date | None = None) 
     no buckets and no supersession anywhere is completely unaffected" true
     for this function too.
 
-    Known limitation (documented, not silently accepted): the FTS5/vector
-    incremental-rebuild stat fast-path (:func:`_scan_indexed_records`)
-    re-checks an UNCHANGED page's stored ``valid_until`` without a full
-    re-read, and that stored stat record does not carry ``bucket`` — so a
-    ``daily``-bucket page whose ``valid_until`` crosses ``as_of`` between
-    incremental rebuilds can drop out of those TWO indexed backends until
-    the next FULL rebuild (the existing periodic
-    ``full_rehash_max_age_days`` self-healing backstop picks it back up,
-    deprioritized rather than dropped, same as everywhere else). The
-    scan-on-query ``keyword`` backend has no such lag — it always sees this
-    function's live answer.
+    The FTS5/vector incremental builds agree: their stat fast-path
+    (:func:`_scan_indexed_records`) re-checks an unchanged page from the
+    ``valid_until`` in its stat record, and :func:`_index_until` records none for
+    a ``daily``-bucket page.
     """
     if not meta:
         return False
@@ -703,6 +696,19 @@ def _is_recall_inactive(meta: dict[str, Any] | None, as_of: date | None = None) 
     if meta.get("bucket") == "daily":
         return False
     return valid_until_expired(meta, as_of)
+
+
+def _index_until(meta: dict[str, Any] | None) -> str:
+    """The date after which a page leaves the index, or ``""`` when none does that.
+
+    What a build records, so that a later one can drop the page without reading it.
+    A ``bucket: daily`` page stays indexed past its ``valid_until``
+    (:func:`_is_recall_inactive`): recording its date dropped the page on one
+    incremental build and read it back in on the next.
+    """
+    if meta and meta.get("bucket") == "daily":
+        return ""
+    return validity_bound_str(meta or {}, "valid_until")
 
 
 
@@ -989,7 +995,7 @@ def _scan_indexed_records(
         # :func:`_index_exclusion_reason`.
         if _index_exclusion_reason(meta, as_of=as_of, config=config) is not None:
             return None
-        vu = validity_bound_str(meta, "valid_until")
+        vu = _index_until(meta)
         return indexed_name, _path_in_surface(key), content_hash, text, meta, (meta_obj.version, vu)
 
     one_by_one = only_files is not None and bool(prior_map)
@@ -2073,9 +2079,7 @@ class FTS5Backend:
         file-set rules the index scan applies (:func:`_wiki_page_kept`,
         :func:`_extra_page_kept`, the raw-intake relevance gate). A file is
         returned when :func:`_index_exclusion_reason` gives ``"expired"``,
-        or ``None`` (a page the index should hold but does not yet: the
-        incremental build's stat fast-path can drop a ``bucket: daily`` page
-        whose ``valid_until`` just passed until the next full rebuild).
+        or ``None`` (a page the index should hold but does not yet).
         Deprecated, PII-flagged and embedding-excluded pages stay out, the
         same as from the index. Type matching uses
         :func:`~athenaeum.models.resolve_page_type`, the value the index's
