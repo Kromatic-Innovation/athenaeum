@@ -739,6 +739,9 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     # Wiki-dedup comparisons that gave no verdict, one record per pair (athenaeum#4226).
     ("failed_comparisons", "failed-comparisons.json"),
 )
+# Counts from the last walk of the wiki pages, one small file per knowledge root
+# (athenaeum#4255): no page name, so nothing to erase with a page.
+register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json", apis=("state",))
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
 # athenaeum#4046: one file per knowledge root; ``{key}`` is a hash of the root's wiki path.
