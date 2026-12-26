@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +73,7 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decision_digest import held_notice
-from athenaeum.decision_framing import STATE_HELD
+from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -89,9 +90,14 @@ def _format_block(decision: dict) -> str:
     ]
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
+    if decision.get("not_offered"):
+        lines.append(f"  not offered: {decision['not_offered']}")
     payload = decision.get("payload", {})
     if decision["type"] == "merge":
         for src in payload.get("sources", []):
+            if src.get("private"):
+                lines.append(f"    - {src['path']}")
+                continue
             gist = f" — {src['gist']}" if src["gist"] else ""
             lines.append(f"    - {src['title']}{gist}")
         omitted = payload.get("sources_omitted", 0)
@@ -166,6 +172,37 @@ def _counts(decisions: list[dict]) -> tuple[int, int, int, int, int, int, str | 
         confirmations,
         oldest,
     )
+
+
+def _count_line(
+    answerable: list[dict], unanswerable: list[dict], held: int, oldest_age: int | None
+) -> str:
+    """The text of ``decisions count``: what a person can answer comes first.
+
+    *oldest_age* is the age of the oldest pending item of any kind, the same
+    value ``--json`` reports as ``oldest_age_days``.
+    """
+    total = len(answerable)
+    line = f"{total} decision{'' if total == 1 else 's'} pending"
+    age = "" if oldest_age is None else f"oldest {oldest_age}d"
+    if answerable:
+        by_type = Counter(d["type"] for d in answerable)
+        parts = [counted(t, by_type.pop(t, 0)) for t in ("question", "merge")]
+        parts += [counted(t, n) for t, n in sorted(by_type.items())]
+        inside = ", ".join(parts)
+        if age and not unanswerable:
+            inside += f"; {age}"
+        line += f" ({inside})"
+    not_offered = sum(1 for d in answerable if d.get("not_offered"))
+    if not_offered:
+        line += f"; {not_offered} of them not offered (see `decisions list`)"
+    if held:
+        line += f"; {held} held answer{'' if held == 1 else 's'} to finish"
+    if unanswerable:
+        line += f"; {len(unanswerable)} more cannot be answered yet"
+        if age:
+            line += f"; {age.replace('oldest', 'oldest pending')}"
+    return line
 
 
 def _duplicate_decision_ids(decisions: list[dict]) -> list[str]:
@@ -738,24 +775,38 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
-        # athenaeum#4195: only the listing shows held answers; ``next`` counts them.
-        include_held=sub in ("list", "next"),
+        # athenaeum#4195: only the listing shows held answers; ``next`` and
+        # ``count`` count them.
+        include_held=sub in ("list", "next", "count"),
     )
-    held = 0
+    held = not_offered = 0
     if sub == "next":
         open_ones = [d for d in decisions if d.get("state") != STATE_HELD]
-        held, decisions = len(decisions) - len(open_ones), open_ones
+        held = len(decisions) - len(open_ones)
+        # athenaeum#4239: an item not offered is listed, never handed out.
+        decisions = [d for d in open_ones if not d.get("not_offered")]
+        not_offered = len(open_ones) - len(decisions)
 
     if sub == "count":
+        # athenaeum#4238: held answers are counted apart, so ``count`` and
+        # ``oldest`` keep meaning the pending ones.
+        held = sum(d.get("state") == STATE_HELD for d in decisions)
+        decisions = [d for d in decisions if d.get("state") != STATE_HELD]
         total, questions, merges, retractions, audits, confirmations, oldest = _counts(
             decisions
         )
         oldest_age = age_days(oldest) if oldest else None
+        answerable, unanswerable = split_answerable(decisions)
         if args.json:
             sys.stdout.write(
                 json.dumps(
                     {
                         "count": total,
+                        "answerable": len(answerable),
+                        "unanswerable": len(unanswerable),
+                        "not_offered": sum(1 for d in answerable if d.get("not_offered")),
+                        "held": held,
+                        "by_type": dict(sorted(Counter(d["type"] for d in decisions).items())),
                         "questions": questions,
                         "merges": merges,
                         "retractions": retractions,
@@ -768,27 +819,26 @@ def cmd_decisions(args: argparse.Namespace) -> int:
                 )
                 + "\n"
             )
-        elif total == 0:
-            print("0 decisions pending")
         else:
-            age_str = f"; oldest {oldest_age}d" if oldest_age is not None else ""
-            breakdown = f"{questions} questions, {merges} merges"
-            if retractions:
-                breakdown += f", {retractions} retractions"
-            if audits:
-                breakdown += f", {audits} audits"
-            if confirmations:
-                breakdown += f", {confirmations} confirmations"
-            print(f"{total} decisions pending ({breakdown}{age_str})")
+            print(_count_line(answerable, unanswerable, held, oldest_age))
         return 0
 
     if sub == "next":
         if not decisions:
             if args.json:
                 # athenaeum#4044: nothing to answer is not the same as nothing held.
-                empty = {"id": None, "type": None, "held": held} if held else None
+                left = {"held": held} if held else {}
+                if not_offered:
+                    left["not_offered"] = not_offered
+                empty = {"id": None, "type": None, **left} if left else None
                 sys.stdout.write(json.dumps(empty) + "\n")
-            elif held:
+                return 0
+            if not_offered:
+                print(
+                    f"No decision to offer: {not_offered} pending, not offered "
+                    "(see `decisions list`)."
+                )
+            if held:
                 print(held_notice(held))
             return 0
         decision = decisions[0]
@@ -1325,7 +1375,10 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     count_p = d_sub.add_parser(
         "count",
-        help="Print `N decisions pending (Q questions, M merges; oldest Xd)`.",
+        help=(
+            "Print the decisions a person can answer (`N decisions pending (Q questions, "
+            "M merges; oldest Xd)`), then any not offered, held or unanswerable."
+        ),
     )
     _add_common(count_p, with_proposal=False)
 
