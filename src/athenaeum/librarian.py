@@ -519,13 +519,6 @@ def _root_res(store: Any, kind: str) -> Any:
     return _storage.resolve_store_arg(store, kind)
 
 
-def _given_store_res(store: Any, kind: str) -> Any:
-    """:func:`_root_res` when the root was given as a store, else ``None`` (athenaeum#3919)."""
-    if not isinstance(_fwd(store), _storage.StorageFacade):
-        return None
-    return _root_res(store, kind)
-
-
 def _fwd(store: Any, fallback: Any = None) -> Any:
     """The argument a converted function was given for its root, as it was given.
 
@@ -16519,9 +16512,11 @@ def _acting_as_librarian(fn: Callable[..., int]) -> Callable[..., int]:
 
 @_acting_as_librarian
 def run(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
+    *,
+    raw_location: str | None = None,
+    raw_folder: str | None = None,
+    wiki_location: str | None = None,
     dry_run: bool = False,
     max_files: int | None = None,
     max_api_calls: int | None = None,
@@ -16554,7 +16549,6 @@ def run(
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
-    raw_folder: str | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -16727,29 +16721,31 @@ def run(
     to ``None`` / ``False``, which leaves resolution exactly as it was, and none
     of them touches ``os.environ``.
 
-    A *raw_store* folder inside ``<knowledge root>/raw`` limits entity intake, shape
-    rules, the intake audit, corrections and the retention check to the files under
-    it (auto-memory, ``raw/_stores`` and rule proposals cover all of it); their refs
-    and ledger keys are those of a run over all of the intake. *raw_folder* names that
-    folder relative to the intake when *raw_store* is the store itself. Raw screening
-    and the stuck-ledger reap still cover all of it (athenaeum#3919).
+    *store* is the open store of the knowledge root (athenaeum#3919): open it with
+    :func:`athenaeum.storage.facade_for`. The run reads its settings, its raw intake
+    and its wiki through it. *raw_location* and *wiki_location* name other locations
+    of the store (``None``: the default one). A folder is refused with
+    :class:`TypeError`, and everything after *store* is keyword-only.
+
+    *raw_folder* names a folder inside the raw intake, relative to it, and limits
+    entity intake, shape rules, the intake audit, corrections and the retention check
+    to the files under it (auto-memory, ``raw/_stores`` and rule proposals cover all
+    of it); their refs and ledger keys are those of a run over all of the intake. Raw
+    screening and the stuck-ledger reap still cover all of it.
     """
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    # athenaeum#3919: a folder inside raw/ limits the run to it; the intake itself
-    # stays <knowledge root>/raw, so its files keep their refs and ledger keys. It is
-    # split off before the folder is turned into a store, which would refuse it.
-    raw_base = knowledge_root / "raw"
-    if raw_folder is None:
-        if raw_store is not _MISSING and not isinstance(raw_store, _storage.StorageFacade):
-            raw_folder = _storage_local.subfolder_of(Path(raw_store).expanduser(), raw_base)
-            if raw_folder is not None:
-                raw_store = raw_base
-    elif _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
-        raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
+    if not isinstance(store, _storage.StorageFacade):
+        raise TypeError(
+            f"store must be an open StorageFacade, not {type(store).__name__}: open the "
+            "knowledge root with athenaeum.storage.facade_for and name another surface "
+            "with wiki_location (athenaeum#3919)"
+        )
+    raw_base = _root_arg(store, "raw_root", location=raw_location)
+    if raw_location not in _DEFAULT_LOCATIONS:
+        # Only a location that holds raw intake: a surface's pages are not intake.
+        _storage.location_of(store, raw_base, "raw")
+    if raw_folder is not None:
+        if _storage_local.subfolder_of(raw_base / raw_folder, raw_base) is None:
+            raise ValueError(f"raw_folder {raw_folder!r} is not a folder inside raw/")
     # athenaeum#4159: the interrupt guard installed inside the pipeline is
     # removed here, on every exit path.
     saved_handlers = (
@@ -16765,9 +16761,9 @@ def run(
         )
     ), _restoring_signals(saved_handlers):
         return _run_pipeline(
-            raw_store=_fwd(raw_store, raw_root),
-            wiki_store=_fwd(wiki_store, wiki_root),
-            store=_fwd(store, knowledge_root),
+            store,
+            raw_location=raw_location,
+            wiki_location=wiki_location,
             dry_run=dry_run,
             max_files=max_files,
             max_api_calls=max_api_calls,
@@ -16801,6 +16797,7 @@ def run(
         )
 
 
+
 @contextlib.contextmanager
 def _restoring_signals(saved: Sequence[tuple[int, Any]]) -> Iterator[None]:
     try:
@@ -16829,9 +16826,10 @@ def _run_wiki_scans(ctx: RunContext) -> int | None:
 
 
 def _run_pipeline(
-    raw_store: _storage.StoreArg | None = None,
-    wiki_store: _storage.StoreArg | None = None,
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade,
+    *,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     dry_run: bool = False,
     max_files: int | None = None,
     max_api_calls: int | None = None,
@@ -16867,16 +16865,14 @@ def _run_pipeline(
     if started_monotonic is None:
         started_monotonic = time.monotonic()
     startup = startup_clock or phase_clock()
-    # athenaeum#3919: a root given as a store is kept, so the phases hand callees the
-    # store; a root given as a path stays a path all the way down.
-    raw_res = _given_store_res(raw_store, "raw_root")
-    wiki_res = _given_store_res(wiki_store, "wiki_root")
-    knowledge_res = _given_store_res(store, "knowledge_root")
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
+    # athenaeum#3919: the run's one store, and the locations of its wiki and raw
+    # intake. The folders below are what those locations are, for the path-based code.
+    knowledge_res = _storage.Resolved(store, None)
+    raw_res = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
+    wiki_res = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
+    knowledge_root = _root_arg(store, "knowledge_root")
+    raw_root = _root_arg(store, "raw_root", location=raw_res.location)
+    wiki_root = _root_arg(store, "wiki_root", location=wiki_res.location)
     # Issue athenaeum#540 (M25): stamp a fresh per-run correlation id so every log line
     # this run emits carries the same id (via the logconf run-id filter) — even
     # in a long-lived process that performs several runs — making a run's lines
@@ -16968,7 +16964,7 @@ def _run_pipeline(
     # is compiled or any correction is processed. The message prints the rules.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    if refuse_if_undeclared(ctx.config, _storage.as_store(_fwd(store, knowledge_root))) is not None:
+    if refuse_if_undeclared(ctx.config, store) is not None:
         return 1
 
     # athenaeum#3178: a non-boolean librarian.hold_unscreened_raw is a configuration error.
@@ -17146,8 +17142,9 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _w, _l = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
-            _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
+            _clear_stale_deferred_manifest(
+                wiki_res.store, location=wiki_res.location, raw_folder=raw_folder
+            )
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
@@ -17484,21 +17481,6 @@ def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
             raise TypeError(f"{function}() got an unexpected keyword argument {unknown[0]!r}")
 
 
-def _run_roots(
-    store: _storage.StorageFacade,
-    wiki_location: str | None,
-) -> dict[str, Any]:
-    """What :func:`run` is handed for its three roots: the store, or a location's folder."""
-    return {
-        "raw_store": store,
-        "wiki_store": (
-            store
-            if wiki_location in _DEFAULT_LOCATIONS
-            else _root_arg(store, "wiki_root", location=wiki_location)
-        ),
-        "store": store,
-    }
-
 
 def _ingest_raw_targets(
     store: _storage.StorageFacade,
@@ -17550,7 +17532,8 @@ def _ingest_raw_targets(
                 continue
         run_stats: dict[str, Any] = {}
         exit_code = run(
-            **_run_roots(store, wiki_location),
+            store,
+            wiki_location=wiki_location,
             dry_run=dry_run,
             entity_changed_paths=set(files),
             targeted=True,
@@ -18443,7 +18426,8 @@ def ingest(
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
     exit_code = run(
-        **_run_roots(store, wiki_location),
+        store,
+        wiki_location=wiki_location,
         dry_run=dry_run,
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,

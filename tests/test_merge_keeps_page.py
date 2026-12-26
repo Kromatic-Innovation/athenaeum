@@ -54,7 +54,7 @@ def _run(
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
     _patch_uids(monkeypatch)
     store = _store_over(root)
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch) == 0
+    assert run(store, batch_mode=batch) == 0
     pending = root / "wiki" / "_pending_questions.md"
     queue = pending.read_text(encoding="utf-8") if pending.exists() else ""
     return parse_frontmatter(page.read_text(encoding="utf-8"))[1], queue

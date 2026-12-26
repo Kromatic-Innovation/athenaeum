@@ -44,7 +44,7 @@ def _root(tmp_path: Path, declaration: str | None) -> Path:
 
 def _run(root: Path) -> int:
     store = storage.facade_for(root)
-    return run(store, store, store, merge_only=True)
+    return run(store, merge_only=True)
 
 
 def _tree(root: Path) -> list[str]:

@@ -750,9 +750,7 @@ class TestMergeOnlyCLI:
         # Pre-existing cluster JSONL + no ANTHROPIC_API_KEY required.
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         rc = run(
-            raw_store=_store_over(voltaire_merge_root),
-            wiki_store=_store_over(voltaire_merge_root),
-            store=_store_over(voltaire_merge_root),
+            _store_over(voltaire_merge_root),
             merge_only=True,
         )
         assert rc == 0

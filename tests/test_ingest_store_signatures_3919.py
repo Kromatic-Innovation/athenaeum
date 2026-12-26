@@ -89,7 +89,9 @@ def test_ingest_hands_run_the_named_wiki_surface(
     (root / "raw" / "sessions" / "20240410T120000Z-aabbccdd.md").write_text("notes\n")
     store = facade_for(root)
     seen: dict[str, object] = {}
-    monkeypatch.setattr(librarian, "run", lambda **kwargs: seen.update(kwargs) or 0)
+    monkeypatch.setattr(
+        librarian, "run", lambda given, **kwargs: seen.update(kwargs, store=given) or 0
+    )
 
     librarian.ingest(
         store,
@@ -98,8 +100,8 @@ def test_ingest_hands_run_the_named_wiki_surface(
     )
 
     assert seen["store"] is store
-    assert seen["raw_store"] is store
-    assert Path(str(seen["wiki_store"])).samefile(root / "shared")
+    assert seen["wiki_location"] == location_of(store, root / "shared", "wiki")
+    assert "raw_location" not in seen and "raw_folder" not in seen
 
 
 @pytest.mark.parametrize("function", ["ingest", "session_end"])
@@ -131,7 +133,9 @@ def test_ingest_raw_targets_hands_run_the_named_wiki_surface(
     (root / "raw" / "sessions" / "20240410T120000Z-aabbccdd.md").write_text("notes\n")
     store = facade_for(root)
     seen: dict[str, object] = {}
-    monkeypatch.setattr(librarian, "run", lambda **kwargs: seen.update(kwargs) or 0)
+    monkeypatch.setattr(
+        librarian, "run", lambda given, **kwargs: seen.update(kwargs, store=given) or 0
+    )
 
     librarian.ingest(
         store,
@@ -142,7 +146,7 @@ def test_ingest_raw_targets_hands_run_the_named_wiki_surface(
 
     assert seen["targeted"] is True
     assert seen["store"] is store
-    assert Path(str(seen["wiki_store"])).samefile(root / "shared")
+    assert seen["wiki_location"] == location_of(store, root / "shared", "wiki")
 
 
 def test_reindex_indexes_the_named_wiki_surface(

@@ -162,9 +162,7 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=2,
             max_api_calls=100,
             entity_changed_paths={mine},
@@ -197,9 +195,7 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             max_files=2,
             max_api_calls=100,
         )
@@ -223,7 +219,7 @@ class TestEntryPointsThreadTheDelta:
 
         captured: dict = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 
@@ -247,7 +243,7 @@ class TestEntryPointsThreadTheDelta:
 
         captured: dict = {}
 
-        def fake_run(**kwargs):
+        def fake_run(*args: object, **kwargs):
             captured.update(kwargs)
             return 0
 

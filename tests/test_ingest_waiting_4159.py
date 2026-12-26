@@ -53,7 +53,7 @@ def _fake_run(
     """Replace ``run``: it compiles nothing; *auto_memory* says the phase finished."""
     calls: list[int] = []
 
-    def _run(**kwargs: Any) -> int:
+    def _run(*args: object, **kwargs: Any) -> int:
         calls.append(1)
         kwargs["out_run_stats"]["store_intake_settled"] = list(store_settled)
         if auto_memory:
@@ -177,7 +177,7 @@ def test_auto_memory_rewritten_by_the_phase_is_not_new_again(
     note = _put(root, _AUTO)
     rewritten = "---\nclaim_kind: fact\n---\na note\n"
 
-    def _run(**kwargs: Any) -> int:
+    def _run(*args: object, **kwargs: Any) -> int:
         note.write_text(rewritten, encoding="utf-8")
         kwargs["out_run_stats"]["auto_memory_compiled"] = {
             _AUTO: hashlib.sha256(rewritten.encode()).hexdigest()
@@ -254,7 +254,7 @@ def test_a_reported_file_is_not_reported_again_after_other_ingests(
         _ingest(root, tmp_path, session="some-session")
     elif how == "targeted":
 
-        def _drain(**_k: Any) -> int:
+        def _drain(*args: object, **_k: Any) -> int:
             target.unlink()
             return 0
 

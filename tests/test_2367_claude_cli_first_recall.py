@@ -415,9 +415,7 @@ class TestSessionEndCapsUnderClaudeCli:
 
         with _store_over(root) as store:
             rc = run(
-                raw_store=store,
-                wiki_store=store,
-                store=store,
+                store,
                 max_api_calls=SESSION_END_MAX_API_CALLS,
                 max_files=20,
             )

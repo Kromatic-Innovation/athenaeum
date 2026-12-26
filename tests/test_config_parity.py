@@ -36,7 +36,7 @@ from athenaeum.cli import main
 from athenaeum.config import _DEFAULTS, DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import DEFAULT_MAX_FILES, librarian_max_files, run
 from athenaeum.models import AutoMemoryFile, RawFile
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 # ---------------------------------------------------------------------------
 # librarian_max_files resolver (env > yaml > default)
@@ -130,9 +130,7 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             dry_run=True,
         )
 
@@ -152,9 +150,7 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             dry_run=True,
             max_files=2,
         )
@@ -181,9 +177,7 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             dry_run=True,
         )
 
@@ -203,7 +197,7 @@ def _capture_librarian_run(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]
 
     captured: dict[str, object] = {}
 
-    def fake_run(**kwargs: object) -> int:
+    def fake_run(*args: object, **kwargs: object) -> int:
         captured.update(kwargs)
         return 0
 
@@ -596,7 +590,7 @@ class TestModelPlumbingProductionPath:
         monkeypatch.delenv("ATHENAEUM_WRITE_MODEL", raising=False)
         monkeypatch.delenv("ATHENAEUM_MAX_FILES", raising=False)
 
-        rc = run(raw_store=root / "raw", wiki_store=root / "wiki", store=root)
+        rc = run(facade_for(root))
 
         assert rc == 0
         models = [

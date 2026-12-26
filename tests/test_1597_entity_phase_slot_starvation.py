@@ -208,9 +208,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         )
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=10,
             max_api_calls=100,
         )
@@ -250,9 +248,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         )
 
         run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             max_files=10,
             max_api_calls=100,
             # The caller names the ENTIRE tree, mirroring
@@ -289,9 +285,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_files=50,
                 max_api_calls=100,
             )

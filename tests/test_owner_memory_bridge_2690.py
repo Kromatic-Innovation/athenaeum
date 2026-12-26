@@ -119,9 +119,7 @@ class _Env:
 
         _git_commit(self.knowledge)
         return run(
-            raw_store=_store(self.knowledge),
-            wiki_store=_store(self.knowledge),
-            store=_store(self.knowledge),
+            _store(self.knowledge),
             **kwargs,
         )
 

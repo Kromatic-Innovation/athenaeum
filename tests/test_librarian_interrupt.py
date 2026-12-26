@@ -156,9 +156,7 @@ def test_interrupt_commits_partial_progress_and_exits_124(
     try:
         with pytest.raises(SystemExit) as excinfo:
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_api_calls=100,
                 install_signal_handlers=True,
             )
@@ -209,9 +207,7 @@ def test_normal_completion_is_unchanged(
     int_before = signal.getsignal(signal.SIGINT)
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         install_signal_handlers=True,
     )
@@ -271,9 +267,7 @@ def test_interrupt_records_partial_spend_to_ledger(
     try:
         with pytest.raises(SystemExit) as excinfo:
             run(
-                raw_store=_store_over(root),
-                wiki_store=_store_over(root),
-                store=_store_over(root),
+                _store_over(root),
                 max_api_calls=100,
                 install_signal_handlers=True,
             )
@@ -307,9 +301,7 @@ def test_default_does_not_install_signal_handler(
 
     before = signal.getsignal(signal.SIGTERM)
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         # install_signal_handlers defaults to False — opt-in only.
     )

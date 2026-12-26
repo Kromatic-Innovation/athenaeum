@@ -220,7 +220,7 @@ def test_a_failed_run_stamps_and_reports_nothing(
     _put(root, "raw/loose.md")
     _put(root, "raw/auto-memory/scope/untyped.md")
 
-    def _fail(**kwargs: Any) -> int:
+    def _fail(*args: object, **kwargs: Any) -> int:
         kwargs["out_run_stats"]["auto_memory_compiled"] = {}
         return 1
 
@@ -246,7 +246,7 @@ def test_waiting_entity_files_are_not_set_aside(
         raw = SimpleNamespace(content=note.read_text())
         entry = {"hash": stuck_ledger.stuck_content_hash(raw), "failures": 1}
         stuck_ledger.write_stuck_ledger(facade_for(root), {"sessions/held.md": entry})
-    monkeypatch.setattr(librarian, "run", lambda **_k: 0)
+    monkeypatch.setattr(librarian, "run", lambda *a, **_k: 0)
 
     result = _ingest(root, tmp_path)
 
@@ -264,7 +264,7 @@ def test_set_aside_names_are_capped_in_the_log_and_listed_by_status_and_doctor(
     root = _seed_knowledge_root(tmp_path)
     for i in range(25):
         _put(root, f"raw/a/b/c/note-{i:02d}.md")
-    monkeypatch.setattr(librarian, "run", lambda **_k: 0)
+    monkeypatch.setattr(librarian, "run", lambda *a, **_k: 0)
     with caplog.at_level(logging.WARNING):
         _ingest(root, tmp_path)
 

@@ -399,9 +399,7 @@ class TestRunPreflightsPricing:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=True,
         )
 
@@ -423,9 +421,7 @@ class TestRunPreflightsPricing:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=True,
         )
 
@@ -450,9 +446,7 @@ class TestRunPreflightsPricing:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
         rc = run(
-            raw_store=_store_over(root),
-            wiki_store=_store_over(root),
-            store=_store_over(root),
+            _store_over(root),
             dry_run=True,
         )
 

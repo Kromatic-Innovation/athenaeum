@@ -150,9 +150,7 @@ def test_entity_share_defers_intake_but_run_continues_into_automemory(
     )
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -208,9 +206,7 @@ def test_run_deadline_trip_still_wins_over_entity_share(
     )
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -249,9 +245,7 @@ def test_share_disabled_lets_entity_use_the_whole_window(
     )
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -306,9 +300,7 @@ def test_upstream_phase_time_eats_the_entity_share_not_the_reserve(
     )
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -348,9 +340,7 @@ def test_disabled_run_deadline_disables_the_share_too(
     )
 
     rc = run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         max_api_calls=100,
         max_runtime=0,  # deadline disabled
     )

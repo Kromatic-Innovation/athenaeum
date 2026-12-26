@@ -22,7 +22,7 @@ from athenaeum.intake import (
 )
 from athenaeum.intake_audit import find_unclaimed_raw_files
 from athenaeum.librarian import run
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import content_reader_for, facade_for
 from tests.test_librarian_deadline import (
     _seed_knowledge_root,
     _writing_process_one_factory,
@@ -51,9 +51,9 @@ def _no_provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def _compiled_refs(
-    monkeypatch: pytest.MonkeyPatch, root: Path, raw_root: Path
+    monkeypatch: pytest.MonkeyPatch, root: Path, raw_folder: str | None = None
 ) -> tuple[set[str], set[str]]:
-    """The refs a run over *raw_root* hands the compile, and the stuck-ledger keys."""
+    """The refs a run over *raw_folder* hands the compile, and the stuck-ledger keys."""
     seen: set[str] = set()
 
     def fail(raw, *args, **kwargs):
@@ -67,9 +67,8 @@ def _compiled_refs(
     # The store is held open, as the command holds it.
     held = storage.facade_for(root)
     run(
-        raw_store=raw_root,
-        wiki_store=root / "wiki",
-        store=root,
+        held,
+        raw_folder=raw_folder,
         max_api_calls=100,
         max_runtime=0,
         out_run_stats=stats,
@@ -104,8 +103,8 @@ def test_sub_folder_run_keeps_the_refs_and_ledger_keys_of_a_whole_run(
 ) -> None:
     whole_root = _knowledge_root(tmp_path / "whole")
     part_root = _knowledge_root(tmp_path / "part")
-    whole_refs, whole_keys = _compiled_refs(monkeypatch, whole_root, whole_root / "raw")
-    part_refs, part_keys = _compiled_refs(monkeypatch, part_root, part_root / "raw" / "notes")
+    whole_refs, whole_keys = _compiled_refs(monkeypatch, whole_root)
+    part_refs, part_keys = _compiled_refs(monkeypatch, part_root, "notes")
 
     assert part_refs == {ref for ref in whole_refs if ref.startswith("notes/")}
     assert part_keys == {key for key in whole_keys if key.startswith("notes/")}
@@ -118,7 +117,15 @@ def test_a_link_inside_raw_limits_the_run_to_the_folder_it_names(
 ) -> None:
     root = _knowledge_root(tmp_path)
     (root / "raw" / "alias").symlink_to(root / "raw" / "other", target_is_directory=True)
-    refs, _keys = _compiled_refs(monkeypatch, root, root / "raw" / "alias")
+    refs: set[str] = set()
+
+    def fail(raw, *args, **kwargs):
+        refs.add(raw.ref)
+        raise ValueError("boom")
+
+    monkeypatch.setattr("athenaeum.librarian.process_one", fail)
+    alias = root / "raw" / "alias"
+    main(["run", "--knowledge-root", str(root), "--raw-root", str(alias)])
     assert {ref.split("/")[0] for ref in refs} == {"other"}
 
 
@@ -127,9 +134,7 @@ def test_run_refuses_a_raw_folder_outside_raw(tmp_path: Path, folder: str) -> No
     root = _knowledge_root(tmp_path)
     with pytest.raises(ValueError, match="not a folder inside raw/"):
         run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             raw_folder=folder,
             dry_run=True,
         )
@@ -189,7 +194,7 @@ def test_drain_command_counts_and_drains_the_folder(
     assert code == 0
     assert "raw backlog:      1 file(s)" in capsys.readouterr().out
     assert captured["raw_folder"] == "notes/deep"
-    assert captured["raw_location"] is None
+    assert captured.get("raw_location") is None
 
 
 def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
@@ -197,7 +202,7 @@ def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
     store = storage.facade_for(root)
     windows: list[dict] = []
 
-    def one_window(**kwargs) -> int:
+    def one_window(*args: object, **kwargs) -> int:
         windows.append(kwargs)
         for ref in (_IN_FOLDER, _DEEPER):
             (root / "raw" / ref).unlink()
@@ -205,9 +210,7 @@ def test_drain_backlog_counts_only_the_folder(tmp_path: Path) -> None:
 
     code = drain.run_drain(
         store=store,
-        raw_store=store,
         raw_folder="notes",
-        wiki_store=store,
         max_usd=1.0,
         max_files=None,
         config={},
@@ -225,7 +228,7 @@ def test_a_ref_in_the_exempt_manifest_is_skipped_by_both_runs(
     for name, folder in (("whole", ()), ("part", ("notes",))):
         root = _knowledge_root(tmp_path / name)
         mark_exempt(storage.facade_for(root), [_IN_FOLDER])
-        refs, _keys = _compiled_refs(monkeypatch, root, root.joinpath("raw", *folder))
+        refs, _keys = _compiled_refs(monkeypatch, root, *folder)
         # A file of a source's subfolder has the ref "<source>/<name>".
         assert "notes/20261201T000000Z-cccc3333.md" in refs
         assert _IN_FOLDER not in refs
@@ -256,7 +259,7 @@ def test_every_phase_of_a_run_is_handed_the_folder(
     for name in walks:
         monkeypatch.setattr(librarian, name, spy(name))
     root = _knowledge_root(tmp_path)
-    _compiled_refs(monkeypatch, root, root / "raw" / "notes")
+    _compiled_refs(monkeypatch, root, "notes")
     assert handed == {name: {"notes"} for name in walks}
 
 
@@ -284,9 +287,8 @@ def test_sub_folder_run_leaves_the_deferred_work_list_alone(
     }[kind]
     held = storage.facade_for(root)
     code = run(
-        raw_store=root / "raw" / ("empty" if kind == "empty" else "notes"),
-        wiki_store=root / "wiki",
-        store=root,
+        held,
+        raw_folder="empty" if kind == "empty" else "notes",
         max_runtime=0,
         **kwargs,
     )
@@ -306,7 +308,7 @@ def test_a_clean_whole_run_still_removes_the_deferred_work_list(
         _writing_process_one_factory(root / "wiki"),
     )
     held = storage.facade_for(root)
-    assert run(raw_store=held, wiki_store=held, store=held, max_runtime=0) == 0
+    assert run(held, max_runtime=0) == 0
     assert not manifest.exists()
 
 
@@ -433,12 +435,7 @@ def test_one_run_takes_the_batches_and_rule_files_of_the_folder_only(
         _writing_process_one_factory(root / "wiki"),
     )
     held = storage.facade_for(root)
-    code = run(
-        raw_store=root / "raw" / "inside-monitor",
-        wiki_store=root / "wiki",
-        store=root,
-        max_runtime=0,
-    )
+    code = run(held, raw_folder="inside-monitor", max_runtime=0)
     assert held and code == 0
     assert [path.exists() for path in written["inside-monitor"]] == [False, False]
     assert [path.read_bytes() for path in written["outside-monitor"]] == before
@@ -472,11 +469,42 @@ def test_the_owner_bridge_is_skipped_for_a_sub_folder_run(
         _writing_process_one_factory(root / "wiki"),
     )
     held = storage.facade_for(root)
-    run(
-        raw_store=root / "raw" / folder if folder else held,
-        wiki_store=root / "wiki",
-        store=root,
-        max_runtime=0,
-    )
+    run(held, raw_folder=folder, max_runtime=0)
     assert held
     assert calls == ([] if folder else [1])
+
+
+def test_run_takes_an_open_store_and_keyword_arguments(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    with pytest.raises(TypeError, match="open StorageFacade"):
+        run(root, dry_run=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="positional"):
+        run(facade_for(root), True)  # type: ignore[misc]
+
+
+def test_run_refuses_a_surface_as_the_raw_location(tmp_path: Path) -> None:
+    root = _knowledge_root(tmp_path)
+    (root / "team").mkdir()
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n"
+        "    team: {backing_store: markdown, surface_root: team}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(TypeError):
+        run(facade_for(root), raw_location="team", dry_run=True)
+
+
+@pytest.mark.parametrize("command", ["run", "drain"])
+def test_a_raw_root_that_cannot_be_walked_never_means_all_of_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    root = _knowledge_root(tmp_path)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one", lambda raw, *a, **k: seen.append(raw.ref)
+    )
+    monkeypatch.setattr(drain, "run_drain", lambda **_kw: seen.append("drain") or 0)
+    odd = root / "raw" / "missing" / ".." / "notes"
+    extra = ["--max-usd", "1", "--yes"] if command == "drain" else []
+    main([command, "--knowledge-root", str(root), "--raw-root", str(odd), *extra])
+    assert seen == []

@@ -27,6 +27,7 @@ import pytest
 from athenaeum import librarian
 from athenaeum.cli import main as cli_main
 from athenaeum.librarian import run
+from athenaeum.storage import facade_for
 from tests.test_session_end import _write_tier0_raw
 
 _NO_SNAPSHOT_FRAGMENT = "no pre-run snapshot on this store"
@@ -57,9 +58,7 @@ def _init_no_history(tmp_path: Path) -> Path:
 
 def _run(root: Path) -> int:
     return run(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
+        facade_for(root),
     )
 
 

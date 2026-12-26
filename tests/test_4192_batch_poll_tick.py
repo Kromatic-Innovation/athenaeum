@@ -45,9 +45,9 @@ def _count_compiles(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     seen: list[bool] = []
     real = librarian.run
 
-    def run(**kwargs: Any) -> int:
+    def run(*args: object, **kwargs: Any) -> int:
         seen.append(bool(kwargs.get("poll_only")))
-        return real(**kwargs)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(librarian, "run", run)
     return seen
@@ -148,7 +148,7 @@ def test_a_session_tick_does_not_stamp_over_other_sessions_files(
     (root / "raw" / "sessions" / "20260101T000000Z-bbbbbbbb.md").write_text(
         "another session's note\n", encoding="utf-8"
     )
-    monkeypatch.setattr(librarian, "run", lambda **_kw: 0)
+    monkeypatch.setattr(librarian, "run", lambda *a, **_kw: 0)
 
     rc, _payload = _tick(root, capsys, "--session", "aaaaaaaa")
 
@@ -277,7 +277,7 @@ def test_a_waiting_jsonl_file_keeps_the_triggers_overdue(
         path.unlink()
     export = root / "raw" / "sessions" / "20260101T000000Z-export.jsonl"
     export.write_text('{"a": 1}\n', encoding="utf-8")
-    monkeypatch.setattr(librarian, "run", lambda **_kwargs: 0)
+    monkeypatch.setattr(librarian, "run", lambda *a, **_kwargs: 0)
 
     result = librarian.ingest(
         facade_for(root, {}),

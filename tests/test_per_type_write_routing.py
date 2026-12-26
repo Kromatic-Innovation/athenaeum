@@ -364,9 +364,7 @@ class TestBatchApply:
         monkeypatch.setattr(tbm.anthropic_mod, "Anthropic", lambda **kw: client)
         tbm._patch_uids(monkeypatch)
         rc = tbm.run(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            tbm._store_over(root),
             batch_mode=True,
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )

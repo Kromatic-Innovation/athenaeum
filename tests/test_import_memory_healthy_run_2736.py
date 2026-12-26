@@ -73,9 +73,7 @@ def _staged_root(tmp_path: Path) -> Path:
 
 def _run(root: Path, tmp_path: Path, **kw: object) -> int:
     return run(
-        raw_store=_store_over(root),
-        wiki_store=_store_over(root),
-        store=_store_over(root),
+        _store_over(root),
         projects_root=tmp_path / "_no_projects",
         live_session_guard=False,
         **kw,  # type: ignore[arg-type]
@@ -111,7 +109,7 @@ class TestRecoveryYield:
 
         seen: dict[str, object] = {}
         monkeypatch.setattr(
-            "athenaeum.librarian.run", lambda **kw: seen.update(kw) or 0
+            "athenaeum.librarian.run", lambda *a, **kw: seen.update(kw) or 0
         )
         cmd._default_compile_batch(store, max_files=1, max_api_calls=1)
         assert seen["staged_import"] is True
