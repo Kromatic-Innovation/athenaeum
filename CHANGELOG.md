@@ -373,7 +373,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   prompts no longer ask for a merged body after an escalation. An escalation is now
   recognised however it is dressed, a line the note or the page already holds is not one,
   no reply that escalates writes to the page,
-  and the raw text in a queued block is cut at 20,000 characters.
+  and the raw text in a queued block is cut at 20,000 characters. An edit list with a stray item no longer crashes the merge,
+  and quote lines in edits raise the question even with no new claim.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - After an upgrade, `athenaeum registry` empties the old shared body-address index, and a run that compiles builds the new per-root file, and a page with unusable front matter is skipped instead of failing the build, so a server does not rebuild it on every lookup (athenaeum#4046).

@@ -57,6 +57,16 @@ pytestmark = pytest.mark.eval
 REAL_FLOOR = 1.0
 REAL_PAIR_FLOOR = TRIALS_PER_PAIR
 
+#: The contradiction group asks the live model often enough to tell a rare miss
+#: from a worse comparator: 15 trials of each of its 13 pairs, at most 2 misses
+#: in all (athenaeum#4158). Demanding 65 of 65 failed one run in six at the miss
+#: rate of the recorded runs, 2 in 700. Under this rule that is one in fifty,
+#: and a comparator that misses 3 in 100 passes 7 times in 100 (before: 14),
+#: taking trials as independent. The groups that must raise nothing keep their
+#: own bar.
+CONTRADICTION_TRIALS = 15
+CONTRADICTION_MAX_MISSES = 2
+
 _COORDS = (
     "subject: sample-process\nclaimed_scope: engineering\n"
     'valid_from: "2026-01-01"\nvalid_until: "2026-12-31"\n'
@@ -342,10 +352,11 @@ def run_comparator_group(
     new_root: Any,
     open_store: Any,
     want_question: bool,
+    trials_per_pair: int = TRIALS_PER_PAIR,
 ) -> list[Trial]:
     trials = []
     for pair_id, pair in pairs.items():
-        for _ in range(TRIALS_PER_PAIR):
+        for _ in range(trials_per_pair):
             root = new_root()
             trials.append(
                 run_comparator_trial(
@@ -397,6 +408,13 @@ def assert_question(trials: list[Trial]) -> None:
     assert not weak, f"contradictions not queued in a majority of trials: {weak}"
 
 
+def assert_contradictions(trials: list[Trial]) -> None:
+    missed = [(t.pair_id, t.observed, t.detail) for t in trials if not t.passed]
+    assert len(missed) <= CONTRADICTION_MAX_MISSES, (
+        f"a real contradiction was not queued in {len(missed)}/{len(trials)} trials: {missed}"
+    )
+
+
 @pytest.fixture(scope="module")
 def probe_session() -> EvalSession:
     return EvalSession()
@@ -440,6 +458,7 @@ def test_contradiction_questions(
         new_root=new_root,
         open_store=open_test_store,
         want_question=want_question,
+        trials_per_pair=CONTRADICTION_TRIALS if want_question else TRIALS_PER_PAIR,
     )
     report(
         title,
@@ -448,7 +467,7 @@ def test_contradiction_questions(
         eval_session=eval_session,
         probe_session=probe_session,
     )
-    (assert_question if want_question else assert_no_question)(trials)
+    (assert_contradictions if want_question else assert_no_question)(trials)
 
 
 def test_allowed_and_forbidden_lists_stay_queued(
