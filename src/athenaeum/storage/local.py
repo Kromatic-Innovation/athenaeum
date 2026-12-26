@@ -1096,6 +1096,25 @@ def is_within(path: Path | str, root: Path | str) -> bool:
         raise LocalRefusal(f"cannot decide whether {path} is inside {root}: {exc}") from exc
 
 
+def subfolder_of(path: Path | str, root: Path | str) -> str | None:
+    """The POSIX folder of *path* under *root*, or ``None`` when it is not strictly inside.
+
+    Decided by file identity, as :func:`is_within` decides (symlinks and ``..``
+    followed, a case alias is the same directory). ``None`` too for *root* itself and
+    for a path the kernel cannot resolve.
+    """
+    try:
+        names = paths.names_within(path, [root])[0]
+    except (paths.PathRefused, OSError):
+        return None
+    return "/".join(names) if names else None
+
+
+def within_folder(path: Path | str, root: Path | str, folder: str | None) -> bool:
+    """Whether *path* is in *folder* of *root*; every path is when *folder* is ``None``."""
+    return folder is None or is_within(path, Path(root) / folder)
+
+
 def _store_refusal(label: str) -> LocalRefusal:
     return LocalRefusal(
         f"{label} would live inside a store location; machine-local kinds "
