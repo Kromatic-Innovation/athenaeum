@@ -29,7 +29,8 @@ Athenaeum is an **open-source Python library** (Apache 2.0) published to PyPI. I
   - `pydantic>=2.0,<3.0`
   - `chromadb>=0.5.0,<2.0` — "has shipped sqlite schema migrations in minor bumps"
   - `fastmcp>=4.1.0,<5.0` — post-1.0 but still iterating on its MCP protocol surface; 4.0.x
-    turns off the idle-session cleanup that fixes GHSA-84m7-p3x7-pcfv
+    turns off the idle-session cleanup that fixes GHSA-84m7-p3x7-pcfv. From 4.1.0 on,
+    `athenaeum serve --transport http` closes a session after 30 minutes without a request
   - `mcp>=2.2.0,<3.0` — a FLOOR as much as a cap: `cli_tool_bridge.py` imports the
     `mcp` SDK directly and uses the 2.x `on_list_tools`/`on_call_tool` registration
     surface, which does not exist on 1.x (and `fastmcp` 3.x declares `mcp<2.0`).
