@@ -304,6 +304,7 @@ def rejection_still_binds(
     config: dict[str, Any] | None = None,
     cooldown_days: int | None = None,
     location: str | None = None,
+    rulings: Iterable[PriorRuling] | None = None,
 ) -> bool:
     """Does a rejection between the two page FILENAMES *name_a*/*name_b*
     still bind a proposer, once the ``rejected_merge_cooldown_days`` decay
@@ -340,6 +341,10 @@ def rejection_still_binds(
     from *config* via
     :func:`athenaeum.config.resolve_rejected_merge_cooldown_days` (``None``
     resolves to the documented default, ``0`` — never expires).
+
+    *rulings* is an already loaded :func:`load_prior_rulings` list. A caller
+    that asks about many pairs passes it, because loading parses the whole
+    archive (athenaeum#4399); ``None`` loads the list for this one question.
     """
     from athenaeum.config import resolve_rejected_merge_cooldown_days
 
@@ -348,7 +353,8 @@ def rejection_still_binds(
         if cooldown_days is not None
         else resolve_rejected_merge_cooldown_days(config)
     )
-    rulings = load_prior_rulings(store, location=location)
+    if rulings is None:
+        rulings = load_prior_rulings(store, location=location)
     match = match_rulings(rulings, [name_a, name_b], cooldown_days=resolved_cooldown_days)
     return not (match.expired is not None and match.in_force is None)
 
@@ -377,9 +383,16 @@ def all_pairs_rejection_lapsed(
     names = list(names)
     if len(names) < 2:
         return False
+    rulings = load_prior_rulings(store, location=location)
     for name_a, name_b in combinations(names, 2):
         if rejection_still_binds(
-            store, name_a, name_b, config=config, cooldown_days=cooldown_days, location=location
+            store,
+            name_a,
+            name_b,
+            config=config,
+            cooldown_days=cooldown_days,
+            location=location,
+            rulings=rulings,
         ):
             return False
     return True

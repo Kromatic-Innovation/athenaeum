@@ -224,6 +224,7 @@ from athenaeum.verdict_effects import (
 from athenaeum.verdicts import LedgerIndex, make_pair_key
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.prior_rulings import PriorRuling
     from athenaeum.provider import LLMBackend
 
 log = logging.getLogger(__name__)
@@ -884,17 +885,19 @@ def find_wiki_page_clusters(
     cache_dir: Path | None = None,
     location: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    load_rulings: Callable[[], list[PriorRuling]] | None = None,
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
 
     *should_stop* is asked between the stages of this function (after the
-    candidates are read, after they are embedded, after they are clustered)
-    and, inside the embedding stage, between batches. When it returns true
-    the pass raises :class:`WikiDedupOutOfTime`, so the time spent past a
-    limit is at most one stage: reading the candidates, one embedding batch,
-    or the clustering. A candidate set no larger than one embedding batch is
-    never cut here: its work before the pair loop is small, and the pass
-    still reports its pair count.
+    candidates are read, after they are embedded, after they are clustered),
+    inside the embedding stage between batches, and inside the rejected-pair
+    filter before each cluster and each rejected pair (athenaeum#4399). When it
+    returns true the pass raises :class:`WikiDedupOutOfTime`, so the time spent
+    past a limit is at most one stage: reading the candidates, one embedding
+    batch, the clustering, or one read of the prior merge rulings. A candidate
+    set no larger than one embedding batch is never cut here: its work before
+    the pair loop is small, and the pass still reports its pair count.
 
     *out_embeddings* (issue athenaeum#2080, optional out-param in the style of
     :func:`athenaeum.clusters.cluster_auto_memory_files`'s
@@ -907,6 +910,9 @@ def find_wiki_page_clusters(
     which returns them for a uniform report shape) — the wiki-page pass
     only ever acts on candidate duplicates, so a size-1 "cluster" carries
     no signal a caller needs.
+
+    *load_rulings* supplies the prior merge rulings to the rejected-pair filter,
+    so a caller that needs them too reads them once; ``None`` loads them here.
 
     *config* is threaded through to :func:`discover_wiki_dedupe_candidates` so
     the storage-adapter merge-eligibility policy (athenaeum#429) is honored; ``None``
@@ -956,7 +962,15 @@ def find_wiki_page_clusters(
     if reuse is not None and cache_dir is not None:
         _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
     _between_stages("candidates clustered")
-    clusters = _split_rejected_pairs(clusters, files, store, config=config, location=location)
+    clusters = _split_rejected_pairs(
+        clusters,
+        files,
+        store,
+        config=config,
+        location=location,
+        load_rulings=load_rulings,
+        should_stop=should_stop if len(files) > _EMBED_BATCH_PAGES else None,
+    )
     return [c for c in clusters if len(c.member_paths) >= 2]
 
 
@@ -967,6 +981,8 @@ def _split_rejected_pairs(
     *,
     config: dict[str, Any] | None,
     location: str | None = None,
+    load_rulings: Callable[[], list[PriorRuling]] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list[Cluster]:
     """Drop a cluster member whenever it and another member of the SAME
     cluster are linked by a still-in-force ``merge_rejected_with:`` (issue
@@ -1001,12 +1017,38 @@ def _split_rejected_pairs(
     collapses below 2 live members is dropped entirely (mirrors this
     function's caller, which already drops every size-1 cluster for the
     same "no signal" reason).
+
+    The rulings are loaded once, at the first rejected pair, and every pair is
+    matched against that list (athenaeum#4399): loading parses the whole merge
+    archive. *load_rulings* lets a caller share its own list. *should_stop* is
+    asked before each cluster and before each rejected pair; when it returns
+    true the filter raises :class:`WikiDedupOutOfTime`, so a cluster that was
+    not filtered never reaches the comparator.
     """
     wiki_path = store.directory("wiki", location=location)
-    from athenaeum.prior_rulings import rejection_still_binds
+    from athenaeum.prior_rulings import load_prior_rulings, rejection_still_binds
+
+    rulings: list[PriorRuling] | None = None
+    filtered = 0
+
+    def _check_time() -> None:
+        if should_stop is not None and should_stop():
+            raise WikiDedupOutOfTime(
+                f"{filtered} of {len(clusters)} cluster(s) checked for rejected pairs"
+            )
 
     def _still_binding(name_i: str, name_j: str) -> bool:
-        return rejection_still_binds(store, name_i, name_j, config=config, location=location)
+        nonlocal rulings
+        _check_time()
+        if rulings is None:
+            rulings = (
+                load_rulings()
+                if load_rulings is not None
+                else load_prior_rulings(store, location=location)
+            )
+        return rejection_still_binds(
+            store, name_i, name_j, config=config, location=location, rulings=rulings
+        )
 
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
@@ -1018,7 +1060,8 @@ def _split_rejected_pairs(
         by_relpath[relpath] = am
 
     out: list[Cluster] = []
-    for cluster in clusters:
+    for filtered, cluster in enumerate(clusters):
+        _check_time()
         members = [p for p in cluster.member_paths if p in by_relpath]
         name_slugs = {p: slugify(by_relpath[p].name or Path(p).stem) for p in members}
         rejected_slugs = {
@@ -1420,6 +1463,22 @@ def propose_wiki_page_merges(
     if not local.probe(wiki_root).is_dir:
         return []
 
+    if not dry_run and lock is None:
+        # athenaeum#4399: asked before any page is read, embedded or grouped,
+        # because without a lock nothing that work produces can be used.
+        # Start/done are still logged (athenaeum#398): the phase ran.
+        heartbeat = PhaseHeartbeat(
+            "wiki-dedupe", total=0, interval_s=resolve_heartbeat_interval(resolved_config)
+        )
+        heartbeat.start()
+        log.warning(
+            "wiki-page dedup: comparator pass skipped — no RunLock held and "
+            "not a dry-run (ledgering a verdict requires the caller's "
+            "already-acquired lock)"
+        )
+        heartbeat.done()
+        return []
+
     # athenaeum#4228: the spend ceiling counts this pass's calls even when the
     # caller keeps no run-level figure of its own.
     usage = usage if usage is not None else TokenUsage()
@@ -1462,6 +1521,19 @@ def propose_wiki_page_merges(
     def _out_of_time() -> bool:
         return deadline is not None and time.monotonic() >= deadline
 
+    # Issue athenaeum#2077: pairs a human already ruled on. Read at most once per
+    # pass (athenaeum#4399), by whichever asks first: the rejected-pair filter
+    # below or the pair loop.
+    from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+
+    loaded_rulings: list[PriorRuling] | None = None
+
+    def _load_rulings() -> list[PriorRuling]:
+        nonlocal loaded_rulings
+        if loaded_rulings is None:
+            loaded_rulings = load_prior_rulings(wiki)
+        return loaded_rulings
+
     # The time limit also covers the embedding before the pair loop. On a
     # large store that took minutes, and the only check sat in the loop
     # after it. Checked between embedding batches.
@@ -1475,6 +1547,7 @@ def propose_wiki_page_merges(
             # A dry run writes nothing, and that includes the embedding cache.
             cache_dir=None if dry_run else cache_dir,
             should_stop=_out_of_time,
+            load_rulings=_load_rulings,
         )
     except WikiDedupOutOfTime as exc:
         log.warning("wiki-dedupe: time limit reached before the pair loop (%s)", exc)
@@ -1577,15 +1650,6 @@ def propose_wiki_page_merges(
         heartbeat.done()
         return []
 
-    if not dry_run and lock is None:
-        log.warning(
-            "wiki-page dedup: comparator pass skipped — no RunLock held and "
-            "not a dry-run (ledgering a verdict requires the caller's "
-            "already-acquired lock)"
-        )
-        heartbeat.done()
-        return []
-
     # Issue athenaeum#1996 (delegation ratchet guard 1): resolve the decision
     # queue's effort-budget breach state ONCE for this whole run, not once
     # per pair -- `enact_verdict_effect`'s auto-apply authorization check
@@ -1657,13 +1721,12 @@ def propose_wiki_page_merges(
                 exc,
             )
 
-    # Issue athenaeum#2077: pairs a human already ruled on. Loaded once per run;
-    # applied per pair below, before any comparison (and so before any LLM
-    # call, ledger write or queue item) is spent on a pair already answered.
+    # Issue athenaeum#2077: applied per pair below, before any comparison (and so
+    # before any LLM call, ledger write or queue item) is spent on a pair
+    # already answered.
     from athenaeum.config import resolve_rejected_merge_cooldown_days
-    from athenaeum.prior_rulings import load_prior_rulings, match_rulings
 
-    prior_rulings = load_prior_rulings(wiki)
+    prior_rulings = _load_rulings()
     rejected_cooldown_days = resolve_rejected_merge_cooldown_days(resolved_config)
 
     # Issue athenaeum#2093: T1 reasoning screen, armed only by its OWN
