@@ -156,3 +156,26 @@ it calls `contact_index_cache.invalidate_cached_record` for each removed record
 rather than `erase_contact_record`, which would unlink the file a second time.
 The cache coherence is the same: the persisted entry is dropped in the same
 run that removes the record.
+
+## 5. `recall`'s join and the builders (athenaeum#4295)
+
+`recall` joins a hit to its record through `PersistedUidIndex`: the persisted
+cache, loaded on the first `by_uid` and as the ambient caller, so the surface is
+opened when and by whom it was before, and a caller refused the surface is
+refused whether or not it holds a record. The record it names is read and its uid
+compared; on a mismatch the surface is scanned afresh. `reindex` and server start
+build the indexes (`identity_resolution.warm_record_indexes`); a run builds the
+record index in its do-not-email phase.
+
+Neither `recall`'s join nor the warm-up asks a key source. In a cache written
+under a key, a record that changed is kept with no digests (`null`) until a load
+that has the key; unchanged records keep theirs. With no cache, or one holding
+uids only, uids only are written. A by-uid `read_entity` and the run still load a
+held key after a change, as before. A server's warm-up rows carry the request id
+`index-warm-up`; an engine command's reads stay counted.
+
+A look-up lists the location and stats every file. That is what keeps an answer
+fresh: an edit by another process can give any record the asked uid without
+changing the indexed file or a directory's time. So the time of a read grows with
+the number of records, and athenaeum#4229's criterion that it should not is
+dropped.

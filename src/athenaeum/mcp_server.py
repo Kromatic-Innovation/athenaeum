@@ -1313,8 +1313,15 @@ def entity_read(
         # a hit directly on the index already built above so the SAME
         # instance, passed to `pii.read_entity` below, resolves it too —
         # rather than building a second index only this function would see.
+        # athenaeum#4295: over the wiki folder itself the registry holds only pages the
+        # index above has already looked among, and building it parses every page.
         registry_root = resolve_person_registry_root(knowledge_path, config)
-        entry = PersonRegistry(registry_root).get_by_uid(uid)
+        wiki_pages = local.probe(entity_index.locator.wiki_root).resolved
+        entry = (
+            None
+            if local.probe(registry_root).resolved == wiki_pages
+            else PersonRegistry(registry_root).get_by_uid(uid)
+        )
         if entry is not None:
             page_path = entry.path
             entity_index._by_uid[uid] = page_path
@@ -2131,6 +2138,7 @@ def _excluded_block_for_hit(
     indexes: dict[str, ExcludedRecordIndex],
     usage_classes: Collection[str] | None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    cache_dir: Path | None = None,
 ) -> str:
     """Render one hit's excluded fields (or their redaction markers), or ``""``.
 
@@ -2180,10 +2188,13 @@ def _excluded_block_for_hit(
     if not surface_read_permitted(vault_read_allowed, surface_class, config):
         return ""
 
+    from athenaeum.contact_index_cache import PersistedUidIndex
+    from athenaeum.identity_resolution import uid_record_index
+
     index = indexes.get(surface_class)
     if index is None:
-        index = pii.ExcludedRecordIndex(
-            storage.records_root_for_read(store, config, surface_class=surface_class)
+        index = uid_record_index(
+            store, config, cache_dir=cache_dir, surface_class=surface_class
         )
         indexes[surface_class] = index
 
@@ -2192,6 +2203,17 @@ def _excluded_block_for_hit(
         return ""
 
     record_meta = pii.read_bounce_record(record_path)
+    if (
+        isinstance(index, PersistedUidIndex)
+        and str(record_meta.get("uid") or "").strip() != uid
+    ):
+        # athenaeum#4295: the index is a cache. A record that no longer carries the uid
+        # sends the join to the records themselves, for the rest of this call.
+        index = indexes[surface_class] = pii.ExcludedRecordIndex(index.contacts_root)
+        record_path = index.by_uid(uid)
+        if record_path is None:
+            return ""
+        record_meta = pii.read_bounce_record(record_path)
     fields, redactions, classifications = pii.assemble_excluded_read(
         page_path,
         fm,
@@ -2888,6 +2910,7 @@ def _recall_via_backend(
                 indexes=excluded_indexes,
                 usage_classes=usage_classes,
                 vault_read_allowed=vault_read_allowed,
+                cache_dir=cache_dir,
             )
 
         if isinstance(tags, list):

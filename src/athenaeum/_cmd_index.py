@@ -728,6 +728,18 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         else contextlib.nullcontext()
     )
     try:
+        # athenaeum#4295: the indexes uid look-ups read, so no caller waits on a cold one.
+        if as_of is None:
+            from athenaeum.identity_resolution import warm_record_indexes
+            from athenaeum.storage import content_reader_for, resolve_locator_surfaces
+
+            warm_record_indexes(
+                store,
+                cfg,
+                surfaces=resolve_locator_surfaces(knowledge_root, cfg),
+                reader=content_reader_for(knowledge_root, cfg),
+                cache_dir=cache_dir,
+            )
         with tracking as force_full:
             if force_full:
                 # The previous tracked attempt never finished, so the index may

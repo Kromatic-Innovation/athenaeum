@@ -137,13 +137,16 @@ class TestGitDeclaredStoreWithoutRepoRefuses:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         root = _init_no_history(tmp_path)
+        # Held open: ``facade_for`` refuses the edited config itself, and whether the
+        # store ``init`` opened is still alive is up to the garbage collector.
+        store = facade_for(root)
         config = root / "athenaeum.yaml"
         text = config.read_text(encoding="utf-8")
         assert "history: none" in text
         config.write_text(text.replace("history: none", "history: sometimes"), encoding="utf-8")
         caplog.set_level(logging.INFO, logger="athenaeum")
 
-        assert _run(root) == 1
+        assert run(store) == 1
         assert any("storage.history" in r.getMessage() for r in caplog.records)
 
 
