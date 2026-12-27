@@ -714,6 +714,26 @@ Locking `mypy` is out of scope here (it is currently unpinned by
 automatically if that ever changes — `scripts/check_exact_pin_parity.py`
 scans every exact `==` pin anywhere in `pyproject.toml`, not just `ruff`.
 
+#### 3.1.2 Jobs that can sign in install by hash (athenaeum#4404)
+
+`requirements-ci.txt` fixes versions, not files, and pip accepts no hashes in a
+constraints file used with an editable install. The jobs that read a secret or
+may request an identity token therefore install from `requirements-evals.txt` or
+`requirements-release.txt`, with `--require-hashes` and `--only-binary :all:`
+(building a source archive would download that build's requirements unchecked),
+and build athenaeum with the locked backend. The other jobs hold nothing worth
+stealing and keep the constraints file.
+
+The two files repeat versions from `requirements-ci.txt`, the kind of duplicate
+§3.1.1 warns about. It is acceptable here because both are
+`requirements*.txt` files in the root directory: Dependabot edits every such
+file that lists the package it is bumping, and refreshes the hashes. The stale
+copies in athenaeum#1922 and athenaeum#2284 were in a `.lock` file, which it does
+not read. `tests/test_hashed_requirements_parity.py` fails if the copies ever
+differ. A bump that brings in a package no file lists fails the required
+`locked-install` or `locked-release-build` job, and needs a new pin by hand. How to rebuild the files:
+[CONTRIBUTING.md](../../CONTRIBUTING.md#hash-locked-installs).
+
 ### 3.2 Major version bumps + cap bumps
 
 A "major bump" here is sometimes Dependabot proposing to raise the upper-bound cap in `pyproject.toml` (rather than the dep itself). Disposition:

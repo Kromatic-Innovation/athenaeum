@@ -446,6 +446,58 @@ jobs:
           export ATHENAEUM_WITNESS_UPGRADE_WHEEL="$(ls "$PWD"/dist/athenaeum-*.whl)"
           pytest --noconftest -o addopts="" -p no:cacheprovider -q tests/test_witness_upgrade.py
 
+  # athenaeum#4404 - evals.yml's jobs install requirements-evals.txt with
+  # `--require-hashes`, and most of them cost money or run only after a merge to
+  # `main`. This job runs the same install on every pull request, with no secret,
+  # so a version bump that needs a package the file does not list fails here.
+  # tests/test_locked_installs_ci_wiring.py keeps the commands identical.
+  locked-install:
+    name: Hash-locked install (evals)
+    needs: [check_duplicate]
+    if: needs.check_duplicate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r requirements-evals.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+
+      - name: Check the installed set
+        run: |
+          python -m pip check
+          python -c "import anthropic, athenaeum, chromadb, fastmcp, pytest, yaml"
+
+  # athenaeum#4404 - release.yml's `build` job runs on a tag only. This job runs
+  # its install and build commands on every pull request. It is separate from
+  # `locked-install` so that no package from requirements-evals.txt can stand in
+  # for one that requirements-release.txt is missing.
+  locked-release-build:
+    name: Hash-locked build (release)
+    needs: [check_duplicate]
+    if: needs.check_duplicate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install build tooling
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r requirements-release.txt
+
+      - name: Build distributions
+        run: python -m build --no-isolation
+
   # athenaeum#2909 - the OLDEST releases the declared ranges admit. Every other
   # job here constrains to `requirements-ci.txt` (newest-at-lock) or resolves the
   # newest release; nothing exercised the floors, so a floor could drift from
@@ -942,7 +994,7 @@ jobs:
   # failure here must cost a future CI saving, never a merge.
   publish_attestation:
     name: Publish CI attestation
-    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-paths-changes, storage-paths-macos]
+    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-paths-changes, storage-paths-macos, locked-install, locked-release-build]
     if: >-
       !cancelled() &&
       needs.check_duplicate.result == 'success' &&
@@ -952,6 +1004,8 @@ jobs:
       needs.public-safe-lint.result == 'success' &&
       needs.clean-venv.result == 'success' &&
       needs.pin-parity.result == 'success' &&
+      needs.locked-install.result == 'success' &&
+      needs.locked-release-build.result == 'success' &&
       needs.storage-paths-changes.result == 'success' &&
       (needs.storage-paths-macos.result == 'success' ||
        (needs.storage-paths-macos.result == 'skipped' && needs.storage-paths-changes.outputs.run == 'false'))
@@ -998,7 +1052,7 @@ jobs:
   # not-yet-tested PR head).
   ci-required:
     name: CI Required
-    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-wave-scope, storage-paths-changes, storage-paths-macos, witness-upgrade]
+    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-wave-scope, storage-paths-changes, storage-paths-macos, witness-upgrade, locked-install, locked-release-build]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -1016,6 +1070,8 @@ jobs:
           STORAGE_PATHS_NEEDED: ${{ needs.storage-paths-changes.outputs.run }}
           STORAGE_PATHS_MACOS_RESULT: ${{ needs.storage-paths-macos.result }}
           WITNESS_UPGRADE_RESULT: ${{ needs.witness-upgrade.result }}
+          LOCKED_INSTALL_RESULT: ${{ needs.locked-install.result }}
+          LOCKED_RELEASE_BUILD_RESULT: ${{ needs.locked-release-build.result }}
         run: |
           echo "check_duplicate=$DUP_RESULT test=$TEST_RESULT coverage=$COVERAGE_RESULT types=$TYPES_RESULT public-safe-lint=$PUBLIC_SAFE_LINT_RESULT clean-venv=$CLEAN_VENV_RESULT pin-parity=$PIN_PARITY_RESULT storage-wave-scope=$STORAGE_WAVE_SCOPE_RESULT storage-paths-changes=$STORAGE_PATHS_CHANGES_RESULT storage-paths-needed=$STORAGE_PATHS_NEEDED storage-paths-macos=$STORAGE_PATHS_MACOS_RESULT"
           # The duplicate detector must itself have succeeded; otherwise we
@@ -1051,7 +1107,7 @@ jobs:
           # `skipped`  → check_duplicate verified this push's tree was already
           #              tested green on the PR head; nothing new to prove.
           # anything else (failure/cancelled) → fail the gate.
-          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT" "storage-wave-scope:$STORAGE_WAVE_SCOPE_RESULT" "storage-paths-macos:$STORAGE_PATHS_MACOS_RESULT" "witness-upgrade:$WITNESS_UPGRADE_RESULT"; do
+          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT" "storage-wave-scope:$STORAGE_WAVE_SCOPE_RESULT" "storage-paths-macos:$STORAGE_PATHS_MACOS_RESULT" "witness-upgrade:$WITNESS_UPGRADE_RESULT" "locked-install:$LOCKED_INSTALL_RESULT" "locked-release-build:$LOCKED_RELEASE_BUILD_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in

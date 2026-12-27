@@ -59,6 +59,13 @@ name: Evals
 # recorded-fixture replay tests in tests/test_recorded_fixtures.py run in the
 # regular develop-CI suite with zero network.
 #
+# Installs (athenaeum#4404): every job installs requirements-evals.txt, which
+# pins each package to a version and the sha256 of its files, before it can
+# sign in to anything. athenaeum itself is then built with the build backend
+# from that file (`--no-build-isolation`), so no step downloads an unpinned
+# package. `ci.yml`'s `locked-install` job runs the same commands on every pull
+# request. How to rebuild the file: CONTRIBUTING.md, "Hash-locked installs".
+#
 # GitHub-published actions are SHA-pinned (mirroring ci.yml); the
 # load-secrets action is tag-pinned to match promote-main.yml's
 # established op convention.
@@ -211,8 +218,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,vector]"
+          python -m pip install --require-hashes --only-binary :all: -r requirements-evals.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Run MiniLM-dependent suite
         run: pytest tests/ -m embedding -v --tb=short --no-cov
@@ -244,9 +251,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,vector]"
-          pip install pyyaml
+          python -m pip install --require-hashes --only-binary :all: -r requirements-evals.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Choose the Anthropic sign-in route
         # Keyless if one token exchange works, otherwise the 1Password key.
@@ -358,9 +364,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,vector]"
-          pip install pyyaml
+          python -m pip install --require-hashes --only-binary :all: -r requirements-evals.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Choose the Anthropic sign-in route
         # Keyless if one token exchange works, otherwise the 1Password key.
@@ -478,9 +483,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,vector]"
-          pip install pyyaml
+          python -m pip install --require-hashes --only-binary :all: -r requirements-evals.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Choose the Anthropic sign-in route
         # Keyless if one token exchange works, otherwise the 1Password key.
