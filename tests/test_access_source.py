@@ -421,7 +421,7 @@ def test_a_note_without_frontmatter_gets_a_block_and_strips_back() -> None:
 
 
 def test_a_batch_envelope_keeps_its_shape_and_gains_the_key() -> None:
-    from athenaeum.corrections import parse_batch_envelope
+    from athenaeum.corrections_envelope import parse_batch_envelope
 
     batch = b'{"record":"batch","schema_version":1,"batch_id":"b1","created_at":"t"}\n{"x":1}\n'
     out = stamp(access.context.cli(), "a.jsonl", batch)
@@ -510,7 +510,7 @@ def test_a_directory_view_stamps_a_new_raw_item_and_keeps_the_core_of_a_rewrite(
 
 
 def test_the_correction_batch_writer_stamps_its_batch(tmp_path: Path) -> None:
-    from athenaeum.corrections import parse_batch_envelope
+    from athenaeum.corrections_envelope import parse_batch_envelope
     from athenaeum.rules import write_correction_batch
 
     with acting_as(access.context.scheduled()):

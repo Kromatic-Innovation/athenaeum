@@ -82,6 +82,7 @@ wb25-ops-host,tests/evals/test_rollout_push_breadcrumb_spike.py
 wb24-metrics,tests/evals/test_shadow_parity_recast.py
 wb27-cli-ledgers,tests/evals/test_t1_merge_screen_eval.py
 wx-shared,tests/evals/test_t1_merge_screen_eval_stub.py
+wb07-decisions-verdicts,tests/evals/test_triage_page_reader_eval.py
 wx-shared,tests/evals/test_trust_override_eval.py
 wb18-relevance-rules,tests/evals/test_type_guidance_eval_stub.py
 wa2-models,tests/evals/test_underdetermined_eval.py
@@ -227,7 +228,7 @@ wb19-sync-federation,tests/test_access_writers.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py
 wa1-config,tests/test_address_entity_resolution_1126.py
-wb02-pii,tests/test_alt_email_targets.py
+wb08-corrections,tests/test_alt_email_targets.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answer_pass_cost.py
@@ -704,6 +705,7 @@ wb10-merge-dedupe,tests/test_provenance.py
 wb25-ops-host,tests/test_provider.py
 wb25-ops-host,tests/test_provider_gate.py
 wb25-ops-host,tests/test_provider_run_integration.py
+wb25-ops-host,tests/test_provider_sdk_seam.py
 wb25-ops-host,tests/test_provider_tool_passthrough.py
 wb01-tiers,tests/test_prune_code_entities_bare_slash_721.py
 wx-shared,tests/test_public_api.py
@@ -961,6 +963,7 @@ wb07-decisions-verdicts,tests/test_triage.py
 wb07-decisions-verdicts,tests/test_triage_evidence.py
 wb07-decisions-verdicts,tests/test_triage_kinds.py
 wb07-decisions-verdicts,tests/test_triage_recommendations.py
+wb07-decisions-verdicts,tests/test_triage_researcher.py
 wa1-config,tests/test_trust_graph.py
 wx-shared,tests/test_trust_policy.py
 wx-shared,tests/test_trust_policy_conformance.py

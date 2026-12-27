@@ -77,8 +77,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
-import anthropic
-
 from athenaeum import batch_state, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
@@ -124,6 +122,10 @@ from athenaeum.person_hints import (
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.provider import (
     AnthropicBatchClientBackend,
+    is_api_error,
+    is_not_found,
+    is_sdk_error,
+    is_unreadable_response,
     response_text,
     text_or_truncated,
 )
@@ -202,10 +204,9 @@ from athenaeum.tiers import (
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
 if TYPE_CHECKING:
-    from anthropic.types.messages.batch_create_params import Request
-
     from athenaeum.person_registry import PersonRegistry
     from athenaeum.pii import ExcludedRecordIndex
+    from athenaeum.provider import Anthropic, Request
 
 log = logging.getLogger(__name__)
 
@@ -854,7 +855,7 @@ class BatchOutcome:
 
 
 def execute_batch(
-    client: anthropic.Anthropic,
+    client: Anthropic,
     requests: list[BatchRequest],
     *,
     description: str,
@@ -1146,7 +1147,7 @@ class BatchResults(dict[str, Any]):
 
 
 def collect_batch_results(
-    client: anthropic.Anthropic,
+    client: Anthropic,
     batch_id: str,
     model_by_cid: dict[str, str | None],
     *,
@@ -1252,7 +1253,7 @@ def collect_batch_results(
 
 
 def _abandon_unrecorded(
-    client: anthropic.Anthropic,
+    client: Anthropic,
     batch_id: str,
     orphan: dict[str, Any],
     *,
@@ -1776,7 +1777,7 @@ def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
     store: storage.StorageFacade,
-    client: anthropic.Anthropic,
+    client: Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
     valid_access: list[str],
@@ -1786,7 +1787,7 @@ def process_batch_run(
     max_api_calls: int,
     provider: str = "api",
     sleep: Callable[[float], None] = time.sleep,
-    write_client: "anthropic.Anthropic | None" = None,
+    write_client: "Anthropic | None" = None,
     deadline: float | None = None,
     cache_dir: Path | None = None,
     resume: _ResumedWork | None = None,
@@ -4094,7 +4095,7 @@ def _is_not_found(exc: BaseException) -> bool:
     the time this is consulted, so a persistent transient failure costs one
     more run's wait, not a lost batch.
     """
-    if isinstance(exc, anthropic.NotFoundError):
+    if is_not_found(exc):
         return True
     return getattr(exc, "status_code", None) == 404
 
@@ -4174,17 +4175,16 @@ def _is_about_the_batch(exc: BaseException) -> bool:
     root = exc.__cause__ or exc
     if isinstance(root, UnicodeEncodeError):
         return False  # a credential that cannot be sent as a header
-    if isinstance(root, anthropic.APIResponseValidationError):
+    if is_unreadable_response(root):
         return True
     status = _status_of(exc)
     if status is not None:
         # 401, 402 and 403 are about the account, 408 and 429 about the moment.
         return 400 <= status < 500 and status not in (401, 402, 403, 408, 429)
-    if isinstance(root, anthropic.APIError):
+    if is_api_error(root):
         return False
-    return isinstance(
-        root,
-        (anthropic.AnthropicError, ValueError, KeyError, TypeError, AttributeError),
+    return is_sdk_error(root) or isinstance(
+        root, (ValueError, KeyError, TypeError, AttributeError)
     )
 
 
@@ -4261,7 +4261,7 @@ def _keep_handle(
 def collect_pending_batches(
     index: EntityIndex,
     store: storage.StorageFacade,
-    client: anthropic.Anthropic,
+    client: Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
     valid_access: list[str],
@@ -4271,7 +4271,7 @@ def collect_pending_batches(
     max_api_calls: int,
     provider: str = "api",
     sleep: Callable[[float], None] = time.sleep,
-    write_client: "anthropic.Anthropic | None" = None,
+    write_client: "Anthropic | None" = None,
     deadline: float | None = None,
     cache_dir: Path | None = None,
     now: "datetime | None" = None,

@@ -8677,6 +8677,7 @@ def _knob_model_getters() -> dict[str, Callable[[dict[str, Any] | None], str]]:
     from athenaeum.resolutions import _get_model as _get_resolve_model
     from athenaeum.rule_proposals import _get_rule_proposals_model
     from athenaeum.tiers import _get_classify_model, _get_write_model
+    from athenaeum.triage_researcher import _get_triage_model
 
     return {
         "classify": _get_classify_model,
@@ -8692,6 +8693,7 @@ def _knob_model_getters() -> dict[str, Callable[[dict[str, Any] | None], str]]:
         # for its own default, so the pair cannot drift.
         "page_recompile": _get_page_recompile_model,
         "verify": _get_verify_model,
+        "triage": _get_triage_model,
     }
 
 
@@ -8755,13 +8757,16 @@ def _resolve_run_models(config: dict[str, Any] | None) -> list[tuple[str, str]]:
 #:   per-knob client cache would build two clients at startup for work no
 #:   ``athenaeum run`` ever does. Same posture as ``rule_proposals``.
 #:
+#: * ``triage`` (athenaeum#4355) -- ``athenaeum triage run`` builds its own
+#:   client, and only when the page reader is turned on.
+#:
 #: Naively setting ``_LIBRARIAN_ROUTED_KNOBS = prompt_registry.KNOBS`` would
-#: silently fold all five into the client-cache pipeline — a behaviour
+#: silently fold them all into the client-cache pipeline — a behaviour
 #: change none of these knobs' own issues asked for (in ``rule_proposals``'s
 #: case, it would also mean building a real LLM client at startup for a
 #: phase that is off by default).
 _LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS = frozenset(
-    {"topic", "rule_proposals", "attribution", "page_recompile", "verify"}
+    {"topic", "rule_proposals", "attribution", "page_recompile", "verify", "triage"}
 )
 
 #: The knobs the librarian's entity/merge pipeline serves, each through its

@@ -591,7 +591,7 @@ without notice.
 | `v` | Schema version of the record. The current version is 5. |
 | `provider` | Transport that served the run: `anthropic` (metered API), `claude-cli` (subscription) or `jev`. |
 | `billing_mode` | `api` or `subscription`. Decides what `estimated_cost_usd` means (see the rules below). |
-| `run_type` | Which kind of run spent it: `librarian` (interactive and session-end compiles), `librarian-nightly` (a scheduled nightly), `librarian-triggered` (`athenaeum ingest --if-triggered` when a trigger fired), `answers`, `query-topics`, and others. Every value starting `librarian` belongs to the librarian compile. |
+| `run_type` | Which kind of run spent it: `librarian` (interactive and session-end compiles), `librarian-nightly` (a scheduled nightly), `librarian-triggered` (`athenaeum ingest --if-triggered` when a trigger fired), `answers`, `query-topics`, `triage` (the triage page reader), and others. Every value starting `librarian` belongs to the librarian compile. |
 | `models` | Sorted list of the model ids the run used. |
 | `api_calls` | Number of model calls the run made. |
 | `input_tokens` | Uncached input tokens. |

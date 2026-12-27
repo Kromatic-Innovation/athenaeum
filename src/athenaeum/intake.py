@@ -18,9 +18,9 @@ cycle" move.
 Layering: L2 primitive. Imports only leaf/service modules that do NOT import
 any SCC member back — :mod:`athenaeum.models`, :mod:`athenaeum.config`,
 :mod:`athenaeum.ephemeral`, :mod:`athenaeum._lint`, :mod:`athenaeum.schemas`,
-:mod:`athenaeum.storage.filestore`, (issue athenaeum#797) :mod:`athenaeum.corrections`, a
-peer L2 primitive, (issue athenaeum#1452) :mod:`athenaeum.session_recovery`,
-a stdlib-only L0/L1 primitive, and (issue athenaeum#2038)
+:mod:`athenaeum.storage.filestore`, (issue athenaeum#797)
+:mod:`athenaeum.corrections_envelope`, a stdlib-only leaf, (issue athenaeum#1452)
+:mod:`athenaeum.session_recovery`, a stdlib-only L0/L1 primitive, and (issue athenaeum#2038)
 :mod:`athenaeum.storage.runlock`, which imports only :mod:`athenaeum.storage.filestore` (L0/L1)
 and never any SCC member, and (issue athenaeum#2159)
 :mod:`athenaeum.frontmatter_edit`, an L1 leaf whose only athenaeum import is
@@ -35,7 +35,7 @@ Issue athenaeum#797 (`docs/design/field-corrections.md` §3.1): a field-correcti
 a `.jsonl` file living in the ORDINARY `raw/<source>/` tree — no reserved
 subtree, no second discovery walk. :func:`discover_raw_files` recognizes one
 by shape (its first line parses as a valid batch envelope, per
-:func:`athenaeum.corrections.parse_batch_envelope`) and skips it — claimed by
+:func:`athenaeum.corrections_envelope.parse_batch_envelope`) and skips it — claimed by
 the correction phase, which reads it directly rather than through this
 function. Every OTHER `.jsonl` (malformed batch, unknown `schema_version`,
 or a file that never claimed to be a batch at all) is ordinary intake,
@@ -73,7 +73,7 @@ from athenaeum.config import (
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
 )
-from athenaeum.corrections import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
 from athenaeum.dimensions import stamp_recorded_time, validate_intake_temporal
 from athenaeum.ephemeral import classify_ephemeral
 from athenaeum.frontmatter_edit import (
@@ -208,7 +208,7 @@ def _read_first_line(path: Path) -> str | None:
 #: Absent means ``1``. This is the set of versions this build accepts: the current
 #: version is ``1`` and there is no previous one. A file declaring any other value is
 #: set aside by discovery, never compiled on a guess. The corrections-batch counterpart
-#: is :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`.
+#: is :data:`athenaeum.corrections_envelope.KNOWN_SCHEMA_VERSIONS`.
 PROSE_FORMAT_VERSIONS: tuple[int, ...] = (1,)
 
 #: The one frontmatter key that is the engine's own: dropped, and nothing else, before
@@ -254,10 +254,10 @@ def unsupported_format_key(path: Path) -> str | None:
     The ONE rule discovery, ``status``, backlog counts and ``athenaeum intake check``
     share. A ``.jsonl`` declares when its first line is a JSON object with a
     ``schema_version`` key whose value is not in
-    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS` and which declares itself a
-    batch header (``record == "batch"``, as :func:`~athenaeum.corrections.parse_batch_envelope`
-    requires); a ``.md`` declares when its
-    frontmatter carries ``intake_format`` with a value not in
+    :data:`athenaeum.corrections_envelope.KNOWN_SCHEMA_VERSIONS` and which declares itself a
+    batch header (``record == "batch"``, as
+    :func:`~athenaeum.corrections_envelope.parse_batch_envelope` requires); a ``.md``
+    declares when its frontmatter carries ``intake_format`` with a value not in
     :data:`PROSE_FORMAT_VERSIONS` (a null or non-integer value is not accepted). A
     file that cannot be read is not unsupported: it falls through to ordinary intake.
     A valid batch header is never unsupported.
@@ -1477,7 +1477,7 @@ def discover_raw_files(
     ordinary `raw/<source>/` tree, no reserved subtree — is visible at all.
     A `.jsonl` is skipped (claimed by the correction phase instead of being
     appended here) ONLY when its first line is a valid batch envelope
-    (:func:`athenaeum.corrections.parse_batch_envelope`); a `.jsonl` whose
+    (:func:`athenaeum.corrections_envelope.parse_batch_envelope`); a `.jsonl` whose
     first line declares a `schema_version` this build does not accept is set
     aside (athenaeum#3316, see above); every other `.jsonl` — not JSON, valid
     JSON but not `record: "batch"`, a header that fails for any other reason,

@@ -333,7 +333,7 @@ class TestLibrarianRoutedKnobsDerivation:
         from athenaeum.librarian import _LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS
 
         assert _LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS == frozenset(
-            {"topic", "rule_proposals", "attribution", "page_recompile", "verify"}
+            {"topic", "rule_proposals", "attribution", "page_recompile", "verify", "triage"}
         )
 
 
