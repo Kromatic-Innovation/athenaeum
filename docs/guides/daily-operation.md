@@ -254,8 +254,8 @@ Each pair has a `confidence`:
   Accents, titles and word order do not count.
 - `REVIEW`: `--apply` leaves it until you change its `approved: false` to
   `approved: true`. The names agree only in part (`Maria Garcia Lopez` and
-  `Juan Garcia Lopez`), something beside them differs (`Jr`, a number), or one
-  page fits two people. Pages that share only a name are `REVIEW` when it is one
+  `Juan Garcia Lopez`), something beside them differs (`Jr`, a number, a
+  second name after `&`, `and`, `/` or a comma), or one page fits two people. Pages that share only a name are `REVIEW` when it is one
   word or when their ids, employers or addresses differ.
 - `WRONG_ID`: the pages share an id and no word of their names. One of them
   probably carries another person's id. `--apply` never merges it. Remove the

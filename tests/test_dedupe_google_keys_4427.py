@@ -217,12 +217,29 @@ class TestFinder:
         ("Ada Stone, M.D.", "Ada B. Stone", "HIGH"),
         ("Zoë Mueller", "Zoe Müller", "HIGH"),
         ("Juergen Stone", "Jurgen Stone", "HIGH"),
-        ("Ada Stone / Acme", "Ada Stone", "HIGH"),
+        ("Ada Stone / Consulting", "Ada Stone", "HIGH"),
+        ("Ada Stone, CSM", "Ada Stone", "HIGH"),
+        ("Stone, Ada B.", "Ada Stone", "HIGH"),
+        ("Ada Stone (she/her)", "Ada Stone", "HIGH"),
         ("Ada Stone, CFA/MBA", "Ada B Stone", "HIGH"),
         ("Ada Stone & Associates", "Ada Stone", "HIGH"),
-        ("Juan Ortega y Gasset", "Juan Ortega", "HIGH"),
+        ("Juan Ortega y Gasset", "Juan Ortega y Gasset", "HIGH"),
         ("John E Smith", "John Smith", "HIGH"),
         ("Ada Stone 1\ufe0f\u20e3", "Ada B Stone", "HIGH"),
+        # One word after a joiner may be a second person.
+        ("Ada Stone & Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone + Carl", "Ada B Stone", "REVIEW"),
+        ("Ada Stone y Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone e Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone et Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone and Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone (& Carl)", "Ada Stone", "REVIEW"),
+        ("Ada Stone (and Carl)", "Ada Stone", "REVIEW"),
+        ("Ada Stone / Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone, Carl", "Ada Stone", "REVIEW"),
+        ("Ada Stone / Acme", "Ada Stone", "REVIEW"),
+        ("Jane Smith", "Jane Smith Foundation", "REVIEW"),
+        ("John Smith, Jr.", "John Smith", "REVIEW"),
         # Something beside the name tells the two apart.
         ("John Smith", "John Smith Jr", "REVIEW"),
         ("John Smith 1", "John Smith 2", "REVIEW"),
@@ -903,6 +920,21 @@ class TestMergeKeeps:
         text = (root / "wiki" / f"{ONE}-ada.md").read_text("utf-8")
         for private in ("b@x.example", "555 0100", "Fjord", "people/c3", "people/c4"):
             assert private not in text
+
+    def test_a_chain_names_the_file_that_had_the_value(self, root: Path) -> None:
+        a = _page(root, ONE, "Ada Stone", google_contact="c1", nick="A", city="Oslo")
+        b = _page(root, TWO, "Ada B Stone", google_contact="c1", city="Rome")
+        c = _page(root, "cccc3333", "Ada Stone PhD", google_contact="c1", nick="C", city="Bonn")
+        pairs = [
+            DuplicatePair(TWO, ONE, "google_contact", "HIGH", str(b), str(a)),
+            DuplicatePair("cccc3333", TWO, "google_contact", "HIGH", str(c), str(b)),
+        ]
+        assert _apply(root, pairs).merged == 2
+        meta, _ = parse_frontmatter(c.read_text("utf-8"))
+        assert meta["merged_from_differing"] == {
+            ONE: {"page": a.name, "fields": ["city", "nick"]},
+            TWO: {"page": b.name, "fields": ["city"]},
+        }
 
     def test_a_malformed_trail_does_not_stop_the_run(self, root: Path) -> None:
         meta, _ = _merged(

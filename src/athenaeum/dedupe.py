@@ -332,15 +332,21 @@ _AFTER_NAME = {s.strip(".") for s in _SUFFIXES} | {
 }  # fmt: skip
 #: Words that make a name an organisation's, or one of its mailboxes'.
 _ORG_WORDS = {
-    "admin", "associates", "billing", "consulting", "corp", "corporation", "gmbh", "group",
-    "inc", "info", "limited", "llc", "ltd", "office", "partners", "sales", "service",
-    "services", "support", "team",
+    "academy", "admin", "agency", "association", "associates", "bank", "billing",
+    "capital", "center", "centre", "church", "club", "co", "college", "company",
+    "consulting", "corp", "corporation", "council", "department", "enterprises",
+    "foundation", "fund", "gmbh", "group", "holdings", "hospital", "inc", "info",
+    "institute", "international", "labs", "limited", "llc", "llp", "ltd", "ministry",
+    "museum", "network", "office", "org", "organisation", "organization", "partners",
+    "press", "sales", "school", "service", "services", "society", "solutions", "studio",
+    "studios", "support", "systems", "team", "technologies", "trust", "university",
+    "ventures",
 }  # fmt: skip
-#: A page named for two people at once.
-_JOINER = re.compile(r"[&+/]")
-_TWO_NAMES = re.compile(r"[&+/]|\b(?:and|und)\b", re.IGNORECASE)
-#: Lower case only: "John E Smith" has an initial.
-_LISTED_NAMES = re.compile(r"\s(?:y|e|et)\s|,")
+#: Further credentials, known as such only after a "/" or a ",".
+_CREDENTIALS = {"csm", "cspo", "psm", "llm", "llb", "edd", "dvm", "cissp", "shrm", "frcs"}
+#: Between two names on one page. "y", "e" and "et" in lower case only: "John E Smith"
+#: has an initial.
+_JOINER = re.compile(r"([&+/,]|\s(?:y|e|et|(?i:and|und))(?=\s))")
 _KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")
 #: "Mueller" for "Müller". Not before a final "l": "Manuel", "Michael", "Joel".
 _SPELLED_UMLAUT = re.compile(r"(?<=[aou])e(?!l$|la$)")
@@ -406,33 +412,61 @@ def _numbers(name: str) -> set[str]:
     return set(re.findall(r"(?<!\w)\d+(?!\w)", _KEYCAP.sub(" ", name)))
 
 
-def _names_another_person(name: str, other_words: list[str]) -> bool:
-    """Whether *name* lists somebody before the person *other_words* names.
+def _segment_words(segment: str) -> list[str]:
+    """The words of the text after a joiner, without titles and credentials."""
+    kept = []
+    for token in _PH_D.sub(" ", segment).split():
+        plain = re.sub(r"\W", "", token)
+        if plain.casefold() in _COMPARE_TITLES | _CREDENTIALS or (
+            plain.isupper() and plain.casefold() in _AMBIGUOUS_TITLES
+        ):
+            continue
+        kept.append(token)
+    return _name_words(" ".join(kept))
 
-    "Juan y Maria Garcia" or "John, Jane Smith" beside the last of them. "Stone, Ada"
-    and "Juan Ortega y Gasset" list nobody.
+
+def _without_notes(name: str) -> str:
+    """*name* without the parts after a joiner that name nobody.
+
+    An organisation word ("& Associates") goes, and after "/" or "," so does a title or
+    credential ("CFA/MBA"). Anything else may be a second person and stays.
     """
-    mark = _LISTED_NAMES.search(name)
-    first = _name_words(name[: mark.start()]) if mark else []
-    if mark is None or not first:
-        return False
-    known = any(
-        w in other_words or _match_initials([w], [*other_words]) or w[0] in other_words
-        for w in first
-    )
-    return not known or (mark.group() != "," and len(first) == 1)
+    if not _JOINER.search(re.sub(r"\([^)]*\)", " ", name)):
+        return name
+    notes = re.findall(r"\([^)]*\)", name)
+    first, *rest = _JOINER.split(re.sub(r"\([^)]*\)", " ", name))
+    kept = first
+    for joiner, segment in zip(rest[::2], rest[1::2], strict=True):
+        words = _segment_words(segment)
+        if words and len(_name_words(first)) > 1 and set(words) <= _ORG_WORDS:
+            continue
+        if joiner in "/," and not words and not _generations(f"x {segment}"):
+            continue
+        kept += f"{joiner} {segment}"
+    return " ".join([kept, *notes])
 
 
-def _without_note(name: str, other: str) -> str:
-    """*name* without one word after a "/", "&" or "+" that *other* has nothing like."""
+def _joins_names(name: str) -> bool:
+    """Whether *name* has a joiner other than a comma; "(she/her)" has none."""
     bare = re.sub(r"\([^)]*\)", " ", name)
-    mark = _JOINER.search(bare)
-    if mark is None or _JOINER.search(other):
-        return name
-    head, tail = _name_words(bare[: mark.start()]), _name_words(bare[mark.end() :])
-    if len(head) < 2 or len(tail) > 1 or set(tail) & {*head, *_name_words(other)}:
-        return name
-    return bare[: mark.start()]
+    notes = " ".join(re.findall(r"\(([^)]*)\)", name)).replace("/", " ")
+    return any(m[1] != "," for text in (bare, f" {notes} ") for m in _JOINER.finditer(text))
+
+
+def _lists_another(name: str, other_words: list[str]) -> bool:
+    """Whether a part of *name* between commas has no word of the other name.
+
+    "John, Jane Smith" beside "Jane Smith", but not "Stone, Ada" beside "Ada Stone".
+    """
+    parts = name.split(",") if "," in name else []
+    return any(
+        words
+        and not any(
+            w in other_words or w[0] in other_words or _match_initials([w], [*other_words])
+            for w in words
+        )
+        for words in map(_segment_words, parts)
+    )
 
 
 def _conflicting_extras(a: str, b: str) -> bool:
@@ -448,14 +482,13 @@ def _conflicting_extras(a: str, b: str) -> bool:
         _generations(bare[0]) != _generations(bare[1])
         or _numbers(bare[0]) != _numbers(bare[1])
         or (all(notes) and notes[0] != notes[1])
-        or bool(_TWO_NAMES.search(bare[0])) != bool(_TWO_NAMES.search(bare[1]))
+        or _joins_names(a) != _joins_names(b)
         or (set(words[0]) ^ set(words[1])) & _ORG_WORDS
     ):
         return True
-    listed_names = [bool(_LISTED_NAMES.search(n)) for n in bare]
-    return listed_names[0] != listed_names[1] and (
-        _names_another_person(bare[0], words[1]) or _names_another_person(bare[1], words[0])
-    )
+    if _same_letters_joined(*words):
+        return False
+    return _lists_another(bare[0], words[1]) or _lists_another(bare[1], words[0])
 
 
 def _same_letters_joined(a: list[str], b: list[str]) -> bool:
@@ -485,7 +518,7 @@ def compare_person_names(a: str, b: str) -> str:
       compared: an email address, one with no letters, or one made of initials that all
       fit the other.
     """
-    a, b = _without_note(a, b), _without_note(b, a)
+    a, b = _without_notes(a), _without_notes(b)
     conflict = _conflicting_extras(a, b)
     words_a, words_b = _name_words(a), _name_words(b)
     if not words_a or not words_b or "@" in a or "@" in b:
@@ -1718,6 +1751,31 @@ def _add_counts(into: dict[str, int] | None, counts: dict[str, int]) -> None:
             into[key] = into.get(key, 0) + count
 
 
+def _name_origins(
+    meta: dict[str, Any], absorbed_uid: str, carried: dict[str, tuple[str, str]]
+) -> None:
+    """Name each differing field beside the page that had it before the run.
+
+    In a chain the absorbed page can hold a value an earlier merge of the same run gave
+    it, which its committed file does not have.
+    """
+    entries = _as_map(meta.get(_DIFFERING_KEY))
+    fields = (entries.get(absorbed_uid) or {}).get("fields") or []
+    moved = [k for k in fields if k in carried]
+    if not moved:
+        return
+    own = [k for k in fields if k not in carried]
+    if own:
+        entries[absorbed_uid] = {**entries[absorbed_uid], "fields": own}
+    else:
+        del entries[absorbed_uid]
+    for k in moved:
+        uid, page = carried[k]
+        had = _as_map(entries.get(uid)).get("fields") or []
+        entries[uid] = {"page": page, "fields": sorted({*had, k})}
+    meta[_DIFFERING_KEY] = entries
+
+
 def _perform_merge(
     canonical_path: Path,
     absorbed_path: Path,
@@ -1732,7 +1790,13 @@ def _perform_merge(
     pair: DuplicatePair | None = None,
     not_kept: dict[str, int] | None = None,
     record_do_not_email: bool = False,
+    origins: dict[str, dict[str, tuple[str, str]]] | None = None,
 ) -> str:
+    """Merge one pair; the outcome is a string naming what happened.
+
+    *origins* is shared by the merges of one run: ``{uid: {field: (uid, page)}}``, the page
+    whose file on disk before the run had a value a merge has since carried to *uid*.
+    """
     wiki_path = None if store is None else store.directory("wiki", location=location)
     canonical_pages = dir_view(canonical_path.parent).pages
     absorbed_pages = dir_view(absorbed_path.parent).pages
@@ -1800,9 +1864,11 @@ def _perform_merge(
             if heading not in new_body:
                 new_body = f"{new_body.rstrip()}\n\n{heading}"
             new_body = f"{new_body.rstrip()}\n\n{other_job}\n"
-        new_text = render_frontmatter(new_meta) + "\n" + new_body
         differing = (new_meta.get(_DIFFERING_KEY) or {}).get(absorbed_uid) or {}
         plan_not_kept = dict.fromkeys(differing.get("fields") or [], 1)
+        carried = {} if origins is None else origins.get(absorbed_uid, {})
+        _name_origins(new_meta, absorbed_uid, carried)
+        new_text = render_frontmatter(new_meta) + "\n" + new_body
 
         if dry_run:
             _add_counts(dropped, plan_dropped)
@@ -1843,6 +1909,11 @@ def _perform_merge(
             continue
         _add_counts(dropped, plan_dropped)
         _add_counts(not_kept, plan_not_kept)
+        if origins is not None:
+            here = (absorbed_uid, absorbed_path.name)
+            origins.setdefault(canonical_uid, {}).update(
+                {k: carried.get(k, here) for k in ameta if is_empty(cmeta.get(k)) and k in new_meta}
+            )
         return merged_outcome
     take_back()
     raise ConflictError(
@@ -2125,6 +2196,7 @@ def merge_duplicate_persons(
                 report.errors.append(f"rewrite_references {pair.absorbed_uid}: {exc}")
 
     gone: list[tuple[DuplicatePair, Path, Path]] = []
+    origins: dict[str, dict[str, tuple[str, str]]] = {}
     for pair in pair_list:
         cpath = Path(pair.canonical_path)
         apath = Path(pair.absorbed_path)
@@ -2161,6 +2233,7 @@ def merge_duplicate_persons(
                 location=location,
                 pair=pair,
                 not_kept=pair_not_kept,
+                origins=origins,
                 record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
