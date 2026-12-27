@@ -1228,12 +1228,12 @@ def _merge_meta(
         if merged_v is not None:
             out[k] = merged_v
     for job in _JOB_PAIRS:
-        for kept, other in (job, job[::-1]):
+        for held, other in (job, job[::-1]):
             if (
-                canonical.get(kept)
+                canonical.get(held)
                 and not canonical.get(other)
-                and absorbed.get(kept)
-                and not _same_text(canonical[kept], absorbed[kept])
+                and absorbed.get(held)
+                and not _same_text(canonical[held], absorbed[held])
             ):
                 out.pop(other, None)
                 if other in canonical:
