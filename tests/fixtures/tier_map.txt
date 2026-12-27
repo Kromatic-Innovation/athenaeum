@@ -165,6 +165,7 @@ compiled_exempt 2 policy
 config 1 settings
 config_core 1 settings
 contact_index_cache 4 records
+contact_patterns 2 policy
 contact_record_fold 6 routines
 contact_record_repair 6 routines
 contact_surface_lint 7 orchestration

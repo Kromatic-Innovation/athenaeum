@@ -42,8 +42,8 @@ The implementation issue is athenaeum#765, narrowed to exactly what the
 operator asked for: *"The librarian should process it in the wiki by making
 sure that email in our PII file is marked as bounced. That's all."* It has
 since **shipped** (PR athenaeum#826, merged 2026-08-07) — this document has
-been checked against `src/athenaeum/pii.py` (`detect_hard_bounce_fact`,
-`mark_bounced`, `is_bounced`) and `src/athenaeum/librarian.py`
+been checked against `src/athenaeum/contact_patterns.py`
+(`detect_hard_bounce_fact`), `src/athenaeum/pii.py` (`mark_bounced`, `is_bounced`) and `src/athenaeum/librarian.py`
 (`tier0_bounce_mark`) on `develop` as of that merge, not just the plan.
 
 ## The actor is wrong (corrected 2026-08-05, athenaeum#768)
@@ -322,7 +322,7 @@ Rules of the contract:
    - the raw file's own frontmatter carries a non-empty `observed_at` **and**
      `source` (both pre-existing generic per-claim fields, athenaeum#424 /
      athenaeum#90 — not new schema); and
-   - the body text matches `pii.detect_hard_bounce_fact`: **exactly one**
+   - the body text matches `contact_patterns.detect_hard_bounce_fact`: **exactly one**
      email-shaped token, plus an RFC 3463 `5.x.x` (hard-failure) code
      somewhere in the text. A note naming zero or several addresses, or
      carrying only a `4.x` transient code, is left untouched and falls

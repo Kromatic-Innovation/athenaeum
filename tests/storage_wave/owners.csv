@@ -267,7 +267,7 @@ wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
 wb09-retire-erasure,tests/test_body_email_index_removal_4241.py
 wb03-pii-attribution,tests/test_body_email_index_roots_4046.py
-wb02-pii,tests/test_bounce_contract.py
+wa2-models,tests/test_bounce_contract.py
 wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
 wb22-subjects-owner,tests/test_bounce_join.py
@@ -642,7 +642,7 @@ wa2-models,tests/test_opaque_filename_single_resolution.py
 wa2-models,tests/test_opaque_filenames.py
 wb24-metrics,tests/test_ordinary_night_table.py
 wb16-search-index,tests/test_orjson_not_reached.py
-wb02-pii,tests/test_outbound_pii.py
+wb27-cli-ledgers,tests/test_outbound_pii.py
 wb27-cli-ledgers,tests/test_oversize_merge_2078.py
 wx-shared,tests/test_owner.py
 wb05-mcp-memory,tests/test_owner_memory_bridge_2690.py

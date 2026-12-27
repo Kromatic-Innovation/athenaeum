@@ -86,7 +86,7 @@ orchestrator's ambiguity policy):**
 - **Erasure-class refusal, reused not reinvented.** Before writing anything,
   :func:`record_comparison` refuses (mirroring
   :func:`athenaeum.verdicts.refuse_if_erasure_class`'s existing posture, via
-  the same :func:`athenaeum.pii.is_pii_flagged` signal, applied directly to
+  the same :func:`athenaeum.contact_patterns.is_pii_flagged` signal, applied directly to
   each side's already-in-hand ``meta`` instead of re-reading the file from
   disk) rather than writing a PII-flagged pair's content hash into the
   in-git ledger. Off-corpus routing (athenaeum#984's shard) is NOT wired here --
@@ -174,6 +174,9 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.content_hashing import content_hash
 from athenaeum.declared_relationships import DeclaredRelationshipFacts, declared_relationship
 from athenaeum.dimensions import (
@@ -206,7 +209,6 @@ from athenaeum.models import (
     render_frontmatter,
     slugify,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
 from athenaeum.storage import RunLock, read_file

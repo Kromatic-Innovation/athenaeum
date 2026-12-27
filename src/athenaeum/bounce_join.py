@@ -46,7 +46,7 @@ promoted, via ``athenaeum.bounce_join.BounceJoin`` directly.
 
 **Evidence classes stay separate — this is the load-bearing property.** The
 two surfaces do not hold the same KIND of evidence. The pii mark exists only
-where :func:`athenaeum.pii.detect_hard_bounce_fact` matched, which requires an
+where :func:`athenaeum.contact_patterns.detect_hard_bounce_fact` matched, which requires an
 RFC 3463 ``5.x.x`` permanent-failure code. The wiki field is a union surface,
 strictly broader: list-verification verdicts, DSN-derived replies carrying a
 bare SMTP code with no enhanced code, transient ``4.x`` observations, and

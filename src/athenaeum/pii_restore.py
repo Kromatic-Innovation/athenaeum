@@ -100,7 +100,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from athenaeum.pii import EMAIL_PATTERN, iter_contact_records
+from athenaeum.contact_patterns import (
+    EMAIL_PATTERN,
+)
+from athenaeum.pii import (
+    iter_contact_records,
+)
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
@@ -134,10 +139,9 @@ ANCHOR_CONTEXT_CHARS = 24
 # validated against the live corpus (restore only a positively-recognized
 # non-PII shape; every email stays redacted unless it is a service id / role
 # / test-account / known host alias) -- mirrored intentionally, not
-# re-derived. The email pattern itself is shared with :mod:`athenaeum.pii`
-# through its PUBLIC :data:`athenaeum.pii.EMAIL_PATTERN` constant (issue
-# athenaeum#2444) rather than a private-name import of that module's own
-# compiled pattern -- one definition, two compiled instances.
+# re-derived. The email pattern itself is shared through the PUBLIC
+# :data:`athenaeum.contact_patterns.EMAIL_PATTERN` constant (issue athenaeum#2444)
+# -- one definition, two compiled instances.
 # --------------------------------------------------------------------------- #
 
 _ISO_DATE = re.compile(r"^[(\[]?\d{4}-\d{2}-\d{2}\)?$")
@@ -162,8 +166,8 @@ _SAFE_EMAIL_SUBSTR = (
     "x-access-token",
 )
 _SAFE_EMAIL_PREFIX = ("noreply@", "no-reply@", "donotreply@", "admin@", "support@", "info@")
-# Shared with athenaeum.pii through its PUBLIC EMAIL_PATTERN constant (issue
-# athenaeum#2444) rather than a private-name import of athenaeum.pii._EMAIL_RE.
+# Compiled from the shared PUBLIC athenaeum.contact_patterns.EMAIL_PATTERN
+# constant (issue athenaeum#2444).
 _EMAIL_RE = re.compile(EMAIL_PATTERN)
 
 

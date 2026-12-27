@@ -29,6 +29,9 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.comparator_answers import pair_ids
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
@@ -57,7 +60,6 @@ from athenaeum.pending_merges import (
     resolve_source_path,
     resolve_target_page,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import data_only_clause, defang_tag, fence_untrusted
 from athenaeum.triage_kinds import (
     KIND_COORDINATE,

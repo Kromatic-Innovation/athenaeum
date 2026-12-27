@@ -17,7 +17,7 @@ judgment, no network, no live-store access, no LLM call.
 **Layering:** L3 service. Imports :mod:`athenaeum.sensitivity` (a sibling L3
 module) at module scope for :func:`~athenaeum.sensitivity.classify` — detection
 is obtained through the registry rather than importing
-:mod:`athenaeum.pii`'s private compiled patterns directly (issue athenaeum#992;
+:mod:`athenaeum.contact_patterns`' compiled patterns directly (issue athenaeum#992;
 see "Migrated onto the sensitivity registry" below). Consumed by
 :mod:`athenaeum.provider` (redacting a CLI error envelope before it reaches a
 log line) and the ``athenaeum outbound-lint`` CLI.
@@ -28,14 +28,14 @@ This module lints *outbound-destined text about to leave the system*. They are
 different surfaces with different lifecycles, so they are separate modules —
 but detection shares ONE definition of "what an email/phone looks like":
 :mod:`athenaeum.sensitivity`'s built-in ``email``/``phone`` recognisers, which
-themselves iterate :mod:`athenaeum.pii`'s compiled ``_EMAIL_RE`` / ``_PHONE_RE``
-patterns. If the detection patterns ever need to change, they change in one
-place.
+themselves iterate :mod:`athenaeum.contact_patterns`'s compiled
+``EMAIL_RE`` / ``PHONE_RE`` patterns. If the detection patterns ever need to change, they
+change in one place.
 
 **Migrated onto the sensitivity registry (issue athenaeum#992).** This module used
-to import :mod:`athenaeum.pii`'s private ``_EMAIL_RE`` / ``_PHONE_RE`` /
-``_has_enough_digits`` / ``_is_excluded_phone_shape`` directly — never
-:func:`~athenaeum.pii.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
+to import :mod:`athenaeum.pii`'s then-private ``EMAIL_RE`` / ``PHONE_RE`` /
+``has_enough_digits`` / ``is_excluded_phone_shape`` directly — never
+:func:`~athenaeum.contact_patterns.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
 (``docs/design/sensitivity-class-vocabulary.md`` §2.1/§9 previously claimed
 otherwise; that claim is corrected in this PR). Migration was viable because
 :mod:`athenaeum.sensitivity`'s built-in recognisers populate
@@ -49,7 +49,7 @@ match whose span overlaps an email match is dropped
 the allowlist filter. One deliberate, enumerated behavioural
 difference: the built-in ``phone`` recogniser additionally suppresses a
 digit run the surrounding prose already types as a labeled record id
-(:func:`athenaeum.pii._has_labeled_identifier_prefix`, issue athenaeum#732) — a
+(:func:`athenaeum.contact_patterns.has_labeled_identifier_prefix`, issue athenaeum#732) — a
 suppression :func:`scan_outbound_text` did not previously apply. No existing
 fixture exercises a labeled-identifier-prefixed phone-shaped token in outbound
 text, so ``redact_outbound_text``'s output is byte-identical to pre-change on
@@ -60,19 +60,19 @@ invented for this module.
 
 Because this module goes through :func:`athenaeum.sensitivity.classify` (and
 therefore the built-in ``phone`` recogniser) rather than calling
-:func:`athenaeum.pii._is_excluded_phone_shape` directly, it ALSO inherits the
+:func:`athenaeum.contact_patterns.is_excluded_phone_shape` directly, it ALSO inherits the
 athenaeum#2027 second false-positive class whole — not just
-``_is_excluded_phone_shape``'s new epoch-millisecond/date-group-in-token
+``is_excluded_phone_shape``'s new epoch-millisecond/date-group-in-token
 checks, but the position-dependent ones too
-(:func:`athenaeum.pii._is_embedded_slug_digit_run`,
-:func:`athenaeum.pii._has_bare_run_id_label_prefix`). No code change was
+(:func:`athenaeum.contact_patterns.is_embedded_slug_digit_run`,
+:func:`athenaeum.contact_patterns.has_bare_run_id_label_prefix`). No code change was
 needed in this module for that fix to take effect. The same is true of
 athenaeum#2031's third false-positive class (run/job/workflow ids separated
 from their label by other tokens, decimal thresholds, port ranges, and
 labeled account/receipt/approval/decision ids) — it lands entirely inside
-``_is_excluded_phone_shape``, the now also gapped-scanning
-``_has_bare_run_id_label_prefix``, and the new, shape-gated
-:func:`athenaeum.pii._has_account_record_id_label_prefix`, so this module
+``is_excluded_phone_shape``, the now also gapped-scanning
+``has_bare_run_id_label_prefix``, and the new, shape-gated
+:func:`athenaeum.contact_patterns.has_account_record_id_label_prefix`, so this module
 inherits it the same way.
 
 Allowlist / fail-safe (the "isn't already known to the recipient" qualifier in
@@ -96,13 +96,15 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-# Single source of truth for email-key normalization: athenaeum.pii's PUBLIC
-# normalize_identifier (issue athenaeum#2444 — this module used to carry its own
+# Single source of truth for email-key normalization: athenaeum.contact_patterns'
+# PUBLIC normalize_identifier (issue athenaeum#2444 — this module used to carry its own
 # byte-identical duplicate, `_normalize_email`). A public name, never a
 # private one: see this module's own "Migrated onto the sensitivity
 # registry" note below for why a private-name import of athenaeum.pii is
 # off the table here.
-from athenaeum.pii import normalize_identifier
+from athenaeum.contact_patterns import (
+    normalize_identifier,
+)
 
 # Single source of truth for detection: the sensitivity registry's shipped
 # `email`/`phone` recognisers (issue athenaeum#992). Importing sensitivity here

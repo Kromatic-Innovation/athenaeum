@@ -11,7 +11,7 @@ Structure mirrors the issue's acceptance criteria:
 - ``TestAllowlist`` — addresses already known to the recipient pass; the
   fail-safe default (no allowlist) flags everything.
 - ``TestEmailNormalizerEquivalence`` — the shared email normalizer this
-  module now calls (``athenaeum.pii.normalize_identifier``) keys and matches
+  module now calls (``athenaeum.contact_patterns.normalize_identifier``) keys and matches
   identically to the private duplicate it replaced, across mixed-case,
   whitespace-padded, and plus-addressed samples (issue athenaeum#2444).
 - ``TestRedactMode`` — strip mode replaces findings with a placeholder and is
@@ -29,6 +29,9 @@ import pytest
 
 from athenaeum._cmd_outbound import EXIT_PII_FOUND
 from athenaeum.cli import main
+from athenaeum.contact_patterns import (
+    normalize_identifier,
+)
 from athenaeum.outbound_pii import (
     PII_KIND_EMAIL,
     PII_KIND_PHONE,
@@ -37,7 +40,6 @@ from athenaeum.outbound_pii import (
     redact_outbound_text,
     scan_outbound_text,
 )
-from athenaeum.pii import normalize_identifier
 
 # ---------------------------------------------------------------------------
 # Detection
@@ -152,7 +154,7 @@ class TestNoFalsePositives:
         ],
     )
     def test_parenthesized_dates_and_ids_are_not_phones(self, prose: str) -> None:
-        # scan_outbound_text shares _PHONE_RE / _has_enough_digits with
+        # scan_outbound_text shares PHONE_RE / has_enough_digits with
         # find_inline_phones and inherited the same leading-paren bug (athenaeum#683):
         # a parenthesized date/uid was over-flagged on the egress path. It now
         # applies the same provably-not-a-phone exclusion.
@@ -226,7 +228,7 @@ class TestEmailNormalizerEquivalence:
     """Pins the collapse of this module's own duplicate email normalizer
     (pre-athenaeum#2444: a private ``_normalize_email`` doing exactly
     ``value.strip().lower()``) onto the shared, public
-    :func:`athenaeum.pii.normalize_identifier` it now calls directly.
+    :func:`athenaeum.contact_patterns.normalize_identifier` it now calls directly.
 
     The "old path" below is that exact pre-cleanup formula, kept here ONLY
     as a historical comparison point (it is no longer reachable from
@@ -249,7 +251,7 @@ class TestEmailNormalizerEquivalence:
     @staticmethod
     def _old_normalize_email(value: str) -> str:
         """The exact formula ``outbound_pii._normalize_email`` used before
-        athenaeum#2444 collapsed it onto ``athenaeum.pii.normalize_identifier``."""
+        athenaeum#2444 collapsed it onto ``athenaeum.contact_patterns.normalize_identifier``."""
         return value.strip().lower()
 
     def test_keys_identical_to_shared_normalizer(self) -> None:
@@ -399,8 +401,8 @@ class TestCli:
 #
 # outbound_pii never imported `find_inline_emails`/`find_inline_phones` (the
 # design note originally claimed it did — corrected in this PR). It imported
-# `athenaeum.pii`'s private `_EMAIL_RE`/`_PHONE_RE`/`_has_enough_digits`/
-# `_is_excluded_phone_shape` directly; those are now obtained through
+# `athenaeum.pii`'s private `EMAIL_RE`/`PHONE_RE`/`has_enough_digits`/
+# `is_excluded_phone_shape` directly; those are now obtained through
 # `athenaeum.sensitivity.classify()` instead (AC1, disposition (a): migrated,
 # viable because the built-in recognisers populate `SensitivityMatch.span`,
 # which redaction needs).
@@ -410,7 +412,7 @@ class TestNoDirectPiiPrivateImport:
     def test_module_does_not_import_pii_private_symbols_by_name(self) -> None:
         import athenaeum.outbound_pii as op
 
-        for name in ("_EMAIL_RE", "_PHONE_RE", "_has_enough_digits", "_is_excluded_phone_shape"):
+        for name in ("EMAIL_RE", "PHONE_RE", "has_enough_digits", "is_excluded_phone_shape"):
             assert not hasattr(op, name), name
 
 
@@ -443,25 +445,25 @@ class TestOutboundPiiUnchangedOnFixtures:
         # Re-derive what pre-change scan_outbound_text would have found,
         # directly off the private detection primitives (the pre-change
         # implementation), and assert the migrated path matches exactly.
-        from athenaeum.pii import (
-            _EMAIL_RE,
-            _PHONE_RE,
-            _has_enough_digits,
-            _is_excluded_phone_shape,
+        from athenaeum.contact_patterns import (
+            EMAIL_RE,
+            PHONE_RE,
+            has_enough_digits,
+            is_excluded_phone_shape,
         )
 
         for text in self.FIXTURES:
             cleaned, findings = redact_outbound_text(text)
             email_spans: list[tuple[int, int]] = []
             expected: list[tuple[str, str, int, int]] = []
-            for m in _EMAIL_RE.finditer(text):
+            for m in EMAIL_RE.finditer(text):
                 email_spans.append((m.start(), m.end()))
                 expected.append((PII_KIND_EMAIL, m.group(0), m.start(), m.end()))
-            for m in _PHONE_RE.finditer(text):
+            for m in PHONE_RE.finditer(text):
                 token = m.group(1)
-                if not _has_enough_digits(token):
+                if not has_enough_digits(token):
                     continue
-                if _is_excluded_phone_shape(token):
+                if is_excluded_phone_shape(token):
                     continue
                 start, end = m.start(1), m.end(1)
                 if any(start < e and s < end for s, e in email_spans):

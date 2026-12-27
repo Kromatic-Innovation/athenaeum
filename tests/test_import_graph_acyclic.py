@@ -66,7 +66,7 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 # no import edge was added.
 ALLOWED_SCCS: list[frozenset[str]] = [
     frozenset(
-        {"pii", "raw_screening", "sensitivity", "sensitivity_routing", "storage", "storage.routing"}
+        {"pii", "raw_screening", "sensitivity_routing", "storage", "storage.routing"}
     ),
     frozenset({"librarian", "raise_retract", "retire_pages"}),
 ]

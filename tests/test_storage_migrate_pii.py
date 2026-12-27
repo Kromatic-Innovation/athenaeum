@@ -2069,7 +2069,12 @@ class TestNoDirectPiiDetectorImport:
         # AC2/AC8: storage_migrate no longer imports the detector functions by
         # name at module scope, but athenaeum.pii still exports and works.
         import athenaeum.storage_migrate as sm
-        from athenaeum.pii import find_inline_emails, find_inline_phones
+        from athenaeum.contact_patterns import (
+            find_inline_emails,
+        )
+        from athenaeum.pii import (
+            find_inline_phones,
+        )
 
         assert not hasattr(sm, "find_inline_emails")
         assert not hasattr(sm, "find_inline_phones")
@@ -2079,7 +2084,7 @@ class TestNoDirectPiiDetectorImport:
 
 class TestSensitivityRegistryEquivalence:
     """AC4: the migrated detector path agrees with the pre-change
-    ``athenaeum.pii.find_inline_emails``/``find_inline_phones`` result on
+    ``athenaeum.contact_patterns.find_inline_emails``/``find_inline_phones`` result on
     this module's existing fixture shapes — proven, not merely asserted.
     """
 
@@ -2106,7 +2111,9 @@ class TestSensitivityRegistryEquivalence:
     ]
 
     def test_email_detection_matches_pre_change_function_on_fixtures(self) -> None:
-        from athenaeum.pii import find_inline_emails
+        from athenaeum.contact_patterns import (
+            find_inline_emails,
+        )
         from athenaeum.storage_migrate import _classified_values
 
         for text in self.EMAIL_FIXTURES:
