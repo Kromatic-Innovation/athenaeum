@@ -11,18 +11,31 @@ from typing import Any
 
 import pytest
 
+from athenaeum import answers
 from athenaeum.answer_targets import Places
+from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.cli import main
 from athenaeum.config import resolve_cache_dir
 from athenaeum.gone_merges import archive_gone_merges
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage import facade_for
 from tests.test_4242_answers_get_applied import _later, _note_block, _resubmitted, _root
-from tests.test_ingest_answers_pass_4184 import CONFIG, _pending, _run
+from tests.test_ingest_answers_pass_4184 import CONFIG, _pending
 
 ONE = "The rockets one."
 DAY = 24
 NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def _run(root: Path) -> IngestAnswersReport:
+    """One answer pass, counting first as ``run_answer_pass`` does."""
+    report = IngestAnswersReport()
+    store = facade_for(root, CONFIG)
+    places = Places(store, CONFIG, raw=root / "raw", wiki=root / "wiki")
+    places.note_counts(answers.now_iso())
+    queue = root / "wiki" / "_pending_questions.md"
+    ingest_answers(queue, store, config=CONFIG, report=report, places=places)
+    return report
 
 
 def _notes(root: Path, numbers: range) -> list[Path]:
@@ -200,17 +213,23 @@ def test_the_largest_count(tmp_path: Path, history: list[tuple[float, int]], lar
     assert _largest_after(tmp_path / "k", history) == largest
 
 
-def test_a_place_that_cannot_be_listed_is_not_counted_as_empty(tmp_path: Path) -> None:
+@pytest.mark.parametrize("part", [False, True])
+def test_a_place_that_cannot_be_listed_is_not_counted_as_empty(tmp_path: Path, part: bool) -> None:
     root = tmp_path / "k"
     assert _largest_after(root, [(0, 20)]) == 20
     before = _kept().read_text(encoding="utf-8")
-    (root / "raw").chmod(0o000)
+    if part:
+        (root / "raw" / "0.md").unlink()
+        (root / "raw" / "sub").mkdir()
+    locked = root / "raw" / "sub" if part else root / "raw"
+    locked.chmod(0o000)
     try:
-        Places(facade_for(root), {}, raw=root / "raw", wiki=root / "wiki").note_counts(
-            (NOW + timedelta(days=1)).isoformat()
-        )
+        places = Places(facade_for(root), {}, raw=root / "raw", wiki=root / "wiki")
+        now = (NOW + timedelta(days=1)).isoformat()
+        places.note_counts(now)
+        assert places.judge("", "it", lambda: "x", now, pages=False)[0] is False
     finally:
-        (root / "raw").chmod(0o755)
+        locked.chmod(0o755)
 
     assert _kept().read_text(encoding="utf-8") == before
 

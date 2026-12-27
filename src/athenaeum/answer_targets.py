@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -205,6 +205,7 @@ class Places:
         self._records: tuple[set[str], str] | None = None
         self._roots = roots
         self._files: dict[str, list[str]] = {}
+        self._unlisted: set[str] = set()
         self._counted: dict[str, list[str]] = {}
         self._pages: tuple[dict[str, set[Path]], dict[str, set[Path]], str] | None = None
         self._fullest = _FullestCounts(raw, cache_dir)
@@ -216,18 +217,21 @@ class Places:
         anything is missing: only a place once seen full can be seen half synced.
         What was listed is dropped, so a later look sees what the pass wrote.
         """
-        for name, root in self._roots.items():
-            before = len(self._away)
+        self._note(self._roots, now)
+        self._files.clear()
+        self._counted.clear()
+
+    def _note(self, names: Iterable[str], now: str) -> None:
+        """Remember how many files the places called *names* hold, if they can be listed."""
+        for name in names:
+            root = self._roots[name]
             try:
-                listed = _listable(root)
-                count = len(self.files(name))
+                count = len(self.files(name)) if _listable(root) else None
             except (*_UNREADABLE, storage.AccessDenied) as exc:
                 log.warning("answers: %s not counted: %s", name, type(exc).__name__)
                 continue
-            if listed and len(self._away) == before:
+            if count is not None and name not in self._unlisted:
                 self._fullest.note(root, count, now)
-        self._files.clear()
-        self._counted.clear()
         self._fullest.save()
 
     def learn_from(self, raw_block: str) -> None:
@@ -255,6 +259,7 @@ class Places:
                 except OSError:
                     # A folder under it cannot be listed, so nothing is missing.
                     self._away.append((name, f"part of {name}"))
+                    self._unlisted.add(name)
             self._files[name] = found
         return self._files[name]
 
@@ -480,6 +485,7 @@ class Places:
         if seen and age is not None and age < timedelta(hours=SIGHTING_HOURS):
             return False, _waiting(what, seen.group("since"), seen.group("counts"))
         self.learn_from(raw_block)
+        self._note(self._places_of(pages), now)
         if why := unclear():
             return False, f"cannot tell whether {what} is gone: {why}"
         counts = {name: len(self.files(name)) for name in self._places_of(pages)}
