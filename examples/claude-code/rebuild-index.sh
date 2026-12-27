@@ -58,7 +58,12 @@ __athenaeum_recall_disabled && exit 0
 
 KNOWLEDGE_ROOT="${KNOWLEDGE_ROOT:-$HOME/knowledge}"
 WIKI_ROOT="${KNOWLEDGE_WIKI_PATH:-$KNOWLEDGE_ROOT/wiki}"
-CACHE_DIR="${HOME}/.cache/athenaeum"
+# The folder the per-prompt hook reads, `~` expanded as it does (athenaeum#4389).
+CACHE_DIR="${ATHENAEUM_CACHE_DIR:-$HOME/.cache/athenaeum}"
+case "$CACHE_DIR" in
+  '~') CACHE_DIR="$HOME" ;;
+  '~/'*) CACHE_DIR="$HOME/${CACHE_DIR#\~/}" ;;
+esac
 CONFIG_ENV="${CACHE_DIR}/config.env"
 LOCK_DIR="${CACHE_DIR}/rebuild.lock"
 LOG_FILE="${CACHE_DIR}/rebuild.log"

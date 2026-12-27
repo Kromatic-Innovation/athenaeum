@@ -35,6 +35,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1070,11 +1071,28 @@ def _script(path: Path, body: str) -> None:
 class _PluginOnly:
     """A home where the plugin is installed and athenaeum is not."""
 
-    def __init__(self, tmp_path: Path, *, flat: bool = False, ready: bool = True) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        flat: bool = False,
+        ready: bool = True,
+        cache_setting: str | None = "~/.cache/athenaeum",
+    ) -> None:
+        """*cache_setting* is ATHENAEUM_CACHE_DIR, ``None`` to leave it unset."""
         self.home = tmp_path / "home"
         self.log = tmp_path / "uv.log"
         self.outside = tmp_path / "outside.log"
-        self.cache = self.home / ".cache" / "athenaeum"
+        self.default_cache = self.home / ".cache" / "athenaeum"
+        self.cache = self.default_cache
+        self.env: dict[str, str] = {}
+        if cache_setting is not None:
+            self.cache = self.home / cache_setting.removeprefix("~/")
+            # The plain case stays absolute, as the other tests always had it.
+            self.env["ATHENAEUM_CACHE_DIR"] = (
+                str(self.cache) if self.cache == self.default_cache else cache_setting
+            )
+        self.cwd = self.home
         self.plugin = tmp_path / "install" / "claude-code-plugin"
         shutil.copytree(_PLUGIN_DIR, self.plugin)
         hooks = self.plugin / "hooks" / "hooks.json"
@@ -1123,13 +1141,13 @@ class _PluginOnly:
             marker.parent.mkdir(parents=True)
             marker.touch()
 
-    def add_page(self) -> None:
-        wiki = self.home / "knowledge" / "wiki"
+    def add_page(self, root: Path | None = None, name: str = _PAGE_NAME) -> None:
+        wiki = (root or self.home / "knowledge") / "wiki"
         (wiki / "_schema").mkdir(parents=True, exist_ok=True)
-        (wiki / "ab12cd34-larkfen-chess-society.md").write_text(
-            f"---\nuid: ab12cd34\ntype: concept\nname: {_PAGE_NAME}\n"
+        (wiki / f"ab12cd34-{name.lower().replace(' ', '-')}.md").write_text(
+            f"---\nuid: ab12cd34\ntype: concept\nname: {name}\n"
             "description: Meets on Tuesdays at Coldharbour Hall.\n---\n\n"
-            f"The {_PAGE_NAME} meets on Tuesdays at Coldharbour Hall.\n",
+            f"The {name} meets on Tuesdays at Coldharbour Hall.\n",
             encoding="utf-8",
         )
 
@@ -1154,10 +1172,10 @@ class _PluginOnly:
                 "PATH": str(self.bin),
                 "HOME": str(self.home),
                 "CLAUDE_PLUGIN_ROOT": str(self.plugin),
-                "ATHENAEUM_CACHE_DIR": str(self.cache),
                 "ATHENAEUM_DISABLED": "",
+                **self.env,
             },
-            cwd=self.home,
+            cwd=self.cwd,
             capture_output=True,
             text=True,
             timeout=90,
@@ -1947,3 +1965,227 @@ def test_compile_leaves_a_folder_that_is_not_a_store_and_says_what_to_run(
         str(store),
     ]
     assert not any(" athenaeum run " in call for call in install.calls())
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4389: every hook works on the `knowledgePath` option's folder and
+# on ATHENAEUM_CACHE_DIR, and no prompt is answered from another folder.
+# ---------------------------------------------------------------------------
+
+_OPTION = "CLAUDE_PLUGIN_OPTION_KNOWLEDGEPATH"
+_OTHER_NAME = "Larkfen Rowing Club"
+
+
+def _prompt_context(install: _PluginOnly, session: str) -> str:
+    """What the prompt hook adds to a question naming the chess society."""
+    (command,) = install.commands("UserPromptSubmit")
+    result = install.run(command, "UserPromptSubmit", session=session)
+    assert result.returncode == 0, result.stderr
+    assert "hook failed" not in result.stdout, result.stdout
+    if not result.stdout:
+        return ""
+    return json.loads(result.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def _session_start(install: _PluginOnly) -> str:
+    """Run every SessionStart hook; return what they print."""
+    printed = []
+    for command in install.commands("SessionStart"):
+        result = install.run(command, "SessionStart")
+        assert result.returncode == 0, (command, result.stderr)
+        assert "hook failed" not in result.stdout, result.stdout
+        printed.append(result.stdout)
+    return "".join(printed)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["{home}/notes", "~/notes", "{home}/my notes/", "~/it's $(touch pwned) `id`;&"],
+    ids=["absolute", "tilde", "space", "metacharacters"],
+)
+def test_every_hook_works_on_the_chosen_folder(tmp_path: Path, setting: str) -> None:
+    install = _PluginOnly(tmp_path)
+    value = setting.format(home=install.home)
+    chosen = Path(value.replace("~", str(install.home), 1))
+    install.add_page(chosen)
+    for other in (install.home / "knowledge", install.home / "from-env"):
+        install.add_page(other, _OTHER_NAME)
+    install.env.update(
+        {
+            _OPTION: value,
+            "KNOWLEDGE_ROOT": str(install.home / "from-env"),
+            "KNOWLEDGE_WIKI_PATH": str(install.home / "from-env" / "wiki"),
+        }
+    )
+    install.cwd = install.home / "larkfen"  # what wiki-context-inject.sh matches on
+    install.cwd.mkdir()
+
+    printed = _session_start(install)
+
+    assert _PAGE_NAME in printed, "the folder's pages were not named at session start"
+    assert _OTHER_NAME not in printed
+    context = _prompt_context(install, "s2")
+    assert _PAGE_NAME in context
+    assert _OTHER_NAME not in context
+    for command in install.commands("PreCompact"):
+        assert "remember" in install.run(command, "PreCompact").stdout
+    assert not list(tmp_path.rglob("pwned"))
+
+
+@pytest.mark.parametrize(
+    "option",
+    [None, "", "${user_config.knowledgePath}", "~/knowledge"],
+    ids=["absent", "empty", "literal", "manifest-default"],
+)
+@pytest.mark.parametrize("from_env", [True, False], ids=["KNOWLEDGE_ROOT", "default"])
+def test_without_the_option_knowledge_root_then_the_default_apply(
+    tmp_path: Path, option: str | None, from_env: bool
+) -> None:
+    install = _PluginOnly(tmp_path)
+    default, named = install.home / "knowledge", install.home / "from-env"
+    used, unused = (named, default) if from_env else (default, named)
+    install.add_page(used)
+    install.add_page(unused, _OTHER_NAME)
+    if from_env:
+        install.env["KNOWLEDGE_ROOT"] = str(named)
+    if option is not None:
+        install.env[_OPTION] = option
+
+    _session_start(install)
+    context = _prompt_context(install, "s2")
+
+    assert _PAGE_NAME in context
+    assert _OTHER_NAME not in context
+
+
+@pytest.mark.parametrize(
+    "cache_setting",
+    [None, "elsewhere/cache", "~/tilde cache"],
+    ids=["unset", "set", "tilde"],
+)
+def test_the_index_and_the_prompt_hook_share_the_cache_folder(
+    tmp_path: Path, cache_setting: str | None
+) -> None:
+    if cache_setting == "elsewhere/cache":
+        cache_setting = str(tmp_path / "home" / cache_setting)
+    install = _PluginOnly(tmp_path, cache_setting=cache_setting)
+    install.add_page()
+
+    _session_start(install)
+
+    assert (install.cache / "wiki-index.db").is_file()
+    assert (install.cache / "config.env").is_file()
+    if cache_setting is not None:
+        assert not (install.default_cache / "wiki-index.db").exists()
+        assert not (install.default_cache / "config.env").exists()
+    assert _PAGE_NAME in _prompt_context(install, "s2")
+
+
+def test_an_index_left_in_the_old_place_is_not_used_or_touched(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path, cache_setting="~/new-cache")
+    install.add_page(name=_OTHER_NAME)
+    # What an earlier version left: an index of other pages in the default place.
+    del install.env["ATHENAEUM_CACHE_DIR"]
+    marker = next((install.cache / "claude-code-plugin").glob("ready-mcp-*"))
+    (install.default_cache / "claude-code-plugin").mkdir(parents=True)
+    (install.default_cache / "claude-code-plugin" / marker.name).touch()
+    _session_start(install)
+    old = (install.default_cache / "wiki-index.db").read_bytes()
+    install.env["ATHENAEUM_CACHE_DIR"] = str(install.cache)
+    next((install.home / "knowledge" / "wiki").glob("ab12*.md")).unlink()
+    install.add_page()
+
+    context = _prompt_context(install, "s2")
+    assert _OTHER_NAME not in context, "answered from the old index"
+    _session_start(install)
+
+    context = _prompt_context(install, "s3")
+    assert _PAGE_NAME in context
+    assert _OTHER_NAME not in context
+    assert (install.default_cache / "wiki-index.db").read_bytes() == old
+
+
+def _switch_folder(install: _PluginOnly) -> None:
+    """Index ``~/knowledge``, then choose a folder with a different page."""
+    install.add_page(name=_OTHER_NAME)
+    _session_start(install)
+    assert _OTHER_NAME in _prompt_context(install, "before")
+    install.add_page(install.home / "notes")
+    install.env[_OPTION] = "~/notes"
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["this-version", "earlier-version"])
+def test_an_index_of_another_folder_is_replaced_at_session_start(
+    tmp_path: Path, recorded: bool
+) -> None:
+    install = _PluginOnly(tmp_path)
+    _switch_folder(install)
+    if recorded:
+        context = _prompt_context(install, "s2")
+        assert _OTHER_NAME not in context, "answered from another folder"
+    else:  # an earlier version's index records no folder
+        with sqlite3.connect(install.cache / "wiki-index.db") as conn:
+            conn.execute("DROP TABLE index_source")
+
+    _session_start(install)
+
+    context = _prompt_context(install, "s3")
+    assert _PAGE_NAME in context
+    assert _OTHER_NAME not in context
+
+
+def test_the_vector_index_of_another_folder_neither_answers_nor_counts_as_fresh(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.context import _vector_is_of
+    from athenaeum.search import build_fts5_index, vector_refresh_needed
+    from athenaeum.storage import facade_for
+
+    root, cache = tmp_path / "store", tmp_path / "cache"
+    (root / "wiki").mkdir(parents=True)
+    build_fts5_index(facade_for(root), cache)
+    wiki = str((root / "wiki").resolve())
+    (cache / "wiki-vectors").mkdir()
+    manifest = cache / "vector-manifest.json"
+
+    for recorded, usable in ((str(tmp_path / "other"), False), (None, False), (wiki, True)):
+        record = {"version": 3, "hashes": {}, "built_at": time.time() + 60}
+        if recorded is not None:
+            record["wiki_root"] = recorded
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        assert _vector_is_of(cache, wiki, wiki) is usable, recorded
+        assert vector_refresh_needed(cache, 0.0) is not usable, recorded
+
+
+def test_the_rebuild_script_writes_to_the_named_cache_folder(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path, cache_setting="~/new-cache")
+    install.add_page()
+    install.env["ATHENAEUM_PYTHON"] = str(tmp_path / "release" / "python")
+    install.cache.mkdir(parents=True, exist_ok=True)
+    # Where the script looks for the backend; fts5 needs no embedding model.
+    (install.cache / "config.env").write_text("SEARCH_BACKEND=fts5\n", encoding="utf-8")
+
+    result = install.run(
+        'bash "$CLAUDE_PLUGIN_ROOT/../claude-code/rebuild-index.sh"', "SessionEnd"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (install.cache / "wiki-index.db").is_file()
+    assert not (install.default_cache / "wiki-index.db").exists()
+
+
+def test_a_vector_build_for_another_folder_replaces_the_index(tmp_path: Path) -> None:
+    pytest.importorskip("chromadb")
+    from athenaeum.search import build_vector_index, query_vector_index, vector_source
+    from athenaeum.storage import facade_for
+
+    cache = tmp_path / "cache"
+    for folder, name in (("one", _OTHER_NAME), ("two", _PAGE_NAME)):
+        wiki = tmp_path / folder / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / f"{folder}.md").write_text(f"---\nname: {name}\n---\n\n{name}.\n", "utf-8")
+        build_vector_index(facade_for(wiki.parent), cache)
+        assert vector_source(cache) == str(wiki.resolve())
+
+    hits = query_vector_index("Larkfen", cache, n=5)
+    assert [filename for filename, _name, _score in hits] == ["two.md"]

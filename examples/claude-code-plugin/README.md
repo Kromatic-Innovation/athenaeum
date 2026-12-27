@@ -318,8 +318,28 @@ per hook per session (at most hourly if Claude Code sends no session id),
 naming a log under
 `~/.cache/athenaeum/claude-code-plugin/` (athenaeum#4371).
 
-The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
-`knowledgePath` option, which reaches only the MCP server.
+### Which folders the hooks use
+
+**Knowledge folder.** A folder set in the `knowledgePath` option is used by
+every hook, as by the MCP server, and `KNOWLEDGE_ROOT`,
+`KNOWLEDGE_WIKI_PATH` and `KNOWLEDGE_RAW_PATH` are then ignored by the hooks.
+With the option unset, or left at `~/knowledge`, the hooks use
+`KNOWLEDGE_ROOT` and then `~/knowledge`. The server does not read
+`KNOWLEDGE_ROOT`, so set the option if you want both on another folder.
+
+Claude Code hands each hook the option as the environment variable
+`CLAUDE_PLUGIN_OPTION_KNOWLEDGEPATH`
+([plugin reference](https://code.claude.com/docs/en/plugins-reference)), and
+the launcher reads it there. The value is never put into a command line.
+
+**Cache folder.** The index, `config.env` and the logs are in
+`ATHENAEUM_CACHE_DIR`, or `~/.cache/athenaeum` when it is unset. If you set it,
+move any `config.env` you wrote yourself. The old index is left where it is and
+is not read; you may delete it.
+
+The index records which knowledge folder it was built from. A prompt is not
+answered from the index of another folder, and the next session start
+replaces it.
 
 ## Setting up the knowledge store
 
