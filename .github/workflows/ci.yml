@@ -195,6 +195,9 @@ jobs:
           # that exercises the lock's pins for athenaeum-witness[anchor]'s
           # transitive deps (opentimestamps and what it pulls in).
           pip install -e ".[dev,vector,witness]" -c requirements-ci.txt
+          # The plugin launcher tests run it against a real uv (athenaeum#4372);
+          # they skip where there is none.
+          pip install uv
 
       - name: Lint with ruff
         run: ruff check src/ tests/

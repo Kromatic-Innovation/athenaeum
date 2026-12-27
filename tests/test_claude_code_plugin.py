@@ -35,7 +35,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -790,10 +792,9 @@ def test_session_start_hook_runs_the_packaged_hook_from_the_pinned_release(
     )
     assert result.returncode == 0, result.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert calls == [
-        f"uv run --python 3.13 --with athenaeum[mcp]=={version} "
-        "athenaeum-claude-hook --session-start"
-    ], calls
+    assert len(calls) == 1, calls
+    assert f"--with athenaeum[mcp]=={version} " in calls[0], calls
+    assert calls[0].endswith(" athenaeum-claude-hook --session-start"), calls
 
 
 def test_session_start_hook_is_silent_and_skips_uv_before_the_release_is_ready(
@@ -820,3 +821,168 @@ def test_session_start_hook_with_uv_absent_exits_zero_silently(tmp_path: Path) -
     result = _run_launcher("--session-start-hook", tmp_path=tmp_path, path_dir=bin_dir)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4372: the folder Claude Code is opened in must not change what
+# `uv` runs, and nothing may be written there.
+# ---------------------------------------------------------------------------
+
+
+#: ``uv run`` at a command position (so the word in a message does not count),
+#: with any global options between the two words.
+_UV_RUN = re.compile(r"(?:^|[;&|(]|\bexec|\bif|\bthen)\s*uv(?:\s+-\S+)*\s+run\b")
+
+
+def _uv_run_lines(script: str) -> list[str]:
+    """Every non-comment logical line of *script* that invokes ``uv run``."""
+    logical = script.replace("\\\n", " ").splitlines()
+    return [
+        line.strip()
+        for line in logical
+        if not line.strip().startswith("#") and _UV_RUN.search(line)
+    ]
+
+
+def _unguarded_uv_runs(script: str) -> list[str]:
+    return [
+        line
+        for line in _uv_run_lines(script)
+        if "--no-project" not in line or "--directory /" not in line
+    ]
+
+
+def test_every_uv_run_in_the_launcher_ignores_the_current_folder() -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    assert _uv_run_lines(script), "found no `uv run` in the launcher -- scan is broken"
+    assert not _unguarded_uv_runs(script)
+
+
+def test_a_uv_run_without_the_options_is_detected() -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    for added in (
+        'uv run --python 3.13 --with "$PINNED_SPEC" athenaeum status',
+        "uv run --no-project athenaeum status",
+        "uv --quiet run athenaeum status",
+    ):
+        assert _unguarded_uv_runs(f"{script}\n{added}\n") == [added]
+
+
+def _write_stand_in_release(wheel_dir: Path, version: str) -> None:
+    """A wheel named ``athenaeum`` at the pinned *version* that only reports
+    what it can see, so a real ``uv`` can resolve the launcher's pin offline."""
+    module = (
+        "import importlib.util, json, os, sys\n"
+        "def main():\n"
+        "    print(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),\n"
+        "                      'leak': importlib.util.find_spec('leakprobe') is not None}))\n"
+    )
+    info = f"athenaeum-{version}.dist-info"
+    files = {
+        "stand_in_release.py": module,
+        f"{info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: athenaeum\nVersion: {version}\nProvides-Extra: mcp\n"
+        ),
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{info}/entry_points.txt": "[console_scripts]\nathenaeum = stand_in_release:main\n",
+    }
+    record = "".join(f"{name},,\n" for name in [*files, f"{info}/RECORD"])
+    wheel_dir.mkdir()
+    with zipfile.ZipFile(wheel_dir / f"athenaeum-{version}-py3-none-any.whl", "w") as whl:
+        for name, text in {**files, f"{info}/RECORD": record}.items():
+            whl.writestr(name, text)
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+_PROJECTS = {
+    "excludes-3.13": {
+        "pyproject.toml": (
+            '[project]\nname = "theirs"\nversion = "1"\nrequires-python = ">=3.10,<3.13"\n'
+        )
+    },
+    "compatible": {"pyproject.toml": '[project]\nname = "theirs"\nversion = "1"\n'},
+    "broken-pyproject": {"pyproject.toml": "this is [ not toml\n"},
+    "own-uv-settings": {
+        "uv.toml": 'index-url = "http://127.0.0.1:9/simple"\nno-index = false\n',
+        ".python-version": "3.10\n",
+    },
+}
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs a real uv")
+@pytest.mark.parametrize("project", sorted(_PROJECTS))
+def test_real_uv_ignores_the_current_folder(tmp_path: Path, project: str) -> None:
+    """Real ``uv``, no network: the user's own uv settings point it at a
+    stand-in wheel, which proves those settings still apply."""
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    _write_stand_in_release(tmp_path / "wheels", version)
+    home = tmp_path / "home"
+    (home / ".config" / "uv").mkdir(parents=True)
+    (home / ".config" / "uv" / "uv.toml").write_text(
+        f'no-index = true\nfind-links = ["{tmp_path / "wheels"}"]\n', encoding="utf-8"
+    )
+    folder = tmp_path / "project"
+    folder.mkdir()
+    for name, text in _PROJECTS[project].items():
+        (folder / name).write_text(text, encoding="utf-8")
+    venv = folder / ".venv"
+    subprocess.run(
+        [shutil.which("uv"), "venv", "--quiet", "--python", sys.executable, str(venv)],
+        check=True,
+        cwd=tmp_path,
+    )
+    site = next(venv.glob("lib/python*/site-packages"))
+    (site / "leakprobe.py").write_text("X = 1\n", encoding="utf-8")
+    before = _tree(folder)
+
+    env = {
+        "PATH": f"{Path(shutil.which('uv')).parent}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "VIRTUAL_ENV": str(venv),
+        "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    result = subprocess.run(
+        [str(_LAUNCHER), "status"],
+        env=env,
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["argv"] == ["status"]
+    assert Path(seen["cwd"]).resolve() == folder.resolve()
+    assert not seen["leak"], "the folder's virtual environment reached the release"
+    assert _tree(folder) == before
+
+
+def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
+    """Claude Code stops the server by signalling the process it started, so
+    that process must become uv, not a shell waiting for it."""
+    bin_dir = _minimal_path_dir(tmp_path, with_uv=True)
+    _script_path = bin_dir / "uv"
+    _script_path.write_text('#!/bin/sh\necho "$$"\n', encoding="utf-8")
+    (tmp_path / "kb").mkdir()
+    process = subprocess.Popen(
+        [str(_LAUNCHER), "serve", "--path", str(tmp_path / "kb")],
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    out, _ = process.communicate(timeout=10)
+    assert int(out.split()[-1]) == process.pid

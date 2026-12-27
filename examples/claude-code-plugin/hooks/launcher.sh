@@ -131,8 +131,39 @@ PINNED_SPEC="athenaeum[mcp]==${PINNED_VERSION}"
 #: Default matches `athenaeum serve --path` / `athenaeum init --path`.
 DEFAULT_KNOWLEDGE_PATH="~/knowledge"
 
-_run_pinned() {
-  exec uv run --python 3.13 --with "$PINNED_SPEC" athenaeum "$@"
+# ---------------------------------------------------------------------------
+# The ONE `uv run` in this script (athenaeum#4372). Nothing about the folder
+# Claude Code was opened in may change what runs:
+#   --no-project    no project or workspace discovery, so its pyproject.toml
+#                   cannot reject Python 3.13, install dependencies, or make uv
+#                   write .venv and uv.lock there.
+#   --directory /   `--no-project` alone still reads the folder's uv.toml and
+#                   [tool.uv] and still builds on its .venv. Looking from `/`
+#                   finds neither. `--no-config` would also work, but it drops
+#                   the user's own uv settings (a company package index); those
+#                   and UV_* variables must still apply.
+#   unset           an activated virtual environment or conda environment would
+#                   otherwise lend its packages to the pinned release.
+# The command itself goes back to the starting folder, so relative paths and
+# the server's working directory are unchanged. Leading `uv run` options
+# (`--offline`) come before `--`.
+#
+# _uv_exec replaces this shell with uv, so a signal sent to the process Claude
+# Code started reaches the server. _uv_run runs it and comes back.
+# ---------------------------------------------------------------------------
+_uv_exec() {
+  _ur_offline=""
+  if [ "${1:-}" = "--offline" ]; then
+    _ur_offline="--offline"
+    shift
+  fi
+  unset VIRTUAL_ENV CONDA_PREFIX
+  exec uv run --no-project --directory / ${_ur_offline} --python 3.13 --with "$PINNED_SPEC" \
+    sh -c 'cd -- "$0" 2>/dev/null; exec "$@"' "$PWD" "$@"
+}
+
+_uv_run() {
+  (_uv_exec "$@")
 }
 
 # ---------------------------------------------------------------------------
@@ -171,7 +202,7 @@ _ensure_knowledge_dir() {
   esac
   if [ ! -d "$_ek_dir" ]; then
     echo "[athenaeum plugin] knowledge directory ${_ek_dir} is missing -- running athenaeum init." >&2
-    uv run --python 3.13 --with "$PINNED_SPEC" athenaeum init --path "$_ek_dir" >&2 || true
+    _uv_run athenaeum init --path "$_ek_dir" >&2 || true
   fi
 }
 
@@ -225,7 +256,7 @@ if [ "${1:-}" = "--prepare" ]; then
   mkdir -p "$PLUGIN_CACHE_DIR" 2>/dev/null || true
   {
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] prepare: start pin=${PINNED_VERSION}"
-    if uv run --python 3.13 --with "$PINNED_SPEC" athenaeum --version; then
+    if _uv_run athenaeum --version; then
       : > "$READY_MARKER"
       echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] prepare: ready"
     else
@@ -292,7 +323,8 @@ if [ "${1:-}" = "--session-start-hook" ]; then
   if [ ! -f "$READY_MARKER" ]; then
     exit 0
   fi
-  exec uv run --python 3.13 --with "$PINNED_SPEC" athenaeum-claude-hook --session-start
+  _uv_run athenaeum-claude-hook --session-start
+  exit $?
 fi
 
 # ---------------------------------------------------------------------------
@@ -325,4 +357,4 @@ if [ "${1:-}" = "serve" ]; then
     set -- "$@" --path "$_ek_dir"
   fi
 fi
-_run_pinned "$@"
+_uv_exec athenaeum "$@"
