@@ -226,8 +226,6 @@ def test_the_second_wait_is_longer_than_the_first() -> None:
         ("overloaded_error", "busy"),
         ("rate_limit_error", "slow down"),
         ("api_error", "server"),
-        ("authentication_error", "key"),
-        ("permission_error", "no"),
         ("invalid_request_error", "Your credit balance is too low"),
     ],
 )
@@ -246,6 +244,23 @@ def test_an_error_that_is_not_about_the_file_never_sets_it_aside(
     assert {(e["failures"], e["escalated"]) for e in _ledger(root).values()} == {
         (0, False)
     }
+
+
+@pytest.mark.parametrize("error_type", ["authentication_error", "permission_error"])
+def test_a_refused_key_makes_no_file_of_a_batch_wait(
+    error_type: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4375: the next run asks again at once."""
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch, error_type, message="no")
+
+    for attempt in range(1, 6):
+        _run(root)
+        assert len(client.batches.submitted) == attempt
+
+    entries = _ledger(root).values()
+    assert entries
+    assert all(e["failures"] == 0 and "waits" not in e and "faults" not in e for e in entries)
 
 
 def test_changed_content_is_eligible_at_once(

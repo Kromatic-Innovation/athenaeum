@@ -13,7 +13,8 @@ pattern :mod:`athenaeum.intake` (athenaeum#545) and :mod:`athenaeum.zero_yield`
 neither hub needs to import the other for.
 
 Depends only on :mod:`athenaeum.models` (for :class:`~athenaeum.models.RawFile`
-content hashing) plus the standard library — no edge back to ``librarian``,
+content hashing), :mod:`athenaeum.provider` (which errors say that no model could be
+asked, athenaeum#4375) and the standard library — no edge back to ``librarian``,
 ``status``, or any other hub module. ``librarian.py`` re-exports
 :data:`STUCK_MANIFEST_NAME` and the loader under their original names so
 existing call sites and tests (``from athenaeum.librarian import
@@ -33,6 +34,8 @@ import os
 import re
 import threading
 from typing import TYPE_CHECKING, Any
+
+from athenaeum.provider import names_model_access_error
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -85,6 +88,12 @@ def _is_retired_entry(entry: dict[str, Any]) -> bool:
     if entry.get("last_error") in _RETIRED_LAST_ERRORS:
         return True
     detail = entry.get("last_error_detail")
+    # athenaeum#4375: a login or key failure an earlier version counted against the
+    # file. This version marks the failures it counts, so each is released once.
+    if not entry.get("counted_access_error") and names_model_access_error(
+        str(entry.get("last_error", "")).removeprefix("BatchRequestError:"), str(detail or "")
+    ):
+        return True
     return (
         entry.get("last_error") == "ValueError"
         and isinstance(detail, str)
@@ -458,6 +467,34 @@ def held_stuck_summary(
     }
 
 
+def record_model_access_failure(
+    ledger: dict[str, dict[str, Any]], raw: Any, *, error: str, detail: str | None, at: str
+) -> None:
+    """Note that *raw* was not compiled because no model could be asked (athenaeum#4375).
+
+    It is not a failure of the file: the count and any hold the file already has stay
+    as they are, and a file without one gets none. ``athenaeum status`` reads the note.
+    """
+    content_hash = stuck_content_hash(raw)
+    entry = ledger.get(raw.ref)
+    if not isinstance(entry, dict) or entry.get("hash") != content_hash:
+        entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
+    entry["no_model"] = {"at": at, "error": error, "detail": detail}
+
+
+def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:
+    """``(when, error, detail)`` of the last attempt that failed, or ``None``."""
+    found = []
+    if isinstance(entry.get("last_failed"), str):
+        found.append(
+            (entry["last_failed"], entry.get("last_error"), entry.get("last_error_detail"))
+        )
+    note = entry.get("no_model")
+    if isinstance(note, dict) and isinstance(note.get("at"), str):
+        found.append((note["at"], note.get("error"), note.get("detail")))
+    return max(found, key=lambda row: row[0], default=None)
+
+
 def latest_failure(
     ledger: dict[str, dict[str, Any]],
     raw_files: list[Any],
@@ -467,22 +504,22 @@ def latest_failure(
     The ledger drops a file's entry once it compiles, so an entry whose raw is
     still on disk is a file whose LAST compile attempt failed. Returns
     ``{"ref", "failed_at", "error", "detail", "files_failing"}`` for the entry
-    with the latest ``last_failed``, or ``None`` when none is failing.
+    that failed last, or ``None`` when none is failing.
     """
     pending = {raw.ref for raw in raw_files}
     failing = [
-        (ref, entry)
+        (ref, last)
         for ref, entry in ledger.items()
-        if ref in pending and isinstance(entry.get("last_failed"), str)
+        if ref in pending and (last := _last_failure_of(entry)) is not None
     ]
     if not failing:
         return None
-    ref, entry = max(failing, key=lambda kv: kv[1]["last_failed"])
+    ref, (failed_at, error, detail) = max(failing, key=lambda kv: kv[1][0])
     return {
         "ref": ref,
-        "failed_at": entry["last_failed"],
-        "error": entry.get("last_error"),
-        "detail": entry.get("last_error_detail"),
+        "failed_at": failed_at,
+        "error": error,
+        "detail": detail,
         "files_failing": len(failing),
     }
 
