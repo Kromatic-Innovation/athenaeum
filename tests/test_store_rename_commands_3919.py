@@ -32,10 +32,56 @@ def _root(tmp_path: Path, config: str = "storage:\n  history: none\n") -> Path:
     ],
     ids=["storage-status", "lint-pii", "recompare-dry-run", "revalidate-dry-run", "repair-dry-run"],
 )
-def test_invalid_storage_settings_stop_the_command(argv: list[str], tmp_path: Path) -> None:
+def test_invalid_storage_settings_stop_the_command(
+    argv: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     root = _root(tmp_path, _BAD_STORAGE)
-    with pytest.raises(storage.StorageConfigError):
-        main([*argv, str(root)])
+    assert main([*argv, str(root)]) == 1
+    assert "the storage settings cannot be used" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "settings, reason",
+    [
+        ("storage:\n  backend: nonesuch\n", "storage.backend must be one of"),
+        (
+            "storage:\n  adapters:\n    odd:\n      policy: {}\n",
+            "storage.adapters.odd.backing_store must be a non-empty string",
+        ),
+    ],
+    ids=["unknown-backend", "adapter-without-backing-store"],
+)
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["status"],
+        ["spend"],
+        ["recall", "compilers"],
+        ["run", "--dry-run"],
+        ["decisions", "count"],
+        ["writers", "list"],
+    ],
+    ids=" ".join,
+)
+def test_storage_settings_the_store_cannot_open_with_are_one_error_line(
+    argv: list[str],
+    settings: str,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """athenaeum#4340: no traceback, the reason, and where to look next."""
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _root(tmp_path, settings)
+
+    assert main([*argv, "--path", str(root)]) == 1
+
+    err = capsys.readouterr().err
+    (line,) = [text for text in err.splitlines() if text.startswith("error:")]
+    assert reason in line
+    assert "`athenaeum doctor`" in line
+    assert "Traceback" not in err
 
 
 def test_repair_refuses_a_folder_below_the_wiki(

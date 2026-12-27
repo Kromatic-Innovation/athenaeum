@@ -172,9 +172,10 @@ class TestRetirePages:
 
         _policy(repo, ALWAYS)
         monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
-        with pytest.raises(StorageConfigError):
-            cli.main(["decay-sweep", "--path", str(repo)])
-        assert "protected by policy" not in capsys.readouterr().out
+        assert cli.main(["decay-sweep", "--path", str(repo)]) == 1
+        said = capsys.readouterr()
+        assert "the storage settings cannot be used" in said.err
+        assert "protected by policy" not in said.out
 
     def test_no_policy_file_behaves_as_before(self, repo: Path) -> None:
         _policy(repo, None)

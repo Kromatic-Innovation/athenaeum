@@ -756,10 +756,19 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        # athenaeum#3919: a command opens its store from the settings, so a failing git
-        # repository stops it. Say so instead of a traceback.
-        from athenaeum.storage import HistoryError
+        # athenaeum#3919: a command opens its store from the settings, so settings it
+        # cannot be opened with (athenaeum#4340) or a failing git repository stop it.
+        # Say so instead of a traceback.
+        from athenaeum.storage import HistoryError, StorageConfigError
 
+        if isinstance(exc, StorageConfigError):
+            reason = " ".join(str(exc).split()).rstrip(".")
+            print(
+                f"error: the storage settings cannot be used: {reason}. Run "
+                "`athenaeum doctor` to check them.",
+                file=sys.stderr,
+            )
+            return 1
         if not isinstance(exc, HistoryError):
             raise
         print(

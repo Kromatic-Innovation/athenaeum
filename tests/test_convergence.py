@@ -318,14 +318,13 @@ def test_read_only_command_fails_loudly_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str, variant: str
 ) -> None:
     """``StorageConfigError``, nothing written; without the config it reads the pages."""
-    from athenaeum.storage import StorageConfigError
 
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     root = _cfg_root(tmp_path, variant)
     argv = _cfg_argv(command, root, tmp_path)
     before = _cfg_tree(root)
-    with pytest.raises(StorageConfigError):
-        main(argv)
+    assert main(argv) == 1
+    assert "the storage settings cannot be used" in capsys.readouterr().err
     assert _cfg_tree(root) == before
     # The same root without a storage config: the command runs and reads the wiki.
     (root / "athenaeum.yaml").unlink()
@@ -341,10 +340,11 @@ def test_read_only_command_fails_loudly_and_writes_nothing(
 
 
 @pytest.mark.parametrize("variant", ["shadows-a-builtin", "unknown-backing-store"])
-def test_writing_form_still_fails_loudly(tmp_path: Path, variant: str) -> None:
-    from athenaeum.storage import StorageConfigError
+def test_writing_form_still_fails_loudly(
+    tmp_path: Path, variant: str, capsys: pytest.CaptureFixture[str]
+) -> None:
 
     root = _cfg_root(tmp_path, variant)
     argv = ["description", "backfill", "--mechanical", "--apply", "--path", str(root)]
-    with pytest.raises(StorageConfigError):
-        main(argv)
+    assert main(argv) == 1
+    assert "the storage settings cannot be used" in capsys.readouterr().err
