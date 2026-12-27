@@ -206,6 +206,7 @@ class TestEF1PublicAPIShape:
             "apply_verdict_effect",
             "build_coordinate_request",
             "build_fold_evidence",
+            "fold_canonical_id",
             "member_provenance_for_batch",
             "parse_coordinate_batch_members",
             "queue_coordinate_batch",

@@ -629,6 +629,21 @@ def write_fold_evidence(
     return path
 
 
+#: The canonical side as :func:`_apply_duplicate` writes it into the question.
+_FOLD_CANONICAL_RE = re.compile(r"Proposed canonical side:\s*\w+\s*\((?P<id>[^)]+)\)")
+
+
+def fold_canonical_id(description: str) -> str | None:
+    """The page id a fold question proposes to keep, or ``None``.
+
+    Issue athenaeum#2518: this is the only place that choice survives once the
+    question is a markdown block. Deriving it again from the pages as they are
+    now could disagree with what was shown to whoever answers.
+    """
+    match = _FOLD_CANONICAL_RE.search(description)
+    return match.group("id") if match else None
+
+
 def _apply_duplicate(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
@@ -1835,6 +1850,7 @@ __all__ = [
     "apply_verdict_effect",
     "build_coordinate_request",
     "build_fold_evidence",
+    "fold_canonical_id",
     "member_provenance_for_batch",
     "parse_coordinate_batch_members",
     "queue_coordinate_batch",

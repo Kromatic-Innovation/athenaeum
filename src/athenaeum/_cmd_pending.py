@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import re
 import sys
 import threading
 import time
@@ -45,15 +44,6 @@ if TYPE_CHECKING:
     from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
-
-# Issue athenaeum#2518: recovers the canonical-side page id that
-# `verdict_effects._apply_duplicate` embeds in its fold question's
-# description ("... Proposed canonical side: a (some-page-id)."). This is
-# the ONLY place that choice survives once the question is a plain markdown
-# block — re-deriving it from the pages' current content would risk
-# disagreeing with what was actually proposed and shown to the human.
-_FOLD_CANONICAL_RE = re.compile(r"Proposed canonical side:\s*\w+\s*\((?P<id>[^)]+)\)")
-
 
 def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     """Register ``ingest-answers``, ``ingest-merges``, ``reresolve-questions``."""
@@ -302,6 +292,7 @@ def _resolve_fold_question(
         write_pending_merge,
     )
     from athenaeum.prior_rulings import rejection_still_binds
+    from athenaeum.verdict_effects import fold_canonical_id
 
     def _retire_refused_fold_proposal(
         merges_path: Path,
@@ -420,8 +411,7 @@ def _resolve_fold_question(
                 "with `athenaeum retire --restore`, or answer reject"
             )
 
-        match = _FOLD_CANONICAL_RE.search(pq.description)
-        canonical_id = match.group("id") if match else id_a
+        canonical_id = fold_canonical_id(pq.description) or id_a
         canonical_path, other_path = (
             (path_a, path_b) if canonical_id == id_a else (path_b, path_a)
         )
