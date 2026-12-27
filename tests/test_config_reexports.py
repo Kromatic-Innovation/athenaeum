@@ -462,6 +462,7 @@ PINNED: dict[str, tuple[str, ...]] = {
     ),
     # Imported from the module itself, never through ``config`` (athenaeum#4176).
     "trust_policy_settings": (),
+    "triage_settings": (),
 }
 
 

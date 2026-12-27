@@ -134,7 +134,10 @@ __all__ = [
     "as_ref",
     "content_reader_for",
     "facade_for",
+    "MISSING",
+    "compile_wiki",
     "location_of",
+    "root_arg",
     "open_store",
     "run_lock",
 ]
@@ -1536,6 +1539,72 @@ def location_of(
         f"{store._knowledge_root!r} or the root of one of its locations. Pass "
         f"<knowledge-root>/{namespace}, or declare the folder as a location of the store "
         "in its storage configuration (athenaeum#3919)"
+    )
+
+
+#: The default of a converted public parameter, so a call that passes nothing is told
+#: apart from one that passes ``None`` (athenaeum#3917).
+MISSING: Any = object()
+
+
+def root_arg(
+    store: Any, kind: str, *, default: Any = MISSING, location: str | None = None
+) -> Any:
+    """The directory of *store* that a converted root parameter stands for (athenaeum#3917).
+
+    *store* is the converted parameter: an open store. The directory comes back from the
+    store's :meth:`~athenaeum.storage.StorageFacade.directory`, so the function's
+    path-based body runs on the directory the old *kind* parameter (``knowledge_root``,
+    ``wiki_root`` or ``raw_root``) named. With no argument given, *default* (the old
+    parameter's default) is returned when there is one; otherwise ``TypeError`` is raised.
+    A folder raises ``TypeError`` too (athenaeum#3919): pass the store, and a surface as
+    *location*.
+
+    *location* names the store's location for a ``wiki_root`` or ``raw_root`` (a
+    surface; ``None`` is the default location).
+    """
+    if store is MISSING:
+        store = None
+    if store is None:
+        if default is not MISSING:
+            return default
+        raise TypeError("a store is required (athenaeum#3940)")
+    if not isinstance(store, StorageFacade):
+        raise TypeError(
+            f"{kind} takes the open store, not {type(store).__name__} {store!r}: open the "
+            "knowledge root with storage.facade_for and name a surface with location= "
+            "(athenaeum#3919)"
+        )
+    if kind == "knowledge_root":
+        # No location here, unlike the wiki/raw branches below: a knowledge root is the
+        # store's root, and ``directory()`` with no namespace refuses one.
+        return store.directory()
+    located = DEFAULT_ADAPTER_NAME if location is None else location
+    if kind == "wiki_root":
+        return store.directory("wiki", location=located)
+    if kind == "raw_root":
+        return store.directory("raw", location=located)
+    raise ValueError(f"kind must be knowledge_root, wiki_root or raw_root, not {kind!r}")
+
+
+def compile_wiki(store: Any, wiki_location: str | None) -> tuple[Resolved, Path, Path]:
+    """The wiki a per-file compile writes, its folder, and the knowledge root.
+
+    *store* is the open store of the knowledge root and *wiki_location* one of its
+    locations (``None``: the default one). A folder is refused (athenaeum#3919): the
+    compile reads the knowledge root and writes the wiki through one store.
+    """
+    if not isinstance(store, StorageFacade):
+        raise TypeError(
+            f"store must be an open StorageFacade, not {type(store).__name__}: open the "
+            "knowledge root with athenaeum.storage.open_facade and name a surface with "
+            "wiki_location (athenaeum#3919)"
+        )
+    wiki = Resolved(store, wiki_location or DEFAULT_ADAPTER_NAME)
+    return (
+        wiki,
+        root_arg(store, "wiki_root", location=wiki_location),
+        root_arg(store, "knowledge_root"),
     )
 
 

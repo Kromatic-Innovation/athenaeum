@@ -341,13 +341,13 @@ def _cmd_retire_reversible(
 ) -> int:
     """``--mode tombstone`` / ``--restore`` (athenaeum#3560). Same exit codes as above."""
     knowledge_path = store.directory()
-    from athenaeum.librarian import rebuild_index
     from athenaeum.retire_tombstone import (
         apply_restore,
         apply_tombstone_retirement,
         plan_restore,
         plan_tombstone_retirement,
     )
+    from athenaeum.wiki_index import rebuild_index
 
     restoring = bool(args.restore)
     if not restoring and not args.reason:

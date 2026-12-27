@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import librarian, search
 from athenaeum.storage import facade_for, location_of
 
 
@@ -26,7 +26,7 @@ def test_reindex_takes_a_store_not_a_path(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="StorageFacade"):
         librarian.reindex(root, cache_dir=tmp_path / "cache", config={})
     with pytest.raises(TypeError, match="StorageFacade"):
-        librarian._reindex_would_change(
+        search.reindex_would_change(
             root, cache_dir=tmp_path / "cache", config={}, backend="fts5"
         )
 
@@ -36,7 +36,7 @@ def test_reindex_refuses_a_second_positional_argument(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="positional"):
         librarian.reindex(store, store)
     with pytest.raises(TypeError, match="positional"):
-        librarian._reindex_would_change(
+        search.reindex_would_change(
             store, store, cache_dir=tmp_path / "cache", config={}, backend="fts5"
         )
 
@@ -185,7 +185,7 @@ def test_the_staleness_check_scans_the_named_wiki_surface(
 
     monkeypatch.setattr("athenaeum.search._scan_indexed_records", _scan)
 
-    librarian._reindex_would_change(
+    search.reindex_would_change(
         store, wiki_location=location, cache_dir=tmp_path / "cache", config={}, backend="fts5"
     )
 
@@ -219,7 +219,7 @@ def test_session_end_hands_the_named_wiki_surface_to_each_step(
         return "fts5", 1
 
     monkeypatch.setattr(librarian, "ingest", _ingest)
-    monkeypatch.setattr(librarian, "_reindex_would_change", _would_change)
+    monkeypatch.setattr(search, "reindex_would_change", _would_change)
     monkeypatch.setattr(librarian, "reindex", _reindex)
     monkeypatch.setattr(librarian, "_defer_full_rebuild_if_required", lambda *a, **k: None)
 

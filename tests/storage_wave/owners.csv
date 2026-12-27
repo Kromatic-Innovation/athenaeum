@@ -82,6 +82,7 @@ wb25-ops-host,tests/evals/test_rollout_push_breadcrumb_spike.py
 wb24-metrics,tests/evals/test_shadow_parity_recast.py
 wb27-cli-ledgers,tests/evals/test_t1_merge_screen_eval.py
 wx-shared,tests/evals/test_t1_merge_screen_eval_stub.py
+wb07-decisions-verdicts,tests/evals/test_triage_page_reader_eval.py
 wx-shared,tests/evals/test_trust_override_eval.py
 wb18-relevance-rules,tests/evals/test_type_guidance_eval_stub.py
 wa2-models,tests/evals/test_underdetermined_eval.py
@@ -191,6 +192,7 @@ wb06-answers,tests/test_4304_half_synced_places.py
 wa2-models,tests/test_4307_past_cap.py
 wb25-ops-host,tests/test_4375_no_model_reachable.py
 wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py
+wa2-models,tests/test_4416_answer_outlives_its_note.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -227,7 +229,7 @@ wb19-sync-federation,tests/test_access_writers.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py
 wa1-config,tests/test_address_entity_resolution_1126.py
-wb02-pii,tests/test_alt_email_targets.py
+wb08-corrections,tests/test_alt_email_targets.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answer_pass_cost.py
@@ -413,6 +415,7 @@ wb07-decisions-verdicts,tests/test_decisions_session_start_and_review_2532.py
 wx-shared,tests/test_declared_imports.py
 wa2-models,tests/test_declared_types_wiring.py
 wb10-merge-dedupe,tests/test_dedupe.py
+wb10-merge-dedupe,tests/test_dedupe_google_keys_4427.py
 wb10-merge-dedupe,tests/test_dedupe_supersession_open_store.py
 wa1-config,tests/test_default_knowledge_root_537.py
 wx-shared,tests/test_default_root_guard.py
@@ -529,7 +532,7 @@ wa2-models,tests/test_ingest_index_rebuild_4197.py
 wb03-pii-attribution,tests/test_ingest_noop_pass_4164.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
-wl1-wl3-librarian,tests/test_ingest_store_signatures_3919.py
+wb16-search-index,tests/test_ingest_store_signatures_3919.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
 wb10-merge-dedupe,tests/test_ingest_tick_scan_resume.py
 wl1-wl3-librarian,tests/test_ingest_waiting_4159.py
@@ -704,6 +707,7 @@ wb10-merge-dedupe,tests/test_provenance.py
 wb25-ops-host,tests/test_provider.py
 wb25-ops-host,tests/test_provider_gate.py
 wb25-ops-host,tests/test_provider_run_integration.py
+wb25-ops-host,tests/test_provider_sdk_seam.py
 wb25-ops-host,tests/test_provider_tool_passthrough.py
 wb01-tiers,tests/test_prune_code_entities_bare_slash_721.py
 wx-shared,tests/test_public_api.py
@@ -961,6 +965,7 @@ wb07-decisions-verdicts,tests/test_triage.py
 wb07-decisions-verdicts,tests/test_triage_evidence.py
 wb07-decisions-verdicts,tests/test_triage_kinds.py
 wb07-decisions-verdicts,tests/test_triage_recommendations.py
+wb07-decisions-verdicts,tests/test_triage_researcher.py
 wa1-config,tests/test_trust_graph.py
 wx-shared,tests/test_trust_policy.py
 wx-shared,tests/test_trust_policy_conformance.py

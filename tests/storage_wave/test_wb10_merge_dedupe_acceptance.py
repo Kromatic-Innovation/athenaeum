@@ -215,7 +215,7 @@ def test_person_merge_replans_on_conflict(tmp_path: Path, monkeypatch: pytest.Mo
 
     wiki = tmp_path / "wiki"
     canonical = _person(wiki, "aaaa1111", "Alice")
-    absorbed = _person(wiki, "bbbb2222", "Alicia", "emails:\n  - a@example.org\n")
+    absorbed = _person(wiki, "bbbb2222", "Alice", "emails:\n  - a@example.org\n")
     attempts = _inject(monkeypatch, "put", canonical, _append(canonical, "concurrent line\n"))
 
     report = merge_duplicate_persons([_pair(canonical, absorbed)], apply=True)
@@ -234,9 +234,9 @@ def test_person_merge_that_never_settles_reports_it_and_deletes_nothing(
 
     wiki = tmp_path / "wiki"
     canonical = _person(wiki, "aaaa1111", "Alice")
-    absorbed = _person(wiki, "bbbb2222", "Alicia", "emails:\n  - a@example.org\n")
+    absorbed = _person(wiki, "bbbb2222", "Alice", "emails:\n  - a@example.org\n")
     other_canonical = _person(wiki, "cccc3333", "Carol")
-    other_absorbed = _person(wiki, "dddd4444", "Caroline")
+    other_absorbed = _person(wiki, "dddd4444", "Carol")
     before = absorbed.read_text(encoding="utf-8")
     attempts = _inject(monkeypatch, "put", canonical, _append(canonical, "x\n"), always=True)
 
@@ -259,7 +259,7 @@ def test_person_merge_replans_when_the_absorbed_page_changes_before_its_removal(
 
     wiki = tmp_path / "wiki"
     canonical = _person(wiki, "aaaa1111", "Alice", body="Canonical body.")
-    absorbed = _person(wiki, "bbbb2222", "Alicia", body="Absorbed body.")
+    absorbed = _person(wiki, "bbbb2222", "Alice", body="Absorbed body.")
     attempts = _inject(monkeypatch, "delete", absorbed, _append(absorbed, "late absorbed line\n"))
 
     report = merge_duplicate_persons([_pair(canonical, absorbed)], apply=True)
@@ -280,7 +280,7 @@ def test_person_merge_whose_absorbed_page_never_settles_leaves_the_canonical_as_
 
     wiki = tmp_path / "wiki"
     canonical = _person(wiki, "aaaa1111", "Alice", body="Canonical body.")
-    absorbed = _person(wiki, "bbbb2222", "Alicia", body="Absorbed body.")
+    absorbed = _person(wiki, "bbbb2222", "Alice", body="Absorbed body.")
     original = canonical.read_bytes()
     attempts = _inject(monkeypatch, "delete", absorbed, _append(absorbed, "x\n"), always=True)
 
@@ -374,7 +374,7 @@ def test_a_storage_refusal_on_a_person_merge_write_propagates(
 
     wiki = tmp_path / "wiki"
     canonical = _person(wiki, "aaaa1111", "Alice")
-    absorbed = _person(wiki, "bbbb2222", "Alicia")
+    absorbed = _person(wiki, "bbbb2222", "Alice")
 
     def refuse(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
         raise AccessDenied("put", "wiki", "refused for the test")

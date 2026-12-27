@@ -806,6 +806,8 @@ _MODEL_KNOBS: tuple[tuple[str, str, str, str], ...] = (
      "Escalation model for the reasoning-tier chain."),
     ("Rule proposals", "rule_proposals", "athenaeum.rule_proposals:DEFAULT_RULE_PROPOSALS_MODEL",
      "Rule-proposal drafting call."),
+    ("Triage page reader", "triage", "athenaeum.triage_researcher:DEFAULT_TRIAGE_MODEL",
+     "`athenaeum triage run` with `triage.researcher: page-reader`."),
 )
 
 

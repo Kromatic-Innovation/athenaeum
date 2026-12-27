@@ -255,6 +255,8 @@ RUN_TYPE_AUDIT = "audit"
 #: Jev ledger row is distinguishable from the text-provider resolver calls
 #: it stands in for.
 RUN_TYPE_RERESOLVE = "reresolve"
+#: ``athenaeum triage run`` with the page reader (athenaeum#4355).
+RUN_TYPE_TRIAGE = "triage"
 
 
 def is_librarian_run_type(run_type: object) -> bool:

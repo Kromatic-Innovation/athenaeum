@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from athenaeum import corrections, identity_resolution, pii
+from athenaeum import corrections_registry, identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall, cmd_resolve_handles
 from athenaeum.cli import build_parser
 
@@ -278,7 +278,7 @@ class TestIndexesLoadOncePerInvocation:
 
         contacts = self._count(monkeypatch, contact_index_cache, "load_with_stats")
         excluded_scans = self._count(monkeypatch, pii, "ExcludedRecordIndex")
-        registry = self._count(monkeypatch, corrections, "load_registry")
+        registry = self._count(monkeypatch, corrections_registry, "load_registry")
         entities = self._count(monkeypatch, entity_index_cache, "load_entity_index")
 
         rows = _batch(knowledge, HANDLES * 20, capsys, monkeypatch)

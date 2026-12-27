@@ -105,11 +105,14 @@ from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import local
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
-    from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
-
     from athenaeum.answers import PendingQuestion
     from athenaeum.models import TokenUsage
-    from athenaeum.provider import LLMBackend
+    from athenaeum.provider import (
+        LLMBackend,
+        MessageParam,
+        TextBlockParam,
+        ThinkingConfigParam,
+    )
     from athenaeum.storage import RunLock, StorageFacade
 
 log = logging.getLogger(__name__)

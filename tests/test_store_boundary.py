@@ -465,8 +465,8 @@ class TestOtherWritePaths:
         monkeypatch.setattr(
             dedupe, "admit_page_write", lambda *a, **k: calls.append(k["source"]) or False
         )
-        a = _page(kroot / "wiki" / "ffff6666-a.md", "ffff6666", "Same")
-        b = _page(kroot / "wiki" / "ffff7777-b.md", "ffff7777", "Same")
+        a = _page(kroot / "wiki" / "ffff6666-a.md", "ffff6666", "Same Name")
+        b = _page(kroot / "wiki" / "ffff7777-b.md", "ffff7777", "Same Name")
         pair = DuplicatePair("ffff6666", "ffff7777", "name_exact", "HIGH", str(a), str(b))
         rep = merge_duplicate_persons([pair], apply=True, store=_ws(kroot))
         assert calls == ["dedupe-merge"] and rep.merged == 0 and b.exists() and rep.errors

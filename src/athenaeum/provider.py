@@ -128,6 +128,17 @@ if TYPE_CHECKING:
     # name ``anthropic.Anthropic`` in an annotation for mypy to resolve.
     import anthropic
 
+    # The SDK type names the rest of the package annotates with (athenaeum#3326).
+    # Only this module imports the SDK; every other one takes these names from
+    # here, under its own ``TYPE_CHECKING`` block. The ``X as X`` form marks each
+    # one as offered on purpose.
+    from anthropic import Anthropic as Anthropic
+    from anthropic.types import Message as Message
+    from anthropic.types import MessageParam as MessageParam
+    from anthropic.types import TextBlockParam as TextBlockParam
+    from anthropic.types import ThinkingConfigParam as ThinkingConfigParam
+    from anthropic.types.messages.batch_create_params import Request as Request
+
 log = logging.getLogger(__name__)
 
 #: Recognized provider ids. ``api`` is the default and wraps the Anthropic SDK
@@ -142,6 +153,48 @@ DEFAULT_CLI_TIMEOUT = 300.0
 
 class ProviderConfigError(ValueError):
     """Raised when the LLM provider is misconfigured (unknown id, etc.)."""
+
+
+# ---------------------------------------------------------------------------
+# SDK exception checks (athenaeum#3326). Each imports the SDK lazily and answers
+# ``False`` when it is not installed: nothing can then have raised one.
+# ---------------------------------------------------------------------------
+
+
+def is_not_found(exc: BaseException) -> bool:
+    """Whether *exc* is the SDK's ``NotFoundError``."""
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    return isinstance(exc, anthropic.NotFoundError)
+
+
+def is_unreadable_response(exc: BaseException) -> bool:
+    """Whether *exc* is the SDK's ``APIResponseValidationError``: an answer it could not parse."""
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    return isinstance(exc, anthropic.APIResponseValidationError)
+
+
+def is_api_error(exc: BaseException) -> bool:
+    """Whether *exc* is any SDK ``APIError`` (a failed request, a timeout, a bad status)."""
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    return isinstance(exc, anthropic.APIError)
+
+
+def is_sdk_error(exc: BaseException) -> bool:
+    """Whether *exc* is any error the SDK defines (``AnthropicError``)."""
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    return isinstance(exc, anthropic.AnthropicError)
 
 
 def resolve_provider(

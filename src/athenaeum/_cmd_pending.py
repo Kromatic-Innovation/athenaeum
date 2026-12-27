@@ -1041,6 +1041,11 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     print(summary)
     for note in report.notes:
         print(f"Note: {note}")
+    if report.carried_over:  # athenaeum#4416
+        print(
+            f"{len(report.carried_over)} answer(s) carried over into intake without the "
+            "note they were about:" + "".join(f"\n  - {line}" for line in report.carried_over)
+        )
     # athenaeum#4242: answers closed unapplied are named, never silent.
     if report.closed:
         print(

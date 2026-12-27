@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from athenaeum import corrections, pii
-from athenaeum.corrections import BatchOutcome, load_registry
+from athenaeum.corrections import BatchOutcome
+from athenaeum.corrections_registry import load_registry
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import content_reader_for
 from tests.store_support import wiki_index

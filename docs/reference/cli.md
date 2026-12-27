@@ -69,7 +69,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
 - [`athenaeum decompose-page`](#athenaeum-decompose-page) (command) — Redistribute an aggregate page's per-entity facts onto the company/person pages they concern, then rewrite the page itself. Default is dry-run: it writes a JSON report to --report and changes nothing. --apply attaches the facts and rewrites the source page, and refuses outright while any bullet is unresolved, sourceless or ambiguously sourced without a ruling in --resolutions. Makes no LLM call.
 - [`athenaeum dedupe`](#athenaeum-dedupe) (group) — Find or merge duplicate wiki entries.
-- [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+- [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 - [`athenaeum dedupe wiki-pages`](#athenaeum-dedupe-wiki-pages) (command) — Cluster concept/reference/principle wiki pages and propose merges for near-duplicate topics. Writes idempotent proposals to wiki/_pending_merges.md; --dry-run previews without writing.
 - [`athenaeum demo`](#athenaeum-demo) (command) — Open the recall viewer for the current Claude session — resolves the session id, picks a free port, and opens a browser.
 - [`athenaeum description`](#athenaeum-description) (group) — Page-summary maintenance: backfill the one-line description: frontmatter the recall hook injects.
@@ -921,12 +921,12 @@ Find or merge duplicate wiki entries.
 
 Subcommands:
 
-- `athenaeum dedupe persons` — Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+- `athenaeum dedupe persons` — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 - `athenaeum dedupe wiki-pages` — Cluster concept/reference/principle wiki pages and propose merges for near-duplicate topics. Writes idempotent proposals to wiki/_pending_merges.md; --dry-run previews without writing.
 
 ## `athenaeum dedupe persons`
 
-Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -938,6 +938,7 @@ Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). De
 | `--out` | — | — | Path to write the YAML report (default: stdout). --find only. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
+| `--without-history` | off (flag absent) | — | Apply although the pages cannot be read back from git history. The absorbed pages are deleted and a value the merge does not keep is then gone. --apply only. |
 
 ## `athenaeum dedupe wiki-pages`
 
@@ -2428,9 +2429,11 @@ Walk the pending-decisions queue once: prepare authority items for the human, su
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything. |
+| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything, and without calling a model. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--limit` | — | — | Most items the page reader reads, in place of triage.max_items_per_run. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--researcher` | — | deterministic, page-reader | Who to ask, in place of the triage.researcher setting. |
 
 ## `athenaeum uid-collision-lint`
 

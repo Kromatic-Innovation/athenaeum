@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import corrections, intake, storage
+from athenaeum import corrections_envelope, intake, storage
 from athenaeum.intake import discover_raw_files, tier0_passthrough, unsupported_format_key
 from athenaeum.librarian import run
 from athenaeum.models import parse_frontmatter
@@ -304,6 +304,6 @@ def test_doc_table_matches_the_accepted_version_constants() -> None:
     prose = table["Prose (`.md`)"]
     batch = table["Corrections batch (`.jsonl`)"]
     assert prose["accepted"] == sorted(intake.PROSE_FORMAT_VERSIONS)
-    assert batch["accepted"] == sorted(corrections.KNOWN_SCHEMA_VERSIONS)
+    assert batch["accepted"] == sorted(corrections_envelope.KNOWN_SCHEMA_VERSIONS)
     assert prose["current"] == [max(intake.PROSE_FORMAT_VERSIONS)]
-    assert batch["current"] == [max(corrections.KNOWN_SCHEMA_VERSIONS)]
+    assert batch["current"] == [max(corrections_envelope.KNOWN_SCHEMA_VERSIONS)]

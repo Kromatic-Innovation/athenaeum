@@ -24,15 +24,12 @@ answers -> resolutions
 audit -> batch
 bounce_contract -> pii
 fingerprint -> search
-identity_resolution -> corrections
 outbound_pii -> pii
 pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-raise_messages -> corrections
-retire_pages -> librarian
 schemas -> pii
 sensitivity -> pii
 transcript_receipts -> intake
@@ -63,12 +60,3 @@ store_boundary -> storage.facade
 store_boundary -> storage.loading
 
 [libraries]
-batch -> anthropic
-claim_kind -> anthropic
-comparator -> anthropic
-contradictions -> anthropic
-decay_bucket -> anthropic
-decision_answers -> anthropic
-pii_attribution -> anthropic
-resolutions -> anthropic
-tiers -> anthropic

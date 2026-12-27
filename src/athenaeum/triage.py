@@ -58,6 +58,13 @@ researcher without one has the empty version. Each row also records the item's
 kind and answer class (:mod:`athenaeum.triage_kinds`). One pass lists the
 pages and reads the ledger a fixed number of times.
 
+**Limits (athenaeum#4355).** A researcher may raise
+:class:`~athenaeum.triage_recommendations.TriageNotReached` (nothing is stored,
+and the next pass reads the item),
+:class:`~athenaeum.triage_recommendations.TriageReadFailed` (a failure of that
+item only) or, in a preview,
+:class:`~athenaeum.triage_recommendations.TriageWouldRead`.
+
 **What is never answered.** ``run_triage`` submits no answer for a ``merge``
 item, nor for a ``question`` whose ``conflict_type`` is ``duplicate`` (a fold);
 both may be recommended on. It says nothing about what an answer it does submit
@@ -135,17 +142,10 @@ kind, so the verdict ledger of a ``coordinate`` resolution submitted here
 records ``agent:<ref>`` under an ``agent-batch:<decision_id>`` authority
 basis, never a human one (athenaeum#4194).
 
-**No new model-backend call site.** A genuinely live-source research agent
-(as the issue's phrasing gestures at) would need one, but this lane's own
-brief makes that gate unsatisfiable here: ``.github/llm-surface.txt``'s rot
-check (``tests/test_llm_surface.py``) would require this module the moment
-it imported the provider module's backend protocol, and once that is true
-"``Evals: not needed``" is false by the gate's own criterion while a real
-``Evals: <run-url>`` receipt needs a live ``evals.yml`` dispatch this lane
-is explicitly forbidden from making. :data:`TriageResearcher` is a plugin
-seam precisely so a future, model-backed researcher can be swapped in by a
-later issue without touching this module's queue-walking/routing/
-sample-audit mechanics at all.
+**No model call in this module.** The researcher that reads pages with a model
+is :mod:`athenaeum.triage_researcher` (athenaeum#4355), plugged in through
+:data:`TriageResearcher`. It asks the default researcher first and only ever
+recommends or declines.
 
 **Prompt-injection hardening (issue athenaeum#1995 AC5).** Per the standing
 rule in ``docs/design/conflict-resolution.md`` ("corpus page bodies are
@@ -320,7 +320,10 @@ from athenaeum.triage_recommendations import (
     PageMap,
     TriageDecline,
     TriageEvidence,
+    TriageNotReached,
+    TriageReadFailed,
     TriageRecommendation,
+    TriageWouldRead,
     append_recommendation,
     basis_of,
     bounded,
@@ -376,6 +379,8 @@ ACTION_RECOMMENDED = "recommended"  # a recommendation is stored; nothing answer
 ACTION_RECOMMENDED_DRY_RUN = "recommended-dry-run"  # as above, but dry_run=True
 ACTION_FAILED = "failed"  # the researcher raised, or its result was unusable
 ACTION_SKIPPED = "skipped"  # an answer is waiting, or that could not be told
+ACTION_NOT_REACHED = "not-reached"  # a limit was met first; the next pass reads it
+ACTION_WOULD_READ = "would-read"  # dry run: a model would read it
 
 
 @dataclass(frozen=True)
@@ -697,6 +702,8 @@ class TriageOutcome:
     audit_id: str | None = None
     #: Recommendation quotes that were not verbatim page text.
     quotes_dropped: int = 0
+    #: An escalated item a researcher declined, now or on an earlier pass.
+    declined: bool = False
 
 
 @dataclass
@@ -731,6 +738,12 @@ class TriageReport:
     """
 
     outcomes: list[TriageOutcome] = field(default_factory=list)
+    #: Items a model read in this pass (in a dry run, would read).
+    items_read: int = 0
+    #: The cost of this pass's model calls at API prices.
+    cost_usd: float = 0.0
+    #: Whether that cost is billed (not on ``claude-cli``); ``None`` with no model.
+    cost_billed: bool | None = None
 
     @property
     def prepared_by_routing(self) -> dict[str, int]:
@@ -787,6 +800,19 @@ class TriageReport:
         return sum(1 for o in self.outcomes if o.action == ACTION_SKIPPED)
 
     @property
+    def competence_declined(self) -> int:
+        """Escalated items that carry a decline; a part of ``competence_escalated``."""
+        return sum(1 for o in self.outcomes if o.declined)
+
+    @property
+    def competence_not_reached(self) -> int:
+        return sum(1 for o in self.outcomes if o.action == ACTION_NOT_REACHED)
+
+    @property
+    def competence_would_read(self) -> int:
+        return sum(1 for o in self.outcomes if o.action == ACTION_WOULD_READ)
+
+    @property
     def quotes_dropped(self) -> int:
         return sum(o.quotes_dropped for o in self.outcomes)
 
@@ -813,6 +839,8 @@ class TriageReport:
             + self.competence_recommended
             + self.competence_failed
             + self.competence_skipped
+            + self.competence_not_reached
+            + self.competence_would_read
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -825,6 +853,12 @@ class TriageReport:
             "competence_recommended": self.competence_recommended,
             "competence_failed": self.competence_failed,
             "competence_skipped": self.competence_skipped,
+            "competence_declined": self.competence_declined,
+            "competence_not_reached": self.competence_not_reached,
+            "competence_would_read": self.competence_would_read,
+            "items_read": self.items_read,
+            "cost_usd": round(self.cost_usd, 6),
+            "cost_billed": self.cost_billed,
             "quotes_dropped": self.quotes_dropped,
             "answer_check_failed": self.answer_check_failed,
             "total": len(self.outcomes),
@@ -840,6 +874,7 @@ class TriageReport:
                     "sampled": o.sampled,
                     "audit_id": o.audit_id,
                     "quotes_dropped": o.quotes_dropped,
+                    "declined": o.declined,
                 }
                 for o in self.outcomes
             ],
@@ -1159,7 +1194,31 @@ def run_triage(
     (every item from :func:`athenaeum.decisions.list_pending_decisions` has
     one), falling back to :func:`athenaeum.decision_framing.routing_for`
     for a hand-built item dict in a test that omits it.
+
+    A researcher that calls a model may carry ``items_read``, ``cost_usd`` and
+    ``cost_billed``, which are copied to the report, and ``finish``, which is
+    called when the pass ends, however it ends (athenaeum#4355).
     """
+    finish = getattr(researcher, "finish", None)
+    try:
+        report = _run_pass(store, config=config, researcher=researcher, dry_run=dry_run)
+    finally:
+        if finish is not None:
+            finish()
+    report.items_read = getattr(researcher, "items_read", 0)
+    report.cost_usd = getattr(researcher, "cost_usd", 0.0)
+    report.cost_billed = getattr(researcher, "cost_billed", None)
+    return report
+
+
+def _run_pass(
+    store: StorageFacade,
+    *,
+    config: dict[str, Any] | None,
+    researcher: TriageResearcher | None,
+    dry_run: bool,
+) -> TriageReport:
+    """The walk of :func:`run_triage`."""
     pages = PageMap(store)
     views = _AnswerViews(store, config, pages)
     active_researcher: TriageResearcher = researcher or coordinate_request_researcher
@@ -1228,7 +1287,7 @@ def run_triage(
                 if "decline_reason" in row:
                     if not dry_run:
                         _withdraw_shown(store, source)
-                    record(ACTION_ESCALATED)
+                    record(ACTION_ESCALATED, declined=True)
                     continue
                 if basis_of(row):
                     if dry_run:
@@ -1264,6 +1323,16 @@ def run_triage(
                 }
         except _PASS_FATAL:
             raise
+        except TriageNotReached as stop:
+            record(ACTION_NOT_REACHED, error_code=stop.reason)
+            continue
+        except TriageWouldRead:
+            record(ACTION_WOULD_READ)
+            continue
+        except TriageReadFailed as failed:
+            log.warning("triage: no result for %s (%s)", decision_id, failed.reason)
+            record(ACTION_FAILED, error_code=failed.reason)
+            continue
         except Exception as exc:  # noqa: BLE001 - one bad item must not stop the pass
             log.warning(
                 "triage: researcher failed on %s (%s): %s", decision_id, type(exc).__name__, exc
@@ -1278,7 +1347,7 @@ def run_triage(
         if isinstance(resolution, (TriageRecommendation, TriageDecline)):
             if dry_run:
                 if recommendation is None:
-                    record(ACTION_ESCALATED)
+                    record(ACTION_ESCALATED, declined=True)
                 else:
                     record(ACTION_RECOMMENDED_DRY_RUN, quotes_dropped=dropped)
                 continue
@@ -1311,7 +1380,7 @@ def run_triage(
             if not written:
                 record(ACTION_FAILED, error_code="recommendation_not_stored")
             elif recommendation is None:
-                record(ACTION_ESCALATED)
+                record(ACTION_ESCALATED, declined=True)
             else:
                 record(ACTION_RECOMMENDED, quotes_dropped=dropped)
             continue
@@ -1404,6 +1473,8 @@ __all__ = [
     "ACTION_RECOMMENDED_DRY_RUN",
     "ACTION_FAILED",
     "ACTION_SKIPPED",
+    "ACTION_NOT_REACHED",
+    "ACTION_WOULD_READ",
     "TriageDecline",
     "TriageEvidence",
     "TriageRecommendation",
