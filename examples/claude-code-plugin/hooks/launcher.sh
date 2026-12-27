@@ -62,8 +62,38 @@ _script_dir="${0%/*}"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${_script_dir}/..}"
 MANIFEST="${PLUGIN_ROOT}/.claude-plugin/plugin.json"
 
-CACHE_DIR="${ATHENAEUM_CACHE_DIR:-${HOME:-}/.cache/athenaeum}"
+# Sets _expanded to $1 with a leading `~` replaced by $HOME.
+_expand_home() {
+  case "$1" in
+    '~') _expanded="${HOME:-}" ;;
+    '~/'*) _expanded="${HOME:-}/${1#\~/}" ;;
+    *) _expanded="$1" ;;
+  esac
+}
+
+_expand_home "${ATHENAEUM_CACHE_DIR:-${HOME:-}/.cache/athenaeum}"
+CACHE_DIR="$_expanded"
 PLUGIN_CACHE_DIR="${CACHE_DIR}/claude-code-plugin"
+
+# ---------------------------------------------------------------------------
+# The `knowledgePath` option (athenaeum#4389). Claude Code exports it to hook
+# processes as CLAUDE_PLUGIN_OPTION_KNOWLEDGEPATH, so it is never part of a
+# command line. A folder chosen there is the one the server uses, so it wins
+# over KNOWLEDGE_ROOT and the two folder overrides. Empty, unsubstituted, or
+# left at the manifest's default means not chosen.
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+  --shell-hook | --index-hook | --session-start-hook | --user-prompt-hook)
+    case "${CLAUDE_PLUGIN_OPTION_KNOWLEDGEPATH:-}" in
+      '' | '~/knowledge' | *'${'*) ;;
+      *)
+        _expand_home "$CLAUDE_PLUGIN_OPTION_KNOWLEDGEPATH"
+        export KNOWLEDGE_ROOT="${_expanded%/}"
+        unset KNOWLEDGE_WIKI_PATH KNOWLEDGE_RAW_PATH
+        ;;
+    esac
+    ;;
+esac
 
 # ---------------------------------------------------------------------------
 # _run_hook <name> <command...> (athenaeum#4371). Runs one hook command with

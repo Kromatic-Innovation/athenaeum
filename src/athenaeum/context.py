@@ -404,6 +404,43 @@ def _open_ro(cache_dir: Path) -> sqlite3.Connection:
     return local.sqlite("wiki_index", cache_dir=cache_dir, read_only=True, busy_timeout_ms=2000)
 
 
+def _wiki_folder(store: StorageFacade | None) -> str | None:
+    """The wiki folder this turn reads, as the index builders name it, or ``None``
+    when no store is given (athenaeum#4389).
+
+    The path is compared as a name and no page is read through it, so this asks the
+    store for its folder: no record or location object carries that name."""
+    if store is None:
+        return None
+    named = os.environ.get("KNOWLEDGE_WIKI_PATH")
+    try:
+        folder = Path(named).expanduser() if named else store.directory("wiki")
+    except (AttributeError, TypeError, ValueError):  # no usable store: nothing to compare
+        log.debug("context: index source not checked, no usable store", exc_info=True)
+        return None
+    return str(local.probe(folder).resolved)
+
+
+def _recorded_source(conn: sqlite3.Connection) -> str | None:
+    """:func:`athenaeum.search.index_source`, without importing that module."""
+    if not conn.execute("PRAGMA table_info(index_source)").fetchall():
+        return None
+    row = conn.execute("SELECT wiki_root FROM index_source").fetchone()
+    return None if row is None else str(row[0])
+
+
+def _vector_is_of(cache_dir: Path, wiki: str, fts_source: str | None) -> bool:
+    """Whether the vector index may answer for *wiki*. One that records no folder,
+    beside an FTS5 index that does, is older than that build (athenaeum#4389)."""
+    try:
+        found = local.state("vector_manifest", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
+        return False
+    manifest = found.value if found is not None and isinstance(found.value, dict) else {}
+    recorded = manifest.get("wiki_root")
+    return recorded == wiki if recorded else fts_source is None
+
+
 def _probe_schema(conn: sqlite3.Connection) -> _Schema:
     """Issue athenaeum#1344 / athenaeum#1358 — legacy-DB safety, probed ONCE per
     connection. A DB built by an older athenaeum predates the ``description``
@@ -1402,14 +1439,23 @@ def build_context(
     conn: sqlite3.Connection | None = None
     schema: _Schema | None = None
 
+    # athenaeum#4389: an index that records another wiki folder answers nothing. One
+    # from an earlier version records none and still answers, so that recall does not
+    # stop on upgrade; the next session start replaces it.
+    wiki = _wiki_folder(store)
+
     if terms and index_present:
         conn = _open_ro(cache_dir)
         try:
             schema = _probe_schema(conn)
             fts_query = build_fts_query(terms)
-            fts_candidates = _query_fts5(conn, schema, fts_query, n=window, exclude=exclude)
+            fts_source = None if wiki is None else _recorded_source(conn)
+            if fts_source is None or fts_source == wiki:
+                fts_candidates = _query_fts5(conn, schema, fts_query, n=window, exclude=exclude)
 
-            if search_backend == "vector":
+            if search_backend == "vector" and (
+                wiki is None or _vector_is_of(cache_dir, wiki, fts_source)
+            ):
                 vector_query = " ".join(terms) or prompt
                 vector_candidates = _query_vector(
                     cache_dir,
@@ -1425,6 +1471,7 @@ def build_context(
         terms
         and search_backend == "vector"
         and local.dir_info("wiki_vectors", cache_dir=cache_dir).exists
+        and (wiki is None or _vector_is_of(cache_dir, wiki, None))
     ):
         vector_query = " ".join(terms) or prompt
         vector_candidates = _query_vector(

@@ -83,6 +83,7 @@ contact_record_repair,_read_wiki_facts,1
 contact_surface_lint,run_contact_surface_lint,1
 context,_collect_neighbours,1
 context,_resolve_parent_names,1
+context,_wiki_folder,1
 coordinate_coverage,_resolve_cluster_member_path,1
 coordinate_coverage,iter_wiki_files,1
 coordinate_coverage,newest_clusters_file,1
@@ -375,6 +376,7 @@ search,KeywordBackend.build_index,1
 search,KeywordBackend.query,1
 search,_iter_wiki_entries,1
 search,_scan_indexed_records,1
+search,_wiki_source,1
 search,find_personal_page_by_exact_name,1
 shadow_linkage,run_shadow_linkage,1
 signal_mining,_meta_for_page_id,1

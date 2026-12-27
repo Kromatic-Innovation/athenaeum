@@ -21,7 +21,8 @@
 # raise.
 #
 # 1. Reads athenaeum.yaml for config (auto_recall, search_backend)
-# 2. Writes a shell-readable cache at ~/.cache/athenaeum/config.env
+# 2. Writes a shell-readable cache at ~/.cache/athenaeum/config.env (or in
+#    $ATHENAEUM_CACHE_DIR, as for the index)
 # 3. Builds the FTS5 index synchronously (cheap, ~1s/3k pages).
 # 4. Decides whether the EXPENSIVE work -- a vector index (re)build and/or
 #    a credential fetch -- is needed, and if so forks it as a
@@ -155,7 +156,12 @@ __athenaeum_recall_disabled && exit 0
 
 KNOWLEDGE_ROOT="${KNOWLEDGE_ROOT:-$HOME/knowledge}"
 WIKI_ROOT="${KNOWLEDGE_WIKI_PATH:-$KNOWLEDGE_ROOT/wiki}"
-CACHE_DIR="${HOME}/.cache/athenaeum"
+# The folder the per-prompt hook reads, `~` expanded as it does (athenaeum#4389).
+CACHE_DIR="${ATHENAEUM_CACHE_DIR:-$HOME/.cache/athenaeum}"
+case "$CACHE_DIR" in
+  '~') CACHE_DIR="$HOME" ;;
+  '~/'*) CACHE_DIR="$HOME/${CACHE_DIR#\~/}" ;;
+esac
 CONFIG_ENV="${CACHE_DIR}/config.env"
 PYTHON="${ATHENAEUM_PYTHON:-python3}"
 

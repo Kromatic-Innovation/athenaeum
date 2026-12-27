@@ -233,6 +233,15 @@ Register them in `~/.claude/settings.json`:
 Use the full path to the console script if the venv that installed
 `athenaeum` is not on the `PATH` Claude Code's hook subprocess inherits.
 
+Every hook and the index build must see the same `ATHENAEUM_CACHE_DIR` and
+knowledge folder. The index records which wiki folder it was built from: a
+prompt is not answered from an index that records another folder, and the next
+build replaces it. An index built by an earlier version records no folder: it
+still answers prompts until the next session start rebuilds it. The
+[Claude Code plugin](../../examples/claude-code-plugin/README.md#which-folders-the-hooks-use)
+also passes its `knowledgePath` option to every hook; a folder set there wins
+over `KNOWLEDGE_ROOT`.
+
 The knobs these hooks read:
 
 | Variable | Default | Used by |
@@ -240,7 +249,7 @@ The knobs these hooks read:
 | `KNOWLEDGE_ROOT` | `~/knowledge` | all |
 | `KNOWLEDGE_WIKI_PATH` | `$KNOWLEDGE_ROOT/wiki` | `index-check`, `sidecar`, `rebuild` |
 | `KNOWLEDGE_RAW_PATH` | `$KNOWLEDGE_ROOT/raw` | `rebuild` change gate. Must be `$KNOWLEDGE_ROOT/raw` or a folder inside it: any other value is refused, and `index-check` prints the refusal at session start because the detached rebuild's own output is discarded (it is also logged to `rebuild.log`) |
-| `ATHENAEUM_CACHE_DIR` | `~/.cache/athenaeum` | `index-check`, `rebuild` |
+| `ATHENAEUM_CACHE_DIR` | `~/.cache/athenaeum` | all, including the shell scripts `session-start-recall.sh` and `rebuild-index.sh` |
 | `KNOWLEDGE_LOCK_PATH` | `$KNOWLEDGE_ROOT/.athenaeum.lock` | `drift-check` |
 | `KNOWLEDGE_DRIFT_TIMEOUT` | `10` (seconds) | `drift-check` |
 | `KNOWLEDGE_DRIFT_MAX_LIST` | `20` | `drift-check` |

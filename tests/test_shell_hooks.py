@@ -652,7 +652,14 @@ class TestSessionStartRecall:
         vector_dir.mkdir(parents=True)
         (vector_dir / "index.bin").write_bytes(b"x")
         (vector_dir.parent / "vector-manifest.json").write_text(
-            json.dumps({"built_at": time.time()}), encoding="utf-8"
+            json.dumps(
+                {
+                    "built_at": time.time(),
+                    # A build records its wiki folder (athenaeum#4389).
+                    "wiki_root": str((Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki").resolve()),
+                }
+            ),
+            encoding="utf-8",
         )
 
         accepted, rejected = ("-c", "-f") if flavor == "gnu" else ("-f", "-c")
@@ -3498,29 +3505,20 @@ conn.close()
         assert ledger_path.is_file(), "unset env must fall through to the default (on)"
 
     def test_ledger_write_failure_never_breaks_the_push(
-        self, hook_env: dict[str, str], tmp_path: Path
+        self, hook_env: dict[str, str]
     ) -> None:
         """AC: a ledger-write failure never breaks or delays the push.
-        Points the ledger's resolved directory at a path that cannot be
-        created (a regular file sits where a parent directory would need
-        to exist -- fails even when the test runs as root, unlike a
-        chmod-based block) and confirms the `[Knowledge context]` block
-        is still emitted unchanged and the hook exits 0.
+        Puts a directory where the ledger file belongs (fails even when the
+        test runs as root, unlike a chmod-based block) and confirms the
+        `[Knowledge context]` block is still emitted and the hook exits 0.
         """
         _require("bash")
         _require_hook_python(hook_env, "athenaeum.search")
-        # Seed the index against the NORMAL wiki root first -- only the
-        # subsequent hook invocation's ledger-path resolution is broken,
-        # not the index build itself.
         self._seed_index(hook_env)
-
-        blocker_file = tmp_path / "not-a-directory"
-        blocker_file.write_text("this is a file, not a directory")
-        broken_env = dict(hook_env)
-        broken_env["KNOWLEDGE_WIKI_PATH"] = str(blocker_file / "wiki")
+        (Path(hook_env["ATHENAEUM_CACHE_DIR"]) / "_push_records.jsonl").mkdir()
 
         result = self._run_hook(
-            broken_env, "tell me about customer development frameworks"
+            hook_env, "tell me about customer development frameworks"
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
         payload = json.loads(result.stdout)
