@@ -2428,9 +2428,11 @@ Walk the pending-decisions queue once: prepare authority items for the human, su
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything. |
+| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything, and without calling a model. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--limit` | — | — | Most items the page reader reads, in place of triage.max_items_per_run. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--researcher` | — | deterministic, page-reader | Who to ask, in place of the triage.researcher setting. |
 
 ## `athenaeum uid-collision-lint`
 

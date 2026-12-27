@@ -323,6 +323,10 @@ def test_all_registry_knobs_are_exercised_above() -> None:
         # tests/test_librarian_run_phases.py::TestRunRuleProposalPhase::
         # test_records_usage_and_knob_attribution
         "rule_proposals",
+        # "triage" (athenaeum#4355) is exercised end to end in
+        # tests/test_triage_researcher.py::
+        # test_a_run_is_booked_under_its_own_run_type
+        "triage",
         "attribution",
         # "page_recompile" and "verify" (issue athenaeum#2537) are the page-
         # recompile planner's two knobs, exercised at their real call sites
