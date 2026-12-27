@@ -187,9 +187,11 @@ careful writer. Once a raw record is compiled and retired, it is recoverable wit
 window, or through your storage medium after it. → [modules/intake](docs/modules/intake.md)
 
 **Sources rank; they don't race.** Last-write-wins lets a stale scraped fact quietly
-overwrite something the user said directly. Every claim carries a source and conflicts
-resolve through a fixed nine-tier precedence order, so low-authority data can never clobber
-high-authority data. → [modules/conflicts](docs/modules/conflicts.md)
+overwrite something the user said directly. Every claim carries a source and, by
+default, conflicts resolve through a fixed nine-tier precedence order, so low-authority data
+does not clobber high-authority data. A [trust policy](docs/extending/trust-policy.md) you
+install and set to `active` can decide field corrections differently.
+→ [modules/conflicts](docs/modules/conflicts.md)
 
 **Unresolvable conflicts go to a human, not a coin flip.** A memory system that silently
 picks a side on every ambiguity will eventually pick the wrong one, and nobody will know to
@@ -199,8 +201,8 @@ merge proposals, and more). → [guides/decisions](docs/guides/decisions.md)
 
 **Recall is scoped, and fails closed.** A scheduled agent that needs operational context
 must not be able to reach PII or client-confidential pages — and "visible unless labeled
-private" means one missed label is a leak. A restricted reader sees only what it is
-explicitly authorized for; untagged pages stay hidden.
+private" means one missed label is a leak. A restricted reader sees only what the `access:`
+policy grants it, by store and location; a page's own labels do not decide.
 → [modules/sensitivity](docs/modules/sensitivity.md)
 
 **The background compiler is bounded.** An unattended LLM batch job with no ceiling turns a
@@ -246,10 +248,11 @@ minor release. → [design/witness-ledger](docs/design/witness-ledger.md)
 - **Pre-1.0.** Athenaeum follows semantic versioning, but until 1.0 a minor
   version (0.x) may make breaking changes. Read the [CHANGELOG](CHANGELOG.md)
   before upgrading across a minor.
-- **Public API.** Only the names in `athenaeum.__all__` are public API and carry the
-  compatibility promise. Everything else, including every other importable module
-  and each CLI flag, config key and file format not documented as stable, is
-  internal and may change.
+- **Compatibility promise.** It covers the names in `athenaeum.__all__`, which are the
+  public Python API, and the documented surfaces listed in
+  [What counts as stable](docs/guides/stability.md), such as the trust-policy interface.
+  Everything else, including every other importable module and each CLI flag, config
+  key and file format that page does not cover, is internal and may change.
 - **Experimental surfaces** are marked as such where they are documented (remote
   serving with OIDC auth, the `athenaeum-witness` integration, and the source trust
   graph). They sit

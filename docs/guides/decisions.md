@@ -232,7 +232,9 @@ run applies by itself. It only reports the others.
 
 The run does not archive on first sight. It first notes the absence in the
 question's block, and archives when the same absence is seen at least 24 hours
-later and the folders still hold nearly all they held then. `decisions list`
+later and the folders still hold nearly all they held then and
+[nearly the most they have ever held](#when-a-folder-looks-half-synced).
+`decisions list`
 and `count` stop offering the question as soon as the pages are missing, and
 count it with the other items left out.
 
@@ -240,6 +242,32 @@ A question is left alone, and still offered, when its pages cannot be read, when
 a folder looks incomplete (not mounted, empty or still syncing), when a file or
 page elsewhere could be the missing one, or when it has an answer that is not
 applied yet. If a page comes back, the question can be asked again.
+
+## When a folder looks half synced
+
+An answer about a lost note or a missing page, and a merge question whose pages
+are gone, are closed only when the same absence is seen twice, at least 24 hours
+apart. An absence does not count while a folder the file could be in may still be
+filling up. So each nightly run and each `ingest` or `ingest-answers` pass over
+the queue counts the files in the wiki, `raw/`, the surfaces and the extra intake
+folders, and athenaeum remembers the largest count of each. While a folder holds
+less than 90% of its largest count, nothing that could be in it is closed, and
+the answer's `**Write-back**: held` line names the folder.
+
+If you removed files on purpose, nothing needs doing. A folder that stays at a
+lower count for 30 days has that count as its new largest, and closing starts
+again with the usual two sightings. The 30 days start again if the folder gains
+more than about a tenth in that time, since its files may still be arriving.
+`raw/` shrinks when notes are compiled, so an answer about a lost note can wait
+that long after a large batch.
+
+Limits:
+
+- A folder that was already half synced the first time it was counted cannot be
+  told from a small one. A missing file in it can be called gone after a day.
+- The counts are kept per machine, in `place-counts-*.json` in the cache
+  directory. If you delete it, they start from what is there now, or from the
+  counts in a held answer's first sighting when those are larger.
 
 ## I want to work through the merge-proposal queue
 

@@ -151,10 +151,12 @@ def test_it_takes_a_day_and_nearly_every_other_file(
     for n in range(10):
         (root / "raw" / "sessions" / f"n{n}.md").unlink()
     _later(monkeypatch, 25)
-    assert not _settled(_run(root))  # half of raw/ is away too: start again
-    _later(monkeypatch, 30)
-    assert not _settled(_run(root))
+    assert not _settled(_run(root))  # half of raw/ is away too
     _later(monkeypatch, 55)
+    assert not _settled(_run(root))  # and may still come back (athenaeum#4304)
+    _later(monkeypatch, 25 + 30 * 24)
+    assert not _settled(_run(root))  # it settled at half: start again
+    _later(monkeypatch, 50 + 30 * 24)
 
     assert _run(root).reingested == 1
 

@@ -200,6 +200,7 @@ when:
   already absent;
 - the field has no existing value, or a value is being added to a list;
 - the field is a one-way (`monotone`) flag;
+- the value replaced is a placeholder `name`, one that is still the page's own handle;
 - a person has already ruled on the correction, as when an escalated one is
   approved;
 - a rule compiled the correction and the existing value came from a person
@@ -259,8 +260,8 @@ factory, but asks nothing. The row fails, and says what to change, when:
 - `mode` is neither `shadow` nor `active`, or `options` is not a mapping;
 - no installed package declares the name. The message lists the names that are
   installed;
-- the package cannot be imported, or its factory raises. The message gives the
-  type of the exception;
+- the package cannot be imported, its factory raises, or reading the policy's
+  attributes raises. The message gives the type of the exception;
 - the policy has no integer `interface_version`, or one this athenaeum does not
   support;
 - the policy implements none of the three methods. The usual cause is a misspelt

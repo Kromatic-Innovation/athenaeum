@@ -476,6 +476,209 @@ class TestWikiDedupeHonoursRulings:
         # ``_pending_questions.md`` (auto-apply off).
 
 
+class TestRejectedPairFilterCost:
+    """athenaeum#4399: the clusterer's rejected-pair filter reads the merge
+    archive once, stops at the pass's time limit, and is never reached by a
+    pass that has no lock to record a verdict with."""
+
+    CONFIG = {"librarian": {"rejected_merge_cooldown_days": 30}}
+    #: Inside that cooldown on whatever day the suite runs.
+    BINDING = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _embed(texts: list[str]) -> list[list[float]]:
+        """One direction per ``topic-N`` word, so each topic is one cluster."""
+        vectors = []
+        for text in texts:
+            vector = [0.0] * 8
+            vector[int(text.split("topic-", 1)[1][0])] = 1.0
+            vectors.append(vector)
+        return vectors
+
+    def _topics(self, store: Any, root: Path, answered: list[str]) -> list[list[Path]]:
+        """One topic per date: three alike pages, the first two ruled apart then."""
+        from tests.test_wiki_dedupe import _write_page
+
+        wiki = root / "wiki"
+        topics = []
+        for n, when in enumerate(answered):
+            pages = [
+                _write_page(
+                    wiki,
+                    f"venture-{n}{letter}.md",
+                    name=f"Venture {n}{letter}",
+                    body=f"About topic-{n}, as seen from side {letter}. " * 3,
+                )
+                for letter in "abc"
+            ]
+            _rule(store, wiki, *pages[:2], "reject", answered_at=when, base_name=f"Venture {n}a")
+            topics.append(pages)
+        return topics
+
+    def _pass(self, store: Any, root: Path, *, client: Any = None, **kw: Any) -> list[dict]:
+        from athenaeum.storage.runlock import RunLock
+        from athenaeum.wiki_dedupe import propose_wiki_page_merges
+
+        kw = {"config": self.CONFIG, "threshold": 0.8, "embedding_provider": self._embed, **kw}
+        with RunLock(root) as lock:
+            return propose_wiki_page_merges(store, client=client, lock=lock, **kw)
+
+    @staticmethod
+    def _count_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        from athenaeum import pending_merges
+
+        parsed: list[str] = []
+        real = pending_merges.parse_pending_merges
+
+        def counting(path: Any, *args: Any, **kw: Any) -> Any:
+            parsed.append(Path(path).name)
+            return real(path, *args, **kw)
+
+        monkeypatch.setattr(pending_merges, "parse_pending_merges", counting)
+        return parsed
+
+    @pytest.mark.parametrize("topics", [1, 5])
+    def test_the_archive_is_read_once_whatever_the_number_of_rejected_pairs(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch, topics: int
+    ) -> None:
+        self._topics(store, tmp_path, [self.BINDING] * topics)
+        parsed = self._count_parses(monkeypatch)
+
+        self._pass(store, tmp_path)
+
+        # One load of the rulings: the open proposals, then both files of answers.
+        assert parsed == [
+            "_pending_merges.md",
+            "_pending_merges.md",
+            "_pending_merges_archive.md",
+        ]
+
+    def test_a_multi_source_fold_check_reads_the_archive_once(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.prior_rulings import all_pairs_rejection_lapsed
+
+        (a, b, c) = self._topics(store, tmp_path, [OLD])[0]
+        wiki = tmp_path / "wiki"
+        _rule(store, wiki, b, c, "reject", answered_at=OLD, base_name="Venture 0b")
+        _rule(store, wiki, a, c, "reject", answered_at=OLD, base_name="Venture 0a")
+        parsed = self._count_parses(monkeypatch)
+
+        names = [a.name, b.name, c.name]
+        assert all_pairs_rejection_lapsed(store, names, cooldown_days=30)
+        assert parsed.count("_pending_merges_archive.md") == 1
+
+    def test_binding_and_lapsed_rejections_in_one_pass(self, tmp_path: Path, store: Any) -> None:
+        self._topics(store, tmp_path, [self.BINDING, OLD])
+        from tests.test_wiki_dedupe import _content_payload, _fake_llm_client
+
+        results = self._pass(
+            store, tmp_path, client=_fake_llm_client(_content_payload("equivalent"))
+        )
+
+        compared = {tuple(sorted(Path(p).stem for p in r["sources"])) for r in results}
+        # Topic 0 is still ruled apart: the second page left the cluster, so only
+        # the first and third are compared. Topic 1 has lapsed: all three pairs are.
+        assert compared == {
+            ("venture-0a", "venture-0c"),
+            ("venture-1a", "venture-1b"),
+            ("venture-1a", "venture-1c"),
+            ("venture-1b", "venture-1c"),
+        }
+
+    def test_the_time_limit_passing_in_the_filter_ends_the_phase(
+        self,
+        tmp_path: Path,
+        store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from athenaeum import prior_rulings, wiki_dedupe
+        from tests.test_wiki_dedupe import _content_payload, _fake_llm_client
+
+        self._topics(store, tmp_path, [self.BINDING, self.BINDING, self.BINDING])
+        monkeypatch.setattr(wiki_dedupe, "_EMBED_BATCH_PAGES", 1)
+        now = {"at": 0.0}
+        monkeypatch.setattr(wiki_dedupe.time, "monotonic", lambda: now["at"])
+        ruled: list[str] = []
+        real = prior_rulings.rejection_still_binds
+
+        def slow(store: Any, name_a: str, name_b: str, **kw: Any) -> bool:
+            ruled.append(name_a)
+            now["at"] += 100.0
+            return real(store, name_a, name_b, **kw)
+
+        monkeypatch.setattr(prior_rulings, "rejection_still_binds", slow)
+        client = _fake_llm_client(_content_payload("equivalent"))
+        stop: dict[str, Any] = {}
+
+        with caplog.at_level("WARNING"):
+            results = self._pass(store, tmp_path, client=client, deadline=150.0, out_stop=stop)
+
+        assert len(ruled) == 2, "the limit passed on the second pair; the third was not asked"
+        assert results == []
+        client.messages.create.assert_not_called()
+        assert stop == {"reason": wiki_dedupe.STOP_REASON_DEADLINE, "pairs_examined": 0}
+        assert "2 of 3 cluster(s) checked for rejected pairs" in caplog.text
+
+    def test_no_lock_skips_before_any_page_is_embedded_or_grouped(
+        self,
+        tmp_path: Path,
+        store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from athenaeum import wiki_dedupe
+
+        self._topics(store, tmp_path, [self.BINDING])
+        parsed = self._count_parses(monkeypatch)
+        reached: list[str] = []
+        for stage in ("discover_wiki_dedupe_candidates", "cluster_auto_memory_files"):
+            monkeypatch.setattr(
+                wiki_dedupe, stage, lambda *a, _stage=stage, **kw: reached.append(_stage) or []
+            )
+
+        with caplog.at_level("WARNING"):
+            results = wiki_dedupe.propose_wiki_page_merges(
+                store,
+                config=self.CONFIG,
+                threshold=0.8,
+                embedding_provider=lambda texts: reached.append("embed") or self._embed(texts),
+                lock=None,
+                dry_run=False,
+            )
+
+        assert results == []
+        assert reached == []
+        assert parsed == []
+        assert "comparator pass skipped — no RunLock held" in caplog.text
+
+    def test_a_dry_run_without_a_lock_still_groups_and_reports(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        from athenaeum.wiki_dedupe import propose_wiki_page_merges
+        from tests.test_wiki_dedupe import _content_payload, _fake_llm_client
+
+        self._topics(store, tmp_path, [self.BINDING])
+        stop: dict[str, Any] = {}
+
+        results = propose_wiki_page_merges(
+            store,
+            config=self.CONFIG,
+            threshold=0.8,
+            embedding_provider=self._embed,
+            client=_fake_llm_client(_content_payload("equivalent")),
+            dry_run=True,
+            out_stop=stop,
+        )
+
+        assert [sorted(Path(p).stem for p in r["sources"]) for r in results] == [
+            ["venture-0a", "venture-0c"]
+        ]
+        assert stop["reason"] == "completed"
+        assert stop["pairs_examined"] == 1
+
+
 class TestQueuedDuplicateNamesEarlierRuling:
     """Issue athenaeum#2101: what a human adjudicates names the lapsed
     rejection, not only the attribution row -- the ``_pending_merges.md``
