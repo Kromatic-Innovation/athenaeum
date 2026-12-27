@@ -52,13 +52,14 @@ class GoneMerges:
         store: storage.StorageFacade,
         config: dict[str, Any] | None = None,
         *,
+        raw: Path,
+        wiki: Path,
         location: str | None = None,
         cache_dir: Path | None = None,
     ) -> None:
         self._store, self._config = store, config
         self._location, self._cache_dir = location, cache_dir
-        self._wiki = store.directory("wiki", location=location)
-        self._raw = store.directory("raw", location=location)
+        self._raw, self._wiki = raw, wiki
         self._places: Places | None = None
         self._answered: tuple[str, set[frozenset[str]]] | None = None
 
@@ -147,6 +148,7 @@ class GoneMerges:
 def archive_gone_merges(
     merges_path: Path,
     *,
+    raw: Path,
     store: storage.StorageFacade,
     location: str | None = None,
     config: dict[str, Any] | None = None,
@@ -154,7 +156,14 @@ def archive_gone_merges(
     now: datetime | None = None,
 ) -> int:
     """Archive the questions short of pages for a day or more; return how many."""
-    check = GoneMerges(store, config, location=location, cache_dir=cache_dir)
+    check = GoneMerges(
+        store,
+        config,
+        raw=raw,
+        wiki=merges_path.parent,
+        location=location,
+        cache_dir=cache_dir,
+    )
     stamp = now_iso(now)
     result = revalidate_pending_merges(
         merges_path,

@@ -53,7 +53,10 @@ def _open(root: Path) -> list[str]:
 
 def _sweep(root: Path, when: datetime) -> int:
     return archive_gone_merges(
-        root / "wiki" / "_pending_merges.md", store=facade_for(root), now=when
+        root / "wiki" / "_pending_merges.md",
+        raw=root / "raw",
+        store=facade_for(root),
+        now=when,
     )
 
 

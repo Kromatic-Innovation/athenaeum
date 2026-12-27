@@ -1744,7 +1744,12 @@ def collect_unframed_decisions(
     # live is never listed, whether or not a sweep has archived it yet.
     hidden = hidden_item_ids(storage.dir_view(wiki_root), names=resolver._page_names())
     if hide_gone:
-        check = GoneMerges(store, location=location)
+        check = GoneMerges(
+            store,
+            raw=store.directory("raw", location=location),
+            wiki=wiki_root,
+            location=location,
+        )
         hidden = hidden | {
             r["id"]
             for r in migrated

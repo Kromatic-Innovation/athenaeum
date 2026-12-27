@@ -124,7 +124,7 @@ decision_presentations,save_presentations,1
 decisions,SubjectResolver.__init__,1
 decisions,_resolve_value_refs,1
 decisions,_store_decisions,1
-decisions,collect_unframed_decisions,1
+decisions,collect_unframed_decisions,2
 decisions,load_migrated_queue,1
 decisions,migrate_legacy_queues,1
 dedupe,_load_persons,1

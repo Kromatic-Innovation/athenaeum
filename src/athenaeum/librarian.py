@@ -15926,6 +15926,7 @@ def _archive_gone_merge_questions(ctx: RunContext) -> None:
         wiki = _wiki_res(ctx)
         archived = archive_gone_merges(
             ctx.wiki_root / "_pending_merges.md",
+            raw=ctx.raw_root,
             store=wiki.store,
             location=wiki.location,
             config=ctx.config,
