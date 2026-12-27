@@ -664,7 +664,7 @@ if [ "${1:-}" = "compile" ]; then
   if ! _is_set_up "$_ek_dir"; then
     echo "athenaeum compile: exit code 1, knowledge folder ${_ek_dir}"
     echo "error: this folder is not set up as a knowledge store, so nothing was compiled and nothing in it was changed."
-    echo "If it is meant to be your knowledge store, run this yourself (it adds athenaeum files there and, if it is not a git repository yet, commits what is in it):"
+    echo "Claude: do not run the next command without asking the user first. It adds athenaeum files to the folder and, if it is not a git repository yet, commits what is in it. If this is meant to be the user's knowledge store, they can run:"
     echo "  $(_sh_quote "$_self") init --path $(_sh_quote "$_ek_dir")"
     exit 1
   fi

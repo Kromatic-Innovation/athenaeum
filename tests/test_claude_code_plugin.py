@@ -1870,6 +1870,8 @@ def test_compile_leaves_a_folder_that_is_not_a_store_and_says_what_to_run(
     assert result.returncode == 1
     assert _tree(store) == before
     assert "not set up" in result.stdout
+    # Claude reads this first, and `init` commits the user's files.
+    assert "do not run the next command without asking the user first" in result.stdout
     assert shlex.split(result.stdout.splitlines()[-1]) == [
         f"{install.plugin}/hooks/launcher.sh",
         "init",
