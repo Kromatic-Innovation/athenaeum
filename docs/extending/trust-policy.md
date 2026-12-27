@@ -13,7 +13,9 @@ another policy as a Python package and select it by name.
 
 The examples on this page come from one policy, **field stewards**: a table that
 says which source, and which person, is responsible for a field. Finance is
-responsible for payment details, HR for job titles.
+responsible for payment details, HR for job titles. It is a complete, installable
+package in [`examples/field-stewards`](../../examples/field-stewards/README.md):
+copy it as the start of your own.
 
 ## The three questions
 
@@ -59,8 +61,9 @@ def factory(options):
     return FieldStewards(options.get("stewards", []))
 ```
 
-This sketch matches a source only when it is written as text. A full policy also
-handles the mapping form described next.
+This sketch matches a source only when it is written as text. The
+[full example](../../examples/field-stewards/README.md) also handles the mapping form
+described next, page types and handovers.
 
 ### `SourceQuestion`
 
@@ -88,16 +91,19 @@ handles the mapping form described next.
 
 Field stewards can keep a small log of the records where its answer would have
 changed athenaeum's decision. An author reads that log before relying on the
-policy. The log needs all three fields:
+policy ([how to read it](../../examples/field-stewards/README.md#read-the-difference-log)).
+The log needs all three fields:
 
 - **`engine_outcome`** says what athenaeum decided on its own. athenaeum reaches
   its decision before it asks. If athenaeum chose `defer` and the steward's source
   is the incoming one, the answer `outranks` would have changed the decision, and
-  the log gets a row. If athenaeum chose `apply`, nothing would have changed.
+  the log gets a row. If athenaeum chose `apply`, nothing would have changed, and it
+  gets none.
 - **`reference`** tells repeats apart. **Questions are not one per record.** A
-  record is decided again when its page changed underneath, so the log counts each
-  `reference` once. Questions whose `reference` is `None` cannot be matched to each
-  other.
+  record is decided again when its page changed underneath, and each time can add a
+  row. The log's summary counts a `reference` once, by its last row. Rows whose
+  `reference` is `None` cannot be matched to each other, so it counts them one each
+  and says how many there were.
 - **`dry_run`** marks a question asked when nothing will be written.
   `athenaeum corrections-trust-dryrun` reads every batch twice and writes nothing,
   so the log leaves dry runs out.

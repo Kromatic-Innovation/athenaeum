@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "athenaeum-example-field-stewards"
+version = "0.1.0"
+description = "Example trust policy for athenaeum: a table that says which source is the steward of a field"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.entry-points."athenaeum.trust_policies"]
+field-stewards = "field_stewards:factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["field_stewards"]
