@@ -1108,6 +1108,7 @@ class LiveQueue:
                 with_proposal=with_proposal,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
                 include_held=True,
+                hide_gone=False,  # athenaeum#4393: an answer finds its item
             )
             view: dict[tuple[str, str], dict[str, Any]] = {}
             for item in items:

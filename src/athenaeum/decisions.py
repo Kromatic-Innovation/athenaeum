@@ -140,6 +140,7 @@ from athenaeum.decision_presentations import (
     stored_presentation,
 )
 from athenaeum.dimension_proposals import list_pending_dimension_proposals
+from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
@@ -1691,6 +1692,7 @@ def collect_unframed_decisions(
     location: str | None = None,
     stats: dict[str, Any] | None = None,
     include_held: bool = False,
+    hide_gone: bool = True,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1699,6 +1701,11 @@ def collect_unframed_decisions(
     calling :func:`athenaeum.decision_framing.frame_decision`. See
     :func:`list_pending_decisions` for the per-type sources and the
     per-type rules; this performs the same legacy-queue store sync.
+
+    *hide_gone* (athenaeum#4393) leaves out a merge with fewer than two source
+    pages left, as the nightly run judges it
+    (:class:`~athenaeum.gone_merges.GoneMerges`). The answer path passes
+    ``False``: an answer already on its way must still find its item.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -1736,6 +1743,20 @@ def collect_unframed_decisions(
     # athenaeum#4154: an item whose every pair names a page that is no longer
     # live is never listed, whether or not a sweep has archived it yet.
     hidden = hidden_item_ids(storage.dir_view(wiki_root), names=resolver._page_names())
+    if hide_gone:
+        check = GoneMerges(
+            store,
+            raw=store.directory("raw", location=location),
+            wiki=wiki_root,
+            location=location,
+        )
+        hidden = hidden | {
+            r["id"]
+            for r in migrated
+            if r.get("type") == "merge"
+            and r.get("disposition") == "pending"
+            and check.look(r["id"], r["sources"])[0] == SHORT
+        }
     if stats is not None:
         stats["not_applied"] = read_closed_answers(wiki_root)  # athenaeum#4242
         stats["hidden_total"] = sum(

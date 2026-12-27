@@ -5119,6 +5119,7 @@ def revalidate_pending_merges(
     config: dict[str, Any] | None = None,
     apply: bool = False,
     now: datetime | None = None,
+    select: Callable[[PendingMerge, str], tuple[str, bool]] | None = None,
 ) -> RevalidationResult:
     """Re-validate EXISTING unresolved ``_pending_merges.md`` blocks against
     the CURRENT suppression gate and archive ones that now fail it (issue athenaeum#481).
@@ -5188,6 +5189,10 @@ def revalidate_pending_merges(
     ``store`` and ``location`` (athenaeum#3919): the store, and the location in it,
     whose wiki holds *merges_path*; the pages are read through them.
 
+    ``select`` (athenaeum#4393) narrows the sweep: it is given each unresolved
+    block and its text, and returns ``(text, archive)``. A block it does not
+    choose is kept, as *text*; a chosen one is archived as it would be without it.
+
     Raises :class:`ValueError` when *merges_path* is not in that location: another
     wiki's pages would make every block look stale and retire it.
     """
@@ -5215,6 +5220,7 @@ def revalidate_pending_merges(
         remaining: list[str] = []
         retired_blocks: list[str] = []
         satisfied_blocks: list[str] = []
+        restamped = False
 
         for block_text in blocks:
             pm = _parse_block(block_text)
@@ -5223,6 +5229,13 @@ def revalidate_pending_merges(
             if pm is None or pm.resolved:
                 remaining.append(block_text)
                 continue
+            if select is not None:
+                new_text, chosen = select(pm, block_text)
+                restamped = restamped or new_text != block_text
+                block_text = new_text
+                if not chosen:
+                    remaining.append(block_text)
+                    continue
             reason = _merge_proposal_suppression_reason(
                 n_sources=len(pm.sources),
                 confidence=pm.confidence,
@@ -5323,7 +5336,7 @@ def revalidate_pending_merges(
 
         result.kept = len(remaining)
 
-        if not apply or not (retired_blocks or satisfied_blocks):
+        if not apply or not (retired_blocks or satisfied_blocks or restamped):
             return result
 
         # --- apply: rewrite primary (handled blocks removed) + append archive ---
@@ -5342,6 +5355,8 @@ def revalidate_pending_merges(
     # meant to fork into two files, only the block's own ``**Retired**:``
     # vs ``**Archived**:`` line distinguishes why it's there.
     archive_path = merges_path.parent / "_pending_merges_archive.md"
+    if not (retired_blocks or satisfied_blocks):
+        return result
     _prepend_archived(archive_path, "\n\n---\n\n".join([*retired_blocks, *satisfied_blocks]))
 
     if result.retired:

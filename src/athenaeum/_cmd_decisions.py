@@ -871,7 +871,7 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     # out goes to stderr beside it.
     if stats.get("hidden_total"):
         print(
-            f"{stats['hidden_total']} item(s) not listed: their pages are folded or "
+            f"{stats['hidden_total']} item(s) not listed: their pages are folded, gone or "
             "retired (`athenaeum decisions revalidate --apply` archives them)",
             file=sys.stderr,
         )

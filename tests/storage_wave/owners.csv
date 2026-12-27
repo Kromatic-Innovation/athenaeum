@@ -189,6 +189,7 @@ wl1-wl3-librarian,tests/test_4298_batch_tier0.py
 wb23-spend-batch,tests/test_4303_late_people.py
 wa2-models,tests/test_4307_past_cap.py
 wb25-ops-host,tests/test_4375_no_model_reachable.py
+wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py

@@ -88,6 +88,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The nightly run now archives a merge question when fewer than two of its
+  source pages exist, instead of only logging a hint; it waits until the absence
+  has been seen twice, a day apart. `decisions count` and `list` stop offering
+  such a question right away. The other `decisions revalidate` reasons are still
+  only reported (athenaeum#4393).
 - A `witness_hook_errors.jsonl` line now also holds the `step` of the witness hook that failed and, for an `OSError`, the symbolic `errno` name; `athenaeum receipts attest-readout` lists hook errors grouped by class, errno and step with first and last times (`hook_error_groups` in `--json`), and older lines read as `unknown`. What counts as an incident is unchanged (athenaeum#4357).
 - `athenaeum doctor` has a `wiki_folder` check. It fails, with exit 1 and the message `run` prints, when `wiki/` is a link, which `run` and `drain` refuse; it used to pass such a store. A knowledge root that is itself a link still passes (athenaeum#4341).
 - The triage ledger records each row's item kind, answer class and researcher version, keeps a researcher's decline so the same unchanged item is not researched again, asks again when the item, a page it rests on or the version changes, and lists pages and reads the ledger a fixed number of times per pass (athenaeum#4353).

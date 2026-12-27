@@ -222,6 +222,25 @@ item.
 `decisions revalidate --apply` takes the run lock when there are queue items to
 retire. If another run holds it, the command exits 75 and changes nothing.
 
+## Merge questions whose pages are gone
+
+A merge question needs two pages. When fewer than two of its source pages
+exist, the nightly run archives it to `_pending_merges_archive.md` with the
+same `**Retired**:` reason that `decisions revalidate --apply` writes, and the
+run summary counts it as `merge_proposals_archived`. This is the one reason the
+run applies by itself. It only reports the others.
+
+The run does not archive on first sight. It first notes the absence in the
+question's block, and archives when the same absence is seen at least 24 hours
+later and the folders still hold nearly all they held then. `decisions list`
+and `count` stop offering the question as soon as the pages are missing, and
+count it with the other items left out.
+
+A question is left alone, and still offered, when its pages cannot be read, when
+a folder looks incomplete (not mounted, empty or still syncing), when a file or
+page elsewhere could be the missing one, or when it has an answer that is not
+applied yet. If a page comes back, the question can be asked again.
+
 ## I want to work through the merge-proposal queue
 
 `athenaeum decisions` carries every mode the removed `athenaeum merges`
@@ -265,7 +284,9 @@ suppression reason for anything that would now be rejected. Proposals
 queued before the gate tightened don't get re-checked on their own — this
 command is how you find them. It's dry-run by default; pass `--apply` to
 archive the stale ones to `wiki/_pending_merges_archive.md`
-(non-destructive — moved, never deleted). `provenance` is the read side
+(non-destructive — moved, never deleted). The nightly run does this by itself
+only for [merge questions whose pages are gone](#merge-questions-whose-pages-are-gone).
+`provenance` is the read side
 for merges that already executed: which source pages a completed merge
 relied on.
 
