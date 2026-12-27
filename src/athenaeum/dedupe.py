@@ -41,7 +41,7 @@ import contextlib
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from itertools import permutations
 from pathlib import Path
@@ -952,12 +952,11 @@ def _carry_remaining_fields(
             out[key] = {**(out.get(key) or {}), absorbed_uid: kept}
 
 
-def _other_job(canonical: dict[str, Any], absorbed: dict[str, Any]) -> str:
-    """The absorbed page's current job as a sentence, or ``""`` when nothing is lost."""
+def _other_job(merged: dict[str, Any], absorbed: dict[str, Any]) -> str:
+    """The absorbed page's current job as a sentence, or ``""`` when *merged* has it."""
     parts = _JOB_PAIRS[0]
-    if not any(
-        absorbed.get(k) and canonical.get(k) and not _same_text(absorbed[k], canonical[k])
-        for k in parts
+    if all(
+        not absorbed.get(k) or _same_text(absorbed[k], merged.get(k) or "") for k in parts
     ):
         return ""
     title, company = (str(absorbed.get(k) or "").strip() for k in parts)
@@ -1067,8 +1066,9 @@ def _merge_field_sources(
 
     Rules (per athenaeum#90 + athenaeum#102):
 
-    - For SCALAR fields: canonical's ``field_sources.<key>`` wins;
-      absorbed-only entries carry forward.
+    - For SCALAR fields: the source of the page whose value was kept;
+      canonical's when both say the same. A source whose page has no such
+      value carries forward.
     - For LIST fields: emit the per-value list-of-records shape (issue
       athenaeum#102 design lock §2). Canonical wins per value; absorbed-only
       values bring their own attribution. Legacy single-source entries
@@ -1103,17 +1103,15 @@ def _merge_field_sources(
             if per_value:
                 merged[k] = per_value
         else:
-            # Scalar field: canonical wins; absorbed-only carries forward.
-            if k in cfs:
-                merged[k] = cfs[k]
-            elif k in afs and (
-                k not in absorbed_meta
-                or is_empty(canonical_meta.get(k))
-                or value_key(canonical_meta[k]) == value_key(absorbed_meta[k])
-            ):
-                # Not when the canonical's own differing value stayed: the absorbed
-                # source never said that.
-                merged[k] = afs[k]
+            # Scalar field: the source follows the value. A page that says something
+            # else than the merged page is not where the merged value came from.
+            for meta, sources in ((canonical_meta, cfs), (absorbed_meta, afs)):
+                says = meta.get(k)
+                if k in sources and (
+                    is_empty(says) or value_key(says) == value_key(merged_val)
+                ):
+                    merged[k] = sources[k]
+                    break
     return merged or None
 
 
@@ -1232,8 +1230,7 @@ def _merge_meta(
             if (
                 canonical.get(held)
                 and not canonical.get(other)
-                and absorbed.get(held)
-                and not _same_text(canonical[held], absorbed[held])
+                and not _same_text(canonical[held], absorbed.get(held) or "")
             ):
                 out.pop(other, None)
                 if other in canonical:
@@ -1299,6 +1296,40 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
     )
 
 
+def _recheck_names(pairs: list[DuplicatePair], wiki_path: Path | None) -> list[DuplicatePair]:
+    """Copies of *pairs* as the finder would rate them on the pages' present names.
+
+    A report can predate the name check, or name one page in two pairs whose other
+    names do not agree (:func:`_review_bridging_pairs`). The rating is only lowered.
+    """
+    checked: list[DuplicatePair] = []
+    for pair in pairs:
+        names: list[str] = []
+        for recorded in (pair.canonical_path, pair.absorbed_path):
+            path = Path(recorded)
+            if not path.is_absolute() and wiki_path is not None:
+                path = wiki_path / path
+            try:
+                if local.probe(path).exists:
+                    meta = parse_frontmatter(_read_page(path)[1])[0]
+                    names.append(str((meta or {}).get("name") or ""))
+            except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                raise
+            except (OSError, UnicodeDecodeError):
+                pass  # the merge itself reports this pair
+        if len(names) == 2:
+            pair = replace(pair, canonical_name=names[0], absorbed_name=names[1])
+            if pair.confidence.strip().upper() == CONFIDENCE_HIGH and not _is_owner_binding(
+                pair.match_signal
+            ):
+                pair.confidence = compare_person_names(*names)
+        checked.append(pair)
+    # A pair merged by an earlier run still counts here, by the names the report
+    # recorded; an old report recorded none.
+    _review_bridging_pairs([p for p in checked if p.canonical_name and p.absorbed_name])
+    return checked
+
+
 def _held_back(
     pair: DuplicatePair, canonical: dict[str, Any], absorbed: dict[str, Any]
 ) -> str | None:
@@ -1306,6 +1337,8 @@ def _held_back(
 
     The report's confidence and the pages' present names must both allow the merge.
     """
+    if is_tombstone(canonical) or is_tombstone(absorbed):
+        return "SKIP_TOMBSTONE"
     reported = pair.confidence.strip().upper()
     names = (
         CONFIDENCE_HIGH
@@ -1395,7 +1428,7 @@ def _perform_merge(
             take_back()
             raise
         new_body = _merge_body(cbody, abody, absorbed_uid)
-        other_job = _other_job(cmeta, ameta)
+        other_job = _other_job(new_meta, ameta)
         if other_job:
             heading = f"## Merged from {absorbed_uid}"
             if heading not in new_body:
@@ -1653,6 +1686,7 @@ def merge_duplicate_persons(
                     ],
                 )
 
+    pair_list = _recheck_names(pair_list, wiki_path)
     for pair in pair_list:
         cpath = Path(pair.canonical_path)
         apath = Path(pair.absorbed_path)
@@ -1699,6 +1733,8 @@ def merge_duplicate_persons(
             report.errors.append(
                 f"{pair.absorbed_uid}: refused, the merge would link to a more private store"
             )
+        elif outcome.startswith("SKIP_TOMBSTONE"):
+            report.errors.append(f"{pair.absorbed_uid}: one of the pages is folded or retired")
         elif outcome.startswith("SKIP_WRONG_ID"):
             report.possible_wrong_ids.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
         elif outcome.startswith("SKIP_REVIEW"):

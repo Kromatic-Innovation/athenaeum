@@ -256,6 +256,33 @@ class TestReportAndApply:
         assert _apply(root, pairs_from_yaml(old)).merged == merged
         assert b.exists() is not bool(merged)
 
+    def test_an_old_report_cannot_join_two_people_through_a_third_page(self, root: Path) -> None:
+        paths = {
+            uid: str(_page(root, uid, name))
+            for uid, name in ((ONE, "Ada S"), (TWO, "Ada Stone"), ("cccc3333", "Ada Swift"))
+        }
+        pairs = [
+            DuplicatePair(ONE, uid, "google_contact", "HIGH", paths[ONE], paths[uid])
+            for uid in (TWO, "cccc3333")
+        ]
+        report = _apply(root, pairs)
+        assert (report.merged, len(report.needs_review)) == (0, 2)
+        pairs[0].approved = True
+        assert _apply(root, pairs).merged == 1
+
+    @pytest.mark.parametrize("folded", [ONE, TWO])
+    def test_a_page_folded_since_the_report_is_left_alone(self, root: Path, folded: str) -> None:
+        pages = [
+            _page(root, uid, "Ada Stone", **({"status": "folded"} if uid == folded else {}))
+            for uid in (ONE, TWO)
+        ]
+        before = [p.read_bytes() for p in pages]
+        report = _apply(
+            root, [DuplicatePair(ONE, TWO, "name_exact", "HIGH", *map(str, pages))]
+        )
+        assert (report.merged, len(report.errors)) == (0, 1)
+        assert [p.read_bytes() for p in pages] == before
+
     def test_approved_must_be_a_yes_or_no(self) -> None:
         with pytest.raises(ValueError, match="approved must be true or false"):
             pairs_from_yaml(
@@ -356,6 +383,29 @@ class TestMergeKeeps:
         assert meta["current_title"] == "Engineer"
         assert "current_company" not in meta
         assert "Director at Globex" in body
+
+    def test_a_title_and_a_company_from_two_pages_stay_apart(self, root: Path) -> None:
+        meta, body = _merged(root, {"current_title": "Engineer"}, {"current_company": "Globex"})
+        assert "current_company" not in meta
+        assert meta["merged_from_values"][TWO] == {"current_company": "Globex"}
+        assert "another current job: Globex." in body
+
+    def test_a_source_follows_the_value_that_was_kept(self, root: Path) -> None:
+        meta, _ = _merged(
+            root,
+            {
+                "warm_score": 1,
+                "do_not_email": False,
+                "field_sources": {"warm_score": "import:a", "do_not_email": "import:a"},
+            },
+            {
+                "warm_score": 5,
+                "do_not_email": True,
+                "field_sources": {"warm_score": "import:b", "do_not_email": "import:b"},
+            },
+        )
+        assert (meta["warm_score"], meta["do_not_email"]) == (5, True)
+        assert meta["field_sources"] == {"warm_score": "import:b", "do_not_email": "import:b"}
 
     def test_the_same_job_is_not_repeated(self, root: Path) -> None:
         job = {"current_title": "Engineer", "current_company": "Acme"}

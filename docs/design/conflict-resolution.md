@@ -229,7 +229,8 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
 | Body | (markdown body) | If absorbed body is empty: canonical wins. If canonical body is empty: absorbed wins. If absorbed body is a substring of canonical: canonical wins. Else: canonical body + `\n\n## Merged from <absorbed_uid>\n\n` + absorbed body. |
 
 - **`field_sources` resolution (`_merge_field_sources` lines 330–362):**
-  - **Canonical's `field_sources.<key>` always wins.**
+  - **The source follows the value that was kept:** canonical's when both pages say
+    the same, absorbed's when only its value was kept.
   - Keys present on absorbed but not canonical are carried forward — preserves
     per-value attribution for list fields whose values originated on absorbed.
   - Any `field_sources` entry whose key is no longer present in the merged
