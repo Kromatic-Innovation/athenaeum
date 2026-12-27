@@ -2510,6 +2510,15 @@ _ENACT_SCOPE_NARROW_INDEX: dict[str, int] = {
 # no flip (see :data:`_FLIP_ACTION`).
 _ENACT_ATTRIBUTE_BOTH_ACTIONS: frozenset[str] = frozenset((ATTRIBUTE_BOTH_ACTION,))
 
+#: Actions that remove, replace or deprecate a claim: the deletes, the
+#: keep-one-side supersedes and ``deprecate_both``. A threshold proposal for
+#: one says so in its text (athenaeum#4376).
+CLAIM_REMOVING_ACTIONS: frozenset[str] = (
+    frozenset(_ENACT_DELETE_INDEX)
+    | frozenset(_ENACT_KEEP_WINNER_LOSER)
+    | {DEPRECATE_BOTH_ACTION}
+)
+
 # Exported so callers / tests can ask "does this action mutate state?" without
 # re-deriving the set. Union of the destructive delete actions (athenaeum#166), the
 # non-destructive marking actions (athenaeum#191), the scope-narrow actions (athenaeum#329), and

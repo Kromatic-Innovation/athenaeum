@@ -41,7 +41,7 @@ from tests.test_sibling_proposal_rail_phases import (
     _master_config,
     _patch_usage_report,
     _seed_attribution_disagreement,
-    _seed_t1_disagreement,
+    _seed_resolver_outcomes,
     _usage,
 )
 from tests.test_signal_mining_phase import (
@@ -90,7 +90,7 @@ def test_auto_apply_phase_appends_its_widen_proposals_bound(tmp_path: Path) -> N
         tmp_path, wiki_root=wiki_root, config=_master_config(enabled=True, dry_run=False)
     )
     with scratch_store(wiki_root.parent) as seed_store:
-        _seed_t1_disagreement(seed_store, overturned=3, confirmed=1)  # 75% disagreement
+        _seed_resolver_outcomes(seed_store)
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
@@ -191,6 +191,22 @@ def test_tier_movement_phase_appends_its_proposal_bound(
         _run_tier_movement_proposals_phase(ctx)
     assert ctx.tier_movement_proposals_summary["proposed"] == 1
     assert (ctx.wiki_root / "_tier_movement_report.json").is_file()  # files.put
+    _assert_bound(writes)
+
+
+def test_auto_apply_phase_withdraws_bound_with_the_drafter_off(tmp_path: Path) -> None:
+    ctx = _sibling_ctx(tmp_path, config=_master_config(enabled=False))
+    ledger = ctx.wiki_root / "_auto_apply_proposals.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text('{"kind": "proposal", "id": "old-1", "action": "keep_a"}\n', "utf-8")
+    _settle(tmp_path)
+    with record_unbound_writes() as writes:
+        _run_auto_apply_proposals_phase(ctx)
+    with scratch_store(ctx.wiki_root.parent) as wiki_store:
+        assert [r["kind"] for r in read_auto_apply_proposals_ledger(wiki_store)] == [
+            "proposal",
+            "withdraw",
+        ]
     _assert_bound(writes)
 
 

@@ -140,6 +140,18 @@ comparator, and a widen answer can complete a fold you had already approved.
   kept in `wiki/_decision_presentations.jsonl` and
   `wiki/_triage_recommendations.jsonl`.
 
+A researcher may also **decline**: it looked and will not recommend. The
+decline is kept in `wiki/_triage_recommendations.jsonl` as a short reason code
+and the pages it read, is shown nowhere, and counts the item as escalated. A
+reason that is not a lowercase code is stored as `other`. A researcher that
+returns nothing at all stores nothing.
+
+A stored recommendation or decline is reused until the item, a page it rests
+on, or the researcher's version changes. Each new row also records the kind of
+item (such as `merge` or `question-contradiction`), the class of the answer
+(such as `reject`, `supersedes` or `apart`) and that version. Older rows read
+with these empty.
+
 ## I want to answer a contradiction question
 
 When the resolver can't settle an ambiguity or a principled contradiction,

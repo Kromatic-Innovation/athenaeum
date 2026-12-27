@@ -145,8 +145,10 @@ from athenaeum.config_core import (  # noqa: F401
 from athenaeum.corrections_settings import (  # noqa: F401
     _resolve_corrections_int,
     _resolve_nested_rate,
-    resolve_auto_apply_proposals_disagreement_trigger,
     resolve_auto_apply_proposals_enabled,
+    resolve_auto_apply_proposals_evidence_days,
+    resolve_auto_apply_proposals_max_overturn_rate,
+    resolve_auto_apply_proposals_min_reviewed,
     resolve_auto_apply_proposals_widen_step,
     resolve_corrections_fields,
     resolve_corrections_max_batch_bytes,

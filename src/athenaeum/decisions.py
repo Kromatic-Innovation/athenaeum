@@ -159,6 +159,7 @@ from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
 )
 from athenaeum.request_context import internal_listing
+from athenaeum.resolutions import CLAIM_REMOVING_ACTIONS
 from athenaeum.retraction_cascade import read_retraction_reviews
 from athenaeum.rule_proposals import list_pending_rule_proposals
 from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_proposals
@@ -169,7 +170,7 @@ from athenaeum.tier_movement_proposals import (
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
-from athenaeum.triage_recommendations import with_quotes
+from athenaeum.triage_recommendations import PageMap, with_quotes
 from athenaeum.verdicts import page_id_for_path
 
 log = logging.getLogger(__name__)
@@ -1160,25 +1161,16 @@ def auto_apply_threshold_proposal_to_decision(rec: dict) -> dict:
     """Convert an auto-apply-threshold-proposal ledger record to a unified
     decision dict (issue athenaeum#2018, athenaeum#719 Plan step 6).
 
-    A ``type: "auto-apply-threshold"`` item: the self-tuning loop's
-    drafter (:mod:`athenaeum.auto_apply_proposals`) found that audited
-    disagreement with a resolver action's auto-apply verdicts crossed the
-    configured trigger, and drafted a proposal to widen (lower) that
-    action's confidence floor. ``confidence`` is ``None`` --
-    deterministically derived. Approving this item only widens a
-    config-resolved floor (see that module's own docstring) -- it never
-    bypasses a decision already in flight.
+    A ``type: "auto-apply-threshold"`` item drafted by
+    :mod:`athenaeum.auto_apply_proposals`. A resolver-action record (it carries
+    ``evidence_days``) is rendered with the action, the reviewed and overturned
+    counts and the period. ``confidence`` is ``None`` -- deterministically
+    derived. Approving only changes a config-resolved floor; it never bypasses
+    a decision already in flight.
 
-    Issue athenaeum#2219 extends this SAME renderer to the ATTRIBUTION
-    rail's own proposals, drafted onto the SAME ledger/decision type with
-    their own ``action`` ids (:func:`athenaeum.calibration.
-    attribution_threshold_action_id`). Those records carry ``direction``
-    (``"widen"`` or ``"narrow"`` -- narrowing is new to this rail, design
-    §8.3) and ``question_class``/``overturn_rate``/``target_error_rate`` in
-    place of the merge-dedupe rail's ``disagreement_rate``/``trigger``; both
-    shapes render through the same fields read defensively (``.get`` with a
-    fallback), so one function covers both populations rather than forking
-    the decision type.
+    Attribution records (issue athenaeum#2219) carry ``direction`` (``"widen"``
+    or ``"narrow"``), ``question_class``, ``overturn_rate`` and
+    ``target_error_rate``, and are read defensively.
     """
     action = rec.get("action", "")
     current = rec.get("current_threshold")
@@ -1191,13 +1183,29 @@ def auto_apply_threshold_proposal_to_decision(rec: dict) -> dict:
     overturned = rec.get("overturned", 0)
     question_class = rec.get("question_class")
     class_tail = f" [{question_class}]" if question_class else ""
-    summary = (
-        f'The self-tuning loop found {overturned} of {reviewed} reviewed '
-        f'"{rec.get("tier", "T1")}"{class_tail} audits overturned ({rate_str} '
-        f'disagreement) and proposes {verb} the "{action}" auto-apply '
-        f"floor from {current} to {proposed} -- approve to apply it, or "
-        f"reject to keep the current floor."
-    )
+    evidence_days = rec.get("evidence_days")
+    if evidence_days:
+        warning = (
+            " This action removes, replaces or deprecates a claim."
+            if action in CLAIM_REMOVING_ACTIONS
+            else ""
+        )
+        summary = (
+            f'Of "{action}" verdicts from the last {evidence_days} days (since '
+            f'{str(rec.get("evidence_since", ""))[:10]}), a reviewer checked '
+            f"{reviewed} and overturned {overturned} ({rate_str}). The proposal "
+            f'lowers the confidence needed to apply "{action}" without asking, '
+            f"from {current} to {proposed}.{warning} Approve to apply it, or "
+            f"reject to keep the current value."
+        )
+    else:
+        summary = (
+            f"The self-tuning loop found {overturned} of {reviewed} reviewed "
+            f'"{rec.get("tier", "T1")}"{class_tail} audits overturned ({rate_str} '
+            f'disagreement) and proposes {verb} the "{action}" auto-apply '
+            f"floor from {current} to {proposed} -- approve to apply it, or "
+            f"reject to keep the current floor."
+        )
     return {
         "type": "auto-apply-threshold",
         "id": rec.get("id"),
@@ -1214,6 +1222,9 @@ def auto_apply_threshold_proposal_to_decision(rec: dict) -> dict:
             "disagreement_rate": rec.get("disagreement_rate"),
             "overturn_rate": rec.get("overturn_rate"),
             "trigger": rec.get("trigger"),
+            "max_overturn_rate": rec.get("max_overturn_rate"),
+            "evidence_days": evidence_days,
+            "evidence_since": rec.get("evidence_since"),
             "target_error_rate": rec.get("target_error_rate"),
             "question_class": question_class,
             "sampled": rec.get("sampled", 0),
@@ -1615,7 +1626,8 @@ def _list_pending_decisions_unresolved(
     # athenaeum#4155: recommendation quotes are read from the live pages here,
     # after the save and the fingerprint, so neither holds page text.
     page = paginate(decisions, offset=offset, limit=limit)["items"]
-    return [with_quotes(store, d, location=location) for d in page]
+    page_map = PageMap(store, location=location)  # athenaeum#4353: listed once
+    return [with_quotes(store, d, location=location, pages=page_map) for d in page]
 
 
 def _replace_in_strings(node: object, views: dict[str, str]) -> object:

@@ -94,7 +94,10 @@ from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
+    MERGE_VERDICTS,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
+    is_coordinate_dismissal,
+    read_merge_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -859,11 +862,12 @@ def write_decision_answer(
     acted_by: Mapping[str, str] | None = None,
     config: dict | None = None,
     location: str | None = None,
+    page_names: list[str] | None = None,
 ) -> Path:
     """Render + write one decision-answer file under ``raw/answers/`` of *store*.
 
     *location* names the wiki the coordinate check below reads (a surface's), when it is
-    not the store's default wiki.
+    not the store's default wiki. *page_names* is that check's *names*.
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
@@ -925,6 +929,7 @@ def write_decision_answer(
             verdict=verdict,
             config=config,
             location=location,
+            names=page_names,
         )
         if error_code is not None:
             raise CoordinateAnswerRefused(error_code, message)
@@ -2021,11 +2026,8 @@ def _apply_merge_answer(
     )
     from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 
-    decision = answer.verdict.strip().lower()
-    accept_loss = decision == ACCEPT_LOSS_VERDICT  # athenaeum#4152
-    if accept_loss:
-        decision = "approve"
-    if decision not in ("approve", "reject", "attach-as-subpage", "already-merged"):
+    decision, accept_loss = read_merge_verdict(answer.verdict)
+    if decision not in MERGE_VERDICTS:
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -3169,6 +3171,7 @@ def _find_page_path_by_id(
     page_id: str,
     *,
     location: str | None = None,
+    names: list[str] | None = None,
 ) -> Path | None:
     """Reverse-lookup a comparator page id to its file under the wiki of *store*.
 
@@ -3187,6 +3190,10 @@ def _find_page_path_by_id(
     first place. Returns ``None`` (never raises) when nothing matches — a
     resolution miss is a refusal for the caller to report, not a crash; a *store*
     argument that names no wiki is a miss too.
+
+    A caller looking up many ids passes one list as *names*: the first call
+    fills it with the wiki's listing (hidden files included) and later calls
+    reuse it (athenaeum#4353).
     """
     from athenaeum.verdicts import page_id_for_path
 
@@ -3196,8 +3203,11 @@ def _find_page_path_by_id(
         # an unusable store argument names no wiki to search
         log.debug("decision_answers: page lookup skipped (%s)", exc)
         return None
-    listed = storage.dir_view(wiki_dir).pages.list(hidden=True)
-    for candidate in sorted(wiki_dir / m.key.name for m in listed):
+    names = [] if names is None else names
+    if not names:
+        listed = storage.dir_view(wiki_dir).pages.list(hidden=True)
+        names.extend(m.key.name for m in listed)
+    for candidate in sorted(wiki_dir / name for name in names):
         if candidate.name.startswith("_"):
             continue
         if page_id_for_path(candidate) == page_id:
@@ -3464,11 +3474,6 @@ def _older_scope_value(
     return existing_a if id_a <= id_b else existing_b
 
 
-def is_coordinate_dismissal(verdict: str) -> bool:
-    """Whether a ``coordinate`` *verdict* is the reserved dismissal (athenaeum#3560)."""
-    return verdict.strip().lower() == DISMISS_VERDICT
-
-
 def validate_coordinate_answer(
     store: StorageFacade,
     pending_path: Path | None = None,
@@ -3477,6 +3482,7 @@ def validate_coordinate_answer(
     verdict: str,
     config: dict | None,
     location: str | None = None,
+    names: list[str] | None = None,
 ) -> tuple[str | None, str, list[tuple[str, Path, Path, str, str, dict[str, dict[str, Any]]]]]:
     """Pure validation half of a ``coordinate`` decision answer (issue athenaeum#2544).
 
@@ -3491,6 +3497,7 @@ def validate_coordinate_answer(
     page-id membership in its own pair, each page resolving to a file
     under the wiki (:func:`_find_page_path_by_id`), and each named
     dimension being registered (:func:`athenaeum.config.resolve_dimensions`).
+    *names* is the shared wiki listing :func:`_find_page_path_by_id` takes.
     Reads *pending_path*/the wiki/*config*; never writes anything — a
     pure function of its arguments, exactly like the two lower-level
     checks it calls — which is what lets it run from BOTH
@@ -3586,8 +3593,8 @@ def validate_coordinate_answer(
             errors.append(f"pair {pair_key!r} is not a valid '<id>+<id>' pair key")
             continue
         id_a, id_b = ids
-        path_a = _find_page_path_by_id(store, id_a, location=location)
-        path_b = _find_page_path_by_id(store, id_b, location=location)
+        path_a = _find_page_path_by_id(store, id_a, location=location, names=names)
+        path_b = _find_page_path_by_id(store, id_b, location=location, names=names)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             errors.append(

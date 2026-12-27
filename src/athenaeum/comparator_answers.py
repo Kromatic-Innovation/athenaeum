@@ -182,6 +182,86 @@ def _opening_form(answer: str, *, direction: bool) -> tuple[str, str]:
     return answer, ""
 
 
+#: What :class:`AnswerReading` can say.
+ANSWER_MOOT = "moot"
+ANSWER_NO_CONFLICT = "no-conflict"
+ANSWER_SUPERSEDES = "supersedes"
+ANSWER_SPECIFIC = "specific"
+ANSWER_CONFIRMED = "confirmed"
+
+#: The two shapes :func:`question_shape` names.
+SHAPE_CONTRADICTION = "contradiction"
+SHAPE_DIRECTION = "direction"
+
+
+@dataclass(frozen=True)
+class AnswerReading:
+    """What an answer to a comparator question says, before any page is looked at.
+
+    ``verdict`` is one of the ``ANSWER_*`` words, or ``""`` when the question
+    does not accept the answer. ``side`` indexes :func:`pair_ids`: the winner of
+    a supersession, or the more specific side. ``detail`` is the reason given.
+    """
+
+    verdict: str = ""
+    side: int = -1
+    detail: str = ""
+    one_line: bool = True
+
+
+def question_shape(description: str) -> str:
+    """Which closed question *description* asks, or ``""`` for another one."""
+    if "actually conflict" in description:
+        return SHAPE_CONTRADICTION
+    return SHAPE_DIRECTION if _is_direction_write(description) else ""
+
+
+def pair_ids(source: str, description: str) -> list[str]:
+    """The pair's page ids, A first when the Side lines say which page was A."""
+    ids = source.removeprefix(_PREFIX).strip().split("+")
+    if len(ids) != 2 or not all(ids):
+        return ids
+    # The pair key is sorted; only the Side lines say which page was A.
+    named = {m.group("side"): m.group("id") for m in _SIDE_RE.finditer(description)}
+    return [named["A"], named["B"]] if set(named) == {"A", "B"} else ids
+
+
+def read_answer(source: str, description: str, body: str) -> AnswerReading:
+    """Read *body* as an answer to the comparator question *description*.
+
+    The applier and the triage answer class both read through this, so they
+    cannot disagree.
+    """
+    if tag := _AGENT_TAG_RE.search(body):
+        body = body[: tag.start()]
+    if why := moot_reason(body):
+        return AnswerReading(ANSWER_MOOT, detail=why)
+    # A second line may take the first one back, so it blocks any write.
+    one_line = len([line for line in body.splitlines() if line.strip()]) == 1
+    is_direction = "Which side is the more specific claim?" in description
+    answer, reason = _opening_form(_first_line(body), direction=is_direction)
+
+    if _NO_CONFLICT_RE.match(answer) and " supersedes " not in answer:
+        return AnswerReading(ANSWER_NO_CONFLICT, detail=reason, one_line=one_line)
+
+    if question_shape(description) == SHAPE_CONTRADICTION:
+        match = _SUPERSEDES_RE.match(answer)
+        if match and match.group(1) != match.group(2):
+            side = "ab".index(match.group(1))
+            return AnswerReading(ANSWER_SUPERSEDES, side, reason, one_line)
+    elif is_direction:
+        match = _DIRECTION_RE.match(answer)
+        if match and match.group(1) != match.group(2):
+            side = "ab".index(match.group(1))
+            return AnswerReading(ANSWER_SPECIFIC, side, reason, one_line)
+    elif (named := _NAMED_SPECIFIC_RE.search(description)) and _CONFIRM_RE.match(answer):
+        ids = pair_ids(source, description)
+        if named.group("general") in ids:
+            side = 1 - ids.index(named.group("general"))
+            return AnswerReading(ANSWER_CONFIRMED, side, reason, one_line)
+    return AnswerReading(one_line=one_line)
+
+
 def _find_sides(
     pending_path: Path, page_ids: list[str], pages: _PageNames | None = None
 ) -> list[_Side]:
@@ -607,30 +687,23 @@ def _apply(
     location: str | None,
     pages: _PageNames | None,
 ) -> tuple[str, str]:
-    ids = pq.source.removeprefix(_PREFIX).strip().split("+")
+    ids = pair_ids(pq.source, pq.description)
     if len(ids) != 2 or not all(ids):
         return "held", f"malformed pair reference {pq.source!r}"
-    # The pair key is sorted; only the Side lines say which page was A.
-    named = {m.group("side"): m.group("id") for m in _SIDE_RE.finditer(pq.description)}
-    if set(named) == {"A", "B"}:
-        ids = [named["A"], named["B"]]
     sides = _find_sides(pending_path, ids, pages)
     missing = [s.page_id for s in sides if s.path is None]
     body = _answer_body(pq)
+    reading = read_answer(pq.source, pq.description, body)
     if tag := _AGENT_TAG_RE.search(body):
-        body = body[: tag.start()]
         pq = replace(pq, answered_by_agent=pq.answered_by_agent or tag.group("agent").strip())
-    answer = _first_line(body)
-    # A second line may take the first one back, so it blocks any write.
-    one_line = len([line for line in body.splitlines() if line.strip()]) == 1
 
     specific_named = _NAMED_SPECIFIC_RE.search(pq.description)
     is_direction = "Which side is the more specific claim?" in pq.description
-    is_contradiction = "actually conflict" in pq.description
-    if why := moot_reason(body):
-        return "closed", f"answered moot: {why}"
-    answer, reason_given = _opening_form(answer, direction=is_direction)
-    because = f"; reason: {reason_given}" if reason_given else ""
+    is_contradiction = question_shape(pq.description) == SHAPE_CONTRADICTION
+    if reading.verdict == ANSWER_MOOT:
+        return "closed", f"answered moot: {reading.detail}"
+    one_line = reading.one_line
+    because = f"; reason: {reading.detail}" if reading.detail else ""
 
     accepted = ['"no conflict"']
     if is_contradiction:
@@ -646,7 +719,7 @@ def _apply(
         '"because" and one plain sentence, and nothing else'
     )
 
-    if _NO_CONFLICT_RE.match(answer) and " supersedes " not in answer:
+    if reading.verdict == ANSWER_NO_CONFLICT:
         if missing:
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
@@ -667,20 +740,10 @@ def _apply(
             + because
         )
 
-    winner: int | None = None
-    specific: int | None = None
-    if is_contradiction:
-        match = _SUPERSEDES_RE.match(answer)
-        if match and match.group(1) != match.group(2):
-            winner = "ab".index(match.group(1))
-    elif is_direction:
-        match = _DIRECTION_RE.match(answer)
-        if match and match.group(1) != match.group(2):
-            specific = "ab".index(match.group(1))
-    elif specific_named and _CONFIRM_RE.match(answer):
-        general = specific_named.group("general")
-        if general in ids:
-            specific = 1 - ids.index(general)
+    winner = reading.side if reading.verdict == ANSWER_SUPERSEDES else None
+    specific = (
+        reading.side if reading.verdict in (ANSWER_SPECIFIC, ANSWER_CONFIRMED) else None
+    )
 
     if winner is None and specific is None:
         return "reword", (
