@@ -326,11 +326,27 @@ def test_serve_answers_while_the_load_still_runs(
     monkeypatch.setattr(fastmcp.FastMCP, "run", _run)
 
     root = _command_root(tmp_path)
-    assert main(["serve", "--path", str(root), "--cache-dir", str(tmp_path / "cache")]) == 0
+    serve = ["serve", "--path", str(root), "--cache-dir", str(tmp_path / "cache")]
+    assert main([*serve, "--transport", "http"]) == 0
 
     ((answer, still_loading),) = answered
     assert not answer.is_error
     assert still_loading
+
+
+def test_a_stdio_server_does_not_load_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client starts one per session, so the memory would be paid many times."""
+    import fastmcp
+
+    served: list[bool] = []
+    monkeypatch.setattr(preload, "start_loading", lambda: pytest.fail("loaded on stdio"))
+    monkeypatch.setattr(fastmcp.FastMCP, "run", lambda *_a, **_k: served.append(True))
+
+    root = _command_root(tmp_path)
+    assert main(["serve", "--path", str(root), "--cache-dir", str(tmp_path / "cache")]) == 0
+    assert served == [True]
 
 
 @pytest.mark.parametrize("command", [["recall", "anything"], ["status"]], ids=["recall", "status"])
