@@ -384,10 +384,11 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "review"
+    from athenaeum.calibration import AuditVerdictRefused
+
     # the ledger append runs under an open store
     review_store = facade_for(wiki_root.parent, config)
     try:
-        from athenaeum.calibration import AuditVerdictRefused
         from athenaeum.pii_attribution import review_sampled_audit
 
         record, follow_up = review_sampled_audit(
