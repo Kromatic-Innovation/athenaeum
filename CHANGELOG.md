@@ -89,6 +89,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Changed
 
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
+- Docs: the `resolve_merge`, `review_audit_item` and `resolve_question` descriptions say the answer is applied at once by default (question answers still reach pages on the next `athenaeum ingest-answers` run); `resolve_merge` lists every accepted decision and how to undo a fold; `review_audit_item` says what confirms and what overturns; `remember` and `recall` say when a note is findable and what `include_sensitive` reads. No behaviour change (athenaeum#4368).
 
 ### Fixed
 

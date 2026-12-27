@@ -2737,13 +2737,13 @@ def _apply_fold_into_existing(
 
     Concurrency (issue athenaeum#947 AC3, extended by athenaeum#1170): this function
     performs real file mutation and git commits. It is reached via TWO
-    callers of :func:`resolve_merge`, both already covered by the same
-    single-machine run lock:
+    callers of :func:`resolve_merge`:
 
-    1. The deferred apply path (:func:`athenaeum.decision_answers.apply_decision_answers`
-       -> this module's :func:`resolve_merge`), which
-       :func:`athenaeum._cmd_pending.cmd_ingest_answers` runs after acquiring
-       the CLI run lock (issue athenaeum#309, ``_cli_shared._acquire_or_exit``).
+    1. The answer applier (:mod:`athenaeum.decision_answers` -> this module's
+       :func:`resolve_merge`). :func:`athenaeum._cmd_pending.cmd_ingest_answers`
+       runs it after acquiring the CLI run lock (issue athenaeum#309,
+       ``_cli_shared._acquire_or_exit``). An immediate apply of one answer
+       takes that lock only when the verdict ledger is on.
     2. :func:`athenaeum.name_collisions.resolve_name_collisions`'s
        unambiguous-collision auto-merge branch (issue athenaeum#1170), called from
        :func:`athenaeum.librarian._run_name_collision_phase`, itself only
@@ -2752,15 +2752,12 @@ def _apply_fold_into_existing(
        real (non-dry-run) invocation AFTER acquiring that identical run
        lock. A ``--dry-run`` invocation never reaches this function at all
        (:func:`athenaeum.name_collisions.resolve_name_collisions` short-
-       circuits before any write when ``dry_run`` is true), so the "runs
-       under the lock" property holds for every path that can actually call
-       this function.
+       circuits before any write when ``dry_run`` is true), so this branch
+       always runs under the lock.
 
     The MCP ``resolve_merge`` tool (``mcp_server.py``) never calls this
-    function directly — issue athenaeum#908 changed it to only validate and
-    write a decision-answer file under ``raw/answers/``. So a concurrent
-    ``athenaeum run`` is already excluded by the same run lock that guards
-    every other mutating CLI command; no additional lock is needed here.
+    function directly: it writes a decision-answer file under ``raw/answers/``
+    and, with ``apply="immediate"`` (the default), runs the applier on it.
     """
     wiki_path = store.directory("wiki", location=location)
     # Step -2 (issue athenaeum#2621): a fold rewrites the canonical, tombstones
