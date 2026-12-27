@@ -10,7 +10,7 @@ does not know.
 It states no recognition rule of its own. The shape verdict comes from
 :func:`athenaeum.intake._is_claimed_correction_batch` (the function raw discovery
 uses to claim a batch), the filename check from :data:`athenaeum.intake.RAW_FILE_RE`,
-the batch header from :func:`athenaeum.corrections.parse_batch_envelope`, the
+the batch header from :func:`athenaeum.corrections_envelope.parse_batch_envelope`, the
 record rules from :data:`athenaeum.corrections.ALLOWED_RECORD_KEYS` and
 :data:`athenaeum.corrections.CORRECTION_OPS`, and the vocabulary from
 :func:`athenaeum.config.resolve_corrections_fields` and the deployment's
@@ -40,14 +40,13 @@ from athenaeum import storage
 from athenaeum.config import resolve_corrections_fields
 from athenaeum.corrections import (
     ALLOWED_RECORD_KEYS,
-    KNOWN_SCHEMA_VERSIONS,
     _read_text,
     _universal_lines,
     field_definition_problem,
     hoist_record,
-    parse_batch_envelope,
     record_shape_problems,
 )
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
 from athenaeum.intake import (
     PROSE_FORMAT_VERSIONS,
     RAW_FILE_RE,
@@ -86,7 +85,7 @@ class IntakeCheckError(Exception):
 def contract() -> dict[str, list[int]]:
     """Accepted intake-format versions per shape, read from the engine's constants
     (:data:`athenaeum.intake.PROSE_FORMAT_VERSIONS`,
-    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`)."""
+    :data:`athenaeum.corrections_envelope.KNOWN_SCHEMA_VERSIONS`)."""
     return {
         "prose": list(PROSE_FORMAT_VERSIONS),
         "corrections": sorted(KNOWN_SCHEMA_VERSIONS),

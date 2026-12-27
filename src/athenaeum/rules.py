@@ -52,7 +52,7 @@ convention `corrections.py`'s module docstring uses):
   FRONTMATTER dict (`models.parse_frontmatter`'s `meta`) — body text is not
   matchable by field predicates. For a `.jsonl` raw file, the record is the
   FIRST LINE parsed as a JSON object — mirrors
-  `corrections.parse_batch_envelope`'s own "read the first line" streaming
+  `corrections_envelope.parse_batch_envelope`'s own "read the first line" streaming
   discipline. A multi-record-per-file foreign export is a documented
   limitation, not a silent gap. Anything else (unparseable content, empty
   file, a non-object first line) yields an empty record `{}`: no field

@@ -28,9 +28,7 @@ from athenaeum.corrections import (
     find_correction_batches,
     hoist_record,
     load_parked_corrections,
-    load_registry,
     order_batches_by_source,
-    parse_batch_envelope,
     previously_handed_off_refs,
     process_batch_file,
     process_correction_record,
@@ -41,6 +39,8 @@ from athenaeum.corrections import (
     run_trust_dryrun,
     write_correction_handoff,
 )
+from athenaeum.corrections_envelope import parse_batch_envelope
+from athenaeum.corrections_registry import load_registry
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
 from athenaeum.storage import (

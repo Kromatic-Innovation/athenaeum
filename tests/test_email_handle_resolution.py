@@ -32,11 +32,8 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.corrections import (
-    EMAIL_HANDLE_KEY,
-    resolve_target,
-    resolve_target_for_apply,
-)
+from athenaeum.corrections import resolve_target, resolve_target_for_apply
+from athenaeum.corrections_registry import EMAIL_HANDLE_KEY
 from athenaeum.registry import SOURCE_HANDLE_KEYS
 from tests.store_support import unopened_store, wiki_index
 

@@ -25,14 +25,12 @@ audit -> batch
 bounce_contract -> pii
 config -> dimensions
 fingerprint -> search
-identity_resolution -> corrections
 outbound_pii -> pii
 pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-raise_messages -> corrections
 retire_pages -> librarian
 schemas -> pii
 sensitivity -> pii
