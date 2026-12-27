@@ -96,6 +96,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
 
+### Fixed
+
+- A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
+
 ## [0.38.0] - 2026-12-27
 
 **Summary.** 0.38.0 has two themes. You can install a trust policy: a small

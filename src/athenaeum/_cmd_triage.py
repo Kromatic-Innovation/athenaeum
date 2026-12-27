@@ -41,6 +41,7 @@ from athenaeum.calibration import (
     calibration_summary,
     triage_confirmed_wrong_count,
     triage_confirmed_wrong_threshold_breached,
+    triage_summary_by_kind,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
 from athenaeum.storage import facade_for, load_config
@@ -140,6 +141,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     triage_bucket = summary.get(TRIAGE_TIER_NAME, {})
     confirmed_wrong = triage_confirmed_wrong_count(store)
     breached = triage_confirmed_wrong_threshold_breached(store)
+    by_kind = triage_summary_by_kind(store)
 
     if args.json:
         sys.stdout.write(
@@ -147,6 +149,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 {
                     "tier": TRIAGE_TIER_NAME,
                     **triage_bucket,
+                    "by_kind": by_kind,
                     "confirmed_wrong_rolling_quarter": confirmed_wrong,
                     "confirmed_wrong_threshold": CONFIRMED_WRONG_QUARTER_THRESHOLD,
                     "confirmed_wrong_threshold_breached": breached,
@@ -161,6 +164,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"reviewed={triage_bucket.get('reviewed', 0)} "
         f"overturned={triage_bucket.get('overturned', 0)}"
     )
+    for kind, counts in sorted(by_kind.items()):
+        print(
+            f"  {kind}: sampled={counts['sampled']} "
+            f"reviewed={counts['reviewed']} overturned={counts['overturned']}"
+        )
     flag = " — REVIEW TRIPPED" if breached else ""
     print(
         f"confirmed-wrong (rolling quarter): {confirmed_wrong} / "
