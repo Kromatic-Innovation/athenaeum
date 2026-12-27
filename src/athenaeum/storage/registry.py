@@ -3492,18 +3492,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=False,
     ),
     ArtifactDeclaration(
-        name="fts5-secondary-stamp",
-        persistence_class="operational",
-        operational_scope="machine-local",
-        location="cache dir",
-        source_ref="claude_code_lifecycle.py Rebuild (issue athenaeum#3361) — written after the FTS5 secondary index is refreshed for the vector backend",
-        face="local",
-        kind="fts5_secondary_stamp",
-        anchor="cache",
-        path="fts5-secondary.stamp",
-        private=False,
-    ),
-    ArtifactDeclaration(
         name="rebuild-lock",
         persistence_class="operational",
         operational_scope="machine-local",

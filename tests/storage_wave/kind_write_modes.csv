@@ -40,7 +40,6 @@ decision_notify_state,umask,baseline
 entity_index,private,baseline
 erasure_key,private,baseline
 fts5_manifest,umask,baseline
-fts5_secondary_stamp,umask,baseline
 full_compile_stamp,umask,baseline
 full_rebuild_marker,private,baseline
 hook_degradation,private,baseline

@@ -96,14 +96,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `batch.execute_batch` and the request, result and error classes it uses are now in `batch_transport`, so `athenaeum audit --batch` no longer loads the run's batch code. Import them from `batch_transport`: `batch` no longer defines them, and the four `BATCH_` polling and size limits are gone from it. None is exported from the package root (athenaeum#3327).
 - An answer to a question whose note is gone is no longer dropped when it says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`". Its text goes into intake as a new note, once, with whoever answered as its source, and `athenaeum ingest-answers` counts and names these answers. An answer that asks for nothing (`dismiss`, or `dismiss: <why>`) now creates no note even when the question stored text. See [When the note a question came from is gone](docs/guides/decisions.md#when-the-note-a-question-came-from-is-gone) (athenaeum#4416).
+- With `search_backend: vector`, every index refresh (`athenaeum reindex`, `run`, `ingest`, `session-end`, `retire`, `decay-sweep`, `entity rename`) now also refreshes the FTS5 index, `wiki-index.db`, and creates it when it is missing. `reindex --backend vector` does the same; `--backend fts5` builds that index alone. The `athenaeum-claude-lifecycle rebuild` worker no longer builds it in a second step and no longer writes `fts5-secondary.stamp`. The example hook scripts `rebuild-index.sh` and `session-start-recall.sh` use the same refresh and now follow the `recall:` settings on extra intake roots and globs, which they ignored; copy them again if you use a copy (athenaeum#4418).
 
 ### Added
 
+- `athenaeum doctor` has a row `exact_name_index`. It warns when the FTS5 index beside a vector index is missing, or is older and differs from it (athenaeum#4418).
 - `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
 
 ### Fixed
 
 - A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
+- A page is found first by a new name or alias after any index refresh. With the default `vector` backend the FTS5 index `recall` looks names up in was refreshed only by a Claude Code hook, so a new alias was missed until one ran, and an install without the hooks never put exact names first (athenaeum#4418).
+- `retire`, `decay-sweep` and `entity rename` apply `recall.include_globs`, `recall.exclude_globs` and the configured embedding model when they rebuild the index. They ignored all three (athenaeum#4418).
+- A full build of the FTS5 index replaces the old one in one step. Searches during the build no longer find an empty index, and a build that is killed is redone instead of being taken for complete (athenaeum#4418).
 
 ## [0.38.0] - 2026-12-27
 

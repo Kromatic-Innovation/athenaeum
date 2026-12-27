@@ -169,6 +169,7 @@ __all__ = [
     "secret",
     "spawn",
     "sqlite",
+    "sqlite_replace",
     "sqlite_set_aside",
     "state",
     "store_locations",
@@ -816,9 +817,6 @@ register_kind("stopwords_cache", private=False, relpath="stopwords.txt", apis=("
 register_kind("rebuild_log", private=False, relpath="rebuild.log", apis=("text",))
 register_kind("rebuild_log_previous", private=False, relpath="rebuild.log.1", apis=("text",))
 register_kind("rebuild_stamp", private=False, relpath="rebuild.stamp", apis=("text",))
-register_kind(
-    "fts5_secondary_stamp", private=False, relpath="fts5-secondary.stamp", apis=("text",)
-)
 register_kind("rebuild_lock", private=False, relpath="rebuild.lock", shape="dir", apis=("area",))
 register_kind("context_seen", private=False, relpath="context-seen-{key}.txt", apis=("text",))
 # A stamp inside the vector directory that ``wiki_vectors`` hands to a third-party callable.
@@ -2458,6 +2456,49 @@ def sqlite(
     if busy_timeout_ms is not None:
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     return conn
+
+
+#: Seconds :func:`sqlite_replace` waits for the readers of the file it replaces.
+_REPLACE_WAIT_SEC = 10.0
+
+
+@contextmanager
+def sqlite_replace(
+    name: str, *, cache_dir: Path | str | None = None
+) -> Iterator[sqlite3.Connection]:
+    """An empty in-memory database whose content becomes the database *name* on a clean exit.
+
+    The file changes in one SQLite transaction: a reader sees the old content or the new,
+    never an empty or half-written file, and a block that raises, or a process that is
+    killed, leaves the old content. Nothing of the old content is left in the file. A file
+    that is not a readable database is removed and written again.
+    """
+    _need(name, "sqlite", shape="file", what="sqlite_replace")
+    deadline = 0.0
+
+    def give_up(status: int, _remaining: int, _total: int) -> None:
+        # ``backup`` retries a locked file for ever.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise sqlite3.OperationalError("database is locked")
+
+    scratch = sqlite3.connect(":memory:")
+    try:
+        yield scratch
+        scratch.commit()
+        for fresh in (False, True):
+            deadline = time.monotonic() + _REPLACE_WAIT_SEC
+            conn = sqlite(name, cache_dir=cache_dir, fresh=fresh)
+            try:
+                scratch.backup(conn, progress=give_up)
+                return
+            except sqlite3.DatabaseError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                if fresh or code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                    raise
+            finally:
+                conn.close()
+    finally:
+        scratch.close()
 
 
 def sqlite_set_aside(

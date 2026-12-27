@@ -226,6 +226,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "hooks",
         "key_mode",
         "search_index",
+        "exact_name_index",
         "vector_health",
         "search_backend_package",
         "witness_package",
