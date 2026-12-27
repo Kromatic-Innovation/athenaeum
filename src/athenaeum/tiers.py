@@ -9123,7 +9123,7 @@ def tier4_escalate(
     Each block is rendered with a leading checkbox line directly under the
     header so the user (or the ``resolve_question`` MCP tool) can flip
     ``[ ]`` -> ``[x]`` to mark an answer; ``athenaeum ingest-answers`` then
-    converts the block to a raw intake file. See ``athenaeum.answers``.
+    converts the block to a raw intake file. See ``athenaeum.answer_ingest``.
 
     Issue athenaeum#156 — auto-apply lane: when ``config`` enables auto-apply and
     an item carries a :class:`~athenaeum.resolutions.ResolutionProposal`

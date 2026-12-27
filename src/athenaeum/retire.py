@@ -140,7 +140,7 @@ SKIP = "skip"
 # timing, retry next run" at a glance.
 HOLD_LIVE_SESSION = "hold_live_session"
 
-# Issue athenaeum#2497: recognizes the held-write-back stamp athenaeum.answers
+# Issue athenaeum#2497: recognizes the held-write-back stamp athenaeum.answer_ingest
 # (issue athenaeum#1804) appends to an ANSWERED block whose write-back could not
 # happen yet — ``**Write-back**: held — <refs> as of <ts>; ...``. Mirrors
 # ``athenaeum.answers.WRITEBACK_STATUS_RE`` (same anchoring, same captured

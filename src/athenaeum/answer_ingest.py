@@ -2102,7 +2102,7 @@ def ingest_answers(
             # Malformed — preserve as-is in the primary file so the human
             # can see + fix it. Do not archive. Left as an unconditional
             # log.warning (issue athenaeum#1446): under `quiet`, the CLI
-            # caller raises the `athenaeum.answers` logger's level rather
+            # caller raises the `athenaeum.answer_ingest` logger's level rather
             # than this function structurally deleting the call, so the
             # record stays visible to caplog-style capture.
             # athenaeum#4164: `parse_block` already reported the block.

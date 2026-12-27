@@ -2104,7 +2104,7 @@ def _process_correction_record(
     otherwise unchanged (design ``docs/design/attribution-verification.md``
     §9.1). :func:`process_correction_batch` and :func:`retry_parked_corrections`
     build one context per batch and thread it through; a caller processing a
-    single ratified correction (:mod:`athenaeum.answers`) shares one per pass.
+    single ratified correction (:mod:`athenaeum.answer_ingest`) shares one per pass.
 
     ``dry_run_pages`` (issue athenaeum#873) is the per-run dry-run page overlay
     — see :data:`DryRunPageOverlay`. Optional and defaulting to ``None`` so
