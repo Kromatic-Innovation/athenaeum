@@ -5716,7 +5716,10 @@ def _stuck_backoff_ends(
         return None
     if elapsed >= window:
         return None
-    return last_failed_at + timedelta(seconds=window)
+    try:
+        return last_failed_at + timedelta(seconds=window)
+    except OverflowError:  # doubled past the last date there is
+        return datetime.max.replace(tzinfo=timezone.utc)
 
 
 def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:

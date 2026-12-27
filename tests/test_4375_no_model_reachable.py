@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from athenaeum import provider
-from athenaeum.librarian import run
+from athenaeum.librarian import _stuck_backoff_window_open, run
 from athenaeum.provider import (
     ClaudeCliLoginRefusedError,
     ClaudeCliNotLoggedInError,
@@ -159,6 +159,11 @@ def test_a_note_set_aside_for_good_is_said_to_wait_for_an_edit(
     with caplog.at_level(logging.INFO):
         _run(root, minutes=600)
     assert "2 failed too many times and will not be tried again until edited" in caplog.text
+
+
+def test_a_wait_longer_than_the_calendar_is_still_a_wait() -> None:
+    entry = {"failures": 99, "last_failed": "2026-08-30T12:00:00Z"}
+    assert _stuck_backoff_window_open(entry, base_seconds=3600, now=T0)
 
 
 def test_a_login_failure_leaves_an_earlier_count_and_wait_alone(
