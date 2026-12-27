@@ -16,7 +16,8 @@ Layering: tier 0 foundation. Standard library and
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator, Sequence
+import weakref
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -57,6 +58,10 @@ class _Object:
     modified: datetime
 
 
+def _any_data(objects: dict[tuple[str, str], _Object], ignoring: Collection[str]) -> bool:
+    return any(namespace not in ignoring for namespace, _name in objects)
+
+
 class MemoryBackend:
     """A thread-safe in-memory :class:`~athenaeum.storage.backend.Backend`."""
 
@@ -77,6 +82,21 @@ class MemoryBackend:
             changes=True,
             size=True,
         )
+
+    def holds_data(self, *, ignoring: Collection[str] = ()) -> bool:
+        """Whether any object is held outside the namespaces *ignoring*."""
+        with self._lock:
+            return _any_data(self._objects, ignoring)
+
+    def when_ended(self, told: Callable[[bool], None], *, ignoring: Collection[str] = ()) -> None:
+        """Call *told* once this backend is gone, with what :meth:`holds_data` said then.
+
+        It may run in any thread, in the middle of a garbage collection, so *told* must
+        take no lock. It must not hold this backend, which would then never end.
+        """
+        objects = self._objects
+        ended = weakref.finalize(self, lambda: told(_any_data(objects, ignoring)))
+        ended.atexit = False
 
     # -- internals ------------------------------------------------------
 

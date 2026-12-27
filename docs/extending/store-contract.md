@@ -241,7 +241,9 @@ per location.
 
 What a memory location holds lasts as long as an open store on that root does. A
 second store opened on the same root meanwhile sees the same content. It has no
-history, so there is no restore point to go back to.
+history, so there is no restore point to go back to. When a store that held data has
+ended, the next store opened on that root in the same process starts empty and logs
+one warning naming the root.
 
 A third-party backend is run against the conformance suite and used through the
 `athenaeum.storage.backend` helpers. **Selecting a third-party backend for a

@@ -1003,6 +1003,8 @@ def _forget_described_stores() -> None:
         facade._FORGOTTEN_TOKENS.clear()
         facade._FORGOTTEN_DESCRIPTIONS.clear()
         facade._FORGOTTEN_PLACES.clear()
+    with facade._MEMORY_ROOTS_LOCK:
+        facade._MEMORY_ROOTS.clear()
 
 
 @pytest.fixture(autouse=True)
