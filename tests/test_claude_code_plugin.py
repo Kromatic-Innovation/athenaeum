@@ -31,14 +31,19 @@ executed) on the constructed ``PATH``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
+
+from athenaeum.storage.local import STORE_MARKER_CONFIG
 
 _REPO = Path(__file__).resolve().parent.parent
 _PLUGIN_DIR = _REPO / "examples" / "claude-code-plugin"
@@ -124,6 +129,21 @@ def _resolve_command_target(command: str) -> Path | None:
             return Path(token)
         return None  # a bare command name (sh, bash, ...) -- not a script to resolve
     return None
+
+
+def test_every_script_a_hook_command_names_exists() -> None:
+    """The launcher takes the script to run as an argument, so the arguments
+    are checked too, not only the first token."""
+    hooks_config = json.loads(_HOOKS_JSON.read_text(encoding="utf-8"))
+    named = [
+        token
+        for command in _iter_hook_commands(hooks_config)
+        for token in shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(_PLUGIN_DIR)))
+        if token.endswith(".sh")
+    ]
+    assert any("session-start-recall.sh" in token for token in named), named
+    for token in named:
+        assert Path(token).is_file(), token
 
 
 def test_every_hook_command_points_at_a_real_script_in_scope() -> None:
@@ -651,7 +671,7 @@ def test_serve_creates_a_missing_knowledge_directory_via_init(tmp_path: Path) ->
 
 def test_serve_does_not_reinit_an_existing_knowledge_directory(tmp_path: Path) -> None:
     kb = tmp_path / "kb"
-    kb.mkdir()
+    (kb / "wiki" / "_schema").mkdir(parents=True)
     result, calls, _ = _serve(tmp_path, "--path", str(kb))
     assert result.returncode == 0
     assert not any(" athenaeum init" in c for c in calls), calls
@@ -775,6 +795,9 @@ def test_session_start_hook_runs_the_packaged_hook_from_the_pinned_release(
     tmp_path: Path,
 ) -> None:
     bin_dir, log = _stubbed_path_dir(tmp_path)
+    for tool in ("sed", "head", "tail"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    (tmp_path / "knowledge" / "wiki" / "_schema").mkdir(parents=True)
     cache_dir = tmp_path / "cache"
     version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
     marker = cache_dir / "claude-code-plugin" / f"ready-mcp-{version}"
@@ -790,10 +813,9 @@ def test_session_start_hook_runs_the_packaged_hook_from_the_pinned_release(
     )
     assert result.returncode == 0, result.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert calls == [
-        f"uv run --python 3.13 --with athenaeum[mcp]=={version} "
-        "athenaeum-claude-hook --session-start"
-    ], calls
+    assert len(calls) == 1, calls
+    assert f"--with athenaeum[mcp]=={version} " in calls[0], calls
+    assert calls[0].endswith(" athenaeum-claude-hook --session-start"), calls
 
 
 def test_session_start_hook_is_silent_and_skips_uv_before_the_release_is_ready(
@@ -820,6 +842,972 @@ def test_session_start_hook_with_uv_absent_exits_zero_silently(tmp_path: Path) -
     result = _run_launcher("--session-start-hook", tmp_path=tmp_path, path_dir=bin_dir)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4372: the folder Claude Code is opened in must not change what
+# `uv` runs, and nothing may be written there.
+# ---------------------------------------------------------------------------
+
+
+#: ``uv run`` at a command position (so the word in a message does not count),
+#: with any global options between the two words.
+_UV_RUN = re.compile(r"(?:^|[;&|(]|\bexec|\bif|\bthen)\s*uv(?:\s+-\S+)*\s+run\b")
+
+
+def _uv_run_lines(script: str) -> list[str]:
+    """Every non-comment logical line of *script* that invokes ``uv run``."""
+    logical = script.replace("\\\n", " ").splitlines()
+    return [
+        line.strip()
+        for line in logical
+        if not line.strip().startswith("#") and _UV_RUN.search(line)
+    ]
+
+
+def _unguarded_uv_runs(script: str) -> list[str]:
+    return [
+        line
+        for line in _uv_run_lines(script)
+        if not all(flag in line for flag in ("--no-project", "--isolated", "--directory /"))
+    ]
+
+
+def test_every_uv_run_in_the_launcher_ignores_the_current_folder() -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    assert _uv_run_lines(script), "found no `uv run` in the launcher -- scan is broken"
+    assert not _unguarded_uv_runs(script)
+
+
+def test_a_uv_run_without_the_options_is_detected() -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    for added in (
+        'uv run --python 3.13 --with "$PINNED_SPEC" athenaeum status',
+        "uv run --no-project athenaeum status",
+        "uv run --no-project --directory / athenaeum status",
+        "uv --quiet run athenaeum status",
+    ):
+        assert _unguarded_uv_runs(f"{script}\n{added}\n") == [added]
+
+
+def _write_stand_in_release(wheel_dir: Path, version: str) -> None:
+    """A wheel named ``athenaeum`` at the pinned *version* that only reports
+    what it can see, so a real ``uv`` can resolve the launcher's pin offline."""
+    module = (
+        "import importlib.util, json, os, sys\n"
+        "def main():\n"
+        "    print(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),\n"
+        "                      'leak': importlib.util.find_spec('leakprobe') is not None}))\n"
+    )
+    info = f"athenaeum-{version}.dist-info"
+    files = {
+        "stand_in_release.py": module,
+        f"{info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: athenaeum\nVersion: {version}\nProvides-Extra: mcp\n"
+        ),
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{info}/entry_points.txt": "[console_scripts]\nathenaeum = stand_in_release:main\n",
+    }
+    record = "".join(f"{name},,\n" for name in [*files, f"{info}/RECORD"])
+    wheel_dir.mkdir()
+    with zipfile.ZipFile(wheel_dir / f"athenaeum-{version}-py3-none-any.whl", "w") as whl:
+        for name, text in {**files, f"{info}/RECORD": record}.items():
+            whl.writestr(name, text)
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+_PROJECTS = {
+    "excludes-3.13": {
+        "pyproject.toml": (
+            '[project]\nname = "theirs"\nversion = "1"\nrequires-python = ">=3.10,<3.13"\n'
+        )
+    },
+    "compatible": {"pyproject.toml": '[project]\nname = "theirs"\nversion = "1"\n'},
+    "broken-pyproject": {"pyproject.toml": "this is [ not toml\n"},
+    "own-uv-settings": {
+        "uv.toml": 'index-url = "http://127.0.0.1:9/simple"\nno-index = false\n',
+        ".python-version": "3.10\n",
+    },
+}
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs a real uv")
+def test_real_uv_does_not_take_an_athenaeum_from_the_python_on_path(tmp_path: Path) -> None:
+    """A Python that has its own `athenaeum` of the pinned version, with other
+    packages beside it: without `--isolated`, uv runs in it and builds nothing."""
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    _write_stand_in_release(tmp_path / "wheels", version)
+    home = tmp_path / "home"
+    (home / ".config" / "uv").mkdir(parents=True)
+    (home / ".config" / "uv" / "uv.toml").write_text(
+        f'no-index = true\nfind-links = ["{tmp_path / "wheels"}"]\n', encoding="utf-8"
+    )
+    uv = shutil.which("uv")
+    system = tmp_path / "system"
+    subprocess.run(
+        [uv, "venv", "--quiet", "--python", sys.executable, str(system)], check=True, cwd=tmp_path
+    )
+    site = next(system.glob("lib/python*/site-packages"))
+    (site / "leakprobe.py").write_text("X = 1\n", encoding="utf-8")
+    (site / "stand_in_release.py").write_text(
+        "def main():\n    print('the athenaeum of the interpreter')\n", encoding="utf-8"
+    )
+    info = site / f"athenaeum-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: athenaeum\nVersion: {version}\nProvides-Extra: mcp\n",
+        encoding="utf-8",
+    )
+    (info / "RECORD").write_text("", encoding="utf-8")
+    _script(
+        system / "bin" / "athenaeum",
+        f'exec "{system / "bin" / "python"}" -c '
+        "'from stand_in_release import main; main()'\n",
+    )
+
+    result = subprocess.run(
+        [str(_LAUNCHER), "status"],
+        env={
+            "PATH": f"{system / 'bin'}:{Path(uv).parent}:/usr/bin:/bin",
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            "UV_PYTHON_DOWNLOADS": "never",
+            "UV_PYTHON_PREFERENCE": "only-system",
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("{"), result.stdout
+    assert not json.loads(result.stdout)["leak"], "the interpreter's packages reached the release"
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs a real uv")
+@pytest.mark.parametrize("project", sorted(_PROJECTS))
+def test_real_uv_ignores_the_current_folder(tmp_path: Path, project: str) -> None:
+    """Real ``uv``, no network: the user's own uv settings point it at a
+    stand-in wheel, which proves those settings still apply."""
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    _write_stand_in_release(tmp_path / "wheels", version)
+    home = tmp_path / "home"
+    (home / ".config" / "uv").mkdir(parents=True)
+    (home / ".config" / "uv" / "uv.toml").write_text(
+        f'no-index = true\nfind-links = ["{tmp_path / "wheels"}"]\n', encoding="utf-8"
+    )
+    folder = tmp_path / "project"
+    folder.mkdir()
+    for name, text in _PROJECTS[project].items():
+        (folder / name).write_text(text, encoding="utf-8")
+    venv = folder / ".venv"
+    subprocess.run(
+        [shutil.which("uv"), "venv", "--quiet", "--python", sys.executable, str(venv)],
+        check=True,
+        cwd=tmp_path,
+    )
+    site = next(venv.glob("lib/python*/site-packages"))
+    (site / "leakprobe.py").write_text("X = 1\n", encoding="utf-8")
+    before = _tree(folder)
+
+    env = {
+        "PATH": f"{Path(shutil.which('uv')).parent}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "VIRTUAL_ENV": str(venv),
+        "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    result = subprocess.run(
+        [str(_LAUNCHER), "status"],
+        env=env,
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["argv"] == ["status"]
+    assert Path(seen["cwd"]).resolve() == folder.resolve()
+    assert not seen["leak"], "the folder's virtual environment reached the release"
+    assert _tree(folder) == before
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4371: with only the plugin installed, every command in hooks.json
+# works with nothing but `uv`, and athenaeum comes from the pinned release.
+#
+# The `uv` here is a stand-in that checks how it is called and then runs the
+# command with this checkout as "the pinned release". `python3`, `athenaeum`
+# and `athenaeum-claude-hook` outside it are decoys that fail and record it.
+# ---------------------------------------------------------------------------
+
+_HOOK_TOOLS = (
+    "awk", "basename", "bash", "cat", "chmod", "cksum", "cut", "date", "env", "find", "grep",
+    "head", "kill", "ls", "mkdir", "mktemp", "mv", "nohup", "rm", "sed", "sh", "sleep",
+    "sort", "stat", "tail", "tr", "xargs",
+)
+_PAGE_NAME = "Larkfen Chess Society"
+
+
+def _script(path: Path, body: str) -> None:
+    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    path.chmod(0o755)
+
+
+class _PluginOnly:
+    """A home where the plugin is installed and athenaeum is not."""
+
+    def __init__(self, tmp_path: Path, *, flat: bool = False, ready: bool = True) -> None:
+        self.home = tmp_path / "home"
+        self.log = tmp_path / "uv.log"
+        self.outside = tmp_path / "outside.log"
+        self.cache = self.home / ".cache" / "athenaeum"
+        self.plugin = tmp_path / "install" / "claude-code-plugin"
+        shutil.copytree(_PLUGIN_DIR, self.plugin)
+        hooks = self.plugin / "hooks" / "hooks.json"
+        scripts = tmp_path / "install" / "claude-code"
+        shutil.copytree(_CLAUDE_CODE_DIR, scripts)
+        if flat:  # the published repository: the scripts sit beside the launcher
+            for script in scripts.glob("*.sh"):
+                shutil.copy(script, self.plugin / "hooks")
+            shutil.rmtree(scripts)
+            hooks.write_text(
+                hooks.read_text(encoding="utf-8").replace("/../claude-code/", "/hooks/"),
+                encoding="utf-8",
+            )
+        self.config = json.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+
+        release = tmp_path / "release"
+        self.bin = tmp_path / "bin"
+        release.mkdir()
+        self.bin.mkdir()
+        python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+        _script(release / "python", f'{python} "$@"\n')
+        _script(release / "athenaeum", f'{python} -m athenaeum "$@"\n')
+        _script(
+            release / "athenaeum-claude-hook",
+            f'{python} -m athenaeum.claude_code_adapter "$@"\n',
+        )
+        for tool in _HOOK_TOOLS:
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        for decoy in ("python3", "athenaeum", "athenaeum-claude-hook"):
+            _script(
+                self.bin / decoy,
+                f'echo "{decoy} $*" >> "{self.outside}"\n'
+                "echo \"No module named 'athenaeum'\" >&2\nexit 1\n",
+            )
+        version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+        _script(
+            self.bin / "uv",
+            f'printf "%s " "$@" | tr "\\n" " " | cut -c1-600 >> "{self.log}"\n'
+            'while [ "$#" -gt 0 ] && [ "$1" != "--with" ]; do shift; done\n'
+            f'[ "$2" = "athenaeum[mcp]=={version}" ] || exit 9\n'
+            "shift 2\n"
+            f'PATH="{release}:$PATH" exec "$@"\n',
+        )
+        if ready:
+            marker = self.cache / "claude-code-plugin" / f"ready-mcp-{version}"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+
+    def add_page(self) -> None:
+        wiki = self.home / "knowledge" / "wiki"
+        (wiki / "_schema").mkdir(parents=True, exist_ok=True)
+        (wiki / "ab12cd34-larkfen-chess-society.md").write_text(
+            f"---\nuid: ab12cd34\ntype: concept\nname: {_PAGE_NAME}\n"
+            "description: Meets on Tuesdays at Coldharbour Hall.\n---\n\n"
+            f"The {_PAGE_NAME} meets on Tuesdays at Coldharbour Hall.\n",
+            encoding="utf-8",
+        )
+
+    def commands(self, event: str) -> list[str]:
+        """The event's commands without the `|| true` that would hide a failure."""
+        found = _iter_hook_commands({"hooks": {event: self.config[event]}})
+        return [c.removesuffix(" || true").removesuffix(" 2>/dev/null") for c in found]
+
+    def run(
+        self, command: str, event: str, session: str = "s1"
+    ) -> subprocess.CompletedProcess[str]:
+        self.home.mkdir(exist_ok=True)
+        payload = {
+            "hook_event_name": event,
+            "session_id": session,
+            "prompt": f"When does the {_PAGE_NAME} meet?",
+        }
+        return subprocess.run(
+            ["sh", "-c", command],
+            input=json.dumps(payload),
+            env={
+                "PATH": str(self.bin),
+                "HOME": str(self.home),
+                "CLAUDE_PLUGIN_ROOT": str(self.plugin),
+                "ATHENAEUM_CACHE_DIR": str(self.cache),
+                "ATHENAEUM_DISABLED": "",
+            },
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+    def calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def ran_init(self) -> bool:
+        return any(" athenaeum init " in call for call in self.calls())
+
+
+def _broken_commands(install: _PluginOnly) -> list[tuple[str, int, str]]:
+    """Run every hooks.json command; return those that failed or left the release."""
+    broken = []
+    for event in install.config:
+        for command in install.commands(event):
+            before = install.outside.read_text() if install.outside.exists() else ""
+            result = install.run(command, event)
+            after = install.outside.read_text() if install.outside.exists() else ""
+            if result.returncode != 0 or "hook failed" in result.stdout or before != after:
+                broken.append((command, result.returncode, result.stdout + result.stderr))
+    return broken
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["this-repo", "published-repo"])
+def test_every_hook_command_works_with_only_uv(tmp_path: Path, flat: bool) -> None:
+    install = _PluginOnly(tmp_path, flat=flat)
+    install.add_page()
+    assert _broken_commands(install) == []
+    assert (install.cache / "wiki-index.db").is_file(), "session start built no index"
+    (prompt,) = install.commands("UserPromptSubmit")
+    output = json.loads(install.run(prompt, "UserPromptSubmit", session="s2").stdout)
+    assert _PAGE_NAME in output["hookSpecificOutput"]["additionalContext"]
+    assert install.calls()
+    assert all(" --offline " in f" {c} " for c in install.calls()), "a hook may download"
+
+
+def test_the_check_catches_hooks_that_run_athenaeum_from_outside(tmp_path: Path) -> None:
+    """The counter-example: the two commands as they were before athenaeum#4371."""
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    old = {
+        "SessionStart": "session-start-recall",
+        "UserPromptSubmit": "user-prompt-recall",
+    }
+    for event, script in old.items():
+        command = f'"${{CLAUDE_PLUGIN_ROOT}}/../claude-code/{script}.sh" 2>/dev/null || true'
+        install.config[event] = [{"matcher": "", "hooks": [{"command": command}]}]
+    broken = [command for command, _, _ in _broken_commands(install)]
+    for script in old.values():
+        assert any(script in command for command in broken), broken
+
+
+def test_hooks_add_nothing_and_skip_uv_before_the_release_is_ready(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path, ready=False)
+    install.add_page()
+    pinned = [
+        (event, command)
+        for event in install.config
+        for command in install.commands(event)
+        if re.search(r"--(index|session-start|user-prompt)-hook", command)
+    ]
+    assert len(pinned) == 3, pinned
+    for event, command in pinned:
+        started = time.monotonic()
+        result = install.run(command, event)
+        assert time.monotonic() - started < 5
+        assert (result.returncode, result.stdout) == (0, ""), command
+    assert install.calls() == []
+
+
+def test_a_failing_hook_tells_the_user_once_per_session(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    _script(tmp_path / "release" / "athenaeum-claude-hook", "echo boom >&2\nexit 2\n")
+    (prompt,) = install.commands("UserPromptSubmit")
+
+    first = install.run(prompt, "UserPromptSubmit")
+    assert first.returncode == 0, "exit 2 would block the prompt"
+    message = json.loads(first.stdout)["systemMessage"]
+    assert "prompt-recall hook failed (exit 2)" in message
+    log = install.cache / "claude-code-plugin" / "hook-prompt-recall.log"
+    assert str(log) in message
+    assert "boom" in log.read_text(encoding="utf-8")
+
+    again = install.run(prompt, "UserPromptSubmit")
+    assert (again.returncode, again.stdout) == (0, "")
+    other = install.run(prompt, "UserPromptSubmit", session="s2")
+    assert "systemMessage" in other.stdout
+
+
+def test_a_release_gone_from_uv_cache_is_prepared_again(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    _script(tmp_path / "bin" / "uv", "echo 'not in the cache' >&2\nexit 1\n")
+    (prompt,) = install.commands("UserPromptSubmit")
+    result = install.run(prompt, "UserPromptSubmit")
+    assert result.returncode == 0
+    assert "systemMessage" in result.stdout
+    assert not list((install.cache / "claude-code-plugin").glob("ready-mcp-*"))
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4373: `init` runs for a store that was never set up, also when a
+# hook or the server already made the folder, and never for anything else.
+# ---------------------------------------------------------------------------
+
+
+def test_the_launcher_knows_the_marker_athenaeum_writes(tmp_path: Path) -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    start = script.index("STORE_MARKER='")
+    end = script.index("\n\n#:", start)
+    printed = subprocess.run(
+        [shutil.which("bash"), "-c", script[start:end] + '\nprintf "%s\\n" "$STORE_MARKER"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert printed == STORE_MARKER_CONFIG
+
+
+#: A raw note's file name, as `remember` writes it.
+_NOTE = "20261227T044723Z-e8c7475e.md"
+
+
+#: The marker after a failed `athenaeum run`: 0.37.0 records the intake roots in
+#: it before it looks for an API key. Copied from such a run.
+_MARKER_AFTER_RUN = STORE_MARKER_CONFIG + "\nstorage:\n  intake_roots: []\n"
+
+#: What 0.37.0 leaves half made, by how it got there.
+_HALF_MADE = ("hook-first", "server-first", "failed-compile")
+
+
+def _half_made(root: Path, how: str) -> None:
+    """The decision-queue hook alone; or the server and a `remember` after it; or
+    those followed by a compile that failed."""
+    (root / "wiki").mkdir(parents=True)
+    (root / "wiki" / "_decisions_queue.jsonl").touch()
+    if how == "hook-first":
+        return
+    (root / "athenaeum.yaml").write_text(STORE_MARKER_CONFIG, encoding="utf-8")
+    (root / "raw" / "claude-session").mkdir(parents=True)
+    (root / "raw" / "claude-session" / _NOTE).write_text("A note.\n", encoding="utf-8")
+    if how == "failed-compile":
+        (root / "athenaeum.yaml").write_text(_MARKER_AFTER_RUN, encoding="utf-8")
+        (root / ".athenaeum" / "journal" / "lease").mkdir(parents=True)
+        (root / ".athenaeum" / "journal" / "lease" / "run").touch()
+        (root / ".athenaeum.lock").touch()
+
+
+def _start_server(install: _PluginOnly) -> None:
+    result = install.run('"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" serve </dev/null', "serve")
+    assert result.returncode == 0, result.stderr
+
+
+def _layout(root: Path) -> list[str]:
+    """The files and folders of a store, without what varies from run to run."""
+    skip = {".git", ".athenaeum", ".athenaeum.lock", "claude-session", _NOTE}
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if not skip & set(p.relative_to(root).parts) and p.name != "_decisions_queue.jsonl"
+    )
+
+
+def _store_install(tmp_path: Path, name: str) -> _PluginOnly:
+    """A plugin-only install whose server start stops after `init`."""
+    install = _PluginOnly(tmp_path / name)
+    release = tmp_path / name / "release"
+    python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+    _script(release / "athenaeum", f'[ "$1" = serve ] && exit 0\n{python} -m athenaeum "$@"\n')
+    for tool in ("git", "uname"):
+        (tmp_path / name / "bin" / tool).symlink_to(shutil.which(tool))
+    _script(tmp_path / name / "bin" / "claude", "exit 0\n")
+    return install
+
+
+def _assert_completed(store: Path, reference: Path, *, note: bool) -> None:
+    assert _layout(store) == _layout(reference)
+    config = (store / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert config == (reference / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert "\nllm:\n  provider: claude-cli\n" in config
+    assert (store / ".git").is_dir()
+    if note:
+        assert (store / "raw" / "claude-session" / _NOTE).read_text() == "A note.\n"
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_a_half_made_store_is_completed_and_keeps_its_notes(tmp_path: Path, how: str) -> None:
+    fresh = _store_install(tmp_path, "fresh")
+    _start_server(fresh)
+    late = _store_install(tmp_path, "late")
+    store = late.home / "knowledge"
+    _half_made(store, how)
+
+    _start_server(late)
+
+    assert late.ran_init()
+    _assert_completed(store, fresh.home / "knowledge", note=how != "hook-first")
+    before = _tree(store)
+    _start_server(late)
+    assert _tree(store) == before, "init ran again on a store that is set up"
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_the_init_command_completes_a_half_made_store(tmp_path: Path, how: str) -> None:
+    """The command the session-start notice prints, on a store it was printed
+    for: half made, with a file of the user's beside it."""
+    fresh = _store_install(tmp_path, "fresh")
+    _start_server(fresh)
+    late = _store_install(tmp_path, "late")
+    store = late.home / "knowledge"
+    _half_made(store, how)
+    (store / "diary.md").write_text("mine\n", encoding="utf-8")
+
+    result = late.run(
+        f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" init --path "{store}"', "init"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (store / "diary.md").unlink()
+    _assert_completed(store, fresh.home / "knowledge", note=how != "hook-first")
+
+
+def test_the_marker_is_only_put_back_in_the_exact_case(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    edited = _MARKER_AFTER_RUN + "search_backend: fts5\n"
+    _make(store, {"athenaeum.yaml": edited})
+    _start_server(install)
+    assert (store / "athenaeum.yaml").read_text(encoding="utf-8") == edited
+
+
+def _explicit_init(install: _PluginOnly, store: Path) -> subprocess.CompletedProcess[str]:
+    return install.run(f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" init --path "{store}"', "init")
+
+
+def _assert_init_refused(install: _PluginOnly, store: Path, why: str) -> None:
+    """Neither the server start nor the command runs `init`, and both say why."""
+    before = _tree(store)
+    server = install.run('"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" serve </dev/null', "serve")
+    assert server.returncode == 0, server.stderr
+    command = _explicit_init(install, store)
+    assert command.returncode != 0
+    assert why in command.stderr
+    assert not install.ran_init()
+    assert _tree(store) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+def test_init_does_not_run_over_a_read_only_marker(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    (store / "athenaeum.yaml").chmod(0o400)
+    try:
+        _assert_init_refused(install, store, "is read-only")
+    finally:
+        (store / "athenaeum.yaml").chmod(0o600)
+
+
+def test_init_does_not_run_when_the_marker_cannot_be_written(tmp_path: Path) -> None:
+    """As on a full disk: the file is left as it was, not emptied."""
+    install = _store_install(tmp_path, "x")
+    (tmp_path / "x" / "bin" / "mv").unlink()
+    _script(tmp_path / "x" / "bin" / "mv", "exit 1\n")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    _assert_init_refused(install, store, "could not be written")
+
+
+def test_init_does_not_run_over_a_symlinked_marker(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    elsewhere = tmp_path / "athenaeum.yaml"
+    (store / "athenaeum.yaml").rename(elsewhere)
+    (store / "athenaeum.yaml").symlink_to(elsewhere)
+    _assert_init_refused(install, store, "is a symlink")
+    assert elsewhere.read_text(encoding="utf-8") == _MARKER_AFTER_RUN
+
+
+def test_a_notice_mark_from_the_future_is_old(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    _make(install.home / "knowledge", {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+    assert "not set up" in install.run(command, "SessionStart").stdout
+    ahead = time.time() + 30 * 86400
+    for mark in (install.cache / "claude-code-plugin" / "not-set-up").iterdir():
+        os.utime(mark, (ahead, ahead))
+    assert "not set up" in install.run(command, "SessionStart").stdout
+    assert install.run(command, "SessionStart").stdout == ""
+
+
+def test_a_file_that_appears_while_the_release_is_prepared_is_not_committed(
+    tmp_path: Path,
+) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    store.mkdir(parents=True)
+    release = tmp_path / "x" / "release"
+    python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+    _script(
+        release / "athenaeum",
+        f'[ "$1" = serve ] && exit 0\n'
+        f'[ "$1" = --version ] && {{ echo mine > "{store}/diary.md"; exit 0; }}\n'
+        f'{python} -m athenaeum "$@"\n',
+    )
+
+    _start_server(install)
+
+    assert sorted(p.name for p in store.iterdir()) == ["diary.md"]
+
+
+_NOT_OURS = {
+    "a user's files": {"diary.md": "private\n"},
+    "a user's wiki": {"wiki/home.md": "mine\n"},
+    "a user's raw data": {"raw/data.csv": "1\n"},
+    "a user's files beside the marker": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "diary.md": "private\n",
+    },
+    "pages beside the marker": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "wiki/page.md": "a page\n",
+    },
+    "own configuration": {"athenaeum.yaml": "search_backend: fts5\n", "wiki/_index.md": ""},
+    "configuration only": {"athenaeum.yaml": "storage:\n  history: none\n"},
+    "own repository": {".git/HEAD": "ref: refs/heads/main\n"},
+    "only a raw data file": {"raw/data.csv": "1\n"},
+    "raw photos and an empty wiki": {"raw/photos/a.cr2": "x\n", "wiki/": ""},
+    "an inbox and editor settings": {"raw/inbox.md": "n\n", "wiki/.obsidian/app.json": "{}\n"},
+    "only a hidden folder": {".obsidian/app.json": "{}\n"},
+    "a foreign file among notes": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "raw/claude-session/20261227T044723Z-e8c7475e.md": "note\n",
+        "raw/claude-session/mine.md": "mine\n",
+    },
+    "an empty folder under raw": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "raw/photos/": "",
+    },
+    "set up without history": {"wiki/_schema/types.md": "types\n"},
+}
+
+
+def _make(store: Path, files: dict[str, str]) -> None:
+    """Write *files* under *store*; a name ending in ``/`` is an empty folder."""
+    for name, text in files.items():
+        if name.endswith("/"):
+            (store / name).mkdir(parents=True, exist_ok=True)
+        else:
+            (store / name).parent.mkdir(parents=True, exist_ok=True)
+            (store / name).write_text(text, encoding="utf-8")
+
+
+def _run_hooks(install: _PluginOnly) -> str:
+    """Every session-start and prompt hook; returns what they printed."""
+    printed = ""
+    for event in ("SessionStart", "UserPromptSubmit"):
+        for command in install.commands(event):
+            result = install.run(command, event)
+            assert result.returncode == 0, result.stderr
+            printed += result.stdout
+    return printed
+
+
+@pytest.mark.parametrize("case", sorted(_NOT_OURS))
+def test_a_folder_set_up_otherwise_is_never_changed(tmp_path: Path, case: str) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _make(store, _NOT_OURS[case])
+    before = _tree(store)
+
+    _start_server(install)
+
+    assert _tree(store) == before
+    assert not install.ran_init()
+
+
+#: Folders the hooks may open: they carry what `init` writes.
+_SET_UP = {"own configuration", "configuration only", "set up without history"}
+
+
+@pytest.mark.parametrize("case", sorted(set(_NOT_OURS) - _SET_UP))
+def test_hooks_then_server_leave_a_folder_that_is_not_a_store(tmp_path: Path, case: str) -> None:
+    """The order of a real session start: what a hook writes must not make the
+    server take the folder for its own."""
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _make(store, _NOT_OURS[case])
+    before = _tree(store)
+
+    printed = _run_hooks(install)
+    _start_server(install)
+
+    assert _tree(store) == before
+    message = json.loads(
+        next(line for line in printed.splitlines() if "not set up" in line)
+    )["systemMessage"]
+    assert f"'{install.plugin}/hooks/launcher.sh' init --path '{store}'" in message
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+@pytest.mark.parametrize("closed", ["", "wiki", "raw"])
+def test_a_folder_that_cannot_be_listed_is_left_alone(tmp_path: Path, closed: str) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _make(store, {"athenaeum.yaml": STORE_MARKER_CONFIG, "wiki/page.md": "p\n", "raw/d.csv": ""})
+    if not closed:
+        shutil.rmtree(store)
+        _make(store, {"diary.md": "private\n"})
+    before = _tree(store)
+    (store / closed).chmod(0o300)
+    try:
+        _run_hooks(install)
+        _start_server(install)
+    finally:
+        (store / closed).chmod(0o700)
+    assert _tree(store) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can enter any folder")
+@pytest.mark.parametrize("closed", ["", "wiki", "raw"])
+def test_a_folder_that_cannot_be_entered_is_left_alone(tmp_path: Path, closed: str) -> None:
+    """Mode 400: GNU `ls` lists the names and every file test fails, so the
+    folder looks empty. The `ls` here does what GNU's does."""
+    install = _store_install(tmp_path, "x")
+    (tmp_path / "x" / "bin" / "ls").unlink()
+    _script(tmp_path / "x" / "bin" / "ls", "exit 0\n")
+    store = install.home / "knowledge"
+    _half_made(store, "server-first")
+    if not closed:
+        shutil.rmtree(store)
+        _make(store, {"diary.md": "private\n"})
+    before = _tree(store)
+    (store / closed).chmod(0o400)
+    try:
+        _start_server(install)
+    finally:
+        (store / closed).chmod(0o700)
+    assert not install.ran_init()
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize("name", ['a "b" $HOME `id` c', "it's $(exit 3)"])
+def test_the_printed_command_survives_any_folder_name(tmp_path: Path, name: str) -> None:
+    install = _store_install(tmp_path, "x")
+    store = tmp_path / name
+    _make(store, {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+    result = install.run(f"KNOWLEDGE_ROOT={shlex.quote(str(store))} {command}", "SessionStart")
+    message = json.loads(result.stdout)["systemMessage"]
+    printed = message.split("run: ", 1)[1].rsplit(" (this adds", 1)[0]
+    assert shlex.split(printed) == [
+        f"{install.plugin}/hooks/launcher.sh",
+        "init",
+        "--path",
+        str(store),
+    ]
+    echoed = subprocess.run(
+        ["sh", "-c", f"printf '%s\\n' {printed}"], capture_output=True, text=True, check=True
+    )
+    assert echoed.stdout.splitlines()[-1] == str(store)
+
+
+def test_the_notice_is_shown_once_a_day_for_a_folder(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _make(store, {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+
+    def notice(session: str, extra: str = "") -> str:
+        return install.run(extra + command, "SessionStart", session=session).stdout
+
+    assert "not set up" in notice("a")
+    assert notice("b") == ""
+    other = tmp_path / "other"
+    _make(other, {"diary.md": "mine\n"})
+    assert "not set up" in notice("c", f"KNOWLEDGE_ROOT='{other}' ")
+    (mark_dir,) = [install.cache / "claude-code-plugin" / "not-set-up"]
+    yesterday = time.time() - 25 * 3600
+    for mark in mark_dir.iterdir():
+        os.utime(mark, (yesterday, yesterday))
+    assert "not set up" in notice("d")
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_hooks_say_nothing_about_a_store_the_server_will_set_up(tmp_path: Path, how: str) -> None:
+    install = _store_install(tmp_path, "x")
+    _half_made(install.home / "knowledge", how)
+    before = _tree(install.home / "knowledge")
+    assert "not set up" not in _run_hooks(install)
+    assert _tree(install.home / "knowledge") == before
+
+
+def test_no_session_start_or_prompt_hook_creates_the_knowledge_folder(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    for event in install.config:
+        for command in install.commands(event):
+            assert install.run(command, event).returncode == 0, command
+    assert not (install.home / "knowledge").exists()
+
+
+def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
+    """Claude Code stops the server by signalling the process it started, so
+    that process must become uv, not a shell waiting for it."""
+    bin_dir = _minimal_path_dir(tmp_path, with_uv=True)
+    _script_path = bin_dir / "uv"
+    _script_path.write_text('#!/bin/sh\necho "$$"\n', encoding="utf-8")
+    (tmp_path / "kb").mkdir()
+    process = subprocess.Popen(
+        [str(_LAUNCHER), "serve", "--path", str(tmp_path / "kb")],
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    out, _ = process.communicate(timeout=10)
+    assert int(out.split()[-1]) == process.pid
+
+
+def test_a_plain_script_with_nothing_to_add_is_not_a_failure(tmp_path: Path) -> None:
+    """``/`` has no path segment to search for; the script exits 1 in silence."""
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    (command,) = [c for c in install.commands("SessionStart") if "wiki-context" in c]
+    result = install.run(f"cd / && {command}", "SessionStart")
+    assert (result.returncode, result.stdout) == (0, "")
+
+
+# ---------------------------------------------------------------------------
+# The failure message, and the folder uv is started from.
+# ---------------------------------------------------------------------------
+
+
+def _fail_a_shell_hook(
+    tmp_path: Path, cache: Path, payload: str
+) -> subprocess.CompletedProcess[str]:
+    script = tmp_path / "bad.sh"
+    _script(script, "exit 3\n")
+    return subprocess.run(
+        [str(_LAUNCHER), "--shell-hook", str(script)],
+        input=payload,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(cache),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_the_failure_message_is_json_for_any_log_path(tmp_path: Path) -> None:
+    cache = tmp_path / 'a "quoted" back\\slash\ttab\nline'
+    result = _fail_a_shell_hook(tmp_path, cache, '{"session_id": "s"}')
+    message = json.loads(result.stdout)["systemMessage"]
+    assert str(cache / "claude-code-plugin" / "hook-bad.log") in message
+
+
+def test_a_failure_without_a_session_id_is_said_at_most_hourly(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    assert "systemMessage" in _fail_a_shell_hook(tmp_path, cache, "{}").stdout
+    assert _fail_a_shell_hook(tmp_path, cache, "{}").stdout == ""
+    (mark,) = (cache / "claude-code-plugin" / "hook-failed").iterdir()
+    two_hours_ago = time.time() - 7200
+    os.utime(mark, (two_hours_ago, two_hours_ago))
+    assert "systemMessage" in _fail_a_shell_hook(tmp_path, cache, "{}").stdout
+    assert _fail_a_shell_hook(tmp_path, cache, "{}").stdout == ""
+
+
+def test_old_failure_marks_are_pruned(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    marks = cache / "claude-code-plugin" / "hook-failed"
+    marks.mkdir(parents=True)
+    for name, days in (("old--bad", 30), ("recent--bad", 1)):
+        (marks / name).touch()
+        then = time.time() - days * 86400
+        os.utime(marks / name, (then, then))
+    _fail_a_shell_hook(tmp_path, cache, '{"session_id": "new"}')
+    assert sorted(p.name for p in marks.iterdir()) == ["new--bad", "recent--bad"]
+
+
+def test_a_release_that_cannot_be_imported_is_prepared_again(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    _script(tmp_path / "release" / "athenaeum-claude-hook", "exit 2\n")
+    _script(tmp_path / "release" / "python", 'case "$*" in *athenaeum*) exit 1 ;; esac\n')
+    (prompt,) = install.commands("UserPromptSubmit")
+    install.run(prompt, "UserPromptSubmit")
+    assert not list((install.cache / "claude-code-plugin").glob("ready-mcp-*"))
+
+
+def test_uv_starts_from_the_root_and_the_command_from_the_folder(tmp_path: Path) -> None:
+    """A `uv` that is a version manager's shim picks a Python from the folder it
+    is started in, before `--directory` can apply."""
+    bin_dir = _minimal_path_dir(tmp_path, with_uv=True)
+    (bin_dir / "uv").write_text('#!/bin/sh\npwd\necho "$@"\n', encoding="utf-8")
+    result = subprocess.run(
+        [str(_LAUNCHER), "status"],
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    started, args = result.stdout.splitlines()[0], result.stdout
+    assert started == "/"
+    assert str(tmp_path) in args, "the command is not sent back to the folder"
+
+
+def test_a_starting_folder_that_is_gone_is_not_an_error(tmp_path: Path) -> None:
+    bin_dir = _minimal_path_dir(tmp_path, with_uv=True)
+    (bin_dir / "rmdir").symlink_to(shutil.which("rmdir"))
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    result = subprocess.run(
+        [
+            shutil.which("bash"),
+            "-c",
+            'cd "$1" && rmdir "$1" && unset PWD && exec env -u PWD "$2" status',
+            "-",
+            str(gone),
+            str(_LAUNCHER),
+        ],
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "unbound" not in result.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -857,7 +1845,7 @@ def _compile(
     tmp_path: Path, path_arg: str, *, run_output: str, run_rc: int = 0
 ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
     bin_dir, log = _stubbed_path_dir(tmp_path)
-    for tool in ("cat", "tail"):
+    for tool in ("cat", "ls", "mkdir", "tail"):
         if not (bin_dir / tool).exists():
             (bin_dir / tool).symlink_to(shutil.which(tool))
     (tmp_path / "run-output").write_text(run_output, encoding="utf-8")
@@ -865,13 +1853,16 @@ def _compile(
         "#!/bin/sh\n"
         f'echo "uv $*" >> "{log}"\n'
         'case " $* " in\n'
+        # `init` sets the folder up, as the real one does.
+        '  *" athenaeum init --path "*) for a in "$@"; do last="$a"; done; '
+        'mkdir -p "$last/wiki/_schema" ;;\n'
         f'  *" athenaeum run "*) cat "{tmp_path / "run-output"}" >&2; exit {run_rc} ;;\n'
         '  *" athenaeum status "*) echo "Raw files pending:    2"; echo "Kill switch: on" ;;\n'
         "esac\n",
         encoding="utf-8",
     )
     home = tmp_path / "home"
-    (home / "knowledge").mkdir(parents=True)
+    (home / "knowledge" / "wiki" / "_schema").mkdir(parents=True)
     result = _run_launcher(
         "compile",
         "--path",
@@ -898,10 +1889,11 @@ def test_launcher_compile_runs_the_pinned_release_and_reports(
     )
     assert result.returncode == 0, result.stderr
     version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
-    assert calls[0] == (
-        f"uv run --no-project --python 3.13 --with athenaeum[mcp]=={version} "
-        f"athenaeum run --path {home}/knowledge --max-runtime 480 --wait 30"
-    )
+    guarded = "uv run --no-project --isolated --directory / --python 3.13"
+    assert calls[0].startswith(f"{guarded} --with athenaeum[mcp]=={version} sh -c "), calls[0]
+    assert calls[0].endswith(
+        f" athenaeum run --path {home}/knowledge --max-runtime 480 --wait 30"
+    ), calls[0]
     assert "Done: 3 created, 1 updated" in result.stdout
     assert "Raw files pending:    2" in result.stdout
     assert "heartbeat noise" not in result.stdout
@@ -910,7 +1902,9 @@ def test_launcher_compile_runs_the_pinned_release_and_reports(
 
 def test_launcher_compile_says_when_every_note_is_on_hold(tmp_path: Path) -> None:
     held = "INFO athenaeum.librarian [run:1] Nothing compiled: 2 raw file(s) found, all on hold."
-    result, _calls, _home = _compile(tmp_path, str(tmp_path), run_output=held + "\n")
+    store = tmp_path / "kb"
+    (store / "wiki" / "_schema").mkdir(parents=True)
+    result, _calls, _home = _compile(tmp_path, str(store), run_output=held + "\n")
     assert held in result.stdout
 
 
@@ -923,5 +1917,33 @@ def test_launcher_compile_passes_on_a_failure_and_its_reason(tmp_path: Path) -> 
     assert "claude CLI is not logged in" in result.stdout
     assert "exit code 1" in result.stdout
     # A configured folder that is missing is created first, then compiled.
-    assert " athenaeum init --path " in calls[0]
-    assert f"athenaeum run --path {tmp_path / 'kb'} " in calls[1]
+    init = next(i for i, c in enumerate(calls) if " athenaeum init --path " in c)
+    run = next(i for i, c in enumerate(calls) if f"athenaeum run --path {tmp_path / 'kb'} " in c)
+    assert init < run
+
+
+def test_compile_leaves_a_folder_that_is_not_a_store_and_says_what_to_run(
+    tmp_path: Path,
+) -> None:
+    install = _store_install(tmp_path, "x")
+    store = tmp_path / "it's mine"
+    _make(store, {"diary.md": "private\n"})
+    before = _tree(store)
+
+    result = install.run(
+        f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" compile --path {shlex.quote(str(store))}',
+        "compile",
+    )
+
+    assert result.returncode == 1
+    assert _tree(store) == before
+    assert "not set up" in result.stdout
+    # Claude reads this first, and `init` commits the user's files.
+    assert "do not run the next command without asking the user first" in result.stdout
+    assert shlex.split(result.stdout.splitlines()[-1]) == [
+        f"{install.plugin}/hooks/launcher.sh",
+        "init",
+        "--path",
+        str(store),
+    ]
+    assert not any(" athenaeum run " in call for call in install.calls())

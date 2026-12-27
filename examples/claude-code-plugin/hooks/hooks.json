@@ -1,5 +1,5 @@
 {
-  "description": "Wires the existing examples/claude-code/ recall hooks (unchanged, reused in place -- not copied, see README.md) plus two launcher-owned steps: a warm-up that keeps SessionStart fast on a first run before the pinned athenaeum release has been materialized through uv, and the decision-queue notice (athenaeum-claude-hook --session-start), run from that same pinned release so it needs no athenaeum on PATH.",
+  "description": "Every hook goes through hooks/launcher.sh. The ones that need athenaeum (session-start index, per-prompt recall, decision-queue notice) run it from the pinned release through uv, so none needs it on PATH; the two plain scripts are reused from examples/claude-code/, not copied. A hook that fails says so once per session and never blocks.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,18 +13,18 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/../claude-code/session-start-recall.sh\" 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --index-hook \"${CLAUDE_PLUGIN_ROOT}/../claude-code/session-start-recall.sh\" || true",
             "timeout": 60,
             "statusMessage": "Building knowledge index..."
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/../claude-code/wiki-context-inject.sh\" 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --shell-hook \"${CLAUDE_PLUGIN_ROOT}/../claude-code/wiki-context-inject.sh\" || true",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --session-start-hook 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --session-start-hook || true",
             "timeout": 5
           }
         ]
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/../claude-code/user-prompt-recall.sh\" 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --user-prompt-hook || true",
             "timeout": 15
           }
         ]
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/../claude-code/pre-compact-save.sh\" 2>/dev/null || true"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --shell-hook \"${CLAUDE_PLUGIN_ROOT}/../claude-code/pre-compact-save.sh\" || true"
           }
         ]
       }
