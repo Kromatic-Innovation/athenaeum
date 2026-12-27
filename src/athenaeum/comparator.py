@@ -222,9 +222,12 @@ from athenaeum.verdicts import (
 )
 
 if TYPE_CHECKING:
-    from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
-
-    from athenaeum.provider import LLMBackend
+    from athenaeum.provider import (
+        LLMBackend,
+        MessageParam,
+        TextBlockParam,
+        ThinkingConfigParam,
+    )
 
 log = logging.getLogger(__name__)
 

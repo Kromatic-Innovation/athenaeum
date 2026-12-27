@@ -77,7 +77,7 @@ from athenaeum.provider import (
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
+    from athenaeum.provider import MessageParam, TextBlockParam, ThinkingConfigParam
 
 log = logging.getLogger(__name__)
 

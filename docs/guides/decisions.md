@@ -116,8 +116,8 @@ re-deriving it from two different file formats.
 `athenaeum triage run` walks the queue once. Besides answering an item or
 leaving it to you, a researcher plugged into it may **recommend** an answer to a
 `merge`, `question` or `coordinate` item: a value, a confidence band (`high`,
-`medium` or `low`), a rationale and quotes from the pages it read. The
-researcher that ships recommends nothing.
+`medium` or `low`), a rationale and quotes from the pages it read. The default
+researcher recommends nothing; the page reader below does.
 
 The lane submits no answer for a `merge` item or for a fold question (a
 `question` with conflict type `duplicate`); it can only recommend on them.
@@ -151,6 +151,50 @@ on, or the researcher's version changes. Each new row also records the kind of
 item (such as `merge` or `question-contradiction`), the class of the answer
 (such as `reject`, `supersedes` or `apart`) and that version. Older rows read
 with these empty.
+
+### Turning on the page reader
+
+The page reader reads the pages an item names with a model and recommends an
+answer. It is off by default.
+
+```yaml
+triage:
+  researcher: page-reader    # default: deterministic
+  max_items_per_run: 50      # default
+  max_usd_per_run: 1.00      # default
+```
+
+`athenaeum triage run --researcher page-reader` turns it on for one run, and
+`--limit N` replaces the item limit. `--dry-run` calls no model and says how many
+items would be read, so `--dry-run --researcher page-reader` previews a run.
+
+**What it reads.** The default researcher still goes first, and the model is
+asked only about what it leaves: `merge`, `coordinate` and `question` items. It
+never sees an item that needs your authority, one set aside for a scheduled
+review, or an `audit` item. An item with a page that is gone, retired, marked as
+personal data or otherwise unusable is declined without a model call. The page
+text is sent to the provider as fenced data.
+
+**What it costs.** Up to one model call per item. The model is the `triage` knob
+(`models.triage` or `ATHENAEUM_TRIAGE_MODEL`); it defaults to the writer's
+model. The two limits above are checked before each call, so a run can pass the
+dollar limit by the cost of one call. The usual per-run and per-day
+[spend limits](../reference/configuration.md) apply too. With `claude-cli`,
+which bills nothing, the dollar limit counts what the same tokens would cost at
+API prices. Each run that calls a model writes one spend-ledger row with run
+type `triage`. A model with no price, or no usable client, means the run says so
+and uses the default researcher.
+
+**What the report says.** Items read, recommended, declined, failed, resolved
+and not reached, and the cost. An item not reached because of a limit stores
+nothing and is read by the next run. A failed call, an empty reply or a reply
+that is not valid counts as a failure for that item, stores nothing and is tried
+again next run.
+
+**What it will not do.** The page reader submits no answer; the default
+researcher still answers the `coordinate` items it can, as before. It runs only
+when you run `athenaeum triage run`, not from the nightly run. A change of
+model or prompt makes its stored results stale.
 
 ## I want to answer a contradiction question
 
@@ -242,6 +286,39 @@ A question is left alone, and still offered, when its pages cannot be read, when
 a folder looks incomplete (not mounted, empty or still syncing), when a file or
 page elsewhere could be the missing one, or when it has an answer that is not
 applied yet. If a page comes back, the question can be asked again.
+
+## When the note a question came from is gone
+
+An answer is normally written back to the note its question came from. If that
+note is gone by the time the answer is applied, the answer is held, and settled
+when the note has been [missing for a day](#when-a-folder-looks-half-synced).
+What happens then depends on what is left:
+
+| What is left | What happens |
+|---|---|
+| The question stored text from the note | That text and the answer go into intake as a new note (`re-ingested`) |
+| No stored text, but the answer says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`" | The answer goes into intake as a new note, and is listed as `carried over` |
+| The answer only makes sense with the note, such as `yes` or `keep_a` | Closed, and listed as not applied |
+| The answer asks for nothing: `dismiss`, `skip`, `not_a_conflict` with nothing after it, or `dismiss: <why>` on one line | Closed, and listed as not applied |
+| You changed `held` to `waived` on the answer's `**Write-back**` line | Archived; nothing is written |
+
+The new note is written once, under `raw/question-answers/`, and the next compile
+reads it like any other note. Its source is whoever answered: a person's answer
+is recorded as the person's, an agent's as the agent's, and one from an unknown
+answerer says so. `athenaeum ingest-answers` prints how many answers were carried
+over and names each one.
+
+An answer about a statement that could not be filed (`classification_failed`)
+does not wait a day, because its note is expected to be gone. Without stored
+text, an answer in words is carried over in the same way, and a one-word answer
+is counted as `unrecoverable`. For these questions the first word decides: an
+answer that opens with `dismiss`, `drop`, `skip`, `ignore`, `reject` or
+`not_a_person` is a dismissal, and anything after that word is not applied. To
+give an instruction, do not open with one of them.
+
+Answers that an earlier version already archived are not taken up again. Look for
+`**Write-back**: closed` in `wiki/_pending_questions_archive.md`, and give the
+instruction again if it still matters.
 
 ## When a folder looks half synced
 

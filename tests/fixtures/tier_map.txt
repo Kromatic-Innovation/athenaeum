@@ -175,6 +175,8 @@ contradictions 6 routines
 convergence 7 orchestration
 coordinate_coverage 7 orchestration
 corrections 6 routines
+corrections_envelope 0 foundation
+corrections_registry 4 records
 corrections_settings 1 settings
 decay_bucket 6 routines
 decay_sweep 6 routines
@@ -454,6 +456,8 @@ triage 7 orchestration
 triage_evidence 6 routines
 triage_kinds 6 routines
 triage_recommendations 4 records
+triage_researcher 6 routines
+triage_settings 1 settings
 trust_graph 0 foundation
 trust_policy 2 policy
 trust_policy_conformance 2 policy
@@ -471,6 +475,7 @@ verdicts 4 records
 viewer_corpus 5 recall
 viewer_static 0 foundation
 wiki_dedupe 6 routines
+wiki_index 6 routines
 wiki_write_guard 4 records
 witness_anchor 6 routines
 witness_attestation 4 records

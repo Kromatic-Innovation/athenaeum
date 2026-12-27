@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import librarian, search
 from athenaeum.pending_merges import (
     classify_write_kind,
     parse_pending_merges,
@@ -126,7 +126,7 @@ def test_session_end_hands_the_staleness_preview_the_stores(
         previews.append(args)
         return 0
 
-    monkeypatch.setattr(librarian, "_reindex_would_change", preview)
+    monkeypatch.setattr(search, "reindex_would_change", preview)
     librarian.session_end(
         store, config={}, dry_run=dry_run
     )

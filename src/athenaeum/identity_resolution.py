@@ -45,8 +45,8 @@ returns a bare :class:`~pathlib.Path`, not a fact record):
   :meth:`athenaeum.pii.ExcludedRecordIndex.all_by_identifier` — the
   ambiguity-PRESERVING accessor. Never ``by_identifier`` (first-match-wins),
   which would silently guess which of several people an address belongs to.
-- a registry handle resolves via :func:`athenaeum.corrections.load_registry`
-  + :func:`athenaeum.corrections._handle_matches` (both imported — they are
+- a registry handle resolves via :func:`athenaeum.corrections_registry.load_registry`
+  + :func:`athenaeum.corrections_registry.handle_matches` (both imported — they are
   the general registry primitives, not correction-specific).
 
 Either walk lands on zero, one, or several candidate uids, and the closed
@@ -232,19 +232,19 @@ def _registry_handle_matches(registry_entities: dict[str, Any], value: str) -> l
     Scans every source-handle key rather than one, since a handle-shaped
     query (D2(b)) is not told in advance which key it might be — a domain, a
     Slack channel, a LinkedIn URL. Uses
-    :func:`athenaeum.corrections._handle_matches`, the SAME exact-match
+    :func:`athenaeum.corrections_registry.handle_matches`, the SAME exact-match
     primitive :func:`athenaeum.corrections.resolve_target` uses, so this
     resolves identically to what a correction targeting the same handle
     would resolve to. Order is stable (key order in
     :data:`athenaeum.registry.SOURCE_HANDLE_KEYS`, then registry insertion
     order) and de-duplicated.
     """
-    from athenaeum import corrections
+    from athenaeum import corrections_registry
     from athenaeum.registry import SOURCE_HANDLE_KEYS
 
     matches: list[str] = []
     for key in SOURCE_HANDLE_KEYS:
-        for uid in corrections._handle_matches(registry_entities, key, value):
+        for uid in corrections_registry.handle_matches(registry_entities, key, value):
             if uid not in matches:
                 matches.append(uid)
     return matches
@@ -341,11 +341,11 @@ def _walk_email_fallback(
     batch caller load the registry and the sidecar once; ``None`` loads each
     on this call.
     """
-    from athenaeum import corrections
+    from athenaeum import corrections_registry
     from athenaeum.registry import lookup_body_email
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(store)
+        registry_entities = corrections_registry.load_registry(store)
     uids = _registry_handle_matches(registry_entities, value)
     if not uids:
         uids = lookup_body_email(store, value, sidecar_cache=body_email_cache)
@@ -1078,7 +1078,7 @@ def resolve_handle_query(
             exactly as built at `librarian.py`'s entity phase, unaffected by
             this parameter.
         registry_entities: The already-loaded ``registry.json`` entities
-            (:func:`athenaeum.corrections.load_registry`), for a caller
+            (:func:`athenaeum.corrections_registry.load_registry`), for a caller
             resolving many handles in one process (issue athenaeum#3786).
             ``None`` (the default) loads the registry on this call, as before.
         body_email_cache: A dict kept across calls in one read-only window, so
@@ -1092,7 +1092,7 @@ def resolve_handle_query(
     every call, strictly before any excluded-surface lookup — a prepared
     index changes only what a lookup costs, never what it is allowed to see.
     """
-    from athenaeum import corrections
+    from athenaeum import corrections_registry
 
     email_handle = _detect_email_handle(query)
     if email_handle is not None:
@@ -1170,7 +1170,7 @@ def resolve_handle_query(
         return None
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(store)
+        registry_entities = corrections_registry.load_registry(store)
     uids = _registry_handle_matches(registry_entities, stripped)
     if not uids:
         # Not handle-shaped: nothing in the registry matches this text, so it
@@ -1264,7 +1264,7 @@ def resolve_handles(
     that interleaves writes with this generator must start a new batch at
     that boundary.
     """
-    from athenaeum import corrections
+    from athenaeum import corrections_registry
     from athenaeum.storage import content_reader_for
 
     wiki = _wiki_of(store, wiki_store, location)
@@ -1278,7 +1278,7 @@ def resolve_handles(
         if excluded_index is None:
             excluded_index = prepare_excluded_index(store, config=config, cache_dir=cache_dir)
         if registry_entities is None:
-            registry_entities = corrections.load_registry(store)
+            registry_entities = corrections_registry.load_registry(store)
         if entity_index is None:
             entity_index = _batch_entity_index(
                 store if wiki_store is None else wiki_store, location, cache_dir, reader=reader

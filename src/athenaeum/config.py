@@ -845,10 +845,11 @@ search_backend: vector
 #   emails:
 #     - <you@example.com>
 
-# Person dedup join keys (issue athenaeum#269). The merge always dedups on the
+# Person dedup join keys (issue athenaeum#269). `dedupe persons` always compares the
 # generic ``google_contact`` field. Operators whose contacts carry the
 # same Google contact id under additional namespace-specific field names
-# can list those EXTRA field names here so the merge coalesces them too.
+# can list those EXTRA field names here: --find then compares each with the same
+# field on other pages, and the merge keeps them.
 # Unset = dedup on ``google_contact`` only. Keep no personal contact
 # namespace literal in source; only the operator's athenaeum.yaml carries it.
 # dedupe:

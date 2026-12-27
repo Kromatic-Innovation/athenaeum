@@ -5,7 +5,7 @@ A raise-protocol message is a record in the one conformance format, the
 envelope-first JSONL batch of ``docs/design/field-corrections.md`` §3
 (``docs/design/federation-raise-retract.md`` §6.1, §14 slice S2). This module
 adds record kinds to that format and nothing else: the envelope check is
-:func:`athenaeum.corrections.parse_batch_envelope` (its single definition of a
+:func:`athenaeum.corrections_envelope.parse_batch_envelope` (its single definition of a
 valid envelope and its one ``schema_version`` rule), and ids are validated with
 :func:`athenaeum.raise_projection.is_raise_id` and
 :func:`athenaeum.raise_projection.is_message_id`. There is no envelope, version
@@ -27,7 +27,7 @@ caller built wrongly.
 
 Pure: no file access, no git, no model call.
 
-Layering: L2. Imports :mod:`athenaeum.corrections` (L2),
+Layering: L2. Imports :mod:`athenaeum.corrections_envelope` (a pure leaf),
 :mod:`athenaeum.raise_projection` (L2) and the standard library; nothing above.
 """
 
@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from athenaeum.corrections import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
 from athenaeum.raise_projection import PROJECTED_KEYS, is_message_id, is_raise_id
 
 #: The retract reason codes (§6.1). A sentence about the source can quote it,

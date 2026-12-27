@@ -95,10 +95,10 @@ corrections,_update_parked_corrections,1
 corrections,default_corrections_ledger_path,1
 corrections,find_correction_batches,1
 corrections,load_parked_corrections,1
-corrections,load_registry,1
 corrections,previously_handed_off_refs,1
 corrections,run_correction_phase,1
 corrections,write_correction_handoff,1
+corrections_registry,load_registry,1
 decay_sweep,_apply_off_corpus_routing,1
 decay_sweep,_put_undo_copies,1
 decay_sweep,apply_sweep,1
@@ -197,7 +197,6 @@ intake_check,load_vocabulary,1
 intake_destination,resolve_destination,1
 layout_migrate,open_context,1
 layout_migrate,refuse_if_migration_pending,1
-librarian,_root_arg,3
 librarian,_write_never_ingest_holdouts,1
 librarian,_write_stuck_ledger,1
 mcp_server,_corpus_relative_saved_reply,1

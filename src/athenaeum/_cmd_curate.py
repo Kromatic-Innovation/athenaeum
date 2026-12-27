@@ -48,9 +48,11 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
     dedupe_sub = dedupe_parser.add_subparsers(dest="dedupe_target")
     dedupe_persons = dedupe_sub.add_parser(
         "persons",
-        help="Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / "
-        "exact-name match). Default --find prints a YAML report; "
-        "--apply consumes the report and merges.",
+        help="Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google "
+        "contact id, or exact name). --find prints a YAML report; --apply reads it and "
+        "merges the HIGH pairs. Pages that share an id but whose names only partly agree "
+        "are REVIEW, merged only with `approved: true` in the report; with no word in "
+        "common they are WRONG_ID, never merged.",
     )
     dedupe_persons.add_argument(
         "--find",
@@ -90,6 +92,12 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="Path to the YAML report to apply (default: stdin). --apply only.",
+    )
+    dedupe_persons.add_argument(
+        "--without-history",
+        action="store_true",
+        help="Apply although the pages cannot be read back from git history. The absorbed "
+        "pages are deleted and a value the merge does not keep is then gone. --apply only.",
     )
     _add_lock_args(dedupe_persons)
     dedupe_persons.set_defaults(func=cmd_dedupe)
@@ -154,6 +162,38 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Cosine similarity cutoff (default: 0.85)",
     )
     claims_parser.set_defaults(func=cmd_claims)
+
+
+def _no_way_back(repo: Any, pages: set[Path]) -> str | None:
+    """Why *pages* could not be read back from *repo* after a merge, or ``None``.
+
+    The merge deletes the absorbed page and names, but does not keep, a value that
+    differed. So each page of the report must be in the last commit as it is now
+    (athenaeum#4427). Anything git cannot answer counts as not committed.
+    """
+    from athenaeum.storage import HistoryError
+
+    go_on = "or pass --without-history to merge without a way back"
+    if repo is None:
+        return (
+            "the store has no git history, and a merge deletes the absorbed pages. "
+            f"Nothing was written. Make a copy of the store or put it under git, {go_on}."
+        )
+    existing = sorted(p for p in pages if _local_storage.probe(p).exists)
+    try:
+        # An ignored file is not reported as changed, so ask for the committed copy too.
+        unsaved = len(repo.uncommitted(existing))
+        if not unsaved:
+            unsaved = sum(repo.content_id_at(p, "HEAD") is None for p in existing)
+    except (HistoryError, ValueError):
+        unsaved = len(existing)
+    if not unsaved:
+        return None
+    return (
+        f"{unsaved} page(s) of the report are not committed as they are now, and a merge "
+        "deletes the absorbed pages. Nothing was written. Commit the store and run this "
+        f"again, {go_on}."
+    )
 
 
 @exit_when_compile_disabled("dedupe")
@@ -240,7 +280,11 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         if not _local_storage.probe(wiki_root).is_dir:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
-        from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
+        from athenaeum.config import (
+            resolve_google_contact_keys,
+            resolve_owner,
+            resolve_strong_identifier_keys,
+        )
         from athenaeum.storage import facade_for, load_config
 
         cfg = load_config(wiki_root.parent)
@@ -255,12 +299,17 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         # ``None`` means unset, so the engine keeps its own shipped default;
         # an explicit ``[]`` is passed through and taken literally.
         sid_keys = resolve_strong_identifier_keys(cfg)
-        pairs = (
-            find_duplicate_persons(find_store, owner=owner)
-            if sid_keys is None
-            else find_duplicate_persons(
-                find_store, owner=owner, strong_identifier_keys=sid_keys
-            )
+        find_kwargs: dict[str, Any] = (
+            {} if sid_keys is None else {"strong_identifier_keys": sid_keys}
+        )
+        # athenaeum#4427: the same wiring for the per-account Google-contact fields.
+        unlisted: dict[str, int] = {}
+        pairs = find_duplicate_persons(
+            find_store,
+            owner=owner,
+            google_contact_keys=resolve_google_contact_keys(cfg),
+            unlisted_google_keys=unlisted,
+            **find_kwargs,
         )
         report = pairs_to_yaml(pairs)
         if args.out:
@@ -268,6 +317,20 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             print(f"Wrote {len(pairs)} pair(s) → {args.out}", file=sys.stderr)
         else:
             sys.stdout.write(report)
+        # On stderr: stdout is the report.
+        for confidence, meaning in (
+            ("REVIEW", "pair(s) agree only partly by name or by id: a person decides"),
+            ("WRONG_ID", "pair(s) share an id but no word of the names: a possible wrong id"),
+        ):
+            count = sum(p.confidence == confidence for p in pairs)
+            if count:
+                print(f"{confidence}: {count} {meaning}", file=sys.stderr)
+        for key, count in sorted(unlisted.items()):
+            print(
+                f"note: {count} person page(s) carry {key}, which dedupe.google_contact_keys "
+                "does not list, so its ids were not compared",
+                file=sys.stderr,
+            )
         return 0
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
@@ -297,6 +360,20 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
+        if not getattr(args, "without_history", False):
+            from athenaeum.storage import repository
+
+            pages = {
+                wiki_root / recorded  # an absolute path stays as it is
+                for pair in pairs
+                for recorded in (pair.canonical_path, pair.absorbed_path)
+                if recorded
+            }
+            # The repository that holds the wiki itself: it can be nested in the store's.
+            refusal = _no_way_back(repository(wiki_root), pages)
+            if refusal is not None:
+                print(f"error: {refusal}", file=sys.stderr)
+                return 1
         gc_keys = resolve_google_contact_keys(cfg)
         # Owner is resolved on the APPLY path too, not just --find: it arms
         # the owner-address guard in the merge (issue athenaeum#1739). Without it
@@ -338,6 +415,26 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     # Key and count only — the dropped value is the operator's own address.
     for key, count in sorted(merge_report.owner_addresses_dropped.items()):
         print(f"owner_addresses_dropped[{key}]={count}")
+    for label, held in (
+        ("needs_review", merge_report.needs_review),
+        ("possible_wrong_id", merge_report.possible_wrong_ids),
+        ("changed_since_report", merge_report.stale),
+    ):
+        if held:
+            print(f"{label}={len(held)}")
+        for pair_text in held:
+            print(f"  not merged ({label}): {pair_text}", file=sys.stderr)
+    if merge_report.fields_not_kept:
+        # Names and counts: a value can be private.
+        fields = ", ".join(f"{k}={n}" for k, n in sorted(merge_report.fields_not_kept.items()))
+        where = "not kept" if getattr(args, "without_history", False) else "left in git history"
+        print(f"fields that differed, {where}: {fields}")
+    if merge_report.missing_canonical:
+        print(
+            "note: a surviving page of the report is gone, as when it was merged into a "
+            "third page; run --find again and apply the new report",
+            file=sys.stderr,
+        )
     for err in merge_report.errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     return 0 if not merge_report.errors else 1

@@ -137,11 +137,13 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
     ) -> None:
         """After a failed compile the index manifest agrees with raw intake:
         nothing is left pending for a reindex."""
+        from athenaeum import search
+
         knowledge, cache = self._seed(tmp_path)
         store = facade_for(knowledge)
 
         def pending() -> int | None:
-            return lib._reindex_would_change(
+            return search.reindex_would_change(
                 store, cache_dir=cache, config=lib.load_config(knowledge), backend="fts5"
             )
 

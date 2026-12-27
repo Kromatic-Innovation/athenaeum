@@ -18,7 +18,14 @@ import re
 from pathlib import Path
 
 from athenaeum import config as athenaeum_config
-from athenaeum import query_topics, reasoning_tiers, resolutions, rule_proposals, tiers
+from athenaeum import (
+    query_topics,
+    reasoning_tiers,
+    resolutions,
+    rule_proposals,
+    tiers,
+    triage_researcher,
+)
 
 _DOC = Path(__file__).resolve().parent.parent / "docs" / "reference" / "configuration.md"
 
@@ -34,6 +41,7 @@ _CODE_DEFAULTS: dict[str, str] = {
     "reasoning_t1": reasoning_tiers.DEFAULT_T1_MODEL,
     "reasoning_t2": reasoning_tiers.DEFAULT_T2_MODEL,
     "rule_proposals": rule_proposals.DEFAULT_RULE_PROPOSALS_MODEL,
+    "triage": triage_researcher.DEFAULT_TRIAGE_MODEL,
 }
 
 # Matches a Models-table row: `| <Label> | <env cell> | `models.<knob>`

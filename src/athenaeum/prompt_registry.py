@@ -278,6 +278,9 @@ _META_ROWS: list[tuple[str, str, str, int, bool]] = [
         2048,
         False,
     ),
+    # athenaeum#4355: the triage page reader. A new knob, ``triage``, whose
+    # model defaults to the write tier's. No cache_control breakpoint.
+    ("triage_researcher.triage_system", "TRIAGE_SYSTEM", "triage", 6144, False),
 ]
 
 PROMPT_META: dict[str, PromptMeta] = {

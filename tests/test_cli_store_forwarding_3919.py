@@ -12,6 +12,7 @@ did before (``_cli_shared.read_store``).
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -126,12 +127,20 @@ def test_dedupe_persons_find_hands_its_reader_the_roots_store(
     assert Path(handed._knowledge_root) == root.resolve()
 
 
+def _commit_store(root: Path) -> None:
+    """``dedupe persons --apply`` merges only pages that git can give back (athenaeum#4427)."""
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "s"]):
+        subprocess.run(["git", *who, *argv], cwd=root, check=True, capture_output=True)
+
+
 def test_dedupe_persons_apply_hands_the_merge_the_roots_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _root(tmp_path)
     pairs = tmp_path / "pairs.yaml"
     pairs.write_text("[]\n")
+    _commit_store(root)
     seen = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
     assert _persons(root, root / "wiki", ["--apply", "--from", str(pairs)]) == 0
     assert len(seen) == 1

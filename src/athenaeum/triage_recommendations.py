@@ -109,6 +109,33 @@ class TriageDecline:
     basis: tuple[str, ...] = ()
 
 
+class TriageNotReached(Exception):
+    """A limit was met before this item was read; the next pass reads it.
+
+    Raised by a researcher (athenaeum#4355). Nothing is stored. ``reason`` is a
+    short code naming the limit.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class TriageWouldRead(Exception):
+    """A preview run: the item would be read by a model. Nothing was called."""
+
+
+class TriageReadFailed(Exception):
+    """Reading this item gave no usable result. Nothing is stored.
+
+    ``reason`` is a short code, never page or reply text.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def reason_code(reason: str) -> str:
     """*reason* when it is a code, else :data:`REASON_OTHER`."""
     return reason if _REASON_CODE.fullmatch(reason) else REASON_OTHER

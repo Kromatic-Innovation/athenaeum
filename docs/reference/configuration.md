@@ -23,6 +23,7 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 | Reasoning tier 1 | `ATHENAEUM_REASONING_T1_MODEL` | `models.reasoning_t1` | `claude-haiku-4-5-20251001` | First-pass model for the reasoning-tier chain. |
 | Reasoning tier 2 | `ATHENAEUM_REASONING_T2_MODEL` | `models.reasoning_t2` | `claude-opus-4-8` | Escalation model for the reasoning-tier chain. |
 | Rule proposals | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `models.rule_proposals` | `claude-opus-4-8` | Rule-proposal drafting call. |
+| Triage page reader | `ATHENAEUM_TRIAGE_MODEL` | `models.triage` | `claude-sonnet-5` | `athenaeum triage run` with `triage.researcher: page-reader`. |
 
 ## `access`
 
@@ -395,8 +396,8 @@ are ignored (the built-in default for that type applies, if any).
 
 Resolve extra Google-contact dedup join-key field-names.
 
-The dedupe merge always treats the generic ``google_contact`` frontmatter
-field as a join/merge key. Some operators carry the same Google contact id
+``dedupe persons`` always compares the generic ``google_contact``
+frontmatter field, and the merge keeps it. Some operators carry the same Google contact id
 under additional namespace-specific field names (e.g. a separate field per
 Google Workspace account). Those EXTRA field names are operator-specific
 and must never be hardcoded in shipped source -- they come entirely from
@@ -406,6 +407,11 @@ dedupe:
   google_contact_keys:
     - google_contact_<namespace>
 ```
+
+``dedupe persons --find`` compares each listed field with the same field on
+other pages, never one account's field with another's or with the generic
+one, and names the ``google_contact_*`` fields it saw that are not listed.
+``--apply`` keeps the listed fields on the merged page.
 
 Returns the configured list of extra field names (the base
 ``google_contact`` key is implicit and not included here). Returns an
@@ -6707,6 +6713,48 @@ field rule whose target is not sensitive, a ``to`` of several names)
 and each raises ``StorageConfigError``. Records already on disk are read
 through a rule without being moved.
 
+## `triage`
+
+### `resolve_triage_max_items_per_run`
+
+- **YAML path:** `triage.max_items_per_run`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `50`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.max_items_per_run``: the most items one run reads.
+
+Default 50. ``0`` reads nothing. Anything that is not a whole number of
+zero or more raises ``ValueError``.
+
+### `resolve_triage_max_usd_per_run`
+
+- **YAML path:** `triage.max_usd_per_run`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `1.0`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.max_usd_per_run``: the dollar limit of one run.
+
+Default 1.00. ``0`` reads nothing. Anything that is not a finite number of
+zero or more raises ``ValueError``.
+
+### `resolve_triage_researcher`
+
+- **YAML path:** `triage.researcher`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `'deterministic'`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.researcher``: who ``athenaeum triage run`` asks.
+
+``deterministic``, the default, makes no model call. ``page-reader`` reads
+the pages an item names with a model and recommends an answer. Any other
+value raises ``ValueError``.
+
 ## `trust_policy`
 
 ### `resolve_trust_policy_mode`
@@ -6937,6 +6985,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TOPIC_MAX_TOKENS` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_THINKING` | `src/athenaeum/query_topics.py` |
+| `ATHENAEUM_TRIAGE_MAX_TOKENS` | `src/athenaeum/triage_researcher.py` |
+| `ATHENAEUM_TRIAGE_MODEL` | `src/athenaeum/triage_researcher.py` |
+| `ATHENAEUM_TRIAGE_THINKING` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
