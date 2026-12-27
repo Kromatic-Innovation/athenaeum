@@ -173,9 +173,9 @@ class PageReader:
         return self.usage.notional_cost_usd
 
     @property
-    def billing_mode(self) -> str:
-        subscription = spend.ledger_provider(self._provider) == spend.PROVIDER_CLAUDE_CLI
-        return spend.BILLING_MODE_SUBSCRIPTION if subscription else spend.BILLING_MODE_API
+    def cost_billed(self) -> bool:
+        """False on ``claude-cli``, whose subscription covers the tokens."""
+        return spend.ledger_provider(self._provider) != spend.PROVIDER_CLAUDE_CLI
 
     def __call__(
         self, item: dict[str, Any], store: StorageFacade, *, config: dict[str, Any] | None = None

@@ -118,7 +118,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         + (" [dry-run]" if args.dry_run else "")
     )
     read = "would be read" if args.dry_run else "read"
-    notional = " at API prices, not billed" if report.billing_mode == "subscription" else ""
+    notional = " at API prices, not billed" if report.cost_billed is False else ""
     print(
         f"page reader: {report.items_read} {read}, "
         f"{report.competence_recommended} recommended, "

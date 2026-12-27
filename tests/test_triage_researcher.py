@@ -281,7 +281,7 @@ def test_off_by_default_constructs_no_client(
     report = triage_cli(root, capsys)
 
     assert actions(report) == ["escalated", "escalated", "escalated", "escalated", "escalated"]
-    assert report["items_read"] == 0 and report["billing_mode"] is None
+    assert report["items_read"] == 0 and report["cost_billed"] is None
     assert read_recommendations(kstore) == [] and ledger_rows() == []
 
 
@@ -410,7 +410,7 @@ def test_on_claude_cli_the_dollar_limit_counts_the_api_price(
     report = triage_cli(root, capsys)
 
     assert report["items_read"] == 2 and report["competence_not_reached"] == 3
-    assert report["billing_mode"] == "subscription"
+    assert report["cost_billed"] is False
     assert report["cost_usd"] == pytest.approx(0.9)
     [row] = ledger_rows()
     assert row["estimated_cost_usd"] == 0.0 and row["notional_usd"] == pytest.approx(0.9)

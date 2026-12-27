@@ -743,8 +743,8 @@ class TriageReport:
     items_read: int = 0
     #: The cost of this pass's model calls at API prices.
     cost_usd: float = 0.0
-    #: ``api`` (billed) or ``subscription`` (not billed); ``None`` with no model.
-    billing_mode: str | None = None
+    #: Whether that cost is billed (not on ``claude-cli``); ``None`` with no model.
+    cost_billed: bool | None = None
 
     @property
     def prepared_by_routing(self) -> dict[str, int]:
@@ -859,7 +859,7 @@ class TriageReport:
             "competence_would_read": self.competence_would_read,
             "items_read": self.items_read,
             "cost_usd": round(self.cost_usd, 6),
-            "billing_mode": self.billing_mode,
+            "cost_billed": self.cost_billed,
             "quotes_dropped": self.quotes_dropped,
             "answer_check_failed": self.answer_check_failed,
             "total": len(self.outcomes),
@@ -1197,7 +1197,7 @@ def run_triage(
     for a hand-built item dict in a test that omits it.
 
     A researcher that calls a model may carry ``items_read``, ``cost_usd`` and
-    ``billing_mode``, which are copied to the report, and ``finish``, which is
+    ``cost_billed``, which are copied to the report, and ``finish``, which is
     called when the pass ends, however it ends (athenaeum#4355).
     """
     finish = getattr(researcher, "finish", None)
@@ -1208,7 +1208,7 @@ def run_triage(
             finish()
     report.items_read = getattr(researcher, "items_read", 0)
     report.cost_usd = getattr(researcher, "cost_usd", 0.0)
-    report.billing_mode = getattr(researcher, "billing_mode", None)
+    report.cost_billed = getattr(researcher, "cost_billed", None)
     return report
 
 
