@@ -5842,7 +5842,7 @@ def create_server(
 
         ``recall`` can find the note before the next compile, marked
         ``[uncompiled]``; a later compile run writes it into a wiki page. With
-        the ``keyword`` backend, or with its folder removed from
+        the ``keyword`` backend, or with its folder taken out of
         ``recall.extra_intake_roots``, ``recall`` finds it only after that.
 
         Args:
