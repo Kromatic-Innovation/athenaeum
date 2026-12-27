@@ -237,7 +237,12 @@ def test_bearer_token_replaces_the_placeholder_key(fake: FakeServer, proxy: Any)
     assert seen["authorization"] == "Bearer fake-access-1"
     assert "x-api-key" not in seen
     assert seen["anthropic-beta"] == "some-beta,oauth-2025-04-20"
-    assert fake.exchange_betas == ["oauth-2025-04-20,oidc-federation-2026-04-01"]
+    # Asserted one by one: joined in one literal, the secret scan reads them as a key.
+    assert len(fake.exchange_betas) == 1
+    betas = fake.exchange_betas[0].split(",")
+    assert len(betas) == 2
+    assert "oauth-2025-04-20" in betas
+    assert "oidc-federation-2026-04-01" in betas
     assert fake.exchanges[0] == {
         "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
         "assertion": "fake-identity-1",
