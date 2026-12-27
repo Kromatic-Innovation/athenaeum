@@ -287,6 +287,39 @@ a folder looks incomplete (not mounted, empty or still syncing), when a file or
 page elsewhere could be the missing one, or when it has an answer that is not
 applied yet. If a page comes back, the question can be asked again.
 
+## When the note a question came from is gone
+
+An answer is normally written back to the note its question came from. If that
+note is gone by the time the answer is applied, the answer is held, and settled
+when the note has been [missing for a day](#when-a-folder-looks-half-synced).
+What happens then depends on what is left:
+
+| What is left | What happens |
+|---|---|
+| The question stored text from the note | That text and the answer go into intake as a new note (`re-ingested`) |
+| No stored text, but the answer says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`" | The answer goes into intake as a new note, and is listed as `carried over` |
+| The answer only makes sense with the note, such as `yes` or `keep_a` | Closed, and listed as not applied |
+| The answer asks for nothing: `dismiss`, `skip`, `not_a_conflict` with nothing after it, or `dismiss: <why>` on one line | Closed, and listed as not applied |
+| You changed `held` to `waived` on the answer's `**Write-back**` line | Archived; nothing is written |
+
+The new note is written once, under `raw/question-answers/`, and the next compile
+reads it like any other note. Its source is whoever answered: a person's answer
+is recorded as the person's, an agent's as the agent's, and one from an unknown
+answerer says so. `athenaeum ingest-answers` prints how many answers were carried
+over and names each one.
+
+An answer about a statement that could not be filed (`classification_failed`)
+does not wait a day, because its note is expected to be gone. Without stored
+text, an answer in words is carried over in the same way, and a one-word answer
+is counted as `unrecoverable`. For these questions the first word decides: an
+answer that opens with `dismiss`, `drop`, `skip`, `ignore`, `reject` or
+`not_a_person` is a dismissal, and anything after that word is not applied. To
+give an instruction, do not open with one of them.
+
+Answers that an earlier version already archived are not taken up again. Look for
+`**Write-back**: closed` in `wiki/_pending_questions_archive.md`, and give the
+instruction again if it still matters.
+
 ## When a folder looks half synced
 
 An answer about a lost note or a missing page, and a merge question whose pages

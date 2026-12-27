@@ -251,7 +251,6 @@ from athenaeum.merge import (
 )
 from athenaeum.models import (
     ACCESS_LEVELS,
-    RETIRED_STATUS,
     AutoMemoryFile,
     ContentReader,
     EntityAction,
@@ -268,7 +267,6 @@ from athenaeum.models import (
     configure_model_rates,
     parse_access,
     parse_frontmatter,
-    parse_frontmatter_selective,
     render_frontmatter,
     reset_blank_identity_pages,
 )
@@ -389,6 +387,7 @@ from athenaeum.sensitivity_routing import (
     refuse_unrouted_value_classes,
 )
 from athenaeum.storage import (
+    MISSING,
     STORE_RAW_DIRNAME,
     BackendError,
     DiscardedPlacement,
@@ -396,6 +395,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageConfigError,
     StorageTargetError,
+    compile_wiki,
     content_reader_for,
     discard_counts,
     discarded_page_types,
@@ -411,6 +411,7 @@ from athenaeum.storage import (
     reset_vault_page_counts,
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
+    root_arg,
     vault_page_counts,
 )
 from athenaeum.storage import local as _storage_local
@@ -455,6 +456,7 @@ from athenaeum.tiers import (
     type_guidance_state,
     unwritten_claim_escalation,
 )
+from athenaeum.wiki_index import rebuild_index
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
 
 log = logging.getLogger(__name__)
@@ -473,51 +475,6 @@ _STORAGE_REFUSALS = (
     _storage.ConflictError,
     _storage_local.LocalRefusal,
 )
-
-#: The default of a converted public parameter, so a call that passes nothing is told
-#: apart from one that passes ``None`` (athenaeum#3917).
-_MISSING: Any = object()
-
-
-def _root_arg(
-    store: Any, kind: str, *, default: Any = _MISSING, location: str | None = None
-) -> Any:
-    """The directory of *store* that a converted root parameter stands for (athenaeum#3917).
-
-    *store* is the converted parameter: an open store. The directory comes back from the
-    store's :meth:`~athenaeum.storage.StorageFacade.directory`, so the function's
-    path-based body runs on the directory the old *kind* parameter (``knowledge_root``,
-    ``wiki_root`` or ``raw_root``) named. With no argument given, *default* (the old
-    parameter's default) is returned when there is one; otherwise ``TypeError`` is raised.
-    A folder raises ``TypeError`` too (athenaeum#3919): pass the store, and a surface as
-    *location*.
-
-    *location* names the store's location for a ``wiki_root`` or ``raw_root`` (a
-    surface; ``None`` is the default location).
-    """
-    if store is _MISSING:
-        store = None
-    if store is None:
-        if default is not _MISSING:
-            return default
-        raise TypeError("a store is required (athenaeum#3940)")
-    if not isinstance(store, _storage.StorageFacade):
-        raise TypeError(
-            f"{kind} takes the open store, not {type(store).__name__} {store!r}: open the "
-            "knowledge root with storage.facade_for and name a surface with location= "
-            "(athenaeum#3919)"
-        )
-    if kind == "knowledge_root":
-        # No location here, unlike the wiki/raw branches below: a knowledge root is the
-        # store's root, and ``directory()`` with no namespace refuses one.
-        return store.directory()
-    located = _storage.DEFAULT_ADAPTER_NAME if location is None else location
-    if kind == "wiki_root":
-        return store.directory("wiki", location=located)
-    if kind == "raw_root":
-        return store.directory("raw", location=located)
-    raise ValueError(f"kind must be knowledge_root, wiki_root or raw_root, not {kind!r}")
-
 
 #: The locations a store alone stands for: a surface's root needs its directory passed.
 _DEFAULT_LOCATIONS = (None, _storage.DEFAULT_ADAPTER_NAME)
@@ -577,7 +534,7 @@ def _batch_knowledge_scope(
     """
     from athenaeum.store_decisions import open_store_scope
 
-    wiki_parent = Path(_root_arg(wiki.store, "wiki_root", location=wiki.location)).parent
+    wiki_parent = Path(root_arg(wiki.store, "wiki_root", location=wiki.location)).parent
     probe = _storage.local.probe
     if probe(wiki_parent).resolved == probe(ctx.knowledge_root).resolved:
         yield scope
@@ -649,12 +606,12 @@ def _wiki_store(ctx: Any) -> Any:
 
 
 def _require(function: str, **given: Any) -> None:
-    """Raise ``TypeError`` as Python does for a required argument left at ``_MISSING``.
+    """Raise ``TypeError`` as Python does for a required argument left at ``MISSING``.
 
-    A parameter after a converted one gets the ``_MISSING`` default so the old call
+    A parameter after a converted one gets the ``MISSING`` default so the old call
     forms (the root passed by its old keyword) keep working (athenaeum#3917).
     """
-    missing = [name for name, value in given.items() if value is _MISSING]
+    missing = [name for name, value in given.items() if value is MISSING]
     if missing:
         names = ", ".join(repr(name) for name in missing)
         raise TypeError(f"{function}() missing required argument(s): {names}")
@@ -1104,71 +1061,6 @@ FALLBACK_TAGS = [
 # ``from athenaeum.librarian import ...`` call sites all keep working.
 
 
-def rebuild_index(
-    store: _storage.StorageFacade = _MISSING,
-    *,
-    config: dict[str, Any] | None = None,
-    location: str | None = None,
-) -> None:
-    """Rebuild _index.md from all entity pages in the wiki."""
-    wiki_root = _root_arg(store, "wiki_root", location=location)
-    from datetime import date
-
-    by_type: dict[str, list[tuple[str, str, str]]] = {}
-    for _listed in _storage.dir_view(wiki_root).files.list(
-        "", recursive=False, pattern="*.md"
-    ):
-        fpath = wiki_root / _listed.key.name
-        if fpath.name.startswith("_"):
-            continue
-        try:
-            text = _read_text(fpath)
-        except (OSError, UnicodeDecodeError):
-            continue
-        # Issue athenaeum#2178: only uid/name/type feed this scan (unlike
-        # EntityIndex, this reads meta["type"] directly rather than through
-        # resolve_page_type, so "metadata" is deliberately not requested) --
-        # a selective parse skips constructing every other frontmatter key.
-        meta, _ = parse_frontmatter_selective(text, {"uid", "name", "type", "status"})
-        if not meta or not meta.get("name"):
-            continue
-        # Issue athenaeum#3560: a reversibly retired page leaves the index.
-        if meta.get("status") == RETIRED_STATUS:
-            continue
-        etype = str(meta.get("type", "unknown"))
-        uid = str(meta.get("uid", ""))
-        name = str(meta.get("name", fpath.stem))
-        by_type.setdefault(etype, []).append((name, uid, fpath.name))
-
-    lines = [
-        "# Knowledge Wiki Index",
-        "",
-        "Auto-maintained by the knowledge librarian. Lists all entity pages",
-        "grouped by type.",
-        "",
-        f"_Last updated: {date.today().isoformat()}_",
-        f"_Total entities: {sum(len(v) for v in by_type.values())}_",
-        "",
-    ]
-    for etype in sorted(by_type.keys()):
-        lines.append(f"## {etype.title()}")
-        lines.append("")
-        for name, uid, filename in sorted(by_type[etype], key=lambda x: x[0].lower()):
-            label = f"`{uid}` " if uid else ""
-            lines.append(f"- {label}[{name}]({filename})")
-        lines.append("")
-
-    from athenaeum.store_decisions import open_store_scope
-
-    # The run-level file write is gated by the open store of the knowledge root, the
-    # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(wiki_root.parent, config):
-        _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
-    log.info(
-        "Rebuilt _index.md with %d entities", sum(len(v) for v in by_type.values())
-    )
-
-
 @dataclass
 class SurfaceSyncState:
     """Per-surface git sync bookkeeping for one run (design note §4.5 R2,
@@ -1236,7 +1128,7 @@ def _surface_sync_repos(
     is recorded (and logged), never swallowed silently. *for_push* drops
     read-only mounts (athenaeum#2621: pulled, never pushed)."""
     try:
-        knowledge_root = _root_arg(knowledge_store, "knowledge_root")
+        knowledge_root = root_arg(knowledge_store, "knowledge_root")
         store = open_history_store(config, knowledge_root)
         return store.push_repos() if for_push else store.sync_repos()
     except Exception as exc:  # noqa: BLE001 — recorded in the run summary below
@@ -1257,7 +1149,7 @@ def _capture_surface_heads(
 
 
 def pull_read_only_surfaces(
-    store: _storage.StorageFacade = _MISSING,
+    store: _storage.StorageFacade = MISSING,
     config: dict | None = None,
 ) -> dict[str, bool]:
     """Pull every read-only mount that is its own git repository (athenaeum#2621).
@@ -1269,7 +1161,7 @@ def pull_read_only_surfaces(
     disk, so the index build that follows still serves it. A deployment with no
     read-only surface returns ``{}``.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     if config is None:
         config = load_config(knowledge_root)
     try:
@@ -1312,7 +1204,7 @@ def _maybe_pull_before_run(
     its own git repository with a remote is pulled the same way, and each
     outcome (including a failure) is recorded per surface on *surface_sync*.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     if not pull_before_run or dry_run:
         return
     # athenaeum#2935: a repository whose store declares ``sync.mode: integrate``
@@ -1382,7 +1274,7 @@ def _push_after_run(
     A run that never opted in stays silent — the default is off, and logging a
     skip on every non-opted-in run would be pure noise.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     if not push_after_run:
         return
     if dry_run:
@@ -1559,7 +1451,7 @@ def _settings_with_held_filing(
     keeps the settings as planned: its held pages are still held and kept, only
     no decision is filed.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     try:
         from dataclasses import replace
 
@@ -1608,7 +1500,7 @@ def _filing_checks_after_push(
     Runs after the push has been recorded and cannot change it: a failure here is a
     ``filing-checks`` row in the run summary and nothing else.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     if not outcome.ok:
         return
     try:
@@ -1654,7 +1546,7 @@ def _integrate_push(
     repository whose last push was contended is still ahead of its remote, and the
     next run must integrate and push it.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     handled: set[Path] = set()
     for plan in _integrate_plans(store, config, surface_sync):
         handled.add(_resolved(plan.repo))
@@ -1969,8 +1861,8 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
 def tier0_handle_upsert(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StorageFacade = _MISSING,
-    valid_types: list[str] = _MISSING,
+    store: _storage.StorageFacade = MISSING,
+    valid_types: list[str] = MISSING,
     dry_run: bool = False,
     *,
     person_registry: "PersonRegistry | None" = None,
@@ -2204,7 +2096,7 @@ def tier0_handle_upsert(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
+        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2216,7 +2108,7 @@ def tier0_handle_upsert(
 
 def tier0_bounce_mark(
     raw: RawFile,
-    store: _storage.StorageFacade = _MISSING,
+    store: _storage.StorageFacade = MISSING,
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     excluded_index: ExcludedRecordIndex | None = None,
@@ -2301,7 +2193,7 @@ def tier0_bounce_mark(
 def tier0_bounce_verdict_mark(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StorageFacade = _MISSING,
+    store: _storage.StorageFacade = MISSING,
     dry_run: bool = False,
     *,
     config: dict[str, object] | None = None,
@@ -2486,7 +2378,7 @@ def tier0_bounce_verdict_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
+        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2499,7 +2391,7 @@ def tier0_bounce_verdict_mark(
 def tier0_do_not_email_mark(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StorageFacade = _MISSING,
+    store: _storage.StorageFacade = MISSING,
     dry_run: bool = False,
     *,
     config: dict[str, object] | None = None,
@@ -2665,7 +2557,7 @@ def tier0_do_not_email_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, _root_arg(store, "knowledge_root"), config, op="tier-0 page update"
+        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
     _write_page_text(
@@ -2911,7 +2803,7 @@ def _record_correspondent_contact(
         return
     identity_store = knowledge_store if knowledge_store is not None else store
     try:
-        _root_arg(identity_store, "knowledge_root")
+        root_arg(identity_store, "knowledge_root")
     except Exception:  # fail-open: a refused argument records nothing
         log.warning(
             "  Could not resolve the knowledge root for %s; correspondent address "
@@ -3136,27 +3028,6 @@ def _record_correspondent_contact(
         )
 
 
-def _compile_wiki(store: Any, wiki_location: str | None) -> tuple[_storage.Resolved, Path, Path]:
-    """The wiki a per-file compile writes, its folder, and the knowledge root.
-
-    *store* is the open store of the knowledge root and *wiki_location* one of its
-    locations (``None``: the default one). A folder is refused (athenaeum#3919): the
-    compile reads the knowledge root and writes the wiki through one store.
-    """
-    if not isinstance(store, _storage.StorageFacade):
-        raise TypeError(
-            f"store must be an open StorageFacade, not {type(store).__name__}: open the "
-            "knowledge root with athenaeum.storage.open_facade and name a surface with "
-            "wiki_location (athenaeum#3919)"
-        )
-    wiki = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
-    return (
-        wiki,
-        _root_arg(store, "wiki_root", location=wiki_location),
-        _root_arg(store, "knowledge_root"),
-    )
-
-
 def _compile_root(ctx: Any) -> Path:
     """The folder of the store whose location is the run's wiki.
 
@@ -3235,9 +3106,9 @@ def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         from athenaeum.store_decisions import open_store_scope
 
         given = signature.bind(*args, **kwargs).arguments
-        store: Any = given.get("store")  # _compile_wiki refuses anything but a store
+        store: Any = given.get("store")  # compile_wiki refuses anything but a store
         location = given.get("wiki_location")
-        root = _compile_wiki(store, location)[2]
+        root = compile_wiki(store, location)[2]
         config = given.get("config")
         if config is None:
             config = load_config(root)
@@ -3318,7 +3189,7 @@ def _apply_tier3_results(
     :func:`~athenaeum.pii.record_observed_contact_value` documents; it never
     disables the recording itself.
     """
-    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
         for _, _pending_content in pending_updates:
@@ -3807,11 +3678,11 @@ def tier0_marks(
 def process_one(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StorageFacade = _MISSING,
-    client: LLMBackend | None = _MISSING,
-    valid_types: list[str] = _MISSING,
-    valid_tags: list[str] = _MISSING,
-    valid_access: list[str] = _MISSING,
+    store: _storage.StorageFacade = MISSING,
+    client: LLMBackend | None = MISSING,
+    valid_types: list[str] = MISSING,
+    valid_tags: list[str] = MISSING,
+    valid_access: list[str] = MISSING,
     dry_run: bool = False,
     usage: TokenUsage | None = None,
     config: dict[str, object] | None = None,
@@ -3912,7 +3783,7 @@ def process_one(
         valid_tags=valid_tags,
         valid_access=valid_access,
     )
-    _wres, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
 
@@ -4779,7 +4650,7 @@ def _write_cluster_report_and_prune(
     resolved_config: dict[str, object] | None,
 ) -> None:
     """Write *clusters* to the canonical report and prune old rotations (athenaeum#311)."""
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     from athenaeum.store_decisions import open_store_scope
 
     # The report write and the rotation prune are gated by the open store (athenaeum#3863).
@@ -4842,7 +4713,7 @@ def _run_cluster_pass(
     report. ``None`` (the default) preserves the whole-corpus behaviour
     byte-for-byte.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     if not auto_memory_files:
         return None
 
@@ -5115,7 +4986,7 @@ def _compile_auto_memory(
     double-count the same files. ``None`` (the default) skips it entirely.
 
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     live_delta_enabled = not full_compile_due
     delta_eligible = (
         not dry_run
@@ -5216,7 +5087,7 @@ def _run_retire(
     through to :func:`~athenaeum.retire.run_retire_pass` -- ``None`` resolves
     there via config (default on).
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     from athenaeum.retire import run_retire_pass
     from athenaeum.store_decisions import open_store_scope
 
@@ -5257,7 +5128,7 @@ def _run_reresolve_pass(
     when ``client`` is ``None`` (offline → leave blocks raw, re-resolvable).
     Failures are swallowed: a re-resolve hiccup must never block the run.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     from athenaeum.tiers import reresolve_open_questions
 
     pending_path = knowledge_root / "wiki" / "_pending_questions.md"
@@ -6178,7 +6049,7 @@ def _load_quarantine_candidates(
     Mirrors :func:`_load_stuck_ledger`: a corrupt ledger must never wedge a
     run — a parse error is treated as "no violations known", so at worst a
     genuinely-over-bound file gets one more run before it quarantines."""
-    wiki_root = _root_arg(store, "wiki_root", location=location)
+    wiki_root = root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
     if not _path_exists(path):
         return {}
@@ -6208,7 +6079,7 @@ def _write_quarantine_candidates(
     Mirrors :func:`_write_stuck_ledger`: written beside the deferred/stuck
     manifests under wiki_root so it rides the run's git snapshot. An empty
     ledger removes the file so a recovered corpus leaves no stale record."""
-    wiki_root = _root_arg(store, "wiki_root", location=location)
+    wiki_root = root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
     from athenaeum.store_decisions import open_store_scope
 
@@ -6924,7 +6795,7 @@ def _clear_stale_deferred_manifest(
     """
     if raw_folder is not None:
         return
-    wiki_root = _root_arg(store, "wiki_root", location=location)
+    wiki_root = root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
     if _path_exists(stale):
         _remove_path(stale)
@@ -6982,7 +6853,7 @@ def _write_deferred_manifest(
     manifest — the counts and the deferred-file list — is identical either
     way; only the explanatory header differs.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
+    wiki_root = root_arg(store, "wiki_root", location=location)
     path = wiki_root / DEFERRED_MANIFEST_NAME
     now = now_iso()
     total_deferred = len(deferred_refs) + beyond_window
@@ -12305,9 +12176,10 @@ def _raw_target_ref(
     the bare path, as any other failure here does.
     """
     try:
-        raw_root = _root_arg(store, "raw_root", location=location)
+        raw_root = root_arg(store, "raw_root", location=location)
         return _resolved(path).relative_to(_resolved(raw_root)).as_posix()
-    except (ValueError, OSError, TypeError):
+    # A refusal is caught on purpose (see above); AccessDenied is an OSError already.
+    except (_storage.AccessDenied, ValueError, OSError, TypeError):
         return str(path)
 
 
@@ -12397,7 +12269,7 @@ def _resolve_schema_lists(
     tier-2 classifications and must validate them against exactly the same
     vocabularies the submitting run used.
     """
-    wiki_root = _root_arg(store, "wiki_root", location=location)
+    wiki_root = root_arg(store, "wiki_root", location=location)
     schema_path = wiki_root / "_schema"
     valid_types = load_schema_list(reader, schema_path, "types.md") or sorted(KNOWN_TYPES)
     valid_tags = load_schema_list(reader, schema_path, "tags.md") or FALLBACK_TAGS
@@ -14861,7 +14733,7 @@ def _stamp_unclassified_claim_kinds(
             try:
                 # Inside the guard: a value the store-argument seam refuses is
                 # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = _root_arg(store, "wiki_root", location=location)
+                wiki_root = root_arg(store, "wiki_root", location=location)
                 scope.enter_context(open_store_scope(wiki_root.parent, config))
             except Exception as exc:  # noqa: BLE001 - this pass never raises
                 log.warning("claim_kind: the store could not be opened (%s); nothing stamped", exc)
@@ -14958,7 +14830,7 @@ def _stamp_unbucketed_auto_memory(
             try:
                 # Inside the guard: a value the store-argument seam refuses is
                 # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = _root_arg(store, "wiki_root", location=location)
+                wiki_root = root_arg(store, "wiki_root", location=location)
                 scope.enter_context(open_store_scope(wiki_root.parent, config))
             except Exception as exc:  # noqa: BLE001 - this pass never raises
                 log.warning(
@@ -16942,7 +16814,7 @@ def run(
             "knowledge root with athenaeum.storage.facade_for and name another surface "
             "with wiki_location (athenaeum#3919)"
         )
-    raw_base = _root_arg(store, "raw_root", location=raw_location)
+    raw_base = root_arg(store, "raw_root", location=raw_location)
     if raw_location not in _DEFAULT_LOCATIONS:
         # Only a location that holds raw intake: a surface's pages are not intake.
         _storage.location_of(store, raw_base, "raw")
@@ -17073,9 +16945,9 @@ def _run_pipeline(
     knowledge_res = _storage.Resolved(store, None)
     raw_res = _storage.Resolved(store, raw_location or _storage.DEFAULT_ADAPTER_NAME)
     wiki_res = _storage.Resolved(store, wiki_location or _storage.DEFAULT_ADAPTER_NAME)
-    knowledge_root = _root_arg(store, "knowledge_root")
-    raw_root = _root_arg(store, "raw_root", location=raw_res.location)
-    wiki_root = _root_arg(store, "wiki_root", location=wiki_res.location)
+    knowledge_root = root_arg(store, "knowledge_root")
+    raw_root = root_arg(store, "raw_root", location=raw_res.location)
+    wiki_root = root_arg(store, "wiki_root", location=wiki_res.location)
     # Issue athenaeum#540 (M25): stamp a fresh per-run correlation id so every log line
     # this run emits carries the same id (via the logconf run-id filter) — even
     # in a long-lived process that performs several runs — making a run's lines
@@ -17543,7 +17415,7 @@ def _glob_raw_names(
     deep = "**" in rest or len(rest) > 1
     found: list[str] = []
     try:
-        root = _root_arg(store, "raw_root", location=location)
+        root = root_arg(store, "raw_root", location=location)
     except TypeError:  # a path the seam refuses lists nothing, as a storage refusal does
         return []
     try:
@@ -17562,8 +17434,8 @@ def _glob_raw_names(
 
 
 def resolve_raw_targets(
-    store: _storage.StorageFacade = _MISSING,
-    targets: Sequence[str] = _MISSING,
+    store: _storage.StorageFacade = MISSING,
+    targets: Sequence[str] = MISSING,
     *,
     location: str | None = None,
 ) -> tuple[list[Path], list[str]]:
@@ -17581,7 +17453,7 @@ def resolve_raw_targets(
     real path (symlinks followed) lies outside.
     """
     _require("resolve_raw_targets", targets=targets)
-    raw_root = _root_arg(store, "raw_root", location=location)
+    raw_root = root_arg(store, "raw_root", location=location)
     root = _resolved(raw_root)
     files: set[Path] = set()
     unmatched: list[str] = []
@@ -17708,7 +17580,7 @@ def _ingest_raw_targets(
     file stays on disk and stays unstamped. A dry run and a nonzero compile never
     stamp.
     """
-    _wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    _wiki_at, _wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
     start = time.monotonic()
     files, unmatched = resolve_raw_targets(raw_at.store, targets, location=raw_at.location)
@@ -17837,8 +17709,8 @@ def _raw_hash_snapshot(
     hash. ``out_stats``, when provided, collects ``relpath -> (mtime_ns, size)``
     for every included file so the caller can persist it for the next run.
     """
-    raw_root = _root_arg(raw_store, "raw_root", location=raw_location)
-    knowledge_root = _root_arg(store, "knowledge_root")
+    raw_root = root_arg(raw_store, "raw_root", location=raw_location)
+    knowledge_root = root_arg(store, "knowledge_root")
     snapshot: dict[str, str] = {}
     if not _path_exists(raw_root):
         return snapshot
@@ -18024,7 +17896,7 @@ def _auto_memory_hash_snapshot(
     this run considers auto-memory intake. Unreadable files are skipped
     (best-effort, mirrors the ingest snapshot's tolerance).
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     snapshot: dict[str, str] = {}
     for am in auto_memory_files:
         try:
@@ -18088,7 +17960,7 @@ def _auto_memory_changed_paths(
     empty) absolute-path ``set[Path]`` otherwise — an empty set is a valid
     delta ("nothing changed"), distinct from ``None``.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    knowledge_root = root_arg(store, "knowledge_root")
     stored = _load_auto_memory_manifest(manifest_path)
     if stored is None:
         return None
@@ -18428,9 +18300,9 @@ def ingest(
     ``incremental`` and ``session`` do not apply to it.
     """
     _refuse_root_arguments("ingest", run_kwargs)
-    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    wiki_at, _wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     raw_at = _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME)
-    raw_root = _root_arg(store, "raw_root")
+    raw_root = root_arg(store, "raw_root")
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
@@ -18852,7 +18724,7 @@ def reindex(
     locations to index as the wiki, ``None`` for the default one (athenaeum#3919). A
     path raises :class:`TypeError`.
     """
-    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    wiki_at, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     from athenaeum.config import (
         resolve_embedding_model,
         resolve_index_globs,
@@ -19033,11 +18905,12 @@ def _start_tracked_full_rebuild(
     build must run full.
     """
     from athenaeum import index_rebuild_marker
+    from athenaeum.search import full_rebuild_blocker
 
     try:
         existing = index_rebuild_marker.read_marker(resolved_cache)
         found = (
-            _full_rebuild_blocker(resolved_cache, config=config, backend=backend)
+            full_rebuild_blocker(resolved_cache, config=config, backend=backend)
             if incremental
             else None
         )
@@ -19064,258 +18937,6 @@ def _start_tracked_full_rebuild(
         " (forced full: the previous attempt did not finish)" if force_full else "",
     )
     return True, force_full
-
-
-def _index_reuse_state(
-    cache_dir: Path | None,
-    *,
-    config: dict[str, object],
-    backend: str | None,
-) -> tuple[Path, str, dict[str, Any] | None, str | None]:
-    """Resolve the index :func:`reindex` would build and whether it is reusable.
-
-    Returns ``(resolved_cache, backend_name, stored_manifest, blocker)``.
-    ``blocker`` is the backend's own ``incremental_reuse_blocker`` answer:
-    ``None`` when the on-disk index can be updated incrementally, otherwise
-    the reason the build will rebuild it from scratch. Cheap by contract: no
-    chromadb, no embedding model, one manifest read and a ``stat``.
-
-    Shared by :func:`_reindex_would_change` (the staleness preview),
-    :func:`session_end` (which refuses to run a full rebuild under its
-    deadline, issue athenaeum#3320) and :func:`reindex` (which tracks the
-    full rebuild it owns), so all three agree about what "not reusable" means.
-    """
-    import importlib.util
-
-    from athenaeum.config import resolve_embedding_model
-    from athenaeum.search import (
-        _FTS5_MANIFEST,
-        _VECTOR_MANIFEST,
-        _load_manifest,
-        get_backend,
-    )
-
-    resolved_cache = _resolve_cache_dir(cache_dir)
-    # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`
-    # (yaml > shipped default) — the old inline `fts5` fallback fired for
-    # every library caller that hand-built a config dict.
-    backend_name = backend or resolve_search_backend(config)
-    # Issue athenaeum#2592: `reindex()` degrades a configured `vector`
-    # backend to `fts5` when chromadb is not installed (the same promise
-    # the generated `athenaeum.yaml`'s `search_backend` comment makes), and
-    # the manifest it writes afterward is the `fts5` one -- never the
-    # `vector` one, which never exists on that install. This preview MUST
-    # mirror that same fallback decision before picking which manifest to
-    # diff against, or it always diffs against a vector manifest that will
-    # never exist, always reports "changed", and `session_end` never takes
-    # the athenaeum#1456 idle fast path on a chromadb-free install: a
-    # silent, permanent "reindex on every tick" regression, not a crash,
-    # so no pre-existing test caught it (measured: three consecutive
-    # `session_end` calls against an unchanged corpus all redid the full
-    # reindex instead of short-circuiting).
-    #
-    # `importlib.util.find_spec` -- not `import chromadb` -- answers
-    # "would `VectorBackend._get_chromadb()` succeed" without this cheap
-    # preview paying the one cost its own docstring promises it never
-    # pays: it must not itself import chromadb or load an embedding model.
-    # `find_spec` only resolves the module's location; it does not execute
-    # chromadb's `__init__.py` (which is where the real cost -- and the
-    # real `ImportError` -- would come from).
-    if backend_name == "vector" and importlib.util.find_spec("chromadb") is None:
-        backend_name = "fts5"
-    manifest_name = _VECTOR_MANIFEST if backend_name == "vector" else _FTS5_MANIFEST
-    manifest_path = resolved_cache / manifest_name
-    stored = _load_manifest(manifest_path)
-    # MUST mirror what ``reindex`` -> ``build_*_index`` constructs, or the
-    # embedding-model blocker compares against the wrong model.
-    #
-    # Note the ``"fts5"`` literal in the else branch — NOT ``backend_name``.
-    # ``reindex`` is ``if backend_name == "vector": build_vector_index(...)
-    # else: build_fts5_index(...)``, so EVERY non-``vector`` name (including
-    # ``keyword``, and any typo) builds an FTS5 index. Asking
-    # ``get_backend(backend_name)`` here would hand back ``KeywordBackend``
-    # under ``search_backend: keyword``, whose blocker is unconditionally
-    # ``None`` because *it* persists nothing — true of that class, false of
-    # what ``reindex`` actually built. athenaeum#1459 would then survive
-    # verbatim under that config. This mirrors ``manifest_name`` above, which
-    # already resolves the same two-way split correctly.
-    backend_obj = (
-        get_backend("vector", embedding_model=resolve_embedding_model(config))
-        if backend_name == "vector"
-        else get_backend("fts5")
-    )
-    blocker = backend_obj.incremental_reuse_blocker(resolved_cache, stored)
-    return resolved_cache, backend_name, stored, blocker
-
-
-def _full_rebuild_blocker(
-    cache_dir: Path | None,
-    *,
-    config: dict[str, object],
-    backend: str | None,
-) -> tuple[str, str] | None:
-    """``(backend_name, reason)`` when an EXISTING index needs a full rebuild.
-
-    ``None`` when the index is reusable, and also when there is no index
-    manifest at all: a first build is not a rebuild of an index recall is
-    already serving from, and :func:`session_end` keeps building it
-    (issue athenaeum#3320 scopes the deferral to an index that exists).
-    """
-    _cache, backend_name, stored, blocker = _index_reuse_state(
-        cache_dir, config=config, backend=backend
-    )
-    if blocker is None or stored is None:
-        return None
-    return backend_name, blocker
-
-
-def _reindex_would_change(
-    store: _storage.StorageFacade,
-    *,
-    wiki_location: str | None = None,
-    cache_dir: Path | None,
-    config: dict[str, object],
-    backend: str | None,
-) -> int | None:
-    """Cheap dry-run preview of how many pages a reindex would touch (athenaeum#370).
-
-    Diffs the current wiki against the vector/fts5 index manifest — the SAME
-    ``added + changed + removed`` delta :func:`reindex` would apply — but WITHOUT
-    opening chromadb or loading any embedding model. The scan reuses the athenaeum#370
-    stat pre-filter, so it re-hashes only changed files. Returns the delta count,
-    or ``None`` when it cannot be computed cheaply (no wiki dir).
-
-    Issue athenaeum#1459: a hash diff alone is a strict SUBSET of what the build
-    treats as invalidating, so an index could be genuinely unusable — deleted
-    outright, embedded under a superseded model, carrying a rolled metadata
-    schema — while the manifest still matched the corpus and this returned 0
-    forever. The build's own answer to "is this index usable as-is?" is now
-    consulted first (``incremental_reuse_blocker``, shared with
-    :meth:`~athenaeum.search.FTS5Backend.build_index` so the two cannot drift
-    apart again); a blocker discards the manifest for the diff, which reports
-    the whole corpus as pending — exactly what the full rebuild that follows
-    will touch. Constructing the backend costs nothing: neither
-    ``__init__`` opens a client or loads a model, and the blockers are a
-    ``stat`` plus, on fts5, one ``PRAGMA user_version`` read.
-
-    Issue athenaeum#1472: the stat pre-filter above is not a sound change
-    oracle — an edit that preserves BOTH ``mtime`` and ``size`` leaves the
-    stored hash in place. Both builds correct for that with athenaeum#373's
-    periodic full re-hash; this preview honours the SAME interval (one shared
-    :func:`~athenaeum.search._full_rehash_due`, so they cannot drift) by
-    previewing a due re-hash as a full rebuild. The reindex that follows does
-    the re-hash and stamps ``last_full_rehash_at``, which is what clears the
-    condition and keeps the gate from wedging open.
-
-    Degenerate case, accepted rather than engineered around: an unusable index
-    over an EMPTY corpus reports 0, and the athenaeum#1456 gate
-    (``bool(count)``) therefore skips the rebuild. There is nothing to index,
-    so the only loss is that the empty index file is recreated one tick later
-    than it could have been.
-
-    Issue athenaeum#2592: mirrors :func:`reindex`'s own chromadb-missing
-    fallback (``vector`` → ``fts5``) via ``importlib.util.find_spec`` before
-    picking which manifest to diff against — without this, a chromadb-free
-    install diffs forever against a ``vector`` manifest that is never
-    written (``reindex`` writes ``fts5``'s instead), always reports a
-    pending change, and the athenaeum#1456 idle fast path never fires.
-
-    *store* and *wiki_location* are :func:`reindex`'s.
-    """
-    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
-    from athenaeum.config import (
-        resolve_index_globs,
-        resolve_reindex_full_rehash_max_age_days,
-    )
-    from athenaeum.search import (
-        _compute_delta,
-        _full_rehash_due,
-        _manifest_hashes,
-        _scan_indexed_records,
-        _scan_prior,
-    )
-
-    if not _path_is_dir(wiki_root):
-        return None
-    resolved_cache, backend_name, stored, blocker = _index_reuse_state(
-        cache_dir, config=config, backend=backend
-    )
-    indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
-    include_globs, exclude_globs = resolve_index_globs(config)
-    if blocker is not None and stored is not None:
-        # The build will refuse to reuse this index (athenaeum#1459) and rebuild it
-        # from scratch, so preview it the way the build will see it: with no
-        # usable manifest, which counts every current page as pending.
-        log.info(
-            "session-end: index at %s is not reusable (%s) — previewing a full "
-            "rebuild (issue athenaeum#1459)",
-            resolved_cache,
-            blocker,
-        )
-        stored = None
-    # Issue athenaeum#1472: the athenaeum#373 full-re-hash backstop. The scan
-    # below reuses the athenaeum#370 stat pre-filter, so a content edit that
-    # preserved BOTH ``mtime`` and ``size`` is neither re-read nor re-hashed
-    # and reads as "nothing to do". Both builds correct for that periodically
-    # by re-hashing every file once the backstop interval has elapsed; the
-    # preview inherited the pre-filter without the correction, so on the idle
-    # path such an edit was never detected at all — permanently, because
-    # nothing else opens the gate for it.
-    #
-    # Previewing it the ``athenaeum#1459`` way (discard the manifest, so every
-    # current page reads as pending) is what makes this SELF-LIMITING: the
-    # reindex it triggers performs the full re-hash AND stamps a fresh
-    # ``last_full_rehash_at``, which clears the condition for the next tick.
-    # Re-hashing here instead (``prior=None`` with the manifest kept) would
-    # not: this function performs no writes, so a zero delta would leave the
-    # stamp untouched and every later tick would re-hash the whole corpus
-    # forever — the athenaeum#1458 every-tick shape.
-    #
-    # ``<= 0`` ("always re-hash") is deliberately NOT a preview trigger, for
-    # exactly that invariant: no rebuild can ever clear a condition that is
-    # true the instant after it is stamped, so honouring it here would wedge
-    # the gate open on every tick. The build still honours it on every build
-    # it actually runs, which is what the setting asks for.
-    max_age_days = resolve_reindex_full_rehash_max_age_days(knowledge_root, config)
-    if (
-        stored is not None
-        and max_age_days > 0
-        and _full_rehash_due(stored, max_age_days)
-    ):
-        log.info(
-            "session-end: index at %s has not had a full re-hash in %s days — "
-            "previewing a re-hash of the whole corpus so a stat-preserving "
-            "edit is finally caught (issue athenaeum#1472)",
-            resolved_cache,
-            max_age_days,
-        )
-        stored = None
-    prior = _scan_prior(stored) if stored is not None else None
-    current_hashes = {
-        name: h
-        for name, _p, h, _t, _m, _s in _scan_indexed_records(
-            wiki_at.store,
-            indexed_roots,
-            wiki_location=wiki_at.location,
-            include_globs=include_globs,
-            exclude_globs=exclude_globs,
-            prior=prior,
-            # MUST match what ``reindex`` -> ``build_*_index`` passes, or the
-            # preview and the build disagree about which pages count. ``config``
-            # gates the athenaeum#532 ``is_embedded`` filter inside
-            # ``_scan_indexed_records``: without it the build drops pages whose
-            # entity class routes to an ``embedded: false`` surface and writes a
-            # manifest without them, while this scan counts them — so they read
-            # as ``added`` in every diff, forever. Harmless while this was a
-            # dry-run-only preview (a cosmetic count); load-bearing since
-            # athenaeum#1456 made the diff GATE the reindex, where a permanent
-            # non-zero delta means every idle tick rebuilds the whole index.
-            config=config,
-        )
-    }
-    stored_hashes = _manifest_hashes(stored)
-    added, changed, removed = _compute_delta(current_hashes, stored_hashes)
-    return len(added) + len(changed) + len(removed)
 
 
 @dataclass
@@ -19455,7 +19076,7 @@ def session_end(
     forever after, so gating the reindex on compile activity alone meant a page
     that missed its indexing window was never reconsidered by any later tick —
     the index drifted below the corpus and stayed there, silently
-    (athenaeum#1456). The staleness check is :func:`_reindex_would_change`, one
+    (athenaeum#1456). The staleness check is :func:`athenaeum.search.reindex_would_change`, one
     stat-prefiltered corpus walk against the index manifest: no embedding model
     is loaded and chromadb is never opened, so an already-current index stays
     cheap and idle SessionEnds still do not reindex.
@@ -19472,7 +19093,9 @@ def session_end(
     intake is the store's own. A path raises :class:`TypeError`.
     """
     _refuse_root_arguments("session_end", run_kwargs)
-    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
+    from athenaeum import search as _search
+
+    wiki_at, _wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
@@ -19502,7 +19125,7 @@ def session_end(
     #   compile ran   → reindex unconditionally (the wiki just changed); no diff
     #                   is computed, so this path costs exactly what it did.
     #   compile no-op → issue athenaeum#1456: consult the INDEX, not the ingest
-    #                   stamp. `_reindex_would_change` is a stat-prefiltered
+    #                   stamp. `search.reindex_would_change` is a stat-prefiltered
     #                   manifest hash-diff — no chromadb, no embedding model —
     #                   and we reindex only if it reports pending work. A
     #                   genuinely current index still short-circuits to no
@@ -19539,7 +19162,7 @@ def session_end(
             gate_open = False
     should_reindex = gate_open and compile_ran
     if gate_open and not compile_ran:
-        reindex_would_change = _reindex_would_change(
+        reindex_would_change = _search.reindex_would_change(
             store,
             wiki_location=wiki_location,
             cache_dir=cache_dir,
@@ -19596,7 +19219,7 @@ def session_end(
         # Issue athenaeum#370: cheap dry-run preview — count how many pages a reindex
         # WOULD touch via a manifest hash-diff (the SAME delta reindex applies)
         # WITHOUT opening chromadb or loading any embedding model.
-        reindex_would_change = _reindex_would_change(
+        reindex_would_change = _search.reindex_would_change(
             store,
             wiki_location=wiki_location,
             cache_dir=cache_dir,
@@ -19709,8 +19332,9 @@ def _defer_full_rebuild_if_required(
     running the rebuild) is what keeps the session end fast.
     """
     from athenaeum import index_rebuild_marker
+    from athenaeum.search import index_reuse_state
 
-    resolved_cache, backend_name, stored, blocker = _index_reuse_state(
+    resolved_cache, backend_name, stored, blocker = index_reuse_state(
         cache_dir, config=config, backend=backend
     )
     if stored is None:

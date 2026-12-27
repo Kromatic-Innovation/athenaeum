@@ -396,8 +396,8 @@ are ignored (the built-in default for that type applies, if any).
 
 Resolve extra Google-contact dedup join-key field-names.
 
-The dedupe merge always treats the generic ``google_contact`` frontmatter
-field as a join/merge key. Some operators carry the same Google contact id
+``dedupe persons`` always compares the generic ``google_contact``
+frontmatter field, and the merge keeps it. Some operators carry the same Google contact id
 under additional namespace-specific field names (e.g. a separate field per
 Google Workspace account). Those EXTRA field names are operator-specific
 and must never be hardcoded in shipped source -- they come entirely from
@@ -407,6 +407,11 @@ dedupe:
   google_contact_keys:
     - google_contact_<namespace>
 ```
+
+``dedupe persons --find`` compares each listed field with the same field on
+other pages, never one account's field with another's or with the generic
+one, and names the ``google_contact_*`` fields it saw that are not listed.
+``--apply`` keeps the listed fields on the merged page.
 
 Returns the configured list of extra field names (the base
 ``google_contact`` key is implicit and not included here). Returns an

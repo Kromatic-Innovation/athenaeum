@@ -225,7 +225,7 @@ class SearchBackend(Protocol):
         depend on it and MUST NOT reimplement it:
 
         * :meth:`build_index`, which turns a blocker into a full rebuild;
-        * ``librarian._reindex_would_change``, the athenaeum#1456 SessionEnd
+        * :func:`reindex_would_change`, the athenaeum#1456 SessionEnd
           staleness gate, which turns a blocker into "reindex".
 
         Those two were written separately until athenaeum#1459 and drifted twice
@@ -1245,7 +1245,7 @@ def _full_rehash_due(
     * :meth:`FTS5Backend.build_index` and :meth:`VectorBackend.build_index`,
       which turn it into ``prior=None`` for one build — every file re-read and
       re-hashed, the change delta still applied incrementally;
-    * ``librarian._reindex_would_change``, the issue athenaeum#1456 SessionEnd
+    * :func:`reindex_would_change`, the issue athenaeum#1456 SessionEnd
       staleness gate, which turns it into "reindex" so an otherwise-idle tick
       actually gives the build that chance. Before athenaeum#1472 the preview
       inherited athenaeum#370's stat pre-filter without this correction, so a
@@ -1540,7 +1540,7 @@ class FTS5Backend:
 
         The single answer to "is this index usable as-is?", shared by
         :meth:`build_index` (which turns a blocker into a full rebuild) and by
-        ``librarian._reindex_would_change`` (which turns a blocker into "the
+        :func:`reindex_would_change` (which turns a blocker into "the
         index is stale, reindex"). Before athenaeum#1459 the two were written
         separately and had already drifted twice in opposite directions —
         athenaeum#1458 was the over-reindex half, this is the under-reindex
@@ -1776,7 +1776,7 @@ class FTS5Backend:
             )
         # Issue athenaeum#1459: the invalidation checks themselves live in
         # ``incremental_reuse_blocker`` so the staleness preview
-        # (``librarian._reindex_would_change``) applies the SAME ones. Only the
+        # (:func:`reindex_would_change`) applies the SAME ones. Only the
         # caller policy (``incremental``, ``as_of``) is decided here. The athenaeum#530
         # warning above stays where it is — it is build-path diagnostics, not
         # invalidation logic.
@@ -4795,3 +4795,251 @@ def _warn_embed_texts_none_once(exc: BaseException | None = None) -> None:
             type(exc).__name__,
             exc,
         )
+
+
+# ---------------------------------------------------------------------------
+# Is the index on disk current? (what a reindex would find, without running it)
+# ---------------------------------------------------------------------------
+
+
+def index_reuse_state(
+    cache_dir: Path | None,
+    *,
+    config: dict[str, object],
+    backend: str | None,
+) -> tuple[Path, str, dict[str, Any] | None, str | None]:
+    """Resolve the index ``librarian.reindex`` would build and whether it is reusable.
+
+    Returns ``(resolved_cache, backend_name, stored_manifest, blocker)``.
+    ``blocker`` is the backend's own ``incremental_reuse_blocker`` answer:
+    ``None`` when the on-disk index can be updated incrementally, otherwise
+    the reason the build will rebuild it from scratch. Cheap by contract: no
+    chromadb, no embedding model, one manifest read and a ``stat``.
+
+    Shared by :func:`reindex_would_change` (the staleness preview),
+    :func:`~athenaeum.librarian.session_end` (which refuses to run a full rebuild under its
+    deadline, issue athenaeum#3320) and :func:`~athenaeum.librarian.reindex` (which tracks the
+    full rebuild it owns), so all three agree about what "not reusable" means.
+    """
+    from athenaeum.config import (
+        resolve_cache_dir,
+        resolve_embedding_model,
+        resolve_search_backend,
+    )
+
+    resolved_cache = resolve_cache_dir(cache_dir)
+    # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`
+    # (yaml > shipped default) — the old inline `fts5` fallback fired for
+    # every library caller that hand-built a config dict.
+    backend_name = backend or resolve_search_backend(config)
+    # Issue athenaeum#2592: `reindex()` degrades a configured `vector`
+    # backend to `fts5` when chromadb is not installed (the same promise
+    # the generated `athenaeum.yaml`'s `search_backend` comment makes), and
+    # the manifest it writes afterward is the `fts5` one -- never the
+    # `vector` one, which never exists on that install. This preview MUST
+    # mirror that same fallback decision before picking which manifest to
+    # diff against, or it always diffs against a vector manifest that will
+    # never exist, always reports "changed", and `session_end` never takes
+    # the athenaeum#1456 idle fast path on a chromadb-free install: a
+    # silent, permanent "reindex on every tick" regression, not a crash,
+    # so no pre-existing test caught it (measured: three consecutive
+    # `session_end` calls against an unchanged corpus all redid the full
+    # reindex instead of short-circuiting).
+    #
+    # `importlib.util.find_spec` -- not `import chromadb` -- answers
+    # "would `VectorBackend._get_chromadb()` succeed" without this cheap
+    # preview paying the one cost its own docstring promises it never
+    # pays: it must not itself import chromadb or load an embedding model.
+    # `find_spec` only resolves the module's location; it does not execute
+    # chromadb's `__init__.py` (which is where the real cost -- and the
+    # real `ImportError` -- would come from).
+    if backend_name == "vector" and importlib.util.find_spec("chromadb") is None:
+        backend_name = "fts5"
+    manifest_name = _VECTOR_MANIFEST if backend_name == "vector" else _FTS5_MANIFEST
+    manifest_path = resolved_cache / manifest_name
+    stored = _load_manifest(manifest_path)
+    # MUST mirror what ``reindex`` -> ``build_*_index`` constructs, or the
+    # embedding-model blocker compares against the wrong model.
+    #
+    # Note the ``"fts5"`` literal in the else branch — NOT ``backend_name``.
+    # ``reindex`` is ``if backend_name == "vector": build_vector_index(...)
+    # else: build_fts5_index(...)``, so EVERY non-``vector`` name (including
+    # ``keyword``, and any typo) builds an FTS5 index. Asking
+    # ``get_backend(backend_name)`` here would hand back ``KeywordBackend``
+    # under ``search_backend: keyword``, whose blocker is unconditionally
+    # ``None`` because *it* persists nothing — true of that class, false of
+    # what ``reindex`` actually built. athenaeum#1459 would then survive
+    # verbatim under that config. This mirrors ``manifest_name`` above, which
+    # already resolves the same two-way split correctly.
+    backend_obj = (
+        get_backend("vector", embedding_model=resolve_embedding_model(config))
+        if backend_name == "vector"
+        else get_backend("fts5")
+    )
+    blocker = backend_obj.incremental_reuse_blocker(resolved_cache, stored)
+    return resolved_cache, backend_name, stored, blocker
+
+
+def full_rebuild_blocker(
+    cache_dir: Path | None,
+    *,
+    config: dict[str, object],
+    backend: str | None,
+) -> tuple[str, str] | None:
+    """``(backend_name, reason)`` when an EXISTING index needs a full rebuild.
+
+    ``None`` when the index is reusable, and also when there is no index
+    manifest at all: a first build is not a rebuild of an index recall is
+    already serving from, and :func:`~athenaeum.librarian.session_end` keeps building it
+    (issue athenaeum#3320 scopes the deferral to an index that exists).
+    """
+    _cache, backend_name, stored, blocker = index_reuse_state(
+        cache_dir, config=config, backend=backend
+    )
+    if blocker is None or stored is None:
+        return None
+    return backend_name, blocker
+
+
+def reindex_would_change(
+    store: storage.StorageFacade,
+    *,
+    wiki_location: str | None = None,
+    cache_dir: Path | None,
+    config: dict[str, object],
+    backend: str | None,
+) -> int | None:
+    """Cheap dry-run preview of how many pages a reindex would touch (athenaeum#370).
+
+    Diffs the current wiki against the vector/fts5 index manifest — the SAME
+    ``added + changed + removed`` delta ``librarian.reindex`` would apply — but WITHOUT
+    opening chromadb or loading any embedding model. The scan reuses the athenaeum#370
+    stat pre-filter, so it re-hashes only changed files. Returns the delta count,
+    or ``None`` when it cannot be computed cheaply (no wiki dir).
+
+    Issue athenaeum#1459: a hash diff alone is a strict SUBSET of what the build
+    treats as invalidating, so an index could be genuinely unusable — deleted
+    outright, embedded under a superseded model, carrying a rolled metadata
+    schema — while the manifest still matched the corpus and this returned 0
+    forever. The build's own answer to "is this index usable as-is?" is now
+    consulted first (``incremental_reuse_blocker``, shared with
+    :meth:`~athenaeum.search.FTS5Backend.build_index` so the two cannot drift
+    apart again); a blocker discards the manifest for the diff, which reports
+    the whole corpus as pending — exactly what the full rebuild that follows
+    will touch. Constructing the backend costs nothing: neither
+    ``__init__`` opens a client or loads a model, and the blockers are a
+    ``stat`` plus, on fts5, one ``PRAGMA user_version`` read.
+
+    Issue athenaeum#1472: the stat pre-filter above is not a sound change
+    oracle — an edit that preserves BOTH ``mtime`` and ``size`` leaves the
+    stored hash in place. Both builds correct for that with athenaeum#373's
+    periodic full re-hash; this preview honours the SAME interval (one shared
+    :func:`~athenaeum.search._full_rehash_due`, so they cannot drift) by
+    previewing a due re-hash as a full rebuild. The reindex that follows does
+    the re-hash and stamps ``last_full_rehash_at``, which is what clears the
+    condition and keeps the gate from wedging open.
+
+    Degenerate case, accepted rather than engineered around: an unusable index
+    over an EMPTY corpus reports 0, and the athenaeum#1456 gate
+    (``bool(count)``) therefore skips the rebuild. There is nothing to index,
+    so the only loss is that the empty index file is recreated one tick later
+    than it could have been.
+
+    Issue athenaeum#2592: mirrors :func:`~athenaeum.librarian.reindex`'s own chromadb-missing
+    fallback (``vector`` → ``fts5``) via ``importlib.util.find_spec`` before
+    picking which manifest to diff against — without this, a chromadb-free
+    install diffs forever against a ``vector`` manifest that is never
+    written (``reindex`` writes ``fts5``'s instead), always reports a
+    pending change, and the athenaeum#1456 idle fast path never fires.
+
+    *store* and *wiki_location* are :func:`~athenaeum.librarian.reindex`'s.
+    """
+    wiki_at, wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)
+    import logging
+
+    from athenaeum.config import (
+        resolve_index_globs,
+        resolve_reindex_full_rehash_max_age_days,
+    )
+
+    if not local.probe(wiki_root).is_dir:
+        return None
+    resolved_cache, backend_name, stored, blocker = index_reuse_state(
+        cache_dir, config=config, backend=backend
+    )
+    indexed_roots = storage.resolve_indexed_surfaces(knowledge_root, config)
+    include_globs, exclude_globs = resolve_index_globs(config)
+    if blocker is not None and stored is not None:
+        # The build will refuse to reuse this index (athenaeum#1459) and rebuild it
+        # from scratch, so preview it the way the build will see it: with no
+        # usable manifest, which counts every current page as pending.
+        logging.getLogger(__name__).info(
+            "session-end: index at %s is not reusable (%s) — previewing a full "
+            "rebuild (issue athenaeum#1459)",
+            resolved_cache,
+            blocker,
+        )
+        stored = None
+    # Issue athenaeum#1472: the athenaeum#373 full-re-hash backstop. The scan
+    # below reuses the athenaeum#370 stat pre-filter, so a content edit that
+    # preserved BOTH ``mtime`` and ``size`` is neither re-read nor re-hashed
+    # and reads as "nothing to do". Both builds correct for that periodically
+    # by re-hashing every file once the backstop interval has elapsed; the
+    # preview inherited the pre-filter without the correction, so on the idle
+    # path such an edit was never detected at all — permanently, because
+    # nothing else opens the gate for it.
+    #
+    # Previewing it the ``athenaeum#1459`` way (discard the manifest, so every
+    # current page reads as pending) is what makes this SELF-LIMITING: the
+    # reindex it triggers performs the full re-hash AND stamps a fresh
+    # ``last_full_rehash_at``, which clears the condition for the next tick.
+    # Re-hashing here instead (``prior=None`` with the manifest kept) would
+    # not: this function performs no writes, so a zero delta would leave the
+    # stamp untouched and every later tick would re-hash the whole corpus
+    # forever — the athenaeum#1458 every-tick shape.
+    #
+    # ``<= 0`` ("always re-hash") is deliberately NOT a preview trigger, for
+    # exactly that invariant: no rebuild can ever clear a condition that is
+    # true the instant after it is stamped, so honouring it here would wedge
+    # the gate open on every tick. The build still honours it on every build
+    # it actually runs, which is what the setting asks for.
+    max_age_days = resolve_reindex_full_rehash_max_age_days(knowledge_root, config)
+    if (
+        stored is not None
+        and max_age_days > 0
+        and _full_rehash_due(stored, max_age_days)
+    ):
+        logging.getLogger(__name__).info(
+            "session-end: index at %s has not had a full re-hash in %s days — "
+            "previewing a re-hash of the whole corpus so a stat-preserving "
+            "edit is finally caught (issue athenaeum#1472)",
+            resolved_cache,
+            max_age_days,
+        )
+        stored = None
+    prior = _scan_prior(stored) if stored is not None else None
+    current_hashes = {
+        name: h
+        for name, _p, h, _t, _m, _s in _scan_indexed_records(
+            wiki_at.store,
+            indexed_roots,
+            wiki_location=wiki_at.location,
+            include_globs=include_globs,
+            exclude_globs=exclude_globs,
+            prior=prior,
+            # MUST match what ``reindex`` -> ``build_*_index`` passes, or the
+            # preview and the build disagree about which pages count. ``config``
+            # gates the athenaeum#532 ``is_embedded`` filter inside
+            # ``_scan_indexed_records``: without it the build drops pages whose
+            # entity class routes to an ``embedded: false`` surface and writes a
+            # manifest without them, while this scan counts them — so they read
+            # as ``added`` in every diff, forever. Harmless while this was a
+            # dry-run-only preview (a cosmetic count); load-bearing since
+            # athenaeum#1456 made the diff GATE the reindex, where a permanent
+            # non-zero delta means every idle tick rebuilds the whole index.
+            config=config,
+        )
+    }
+    stored_hashes = _manifest_hashes(stored)
+    added, changed, removed = _compute_delta(current_hashes, stored_hashes)
+    return len(added) + len(changed) + len(removed)

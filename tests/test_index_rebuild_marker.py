@@ -638,7 +638,7 @@ def test_run_refresh_indexes_the_wiki_the_run_named(
         seen.append(wiki_location)
         return ("fts5", 0)
 
-    monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
+    monkeypatch.setattr("athenaeum.search.reindex_would_change", _would_change)
     monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
 
     store = facade_for(root)

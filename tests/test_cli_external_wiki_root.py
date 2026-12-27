@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -310,6 +311,13 @@ def default_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return default
 
 
+def _commit_store(root: Path) -> None:
+    """``dedupe persons --apply`` merges only pages that git can give back (athenaeum#4427)."""
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "s"]):
+        subprocess.run(["git", *who, *argv], cwd=root, check=True, capture_output=True)
+
+
 def test_dedupe_persons_knowledge_root_alone_means_its_own_wiki(
     tmp_path: Path, default_store: Path
 ) -> None:
@@ -322,6 +330,7 @@ def test_dedupe_persons_knowledge_root_alone_means_its_own_wiki(
 
     assert main([*base, "--find", "--out", str(pairs)]) == 0
     assert "u-a" in pairs.read_text() and "u-b" in pairs.read_text()
+    _commit_store(root)
     assert main([*base, "--apply", "--from", str(pairs)]) == 0
 
     assert _pages_of(root) != before
