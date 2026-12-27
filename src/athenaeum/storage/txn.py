@@ -98,7 +98,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from athenaeum.storage import backend as _b
 from athenaeum.storage.backend import (
@@ -185,6 +185,17 @@ _VAULT_PUT, _PAGE_PUT, _PAGE_DELETE = 0, 1, 2
 #: ``on_step(label)``: ``"journaled"`` once the journal exists, then ``"step:<i>"``
 #: after step ``i`` was applied. A test raises from it to stand in for a crash.
 StepHook = Callable[[str], None]
+
+
+class UndoHook(Protocol):
+    """Files the undo copy of an object a commit is about to replace or remove.
+
+    *replaced* says that the commit writes the object again rather than removing it.
+    Returns the id of the copy, or ``None`` when there was nothing to copy.
+    """
+
+    def __call__(self, location: str, key: Key, /, *, replaced: bool) -> str | None: ...
+
 
 #: Held by every commit, recovery and sweep in this process: a sweep never overlaps a writer
 #: (across processes the ``txn`` lease does the same).
@@ -443,7 +454,7 @@ class Transaction:
         on_step: StepHook | None = None,
         screen: Callable[[str, Key, bytes], bytes] | None = None,
         applied: Callable[[Sequence[Step], Sequence[str]], None] | None = None,
-        undo: Callable[..., str | None] | None = None,
+        undo: UndoHook | None = None,
     ) -> None:
         if lease is not None and lease.name != TXN_LEASE:
             raise ValueError(

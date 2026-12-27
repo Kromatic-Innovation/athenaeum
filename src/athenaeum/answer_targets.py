@@ -15,9 +15,10 @@ files each place has held is kept per machine, in the cache folder; a place that
 was already half synced when it was first counted looks like a small one.
 
 ``raw/`` and the extra intake folders are queues: a compile takes files out of
-them. What this machine took is known from the undo area, which has a copy of
-each file the engine removed, and is not expected to be there any more
-(athenaeum#4412). A file that is gone in any other way is missing.
+them while others arrive. What this machine took is known from the undo area,
+which has a copy of each file the engine removed, and is not expected to be there
+any more. A file that is gone in any other way is missing, and one that arrived
+later does not make up for it (athenaeum#4412).
 
 Layering: L3; imports storage, models, the settings and the store boundary.
 """
@@ -27,7 +28,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -56,6 +59,11 @@ KEPT_SHARE = 0.9
 #: A place that stays below that share of its fullest this long really shrank.
 SHRUNK_AFTER = timedelta(days=30)
 
+#: How much of what left a queue is kept: missing files by name, and entries of
+#: files the engine took. What does not fit counts as missing.
+_GONE_KEPT = 10_000
+_TAKEN_KEPT = 1_000
+
 _SIGHTING_RE = re.compile(r"seen missing since (?P<since>\S+) \(files (?P<counts>[^)]*)\)")
 _UID_SLUG_RE = re.compile(r"^(?P<uid>[0-9a-f]{6,})-(?P<rest>.+)$")
 _UID_ONLY_RE = re.compile(r"^[0-9a-f]{6,}$")
@@ -66,6 +74,181 @@ _ENGINE_FOLDERS = ("answers/", "question-answers/")
 _UNREADABLE = (storage.BackendKeyError, local.LocalRefusal, OSError, UnicodeDecodeError)
 
 
+@dataclass
+class _Queue:
+    """The files of ``raw/`` or an intake folder, each known by a digest (athenaeum#4412).
+
+    A compile takes files out of a queue while others arrive, so counts alone
+    cannot tell a file that was taken from one that is missing. Every file seen is
+    in one of three places: ``names``, those there now; ``gone``, those that went
+    and that the engine did not take; and ``taken``, only a number. Each goes with
+    the time it was first seen, so a file that came after a sighting never stands
+    in for one that was there. The queue should hold ``names`` and all that is
+    missing, whatever arrives.
+
+    What is missing is waited for :data:`SHRUNK_AFTER`, from when it went or, if
+    others that went with it have come back since, from then.
+    """
+
+    #: When the files began to be known, and when they last were taken in.
+    tracked: str
+    noted: str
+    #: The machine's time just before they were last listed.
+    listed: float = 0.0
+    #: Digest: first seen.
+    names: dict[str, str] = field(default_factory=dict)
+    #: Digest: first seen, and since when it is waited for.
+    gone: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Since when: how many are missing that only a count tells of.
+    unnamed: dict[str, int] = field(default_factory=dict)
+    #: When, first seen, and how many the engine took.
+    taken: list[tuple[str, str, int]] = field(default_factory=list)
+    #: When something was last not waited for any more.
+    settled: str = ""
+    #: Whether it is empty because the engine took the last file.
+    emptied: bool = False
+
+    @classmethod
+    def begun(cls, digests: set[str], largest: int, began: str, now: str) -> _Queue:
+        """A queue seen by name for the first time; *largest* is its most files so far."""
+        missing = {began: largest - len(digests)} if largest > len(digests) else {}
+        queue = cls(now, now, names=dict.fromkeys(digests, now), unnamed=missing)
+        queue._settle(now)
+        return queue
+
+    @classmethod
+    def of(cls, record: dict[str, Any]) -> _Queue | None:
+        """The queue in *record*; ``None`` for a count alone or a damaged record."""
+        try:
+            return cls(
+                tracked=_stamp(record["tracked"]),
+                noted=_stamp(record["noted"]),
+                listed=float(record["listed"]),
+                names={str(d): _stamp(at) for at, ds in record["names"].items() for d in ds},
+                gone={
+                    str(d): (_stamp(at), _stamp(began))
+                    for began, group in record["gone"].items()
+                    for at, ds in group.items()
+                    for d in ds
+                },
+                unnamed={_stamp(began): int(n) for began, n in record["unnamed"].items()},
+                taken=[(_stamp(when), _stamp(at), int(n)) for when, at, n in record["taken"]],
+                settled=str(record["settled"]),
+                emptied=record["emptied"] is True,
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+
+    def record(self) -> dict[str, Any]:
+        names: dict[str, list[str]] = {}
+        for digest, at in sorted(self.names.items()):
+            names.setdefault(at, []).append(digest)
+        gone: dict[str, dict[str, list[str]]] = {}
+        for digest, (at, began) in sorted(self.gone.items()):
+            gone.setdefault(began, {}).setdefault(at, []).append(digest)
+        return {
+            "largest": len(self.names) + self.missing,
+            "tracked": self.tracked,
+            "noted": self.noted,
+            "listed": self.listed,
+            "names": names,
+            "gone": gone,
+            "unnamed": dict(self.unnamed),
+            "taken": [list(entry) for entry in self.taken],
+            "settled": self.settled,
+            "emptied": self.emptied,
+        }
+
+    @property
+    def missing(self) -> int:
+        """How many files are not there although the engine did not take them."""
+        return len(self.gone) + sum(self.unnamed.values())
+
+    def take_in(self, digests: set[str], removed: set[str], now: str) -> None:
+        """The queue holds *digests* at *now*; the engine took *removed* since the last time."""
+        self._mend_times(now)
+        numbers: Counter[str] = Counter()
+        for digest in set(self.names) - digests:
+            at = self.names.pop(digest)
+            if digest in removed:
+                numbers[at] += 1
+            else:
+                self.gone[digest] = (at, now)
+        back = set()
+        for digest in set(self.gone) & (digests | removed):
+            at, began = self.gone.pop(digest)
+            back.add(began)
+            if digest in digests:
+                self.names[digest] = at
+            else:  # it came back and was taken before it was seen again
+                numbers[at] += 1
+        # A folder that is still filling up has not settled.
+        for digest, (at, began) in self.gone.items():
+            if began in back:
+                self.gone[digest] = (at, now)
+        for digest in digests - set(self.names):
+            self.names[digest] = now
+        # A file dropped here counts as missing for a sighting older than that.
+        kept = [entry for entry in self.taken if _within(now, entry[0], SHRUNK_AFTER)]
+        kept += [(now, at, number) for at, number in sorted(numbers.items())]
+        self.taken = kept[-_TAKEN_KEPT:]
+        self.noted = now
+        self._settle(now)
+        self.emptied = not (self.names or self.missing) and (bool(numbers) or self.emptied)
+
+    def _mend_times(self, now: str) -> None:
+        """Take a time later than *now*, from a clock that was wrong, for *now*."""
+
+        def mended(at: str, no_older: timedelta = timedelta.max) -> str:
+            return at if _within(now, at, no_older) else now
+
+        self.tracked = mended(self.tracked)
+        self.names = {digest: mended(at) for digest, at in self.names.items()}
+        self.gone = {
+            digest: (mended(at), mended(began, _STALE_SIGHTING))
+            for digest, (at, began) in self.gone.items()
+        }
+
+    def _settle(self, now: str) -> None:
+        """Stop waiting for what has been missing for long; keep a bounded number of names."""
+        waited: Counter[str] = Counter()
+        for began, number in self.unnamed.items():
+            waited[began if _within(now, began, _STALE_SIGHTING) else now] += number
+        for digest in sorted(self.gone, key=lambda d: self.gone[d][1])[:-_GONE_KEPT]:
+            waited[self.gone.pop(digest)[1]] += 1
+        self.unnamed = {b: n for b, n in waited.items() if _within(now, b, SHRUNK_AFTER)}
+        gone = {d: v for d, v in self.gone.items() if _within(now, v[1], SHRUNK_AFTER)}
+        if len(gone) < len(self.gone) or len(self.unnamed) < len(waited):
+            self.settled = now
+        self.gone = gone
+
+    def since(self, seen: str) -> tuple[int, int] | None:
+        """``(here, taken)`` of the files that were there at *seen*, or ``None``.
+
+        How many of them are there now, and how many the engine has taken since.
+        ``None`` when the files were not known yet at *seen*.
+        """
+        if not _by(self.tracked, seen):
+            return None
+        here = sum(n for at, n in Counter(self.names.values()).items() if _by(at, seen))
+        taken = sum(n for when, at, n in self.taken if _by(at, seen) and not _by(when, seen))
+        return here, taken
+
+    def held_at(self, count: int, seen: str) -> bool:
+        """Take in that it held *count* files at *seen*; whether that says more are missing."""
+        if self.settled and not _within(self.settled, seen, SHRUNK_AFTER, or_later=True):
+            return False  # what was missing then is not waited for any more
+        known = self.missing
+        if (since := self.since(seen)) is not None:
+            known += sum(since) - sum(not _by(at, seen) for at, _began in self.gone.values())
+        else:
+            known += len(self.names)
+        if count <= known:
+            return False
+        self.unnamed[self.noted] = self.unnamed.get(self.noted, 0) + count - known
+        return True
+
+
 class _FullestCounts:
     """The most files each place has held, kept between passes (athenaeum#4304).
 
@@ -74,10 +257,7 @@ class _FullestCounts:
     ``settled``, when a lower count last became the largest. A record that cannot
     be read or saved only means that less is remembered.
 
-    A queue also has ``names``, a digest of each file name last seen in it, and
-    ``listed``, when that was. A file that has gone since then and that the
-    engine removed is taken off ``largest``, and ``taken`` lists when and how
-    many. With no names, or the undo copies purged, all that is gone is missing.
+    The record of a queue is a :class:`_Queue`, with ``largest`` beside it.
     """
 
     def __init__(self, raw: Path, cache_dir: Path | None) -> None:
@@ -86,6 +266,7 @@ class _FullestCounts:
         self._cache_dir = cache_dir
         self._state = local.state("place_counts", key=key, cache_dir=cache_dir)
         self._records: dict[str, dict[str, Any]] | None = None
+        self._queues: dict[str, _Queue | None] = {}
         self._changed = False
 
     def _all(self) -> dict[str, dict[str, Any]]:
@@ -108,62 +289,10 @@ class _FullestCounts:
         record = self._all().get(str(place))
         return record["largest"] if record else 0
 
-    def drained(self, place: Path) -> bool:
-        """Whether *place* is empty because the engine took all it held."""
-        record = self._all().get(str(place), {})
-        return record.get("largest") == 0 and bool(_taken_in(record))
-
-    def taken_since(self, place: Path, seen: str) -> int:
-        """How many files the engine took out of *place* after *seen*."""
-        since = _when(seen)
-        ages = [(_age(at, since), n) for at, n in _taken_in(self._all().get(str(place), {}))]
-        return sum(n for age, n in ages if age is not None and age > timedelta(0))
-
-    def _take(self, place: Path, old: dict[str, Any], names: set[str], now: str) -> dict[str, Any]:
-        """*old* without the files the engine has taken out of *place* since."""
-        before, listed = old.get("names"), old.get("listed")
-        if not isinstance(before, list) or not isinstance(listed, int | float):
-            return old
-        gone = {name for name in before if isinstance(name, str)} - names
-        if not gone:
-            return old
-        number = len(gone & _removed_from(place, listed, self._cache_dir))
-        if not number:
-            return old
-        new = {**old, "largest": max(old["largest"] - number, 0)}
-        if type(old.get("lower")) is int:
-            new["lower"] = max(old["lower"] - number, 0)
-        # The last one stays however old it is: it says why the place is empty.
-        kept = [
-            [at, n]
-            for at, n in _taken_in(old)
-            if (age := _age(now, _when(at))) is not None and age <= SHRUNK_AFTER
-        ]
-        new["taken"] = [*kept, [now, number]]
-        return new
-
-    def note(
-        self,
-        place: Path,
-        count: int,
-        now: str,
-        *,
-        names: Iterable[str] | None = None,
-        listed: float = 0.0,
-    ) -> None:
-        """Take in that *place* holds *count* files at *now*.
-
-        For a queue, *names* are those files and *listed* is the machine's time
-        just before they were listed.
-        """
+    def note(self, place: Path, count: int, now: str) -> None:
+        """Take in that *place* holds *count* files at *now*."""
         old = self._all().get(str(place), {"largest": count})
-        kept: tuple[str, ...] = ("largest", "settled")
-        if names is not None:
-            digests = {_digest(name) for name in names}
-            old = {**self._take(place, old, digests, now), "names": sorted(digests)}
-            old["listed"] = listed
-            kept += ("names", "listed", "taken")
-        new = {k: v for k, v in old.items() if k in kept}
+        new = {k: v for k, v in old.items() if k in ("largest", "settled")}
         if count < KEPT_SHARE * old["largest"]:
             lower, began = old.get("lower"), _when(str(old.get("since")))
             age = _age(now, began)
@@ -180,9 +309,7 @@ class _FullestCounts:
             elif age < SHRUNK_AFTER:
                 new.update(lower=lower, since=old["since"])
             else:
-                # What was missing is not waited for any more, so nor is what was taken.
-                new = {k: v for k, v in new.items() if k in ("names", "listed")}
-                new.update(largest=max(lower, count), settled=now)
+                new = {"largest": max(lower, count), "settled": now}
                 if count < KEPT_SHARE * new["largest"]:
                     new.update(lower=count, since=now)
         else:
@@ -195,11 +322,43 @@ class _FullestCounts:
         Not when a lower count has become its largest since then.
         """
         old = self._all().get(str(place), {"largest": 0})
-        count -= self.taken_since(place, seen)
         settled = _when(str(old.get("settled")))
         age = _age(seen, settled)
         if count > old["largest"] and (settled is None or (age is not None and age > timedelta(0))):
             self._put(place, {**old, "largest": count})
+
+    def queue(self, place: Path) -> _Queue | None:
+        """What is known of the files of the queue *place*; ``None`` when nothing is."""
+        if str(place) not in self._queues:
+            self._queues[str(place)] = _Queue.of(self._all().get(str(place), {}))
+        return self._queues[str(place)]
+
+    def note_queue(self, place: Path, names: Iterable[str], now: str, *, listed: float) -> None:
+        """Take in that the queue *place* holds the files *names* at *now*.
+
+        *listed* is the machine's time just before they were listed.
+        """
+        queue = self.queue(place)
+        if queue is not None and (queue.noted, queue.listed) == (now, listed):
+            return  # another answer of the same pass
+        digests = {_digest(name) for name in names}
+        if queue is None:
+            old = self._all().get(str(place), {})
+            began = str(old.get("since")) if "lower" in old else now
+            queue = _Queue.begun(digests, old.get("largest", 0), began, now)
+        else:
+            left = (set(queue.names) - digests) | set(queue.gone)
+            taken = _removed_from(place, queue.listed, self._cache_dir) if left else set()
+            queue.take_in(digests, taken, now)
+        queue.listed = listed
+        self._queues[str(place)] = queue
+        self._put(place, queue.record())
+
+    def raise_queue(self, place: Path, count: int, seen: str) -> None:
+        """:meth:`raise_to` for a queue that was noted before."""
+        queue = self.queue(place)
+        if queue is not None and queue.held_at(count, seen):
+            self._put(place, queue.record())
 
     def _put(self, place: Path, record: dict[str, Any]) -> None:
         records = self._all()
@@ -299,14 +458,10 @@ class Places:
                 log.warning("answers: %s not counted: %s", name, type(exc).__name__)
                 continue
             if count is not None and name not in self._unlisted:
-                queue = name == "raw" or name.startswith("intake")
-                self._fullest.note(
-                    root,
-                    count,
-                    now,
-                    names=self.files(name) if queue else None,
-                    listed=self._listed.get(name, 0.0),
-                )
+                if self._is_queue(name):
+                    self._fullest.note_queue(root, self.files(name), now, listed=self._listed[name])
+                else:
+                    self._fullest.note(root, count, now)
         self._fullest.save()
 
     def learn_from(self, raw_block: str) -> None:
@@ -316,8 +471,12 @@ class Places:
         """
         if seen := _sighting_in(raw_block):
             for name, count in _counts_in(seen).items():
-                if name in self._roots:
-                    self._fullest.raise_to(self._roots[name], count, seen.group("since"))
+                if (root := self._roots.get(name)) is None:
+                    continue
+                if self._is_queue(name) and self._fullest.queue(root) is not None:
+                    self._fullest.raise_queue(root, count, seen.group("since"))
+                else:
+                    self._fullest.raise_to(root, count, seen.group("since"))
             self._fullest.save()
 
     def every_file(self, name: str) -> list[str]:
@@ -356,6 +515,11 @@ class Places:
             return [n for n in self._roots if n == "wiki" or n.startswith("surface")]
         return list(self._roots)
 
+    @staticmethod
+    def _is_queue(name: str) -> bool:
+        """Whether the engine takes files out of the place called *name*."""
+        return name == "raw" or name.startswith("intake")
+
     def _said(self, name: str) -> str:
         """The place called *name* as a reader can find it."""
         if name in ("raw", "wiki"):
@@ -365,7 +529,8 @@ class Places:
     def _short_since(self, first: dict[str, int], since: str) -> str:
         """Which place holds too little of what it held at *since*, or ``""``.
 
-        *first* is what each place held then; what the engine took is not missed.
+        *first* is what each place held then. Of a queue only the files that were
+        there then are looked for, less those the engine took.
         """
         for name, held in first.items():
             root = self._roots.get(name)
@@ -373,12 +538,14 @@ class Places:
                 if not held:
                     continue
                 return f"{name} is not one of the folders any more"
-            expected = held - self._fullest.taken_since(root, since)
-            count = len(self.files(name))
+            count, expected = len(self.files(name)), held
+            queue = self._fullest.queue(root) if self._is_queue(name) else None
+            if queue is not None and (known := queue.since(since)) is not None:
+                count, expected = known[0], held - known[1]
             if count < KEPT_SHARE * expected:
                 return (
                     f"{self._said(name)} holds {count} of the {expected} files expected "
-                    f"there ({expected - count} missing)"
+                    f"there since then ({expected - count} missing)"
                 )
         return ""
 
@@ -393,8 +560,10 @@ class Places:
         if away := [said for place, said in self._away if place in wanted]:
             return f"{', '.join(away)} cannot be read"
         needed = "wiki" if pages else "raw"
-        if not self.files(needed) and not self._fullest.drained(self._roots[needed]):
-            return f"{needed} is empty"
+        if not self.files(needed):
+            queue = self._fullest.queue(self._roots[needed]) if needed == "raw" else None
+            if queue is None or not queue.emptied or queue.missing:
+                return f"{needed} is empty"
         for name in wanted:
             expected = self._fullest.largest(self._roots[name])
             count = len(self.files(name))
@@ -617,17 +786,23 @@ def _removed_from(place: Path, since: float, cache_dir: Path | None) -> set[str]
     return {_digest(path[len(r) :]) for path in removed for r in roots if path.startswith(r)}
 
 
-def _taken_in(record: dict[str, Any]) -> list[tuple[str, int]]:
-    """When and how many files were taken, as *record* says; damaged entries left out."""
-    taken = record.get("taken")
-    return [
-        (entry[0], entry[1])
-        for entry in (taken if isinstance(taken, list) else ())
-        if isinstance(entry, list)
-        and len(entry) == 2
-        and isinstance(entry[0], str)
-        and type(entry[1]) is int
-    ]
+def _stamp(value: Any) -> str:
+    """*value*, a time as a pass writes it; :class:`ValueError` when it is none."""
+    if not isinstance(value, str) or _when(value) is None:
+        raise ValueError("not a time")
+    return value
+
+
+def _by(at: str, seen: str) -> bool:
+    """Whether *at* is no later than *seen*."""
+    age = _age(seen, _when(at))
+    return age is not None and age >= timedelta(0)
+
+
+def _within(now: str, at: str, span: timedelta, *, or_later: bool = False) -> bool:
+    """Whether *at* is less than *span* before *now*, and not after it unless *or_later*."""
+    age = _age(now, _when(at))
+    return age is not None and age < span and (or_later or age >= timedelta(0))
 
 
 def _waiting(what: str, since: str, counts: str) -> str:

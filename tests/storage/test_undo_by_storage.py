@@ -269,6 +269,21 @@ def test_only_what_was_removed_is_listed_as_removed(tmp_path: Path, medium: str,
     assert undo.removed_paths(now_epoch() + 60, cache_dir=cache) == set()
 
 
+def test_the_newest_copy_says_whether_a_path_was_removed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+
+    def copied(when: int, *, replaced: bool) -> None:
+        header = undo._header(None, "/k/raw/a.md", None, when, 1, replaced=replaced)
+        undo._put_entry(header, b"x", cache, when)
+
+    copied(1, replaced=False)
+    assert undo.removed_paths(0.0, cache_dir=cache) == {"/k/raw/a.md"}
+    copied(2, replaced=True)  # it was there again, and written
+    assert undo.removed_paths(0.0, cache_dir=cache) == set()
+    copied(3, replaced=False)
+    assert undo.removed_paths(0.0, cache_dir=cache) == {"/k/raw/a.md"}
+
+
 def test_a_damaged_undo_entry_is_not_listed_as_removed(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     (cache / "undo").mkdir(parents=True, mode=0o700)

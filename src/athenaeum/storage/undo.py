@@ -528,13 +528,14 @@ def removed_paths(since: float, *, cache_dir: Path | str | None = None) -> set[s
     """The recorded paths of what was removed on this machine from *since* (epoch) on.
 
     Each removal leaves an entry here, so this is the record of what Athenaeum itself took
-    away (athenaeum#4412). A copy of an object that was written again is left out, and so
-    is an entry that cannot be read. An entry filed by a caller before it removes an object
-    says nothing about whether the removal then happened: check that the object is gone.
-    Purged entries are not known, so nothing older than the undo window is.
+    away (athenaeum#4412). The newest entry of a path decides: one whose last copy is of an
+    object that was written again is left out. An entry that cannot be read is passed over.
+    An entry filed by a caller before it removes an object says nothing about whether the
+    removal then happened: check that the object is gone. Purged entries are not known, so
+    nothing older than the undo window is.
     """
     first = int(since * 1000)
-    found: set[str] = set()
+    newest: dict[str, tuple[int, bool]] = {}
     for name in _area(cache_dir).list():
         match = _ID.match(name[: -len(_SUFFIX)]) if name.endswith(_SUFFIX) else None
         if match is None or int(match.group("ms")) < first:
@@ -544,9 +545,10 @@ def removed_paths(since: float, *, cache_dir: Path | str | None = None) -> set[s
         except (UndoError, OSError, local.LocalRefusal):
             continue
         path = header.get("path")
-        if isinstance(path, str) and header.get("replaced") is not True:
-            found.add(path)
-    return found
+        if isinstance(path, str):
+            entry = (int(match.group("ms")), header.get("replaced") is True)
+            newest[path] = max(newest.get(path, entry), entry)
+    return {path for path, (_ms, replaced) in newest.items() if not replaced}
 
 
 def read_undo(undo_id: str, *, cache_dir: Path | str | None = None) -> bytes:
