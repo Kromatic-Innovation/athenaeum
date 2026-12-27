@@ -638,7 +638,7 @@ wb16-search-index,tests/test_off_corpus.py
 wa2-models,tests/test_opaque_filename_single_resolution.py
 wa2-models,tests/test_opaque_filenames.py
 wb24-metrics,tests/test_ordinary_night_table.py
-wx-shared,tests/test_orjson_not_reached.py
+wb16-search-index,tests/test_orjson_not_reached.py
 wb02-pii,tests/test_outbound_pii.py
 wb27-cli-ledgers,tests/test_oversize_merge_2078.py
 wx-shared,tests/test_owner.py
