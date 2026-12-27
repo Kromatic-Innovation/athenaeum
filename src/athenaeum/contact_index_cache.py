@@ -101,7 +101,7 @@ from athenaeum.erasure import (
     LocalFileKeySource,
     erasure_content_hash,
 )
-from athenaeum.request_context import AccessDenied
+from athenaeum.request_context import AccessDenied, internal_listing
 from athenaeum.storage import local, remove_file, scan_checks
 
 log = logging.getLogger(__name__)
@@ -490,6 +490,7 @@ def _load_for_uids(
     key_source: ErasureKeySource | None,
     stop: Callable[[], bool] | None = None,
     skipped: Callable[[Path, Exception], None] | None = None,
+    once: dict[Any, Any] | None = None,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats] | bytes:
     """The index a uid lookup needs (athenaeum#4229); it never creates an erasure key.
 
@@ -529,7 +530,7 @@ def _load_for_uids(
         if held is not None:
             return held
 
-    once: dict[Any, Any] = {}
+    once = {} if once is None else once
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
     marked: list[tuple[str, Path]] = []
@@ -583,6 +584,7 @@ def load_with_stats(
     ask_key: bool = True,
     stop: Callable[[], bool] | None = None,
     skipped: Callable[[Path, Exception], None] | None = None,
+    once: dict[Any, Any] | None = None,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
@@ -591,7 +593,8 @@ def load_with_stats(
     none the key is the local file in *cache_dir*. *uid_only* is for a read that looks up
     a uid: see :func:`_load_for_uids`. Its index answers no identifier unless a key was
     loaded to refresh it. With *ask_key* false, which is for *uid_only* alone, no key
-    source is asked at all.
+    source is asked at all. *once* is the memory of the caller's own
+    scan (:func:`athenaeum.storage.scan_checks`) that the reads made here are part of.
     """
     contacts_root = Path(contacts_root)
     held: bytes | None = None
@@ -599,7 +602,7 @@ def load_with_stats(
         source: ErasureKeySource | None = None
         if ask_key:
             source = key_source or LocalFileKeySource(cache_dir=cache_dir)
-        answered = _load_for_uids(contacts_root, cache_dir, source, stop, skipped)
+        answered = _load_for_uids(contacts_root, cache_dir, source, stop, skipped, once)
         if not isinstance(answered, bytes):
             return answered
         held = answered
@@ -628,7 +631,7 @@ def load_with_stats(
     by_digest: dict[str, list[Path]] = {}
     marked: list[tuple[str, Path]] = []
     reparsed = 0
-    once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
+    once = {} if once is None else once  # the records to re-parse are one scan of the surface
     for fpath, rel, stamp in _examined(contacts_root, skipped):
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp and prior[1].identifier_hmacs is not None:
@@ -666,6 +669,28 @@ def load_with_stats(
         wrote=wrote,
         marked=tuple(marked),
     )
+
+
+def record_for_uid(contacts_root: Path, uid: str, *, cache_dir: Path) -> Path | None:
+    """:func:`athenaeum.pii.resolve_contact_record_for_uid`, parsing only what changed.
+
+    Reads through the persisted uid index, which asks for no erasure key, as the same
+    owner's listing. The file it names is read and its uid compared; when none it names
+    carries the uid, the location is scanned. The look-up is one scan in the ledgers
+    (athenaeum#4295).
+    """
+    wanted = pii._normalize_frontmatter_uid(uid)
+    if not wanted:
+        return None
+    once: dict[Any, Any] = {}
+    with internal_listing(), scan_checks(once):
+        index, _ = load_with_stats(
+            contacts_root, cache_dir, uid_only=True, ask_key=False, once=once
+        )
+        path = pii._indexed_record_for_uid(index, uid)
+        if path is not None or not index.all_by_uid(wanted):
+            return path
+    return pii.resolve_contact_record_for_uid(contacts_root, uid)
 
 
 class PersistedUidIndex(pii.ExcludedRecordIndex):

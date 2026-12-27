@@ -107,6 +107,40 @@ class PersonRegistryEntry(NamedTuple):
     aliases: tuple[str, ...] = ()
 
 
+#: What a file that cannot be read raises, a refusal of the caller included.
+UNREADABLE_PAGE = (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal)
+
+
+def person_files(root: Path) -> tuple[Any, list[str]]:
+    """The view of *root* and the names in it that may be person pages, in reading order."""
+    # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
+    # one, e.g. a fresh `athenaeum init` before any person page exists).
+    if not dir_view(root).present():
+        log.warning("person registry folder %s does not exist: 0 people", root)
+    files = dir_view(root).files
+    names = [meta.key.name for meta in files.list(recursive=False, pattern="*.md")]
+    return files, [name for name in names if not name.startswith("_")]
+
+
+def read_person_entry(files: Any, path: Path) -> PersonRegistryEntry | None:
+    """The person page at *path*, in the view *files* of its folder, or ``None`` if not one.
+
+    Raises one of :data:`UNREADABLE_PAGE` for a file that cannot be read.
+    """
+    raw = files.read(path.name)
+    if raw is None:
+        return None
+    meta, _ = parse_frontmatter(raw.decode("utf-8"))
+    if not meta or resolve_page_type(meta) != PERSON_TYPE:
+        return None
+    page_name = meta.get("name", "")
+    uid, aliases = identity_of(path, meta)
+    if not uid or not page_name:
+        return None
+    assert isinstance(page_name, str)
+    return PersonRegistryEntry(uid=uid, path=path, name=page_name, aliases=tuple(aliases))
+
+
 class PersonRegistry:
     """Consult-only index of ``type: person`` wiki pages.
 
@@ -142,42 +176,16 @@ class PersonRegistry:
                 self.register(PersonRegistryEntry(record.uid, path, record.name, record.aliases))
 
     def _load(self) -> None:
-        # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
-        # one, e.g. a fresh `athenaeum init` before any person page exists).
-        if not dir_view(self.root).present():
-            log.warning("person registry folder %s does not exist: 0 people", self.root)
-        files = dir_view(self.root).files
         once: dict[Any, Any] = {}  # loading the registry is one scan of the pages
-        for listed in files.list(recursive=False, pattern="*.md"):
-            name = listed.key.name
-            if name.startswith("_"):
-                continue
-            fpath = self.root / name
+        files, names = person_files(self.root)
+        for name in names:
             try:
                 with scan_checks(once):
-                    raw = files.read(name)
-                if raw is None:
-                    continue
-                text = raw.decode("utf-8")
-            except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
+                    entry = read_person_entry(files, self.root / name)
+            except UNREADABLE_PAGE:
                 continue
-            meta, _ = parse_frontmatter(text)
-            if not meta:
-                continue
-            if resolve_page_type(meta) != PERSON_TYPE:
-                continue
-            name_raw = meta.get("name", "")
-            uid_raw, listed = identity_of(fpath, meta)
-            if not uid_raw or not name_raw:
-                continue
-            assert isinstance(name_raw, str)
-            aliases = tuple(listed)
-
-            entry = PersonRegistryEntry(uid=uid_raw, path=fpath, name=name_raw, aliases=aliases)
-            self._by_uid[uid_raw] = entry
-            self._by_name[name_raw.lower()] = entry
-            for alias in aliases:
-                self._by_name[alias.lower()] = entry
+            if entry is not None:
+                self.register(entry)
 
     def lookup(self, name: str) -> PersonRegistryEntry | None:
         """Look up a person by name or alias (case-insensitive)."""

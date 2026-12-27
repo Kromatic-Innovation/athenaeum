@@ -69,7 +69,7 @@ from athenaeum.config import (
     resolve_recall_relevance_floor,
     resolve_recall_sub_pages_cap,
 )
-from athenaeum.entity_index_cache import entity_index_for_uid
+from athenaeum.entity_index_cache import entity_index_for_uid, person_page_for_uid
 from athenaeum.entity_schema import (
     QUERYABLE_FIELDS,
     EntityTypesNotUtf8,
@@ -1315,21 +1315,30 @@ def entity_read(
         # rather than building a second index only this function would see.
         # athenaeum#4295: over the wiki folder itself the registry holds only pages the
         # index above has already looked among, and building it parses every page.
+        # Anywhere else, only the files that changed are parsed.
         registry_root = resolve_person_registry_root(knowledge_path, config)
         wiki_pages = local.probe(entity_index.locator.wiki_root).resolved
-        entry = (
-            None
-            if local.probe(registry_root).resolved == wiki_pages
-            else PersonRegistry(registry_root).get_by_uid(uid)
-        )
-        if entry is not None:
-            page_path = entry.path
+        if local.probe(registry_root).resolved != wiki_pages:
+            if cache_dir is not None:
+                page_path = person_page_for_uid(registry_root, uid, cache_dir)
+            elif (entry := PersonRegistry(registry_root).get_by_uid(uid)) is not None:
+                page_path = entry.path
+        if page_path is not None:
             entity_index._by_uid[uid] = page_path
     # athenaeum#3174: a page of a type routed whole to a vault is in no index;
     # pii.read_entity finds it by uid in the vault itself.
     # Keyed on the vault page's own type, not on *page_class*'s surface class,
     # which can differ from the type (``person`` is on ``pii``).
-    _vault_page = pii.vault_page_holder(knowledge_store, config, uid) if page_path is None else None
+    find_vault_record: pii.RecordFinder | None = None
+    if cache_dir is not None:
+        from athenaeum.contact_index_cache import record_for_uid
+
+        find_vault_record = functools.partial(record_for_uid, cache_dir=cache_dir)
+    _vault_page = (
+        pii.vault_page_holder(knowledge_store, config, uid, find_record=find_vault_record)
+        if page_path is None
+        else None
+    )
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         wiki_folder = knowledge_path / "wiki"
@@ -1393,6 +1402,7 @@ def entity_read(
         usage_classes=usage_classes,
         entity_index=entity_index,
         contacts_withheld=contacts_withheld,
+        find_vault_record=find_vault_record,
     )
     if result is None:
         return json.dumps(

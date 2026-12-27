@@ -874,13 +874,18 @@ def warm_record_indexes(
     """
     from athenaeum import contact_index_cache, entity_index_cache
     from athenaeum.erasure import key_source_from_config
+    from athenaeum.recall_settings import resolve_person_registry_root
     from athenaeum.request_context import background_listing
 
     def skipped(path: Path, exc: Exception) -> None:
         log.warning("index warm-up: a file was passed over (%s)", type(exc).__name__)
 
+    knowledge_root = store.directory()
+
     def contacts() -> None:
-        for root in excluded_record_roots(store, config):
+        # A vault that holds whole pages is looked up by uid through the same index.
+        whole_pages = storage.vault_page_roots(config, knowledge_root).values()
+        for root in dict.fromkeys([*excluded_record_roots(store, config), *whole_pages]):
             contact_index_cache.load_with_stats(
                 root,
                 cache_dir,
@@ -902,8 +907,15 @@ def warm_record_indexes(
             skipped=skipped,
         )
 
+    def people() -> None:
+        # A person registry outside the wiki folder is in no page index.
+        root = resolve_person_registry_root(knowledge_root, config)
+        wiki = store.directory("wiki")
+        if storage.local.probe(root).resolved != storage.local.probe(wiki).resolved:
+            entity_index_cache.person_pages_by_uid(root, cache_dir, stop=stop)
+
     builds = [("record", contacts)] if records else []
-    for name, build in [*builds, ("page", pages)]:
+    for name, build in [*builds, ("page", pages), ("person page", people)]:
         try:
             # No value leaves: what is built is what a look-up would build for itself.
             with background_listing(WARM_REQUEST_ID):

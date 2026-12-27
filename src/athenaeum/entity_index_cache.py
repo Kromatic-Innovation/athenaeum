@@ -35,8 +35,9 @@ type and aliases, keyed by page filename. No body text and no other
 frontmatter. Contact data lives on the excluded surface, and this cache never
 reads it. The file is written ``0600`` inside a ``0700`` directory under the
 athenaeum cache dir. That is the same posture as the search indexes, which
-already hold full page text there. A page deleted from the wiki leaves the
-cache at the next load of this cache.
+already hold full page text there. The cache of a person registry kept outside the
+wiki (:func:`person_pages_by_uid`) holds file names and uids only. A page deleted
+from the wiki leaves the cache at the next load of this cache.
 
 Opt-in: nothing builds an ``EntityIndex`` through here unless the caller
 passes a cache dir. ``athenaeum.storage.load_entity_index`` is unchanged.
@@ -80,6 +81,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
+from athenaeum.person_registry import UNREADABLE_PAGE, person_files, read_person_entry
 from athenaeum.request_context import AccessDenied
 from athenaeum.storage import (
     PageLocator,
@@ -142,6 +144,10 @@ def _area(cache_dir: Path) -> local.Area:
 def _cache_name(wiki_dir: Path) -> str:
     digest = hashlib.sha256(str(_resolved(wiki_dir)).encode("utf-8")).hexdigest()[:16]
     return f"{digest}.json"
+
+
+def _people_cache_name(root: Path) -> str:
+    return f"people-{_cache_name(root)}"
 
 
 def _stamp(path: Path) -> _Stamp | None:
@@ -468,6 +474,99 @@ def locate_entity_page(
     ):
         return None
     return page_path
+
+
+def _read_people_cache(cache_dir: Path, root: Path) -> dict[str, tuple[_Stamp, str]] | None:
+    """``file name -> (stamp, uid)`` as last kept, or ``None`` when missing or malformed."""
+    try:
+        raw = json.loads(_area(cache_dir).read(_people_cache_name(root)).decode("utf-8"))
+        if raw["format"] != CACHE_FORMAT or raw["root"] != str(_resolved(root)):
+            return None
+        kept: dict[str, tuple[_Stamp, str]] = {}
+        for name, (stamp_raw, uid) in raw["people"].items():
+            mtime, ctime, size, ino = (int(v) for v in stamp_raw)
+            if not isinstance(uid, str):
+                raise ValueError("bad uid")
+            kept[name] = ((mtime, ctime, size, ino), uid)
+        return kept
+    except FileNotFoundError:
+        return None
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        log.warning("person page cache unreadable (%s); rebuilding", type(exc).__name__)
+        return None
+
+
+def person_pages_by_uid(
+    root: Path,
+    cache_dir: Path,
+    *,
+    stop: Callable[[], bool] | None = None,
+    once: dict[Any, Any] | None = None,
+) -> dict[str, list[Path]]:
+    """``uid -> pages`` of a person registry at *root*, re-reading only changed files.
+
+    For a registry kept outside the wiki folder (athenaeum#4295): the same files as
+    ``PersonRegistry(root)`` reads, in its order, and the same rule for what a person
+    page is. Nothing says the caller may read a page named here from the cache:
+    :func:`person_page_for_uid` asks. Only uids and file names are kept, since *root* may
+    be any folder. A file that cannot be read is passed over, as the registry does, and
+    not remembered, so a refusal of one caller never answers another. One not reached
+    before *stop* is left for a later call.
+    """
+    old = _read_people_cache(cache_dir, root)
+    fresh: dict[str, tuple[_Stamp, str]] = {}
+    found: dict[str, list[Path]] = {}
+    changed = old is None
+    once = {} if once is None else once  # the files to read again are one scan of the folder
+    files, names = person_files(root)
+    for name in names:
+        stamp = _stamp(root / name)  # before the read, so a racing write is seen next time
+        prior = (old or {}).get(name)
+        if prior is not None and prior[0] == stamp:
+            uid = prior[1]
+        else:
+            if stop is not None and stop():
+                continue
+            try:
+                with scan_checks(once):
+                    entry = read_person_entry(files, root / name)
+            except UNREADABLE_PAGE:
+                continue
+            uid = entry.uid if entry is not None else ""
+            changed = True
+        if stamp is not None:
+            fresh[name] = (stamp, uid)
+        if uid:
+            found.setdefault(uid, []).append(root / name)
+    if changed or set(old or {}) != set(fresh):
+        payload = {"format": CACHE_FORMAT, "root": str(_resolved(root)), "people": fresh}
+        try:
+            _area(cache_dir).put(
+                _people_cache_name(root),
+                json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            )
+        except OSError as exc:
+            log.warning("person page cache not written (%s)", type(exc).__name__)
+    return found
+
+
+def person_page_for_uid(root: Path, uid: str, cache_dir: Path) -> Path | None:
+    """The page ``PersonRegistry(root).get_by_uid(uid)`` names, parsing only what changed.
+
+    The page the cache names is read as the caller, so one the caller may not read is
+    not found, as when every file was read; the last readable one of a uid is taken.
+    """
+    once: dict[Any, Any] = {}  # finding the page is one scan of the folder
+    found = person_pages_by_uid(root, cache_dir, once=once).get(uid, [])
+    for page in reversed(found):
+        try:
+            with scan_checks(once):
+                entry = read_person_entry(dir_view(root).files, page)
+        except UNREADABLE_PAGE:
+            continue
+        if entry is not None and entry.uid == uid:
+            return page
+    return None
 
 
 #: ``(store, uid, location) -> index or None``: see :func:`sharing_entity_index`.

@@ -174,6 +174,16 @@ uids only, uids only are written. A by-uid `read_entity` and the run still load 
 held key after a change, as before. A server's warm-up rows carry the request id
 `index-warm-up`; an engine command's reads stay counted.
 
+A whole page of a type routed to a vault is found through the same index, over that
+vault's root (`pii.vault_page_path`): as the owner's own listing, as the scan it
+replaces was, and as one scan in the ledgers. The vault's file names and uids are
+then in the private cache folder, as a record location's are. A `person_registry.root`
+outside the wiki folder has a cache of its own beside the page index
+(`entity_index_cache.person_pages_by_uid`), which holds file names and uids and no
+other field. The page it names is read as the caller before it is used, so a caller
+who may not read it is told what a missing uid is told. A file that could not be read,
+or was refused to one caller, is never kept. The builders above build both.
+
 A look-up lists the location and stats every file. That is what keeps an answer
 fresh: an edit by another process can give any record the asked uid without
 changing the indexed file or a directory's time. So the time of a read grows with
