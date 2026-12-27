@@ -9,10 +9,11 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
-from athenaeum import provider, storage, triage
+from athenaeum import entity_index_cache, provider, storage, triage
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome, page_from_text
@@ -36,6 +37,7 @@ from athenaeum.triage import (
     ACTION_RECOMMENDED_DRY_RUN,
     ACTION_REFUSED,
     ACTION_SKIPPED,
+    TriageDecline,
     TriageEvidence,
     TriageRecommendation,
     TriageResolution,
@@ -353,6 +355,8 @@ def test_no_model_client_is_constructed(
 
     assert cli_main(["triage", "run", "--json", "--path", str(root)]) == 0
     run_triage(kstore, researcher=_Recommender())
+    run_triage(kstore, researcher=_Decliner(version="m2/p1"))
+    run_triage(kstore, researcher=_Decliner(version="m2/p1"))
     json.dumps(queue_digest(kstore))
 
 
@@ -717,3 +721,423 @@ def test_run_ending_errors_propagate(root: Path, kstore: Any, error: type) -> No
 
     with pytest.raises(error):
         run_triage(kstore, researcher=raising)
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4353: kind, version, decline, and a fixed number of reads
+# ---------------------------------------------------------------------------
+
+
+class _Decliner:
+    """A fake researcher that declines every item, naming the pages it read."""
+
+    def __init__(
+        self, reason: str = "not-enough-evidence", version: str = "m1/p1", **over: Any
+    ) -> None:
+        self.calls: list[str] = []
+        self.reason = reason
+        self.version = version
+        self.basis: tuple[str, ...] = over.get("basis", ("alpha", "beta"))
+
+    def __call__(self, item: dict[str, Any], store: Any, *, config: Any = None) -> Any:
+        self.calls.append(item["type"])
+        return TriageDecline(self.reason, self.basis)
+
+
+def _rows(kstore: Any) -> list[tuple[str, str, str]]:
+    return [
+        (r["kind"], r["answer_class"], r["researcher_version"])
+        for r in read_recommendations(kstore)
+    ]
+
+
+def _actions(report: Any) -> list[str]:
+    return [o.action for o in report.outcomes]
+
+
+def test_a_row_says_kind_answer_class_and_version(root: Path, kstore: Any) -> None:
+    _merge(root)
+    researcher = _Recommender()
+    researcher.version = "m1/p1"  # type: ignore[attr-defined]
+
+    run_triage(kstore, researcher=researcher)
+
+    assert _rows(kstore) == [("merge", "reject", "m1/p1")]
+
+
+def test_a_row_written_before_these_fields_still_reads_and_is_reused(
+    root: Path, kstore: Any
+) -> None:
+    _merge(root)
+    run_triage(kstore, researcher=_Recommender())
+    ledger = root / "wiki" / "_triage_recommendations.jsonl"
+    row = json.loads(ledger.read_text(encoding="utf-8"))
+    for new in ("kind", "answer_class", "researcher_version"):
+        del row[new]
+    ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    [old] = read_recommendations(kstore)
+    assert [old.get(k, "") for k in ("kind", "answer_class", "researcher_version")] == [""] * 3
+    again = _Recommender()
+    assert _actions(run_triage(kstore, researcher=again)) == [ACTION_RECOMMENDED]
+    assert again.calls == []
+
+
+def test_a_decline_is_stored_once_and_the_item_is_escalated(root: Path, kstore: Any) -> None:
+    _merge(root)
+    researcher = _Decliner()
+
+    first = run_triage(kstore, researcher=researcher)
+    second = run_triage(kstore, researcher=researcher)
+
+    assert _actions(first) == _actions(second) == [ACTION_ESCALATED]
+    assert second.competence_escalated == second.category_total == 1
+    assert researcher.calls == ["merge"]
+    [row] = read_recommendations(kstore)
+    assert row["decline_reason"] == "not-enough-evidence"
+    assert [b["page"] for b in row["basis"]] == ["alpha", "beta"]
+    assert _rows(kstore) == [("merge", "", "m1/p1")]
+
+
+def test_a_decline_that_read_no_page_is_remembered(root: Path, kstore: Any) -> None:
+    _merge(root)
+    researcher = _Decliner(basis=())
+
+    run_triage(kstore, researcher=researcher)
+    run_triage(kstore, researcher=researcher)
+
+    assert researcher.calls == ["merge"]
+
+
+def test_none_stores_nothing(root: Path, kstore: Any) -> None:
+    _merge(root)
+
+    run_triage(kstore, researcher=_none)
+
+    assert read_recommendations(kstore) == []
+
+
+def test_dry_run_stores_no_decline(root: Path, kstore: Any) -> None:
+    _merge(root)
+
+    report = run_triage(kstore, researcher=_Decliner(), dry_run=True)
+
+    assert _actions(report) == [ACTION_ESCALATED]
+    assert read_recommendations(kstore) == []
+
+
+def _edit_item(root: Path, pages: list[Path], researcher: Any) -> None:
+    merges = root / "wiki" / "_pending_merges.md"
+    text = merges.read_text(encoding="utf-8")
+    assert "similar" in text
+    merges.write_text(text.replace("similar", "very similar"), encoding="utf-8")
+
+
+def _edit_page(root: Path, pages: list[Path], researcher: Any) -> None:
+    pages[1].write_text(pages[1].read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+
+
+def _edit_version(root: Path, pages: list[Path], researcher: Any) -> None:
+    researcher.version = "m2/p1"
+
+
+@pytest.mark.parametrize("change", [_edit_item, _edit_page, _edit_version])
+@pytest.mark.parametrize("fake", [_Decliner, _Recommender], ids=["decline", "recommendation"])
+def test_a_change_makes_the_researcher_be_asked_again(
+    root: Path, kstore: Any, change: Any, fake: Any
+) -> None:
+    pages = _merge(root)
+    researcher = fake()
+    researcher.version = "m1/p1"
+    run_triage(kstore, researcher=researcher)
+    run_triage(kstore, researcher=researcher)
+    assert researcher.calls == ["merge"]
+
+    change(root, pages, researcher)
+    run_triage(kstore, researcher=researcher)
+    run_triage(kstore, researcher=researcher)
+
+    assert researcher.calls == ["merge", "merge"]
+
+
+def test_a_decline_is_never_shown_as_a_recommendation(
+    root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _merge(root)
+    run_triage(kstore, researcher=_Decliner())
+    run_triage(kstore, researcher=_Decliner())
+
+    assert _recommendation(kstore) is None
+    [offered] = queue_digest(kstore)["actionable_now"]
+    assert "not-enough-evidence" not in json.dumps(offered)
+    for argv in (["list"], ["list", "--json"], ["next"], ["review"]):
+        capsys.readouterr()
+        with mock.patch("builtins.input", side_effect=EOFError):
+            cli_main(["decisions", *argv, "--path", str(root)])
+        out = capsys.readouterr().out
+        assert "not-enough-evidence" not in out, argv
+        assert "recommendation: " not in out and "Recommended because" not in out, argv
+
+
+def test_a_decline_takes_down_the_recommendation_it_replaces(root: Path, kstore: Any) -> None:
+    _merge(root)
+    run_triage(kstore, researcher=_Recommender())
+    assert _recommendation(kstore)
+
+    run_triage(kstore, researcher=_Decliner(version="m2/p1"))
+
+    assert _recommendation(kstore) is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [QUOTE, "Alpha is a fictional cooperative", "alpha@example.com", "x" * 200, ""],
+)
+def test_no_page_text_reaches_the_ledger_through_a_decline(
+    root: Path, kstore: Any, reason: str
+) -> None:
+    _merge(root)
+
+    run_triage(kstore, researcher=_Decliner(reason=reason))
+
+    [row] = read_recommendations(kstore)
+    assert row["decline_reason"] == "other"
+    ledger = (root / "wiki" / "_triage_recommendations.jsonl").read_text(encoding="utf-8")
+    assert QUOTE[:20] not in ledger and "example.com" not in ledger
+
+
+def test_a_decline_naming_a_missing_page_is_a_failure(root: Path, kstore: Any) -> None:
+    _merge(root)
+
+    report = run_triage(kstore, researcher=_Decliner(basis=("no-such-page",)))
+
+    assert _actions(report) == [ACTION_FAILED]
+    assert read_recommendations(kstore) == []
+
+
+def _counted(
+    monkeypatch: pytest.MonkeyPatch, root: Path, kstore: Any, researcher: Any
+) -> tuple[int, int]:
+    """(page listings, recommendation ledger reads) made by one pass."""
+    counts = {"list": 0, "read": 0}
+
+    def count(owner: Any, method: str, key: str, only: str = "") -> None:
+        real = getattr(owner, method)
+
+        def counting(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if not only or only in args:
+                counts[key] += 1
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(owner, method, counting)
+
+    listers = {type(kstore.pages), type(storage.dir_view(root / "wiki").pages)}
+    for owner in listers:
+        count(owner, "list", "list")
+    count(type(kstore.ledgers), "read", "read", "_triage_recommendations.jsonl")
+    run_triage(kstore, researcher=researcher)
+    monkeypatch.undo()
+    return counts["list"], counts["read"]
+
+
+def _queue_of(root: Path, kstore: Any, n: int) -> None:
+    """*n* merges and *n* coordinate batches, none with a coordinate to resupply."""
+    for i in range(n):
+        _merge(root, f"left-{i}", f"right-{i}")
+        pair = [
+            page_from_text(s, _page(root, s).read_text(encoding="utf-8"))
+            for s in (f"one-{i}", f"two-{i}")
+        ]
+        outcome = CompareOutcome(verdict="underdetermined", missing=["subject"])
+        queue_coordinate_batch(
+            [
+                {
+                    "pair_key": f"one-{i}+two-{i}",
+                    "request": build_coordinate_request(*pair, outcome),
+                    "conflict_type": "ambiguous",
+                }
+            ],
+            store=kstore,
+            config=None,
+        )
+
+
+def _each_merge(item: dict[str, Any], store: Any, *, config: Any = None) -> Any:
+    if item["type"] != "merge":
+        return None
+    slugs = tuple(item["payload"]["merge_target_name"].split("+"))
+    evidence = (TriageEvidence(slugs[0], QUOTE),)
+    return TriageRecommendation("reject", "low", "r", evidence, slugs)
+
+
+@pytest.mark.parametrize("researcher", [None, _each_merge], ids=["default", "recommending"])
+def test_reads_do_not_grow_with_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, researcher: Any
+) -> None:
+    seen: dict[int, list[tuple[int, int]]] = {}
+    for n in (2, 6):
+        root = tmp_path / f"q{n}" / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        (root / "raw").mkdir()
+        with storage.acting_as(RequestContext.system("cli")):
+            store = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            _queue_of(root, store, n)
+            # The first pass fills the ledger; the second reuses it.
+            seen[n] = [_counted(monkeypatch, root, store, researcher) for _ in range(2)]
+
+    assert seen[2] == seen[6]
+    listed, read = seen[6][1]  # the second pass, with a ledger to read
+    assert listed > 0 and read == (0 if researcher is None else 1), seen
+
+
+def _listings(monkeypatch: pytest.MonkeyPatch, root: Path, kstore: Any) -> int:
+    """Wiki listings and index scans made by one pass of the default researcher."""
+    count = [0]
+    wiki = root / "wiki"
+
+    def counting(owner: Any, is_wiki: Any) -> None:
+        real = owner.list
+
+        def listing(self: Any, *args: Any, **kwargs: Any) -> Any:
+            count[0] += bool(is_wiki(self))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(owner, "list", listing)
+
+    counting(type(kstore.pages), lambda s: s.namespace in ("pages", "wiki"))
+    view = storage.dir_view(wiki)
+    for space in (view.pages, view.files):
+        counting(type(space), lambda s: s._view._root == wiki)
+    # A by-uid look-up with no index reads every page to build one.
+    scan = entity_index_cache._scan_entity_index
+
+    def scanning(*args: Any, **kwargs: Any) -> Any:
+        count[0] += 1
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(entity_index_cache, "_scan_entity_index", scanning)
+    run_triage(kstore)
+    monkeypatch.undo()
+    return count[0]
+
+
+def _waiting_queue(root: Path, kstore: Any, n: int) -> None:
+    """*n* each of: an answered merge, coordinate item and short-name notice, a
+    dead coordinate answer, and a coordinate item the default researcher resolves."""
+    pending = root / "wiki" / "_pending_questions.md"
+    notices = "".join(
+        f'## [2026-04-20] Entity: "nick{i}" (from sessions/n{i}.md)\n'
+        f"- [ ] Which page is nick{i}?\n"
+        "**Conflict type**: short_name_escalated\n"
+        "**Description**: parked.\n\n"
+        for i in range(n)
+    )
+    pending.write_text("# Pending Questions\n\n" + notices, encoding="utf-8")
+    _queue_of(root, kstore, n)
+    for i in range(n):
+        _page(root, f"nick-page-{i}")
+        pair = []
+        for slug in (f"full-{i}", f"other-{i}"):
+            path = _page(root, slug)
+            text = path.read_text(encoding="utf-8").replace("---\n", f"---\nsubject: {slug}\n", 1)
+            path.write_text(text, encoding="utf-8")
+            pair.append(page_from_text(slug, text))
+        outcome = CompareOutcome(verdict="underdetermined", missing=["subject"])
+        queue_coordinate_batch(
+            [
+                {
+                    "pair_key": f"full-{i}+other-{i}",
+                    "request": build_coordinate_request(*pair, outcome),
+                    "conflict_type": "ambiguous",
+                }
+            ],
+            store=kstore,
+            config=None,
+        )
+    for item in list_pending_decisions(kstore):
+        payload = item["payload"]
+        if item["type"] == "merge":
+            verdict = "reject"
+        elif item["type"] == "question":
+            verdict = f"u-nick-page-{payload['source'].split('/n')[1].split('.')[0]}"
+        else:
+            [member] = payload["members"]
+            first, second = member["pair"].split("+")
+            if first.startswith("full-"):
+                continue
+            values = {first: "x", second: "y"}
+            verdict = json.dumps(
+                {"answers": [{"pair": member["pair"], "dimensions": {"subject": values}}]}
+            )
+        write_decision_answer(
+            kstore,
+            decision_id=item["id"],
+            decision_type=item["type"],
+            verdict=verdict,
+            shown_fingerprint=item["fingerprint"],
+        )
+
+
+def test_wiki_listings_do_not_grow_with_waiting_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[int, int] = {}
+    for n in (2, 6):
+        root = tmp_path / f"w{n}" / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        (root / "raw").mkdir()
+        with storage.acting_as(RequestContext.system("cli")):
+            store = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            _waiting_queue(root, store, n)
+            # Coordinate answers whose page is gone are refused, so they are asked about.
+            for i in range(n):
+                (root / "wiki" / f"two-{i}.md").unlink()
+            seen[n] = _listings(monkeypatch, root, store)
+
+    assert seen[2] == seen[6] > 0
+
+
+@pytest.mark.parametrize("shown", ["current", "stale"])
+def test_an_answer_written_after_the_views_were_built_is_judged_afresh(
+    root: Path, kstore: Any, shown: str
+) -> None:
+    """A person answers mid-pass, about an item that changed mid-pass."""
+    _merge(root)
+    _merge(root, "gamma", "delta")
+    calls: list[str] = []
+    answered = ["0123456789abcdef"]
+
+    def meanwhile(item: dict[str, Any], store: Any, *, config: Any = None) -> None:
+        calls.append(item["id"])
+        later = next(i for i in list_pending_decisions(store) if i["id"] != item["id"])
+        merges = root / "wiki" / "_pending_merges.md"
+        merges.write_text(
+            merges.read_text(encoding="utf-8").replace("similar", "very similar"), encoding="utf-8"
+        )
+        now = next(i for i in list_pending_decisions(store) if i["id"] == later["id"])
+        write_decision_answer(
+            store,
+            decision_id=now["id"],
+            decision_type="merge",
+            verdict="reject",
+            shown_fingerprint=now["fingerprint"] if shown == "current" else "sha256:" + "0" * 64,
+        )
+
+    # A waiting answer on the first item makes the pass build its views early.
+    first = list_pending_decisions(kstore)[0]
+    write_decision_answer(
+        kstore,
+        decision_id=first["id"],
+        decision_type="merge",
+        verdict="reject",
+        shown_fingerprint="sha256:" + answered[0] * 4,
+    )
+
+    report = run_triage(kstore, researcher=meanwhile)
+
+    if shown == "current":
+        assert len(calls) == 1
+        assert _actions(report) == [ACTION_ESCALATED, ACTION_SKIPPED]
+    else:
+        assert len(calls) == 2
+        assert _actions(report) == [ACTION_ESCALATED, ACTION_ESCALATED]

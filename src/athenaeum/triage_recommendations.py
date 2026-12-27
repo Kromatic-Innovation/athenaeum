@@ -11,6 +11,10 @@ It is kept in two places. The presentation store
 queue, but is pruned when an item leaves. The ledger
 ``wiki/_triage_recommendations.jsonl`` keeps the history.
 
+**A decline is not a recommendation** (athenaeum#4353). The ledger also holds a
+researcher's considered decline: a short reason code and the pages it read.
+It goes into no presentation.
+
 **Neither holds page text.** A quote is stored as a locator: page id and uid,
 character span, and the page's content hash. The text is read from the live
 page when the queue is listed (:func:`with_quotes`), and is not shown when the
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -52,6 +57,10 @@ MAX_EVIDENCE = 5
 #: A value is submitted as it stands, so it is refused over this, never cut.
 MAX_VALUE_CHARS = 8000
 MAX_REF_CHARS = 120
+
+#: A decline's reason is a code, so it cannot carry page text (athenaeum#4353).
+_REASON_CODE = re.compile(r"[a-z][a-z_-]{0,47}")
+REASON_OTHER = "other"
 
 _UNREADABLE = (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal)
 
@@ -84,6 +93,25 @@ class TriageRecommendation:
     evidence: tuple[TriageEvidence, ...] = ()
     basis: tuple[str, ...] = ()
     ref: str = ""
+
+
+@dataclass(frozen=True)
+class TriageDecline:
+    """A researcher looked and will not recommend (athenaeum#4353).
+
+    Stored, so the same unchanged item is not researched again. ``reason`` is a
+    short code such as ``not-enough-evidence``: lowercase letters, ``-`` and
+    ``_``. Anything else is stored as :data:`REASON_OTHER`. ``basis`` names, by
+    page id, the pages the researcher read.
+    """
+
+    reason: str
+    basis: tuple[str, ...] = ()
+
+
+def reason_code(reason: str) -> str:
+    """*reason* when it is a code, else :data:`REASON_OTHER`."""
+    return reason if _REASON_CODE.fullmatch(reason) else REASON_OTHER
 
 
 def bounded(text: str, limit: int) -> str:
@@ -155,21 +183,50 @@ def _read_page(store: StorageFacade, name: str, location: str | None) -> Page | 
     return Page(str(meta.get("uid") or ""), text, "sha256:" + hashlib.sha256(raw).hexdigest())
 
 
+class PageMap:
+    """The wiki's page listings, each taken once.
+
+    Good for one pass or one queue listing: a page added later is not seen.
+    """
+
+    def __init__(self, store: StorageFacade, *, location: str | None = None) -> None:
+        self._store = store
+        self._location = location
+        self._names: list[str] | None = None
+        #: Every wiki file name, hidden ones included; filled by the coordinate
+        #: page lookup, which lists them its own way.
+        self.all_names: list[str] = []
+
+    def names(self) -> list[str]:
+        """Every wiki page's file name, sorted; ``[]`` when unlistable."""
+        if self._names is None:
+            try:
+                listed = self._store.pages.list(location=self._location)
+            except _UNREADABLE:
+                return []
+            found = {entry.meta.key.name for entry in listed}
+            self._names = sorted(
+                n
+                for n in found
+                if n.endswith(".md") and "/" not in n and not n.startswith("_")
+            )
+        return self._names
+
+
 def find_page(
-    store: StorageFacade, page_id: str, uid: str = "", *, location: str | None = None
+    store: StorageFacade,
+    page_id: str,
+    uid: str = "",
+    *,
+    location: str | None = None,
+    pages: PageMap | None = None,
 ) -> Page | None:
     """The live wiki page known as *page_id*, or by *uid* when it has been renamed.
 
     With a *uid*, another page that has since taken the slug is not accepted.
+    *pages* is a listing shared between lookups.
     """
-    try:
-        listed = store.pages.list(location=location)
-    except _UNREADABLE:
-        return None
-    listed_names = {entry.meta.key.name for entry in listed}
-    names = sorted(
-        n for n in listed_names if n.endswith(".md") and "/" not in n and not n.startswith("_")
-    )
+    names = (pages or PageMap(store, location=location)).names()
     for name in names:
         if page_id_for_path(Path(name)) == page_id:
             page = _read_page(store, name, location)
@@ -184,7 +241,11 @@ def find_page(
 
 
 def with_quotes(
-    store: StorageFacade, item: dict[str, Any], *, location: str | None = None
+    store: StorageFacade,
+    item: dict[str, Any],
+    *,
+    location: str | None = None,
+    pages: PageMap | None = None,
 ) -> dict[str, Any]:
     """*item* with each recommendation quote read from its live page.
 
@@ -209,6 +270,7 @@ def with_quotes(
             str(entry.get("page", "")),
             str(entry.get("uid", "")),
             location=location,
+            pages=pages,
         )
         start, end = entry.get("start"), entry.get("end")
         if page is not None and page.hash == entry.get("hash"):
@@ -231,6 +293,9 @@ __all__ = [
     "MAX_VALUE_CHARS",
     "RECOMMENDATIONS_FILENAME",
     "Page",
+    "PageMap",
+    "REASON_OTHER",
+    "TriageDecline",
     "TriageEvidence",
     "TriageRecommendation",
     "append_recommendation",
@@ -239,5 +304,6 @@ __all__ = [
     "find_page",
     "printable",
     "read_recommendations",
+    "reason_code",
     "with_quotes",
 ]

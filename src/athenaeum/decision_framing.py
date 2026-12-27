@@ -291,6 +291,26 @@ SHORT_NAME_ESCALATED_CONFLICT_TYPE = "short_name_escalated"
 DISMISS_VERDICT = "dismiss"
 
 
+#: The merge applier's own verdict vocabulary.
+MERGE_VERDICTS = ("approve", "reject", "attach-as-subpage", "already-merged")
+
+
+def read_merge_verdict(verdict: str) -> tuple[str, bool]:
+    """A ``merge`` answer as the applier reads it: ``(decision, accept_loss)``.
+
+    A decision outside :data:`MERGE_VERDICTS` is one the applier refuses.
+    """
+    decision = verdict.strip().lower()
+    if decision == ACCEPT_LOSS_VERDICT:  # athenaeum#4152
+        return "approve", True
+    return decision, False
+
+
+def is_coordinate_dismissal(verdict: str) -> bool:
+    """Whether a ``coordinate`` *verdict* is the reserved dismissal (athenaeum#3560)."""
+    return verdict.strip().lower() == DISMISS_VERDICT
+
+
 def _question_schema() -> dict[str, Any]:
     """The ``question`` decision type's answer schema.
 
