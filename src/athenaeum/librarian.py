@@ -191,6 +191,7 @@ from athenaeum.config import (
     resolve_quarantine_retry_delays_days,
     resolve_retire,
     resolve_rule_proposals_enabled,
+    resolve_rule_proposals_max_usd,
     resolve_search_backend,
     resolve_shape_rules_runtime_share,
     resolve_signal_mining_dry_run,
@@ -9927,7 +9928,9 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
         aspect="compile",
         knob="rule_proposals",
         api_key=ctx.api_key,
-        max_retries=3,
+        # Each SDK retry multiplies the cost estimate the ceiling checks
+        # (athenaeum#4352); ``with_retry`` still retries without them.
+        max_retries=3 if resolve_rule_proposals_max_usd(ctx.config) is None else 0,
         allowed_providers=ctx.allowed_providers,
     )
 
@@ -9950,6 +9953,18 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
             usage=ctx.usage,
         )
     ctx.rule_proposals_summary = summary
+    if summary["skipped_spend_limit"]:
+        ctx.run_profile.append(
+            (
+                "rule-proposals",
+                0.0,
+                {
+                    "reason": "spend-limit",
+                    "spend_limit": summary["spend_limit"],
+                    "deferred": summary["skipped_spend_limit"],
+                },
+            )
+        )
     if summary["proposed"] or summary["threshold_crossed"]:
         log.info(
             "rule-proposals: %d shape(s) crossed threshold, %d proposal(s) drafted "

@@ -135,10 +135,30 @@ _SANCTIONED_EDITS_3305 = (
 )
 
 
+#: athenaeum#4368: the ``include_sensitive`` sentence says what the default reads
+#: and that the flag costs no money. Applied after the edits above.
+_SANCTIONED_EDITS_4368 = (
+    (
+        "Default ``False``, and\n"
+        "free when unset: no excluded surface is scanned at all.\n",
+        "Default ``False``:\n"
+        "no sensitive value is returned, and an ordinary search reads no\n"
+        "sensitive storage (an email-address or handle lookup reads contact\n"
+        "records, only to identify the person and name withheld fields).\n"
+        "The flag costs no money.\n",
+    ),
+)
+
+
 def _sanctioned(text: str) -> str:
     """*text* (a golden field) with every sanctioned scrub edit applied."""
     text = text.replace(_SANCTIONED_DELETION_2438, "")
-    for old, new in _SANCTIONED_EDITS_3393 + _SANCTIONED_EDITS_3795 + _SANCTIONED_EDITS_3305:
+    for old, new in (
+        _SANCTIONED_EDITS_3393
+        + _SANCTIONED_EDITS_3795
+        + _SANCTIONED_EDITS_3305
+        + _SANCTIONED_EDITS_4368
+    ):
         text = text.replace(old, new)
     return text
 

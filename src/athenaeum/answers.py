@@ -1738,7 +1738,12 @@ def _parse_correction_answer(pq: PendingQuestion) -> str | None:
     (:func:`_apply_field_correction`) never falls back to treating an
     unrecognized token as either verdict.
     """
-    token = _first_answer_token(_answer_body(pq))
+    return ratify_or_reject(_answer_body(pq))
+
+
+def ratify_or_reject(answer_body: str) -> str | None:
+    """``"ratify"``, ``"reject"`` or ``None``: the closed grammar of *answer_body*."""
+    token = _first_answer_token(answer_body)
     if token in _RATIFY_TOKENS:
         return "ratify"
     if token in _REJECT_TOKENS:

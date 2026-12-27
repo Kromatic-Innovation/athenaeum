@@ -35,4 +35,8 @@ terminal, type `/login`, and then run `/athenaeum:compile` again. An
 If the exit code is 75, the compile reached its time limit. The finished work is
 saved. Offer to run `/athenaeum:compile` again for the rest.
 
+If the output says the folder is not set up as a knowledge store, nothing was
+compiled. Show the user the `init` command it printed and let them decide. Do
+not run it yourself: it commits the files in that folder.
+
 If the output says `uv` was not found, pass on the install steps it printed.

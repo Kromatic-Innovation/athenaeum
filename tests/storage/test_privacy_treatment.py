@@ -31,7 +31,7 @@ from athenaeum.storage.registry import (
 from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.wiki_dir import DirView
 from tests.storage.facade_support import facade
-from tests.storage.test_screening import PRIVATE, SentinelClassifier, config
+from tests.storage.test_screening import PRIVATE, ROUTED, SentinelClassifier, config
 
 # The tables ``ledger_text`` held before athenaeum#3521, frozen. The test compares
 # membership against these, never a count.
@@ -47,6 +47,8 @@ _OLD_FREE_TEXT: dict[str, frozenset[str]] = {
     # athenaeum#4155: added after athenaeum#3521.
     "_triage_recommendations.jsonl": frozenset(
         {"value", "rationale", "evidence", "basis", "ref"}
+        # athenaeum#4353: written by a researcher.
+        | {"decline_reason", "researcher_version"}
     ),
     "_decisions_queue.jsonl": frozenset({"*"}),
     "_dimension_proposals.jsonl": frozenset(
@@ -156,6 +158,19 @@ def test_verify_refuses_a_private_value_and_keeps_clean_bytes(tmp_path: Path, ow
     clean = line(batch_id="b-1", count=3)
     store.ledgers.append(name, clean)
     assert store.ledgers.read(name) == clean
+
+
+@pytest.mark.parametrize("field", ["decline_reason", "researcher_version"])
+def test_a_triage_decline_row_keeps_no_private_value(
+    tmp_path: Path, owner: Any, field: str
+) -> None:
+    """athenaeum#4353: the fields a researcher writes are routed, not stored raw."""
+    store = facade(tmp_path, config(), classifier=SentinelClassifier())
+    name = "_triage_recommendations.jsonl"
+    store.ledgers.append(name, line(id="d-1", **{field: f"{PRIVATE} {ROUTED}"}))
+    kept = store.ledgers.read(name)
+    assert PRIVATE.encode() not in kept and ROUTED.encode() not in kept
+    assert b"d-1" in kept
 
 
 def test_opaque_is_never_classified(tmp_path: Path, owner: Any) -> None:

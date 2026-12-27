@@ -3829,8 +3829,11 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 fields — contact data for a person, and whatever the operator
                 routes off-corpus for any other entity class. This is
                 the sanctioned way to read sensitive data for a hit you found
-                here; do not open an excluded surface directly. Default ``False``, and
-                free when unset: no excluded surface is scanned at all.
+                here; do not open an excluded surface directly. Default ``False``:
+                no sensitive value is returned, and an ordinary search reads no
+                sensitive storage (an email-address or handle lookup reads contact
+                records, only to identify the person and name withheld fields).
+                The flag costs no money.
                 `read_entity` takes the same flag under the same name.
 
                 It cannot widen what you can see. Sensitive values are never
@@ -5837,18 +5840,17 @@ def create_server(
     ) -> str:
         """Save a piece of knowledge to the raw intake directory.
 
-        The content is written as an append-only raw file. It will be
-        compiled into the wiki on the next pipeline run.
+        ``recall`` can find the note before the next compile, marked
+        ``[uncompiled]``; a later compile run writes it into a wiki page. With
+        the ``keyword`` backend, or with its folder taken out of
+        ``recall.extra_intake_roots``, ``recall`` finds it only after that.
 
         Args:
             content: The knowledge to save (markdown string).
-            source: Leave this out. The server files the note itself, and
-                that is the only placement that is searchable by ``recall``
-                before the next compile. A value passed here is ignored and
-                the note is filed in the same place as when it is omitted;
-                the reply says so and the server logs a warning.
-                It is **not** a per-claim provenance
-                source — pass ``sources`` for that.
+            source: Leave this out; it is ignored. It only names a folder, which
+                the server chooses so that ``recall`` can search it. It is
+                **not** provenance (use ``sources``). If sent, the reply says so
+                and the server logs a warning.
             sources: Per-claim provenance. Three accepted shapes:
 
                 - scalar ``"<type>:<ref>"`` (e.g.
@@ -5885,9 +5887,10 @@ def create_server(
             explicit_request: Set to ``true`` ONLY when the user explicitly
                 asked you to remember this content (for example "remember
                 that ..."). Never set it for something you decided to save on
-                your own. A flagged fact is exempt from the operator's
-                ``never`` capture rules and every such
-                override is recorded in an audit log. Default ``false``.
+                your own. It overrides one thing: the operator's ``never``
+                capture rules no longer drop this note (each override is audited;
+                ignored for a remote caller without ``compile``). Default
+                ``false``.
 
         Returns:
             Confirmation message with the file path. When a ``source`` was
@@ -6042,25 +6045,16 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record an answer to a pending question (deferred apply).
+        """Answer a pending question; it is marked answered at once by default.
 
-        Also resolves a ``type: "confirmation"`` item
-        with NO special-casing: a confirmation is a block in
-        ``_pending_questions.md`` like any other, and this tool operates on
-        the raw block/id, never on ``list_pending_decisions``'s ``type``
-        label. Pass the ``id`` ``list_pending_decisions`` reported for the
-        confirmation item; ``answer`` becomes its recorded outcome.
+        Pages are not written yet: the next ``athenaeum ingest-answers`` run
+        does that (a short-name collision answer changes its page at once).
+        With ``apply="deferred"`` the question also stays open until that run.
+        An unknown or already-answered ``id`` fails with nothing written.
 
-        Validates ``id`` against the CURRENT state of
-        ``_pending_questions.md`` (unknown / already-answered id fails
-        immediately, nothing is written), then writes the answer as a
-        decision-answer file under ``raw/answers/`` — the same conformant
-        raw-intake record :mod:`athenaeum.decision_answers` uses for merges
-        and audit reviews. The actual checkbox flip, source write-back, and
-        archival happen deterministically (no LLM call) on the next
-        ``athenaeum ingest-answers`` tick, exactly as the pre-existing
-        question-answer flow already deferred archival — this just moves
-        the mutation itself to that same tick.
+        Also answers a ``type: "confirmation"`` item: pass its ``id`` from
+        ``list_pending_decisions``. That one is held unless
+        ``shown_fingerprint`` is sent.
 
         Args:
             id: The id returned by ``list_pending_questions``.
@@ -6803,32 +6797,21 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record a human's confirm/overturn of a sampled audit item
-        (deferred apply).
+        """Confirm or overturn a sampled audit item; recorded at once by default.
 
-        Validates ``id`` against the CURRENT calibration ledger (unknown /
-        already-reviewed id fails immediately, nothing is written), then
-        writes the review as a decision-answer file under ``raw/answers/``
-        — the same conformant raw-intake record used for question answers
-        and merge decisions. The actual ledger append (via
-        :func:`athenaeum.calibration.record_audit_review`) happens
-        deterministically (no LLM call) on the next ``athenaeum
-        ingest-answers`` tick.
-
-        NOTE: ``athenaeum calibration review`` (the CLI twin of this tool)
-        still calls ``record_audit_review`` directly and immediately —
-        only the three MCP mutators defer, so this CLI path
-        is deliberately un-deferred. The end state is identical,
-        just immediate rather than deferred.
+        With ``apply="deferred"`` the review waits for the next ``athenaeum
+        ingest-answers`` run. An unknown or already-reviewed ``id`` fails with
+        nothing written.
 
         Args:
             id: The audit item id (from ``list_pending_decisions``, ``type:
                 "audit"``).
-            human_verdict: The human's verdict. Equal to the tier's original
-                verdict = confirm (the original decision is left untouched);
-                different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound). An overturn in the
-                attribution tier also re-files the contact value.
+            human_verdict: To confirm, send the item's ``payload.verdict`` (from
+                ``list_pending_decisions``) exactly, case included. Any other text
+                is an overturn, so send the verdict you would give. ``confirm``
+                and ``overturn`` are not keywords: they count as overturn. An
+                overturn merges and unmerges nothing; in the attribution tier it
+                also tries to re-file the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is
@@ -6851,8 +6834,9 @@ def create_server(
                 competence-routed item and is held (``held_unconfirmed``)
                 on an authority-routed one.
             answerer: ``{"id": str, "kind": "human" | "agent" | "unknown"}``
-                -- who decided. An ``agent`` answer on an authority-routed
-                item is refused (``agent_on_authority``).
+                -- who decided. An ``agent`` or ``unknown`` answer is only a
+                recommendation: the item stays open for a person. Left out, the
+                answer counts as a person's.
             channel: ``{"host", "surface", "adapter", "adapter_version"}``
                 -- where the answer was given, e.g. ``{"host":
                 "claude-code", "surface": "question-ui"}``. Keys left out
@@ -6865,11 +6849,10 @@ def create_server(
         Returns:
             A dict with ``ok``, ``error_code`` (``id_not_found`` /
             ``already_resolved`` on failure; ``None`` on success),
-            ``deferred`` (``True`` on success), ``answer_file``, and
-            ``decision_id``. A success response does not
-            include the review record itself (``overturned`` etc.)
-            — that is only known once the next ``ingest-answers`` tick
-            applies the answer.
+            ``deferred`` (``True`` when recorded but not yet applied),
+            ``applied`` / ``apply_status``, ``answer_file``, and
+            ``decision_id``. The review record itself (``overturned`` etc.) is
+            not returned.
         """
         # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
         # athenaeum#3295: an `approve` act, accepted only from a local channel.
@@ -6944,48 +6927,35 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record approve/reject on a pending merge (deferred apply).
+        """Approve or reject a pending merge; pages change at once by default.
 
-        Validates ``decision`` and ``id`` against the CURRENT state of
-        ``_pending_merges.md`` (invalid decision / unknown / already-
-        resolved id fails immediately, nothing is written), then writes the
-        decision as a decision-answer file under ``raw/answers/`` — the
-        same conformant raw-intake record used for question answers and
-        audit reviews. The actual merge apply — the write-kind dispatch,
-        checkbox flip, wikilink rewrite, source tombstones, vector purge,
-        and provenance record described below — happens deterministically
-        (no LLM call) on the next ``athenaeum ingest-answers`` tick.
+        With ``apply="deferred"`` nothing changes until the next ``athenaeum
+        ingest-answers`` run. A bad ``decision``, or an unknown or resolved
+        ``id``, fails with nothing written.
+
+        To undo a merge into an existing page, run ``athenaeum decisions unfold
+        PAGE --apply`` for each folded page. It restores only while the kept
+        page is unedited since the merge; otherwise it raises a question. The
+        kept page gets its old text back only once every folded page is
+        unfolded. Not restored: a folded page's earlier ``status:``, contact
+        records moved to the kept page, links in a file that linked to two
+        folded pages, and anything once the undo window (default 7 days) has
+        passed. ``unfold`` does not cover a merge that created a new page (its
+        sources are unchanged).
 
         Args:
             id: The id returned by ``list_pending_merges``.
-            decision: ``"approve"`` dispatches on the proposal's write kind
-                (by classification). A ``create-merged`` proposal
-                writes the draft merged body to a fresh ``wiki/<target-
-                slug>.md``. A ``fold-into-existing`` proposal writes the
-                draft body to the ALREADY-EXISTING canonical page, rewrites
-                every inbound ``[[old-slug]]`` wikilink to the canonical
-                slug, records the folded-away slugs as ``aliases:`` on the
-                canonical page, tombstones the old source wiki files
-                (``status: folded``, ``folded_into:`` set, file kept, never deleted), and purges
-                their vectors from
-                the search index (when a vector backend is configured).
-                Either way, flips the checkbox and records a provenance
-                entry naming the sources folded/merged in. ``"reject"``
-                flips the checkbox and writes an honest,
-                non-directional ``merge_rejected_with:`` declaration
-                (never ``refines:``, which is reserved for
-                a genuine specialization verdict) into the first source
-                memory so the detector's declared-pair short-circuit
-                suppresses the pair on future runs. ``"attach-as-subpage"``
-                folds nothing and tombstones nothing:
-                it attaches the proposal's other source page under the
-                target as a sub-page via the first-class parent/child
-                relation (:mod:`athenaeum.page_relations`), flips the
-                checkbox, and records a provenance entry. Refused — the
-                checkbox left unflipped — when the target does not exist,
-                the proposal does not have exactly one other source, or the
-                relation's own invariants (a second parent, a cycle, a
-                third nesting level, an inactive target) are broken.
+            decision: ``"approve"`` writes the draft, either to a new page
+                (``create-merged``) or into the existing target
+                (``fold-into-existing``): there the sources become ``status:
+                folded`` stubs (kept, never deleted), their names become
+                ``aliases:``, and ``[[links]]`` to them are rewritten.
+                ``"approve-drop-values"`` approves although the draft drops
+                values (for when ``approve`` is refused for that).
+                ``"attach-as-subpage"`` merges nothing: the one other source
+                becomes a sub-page of the existing target, or the call is
+                refused. ``"reject"`` keeps the pages separate and records
+                ``merge_rejected_with:``; by default the pair is not proposed again.
             note: Optional human note attached to the decision block.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

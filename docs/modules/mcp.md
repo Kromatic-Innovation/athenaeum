@@ -32,11 +32,11 @@ athenaeum test-mcp          # smoke-test the round-trip without a live session
 | `scan_retraction_cascade` | WRITE | Flags completed merges that relied on a since-retracted source by appending a review item to the decision queue. Never auto-unmerges. |
 | `calibration_summary` | READ | Per-tier sampled/reviewed/overturned counts for the tiered-reasoning calibration loop. Reports "not enabled" when the opt-in is off. |
 | `set_capture_rule` | WRITE | Records a standing `always` / `never` capture rule, or a `route` rule with a `store` argument (a `store_id` or `personal`; it records where matching facts should go, nothing acts on it yet), in the relevance policy (not as a fact). Local stdio edits the policy file and audit-logs it (a policy act, accepted only from a local channel); `--transport http` only files a proposal for operator approval in the decisions queue. |
-| `remember` | WRITE | Appends a piece of knowledge to raw intake. Append-only; compiled into the wiki on the next run. |
+| `remember` | WRITE | Appends a piece of knowledge to raw intake. Append-only; with the `fts5` or `vector` backend `recall` finds it before the next compile, and a later run compiles it into the wiki. |
 | `raise_decision` | WRITE | Files a new agent-raised question or confirmation into the pending-decisions queue, so a mid-session flag has somewhere durable to live. |
-| `resolve_question` | WRITE | Flips a pending question to answered and records the answer body. An `approve` act: served over local stdio only, never registered by an HTTP process. |
-| `resolve_merge` | WRITE | Approves or rejects a pending merge proposal. Approval folds or creates the merged wiki page. An `approve` act: served over local stdio only, never registered by an HTTP process. |
-| `review_audit_item` | WRITE | Records a human's confirm/overturn verdict on a sampled tier-audit item. Calibration signal only; never re-executes a merge. An `approve` act: served over local stdio only, never registered by an HTTP process. |
+| `resolve_question` | WRITE | Flips a pending question to answered and records the answer body, at once by default; pages change on the next `athenaeum ingest-answers` run, except that a short-name collision answer changes its page at once. An `approve` act: served over local stdio only, never registered by an HTTP process. |
+| `resolve_merge` | WRITE | Approves or rejects a pending merge proposal. Approval folds or creates the merged wiki page, at once by default; `athenaeum decisions unfold` reverses a fold, with limits ([decisions guide](../guides/decisions.md)). An `approve` act: served over local stdio only, never registered by an HTTP process. |
+| `review_audit_item` | WRITE | Records a human's confirm/overturn verdict on a sampled tier-audit item, at once by default: the item's own verdict confirms, any other text overturns. Never re-executes a merge. An `approve` act: served over local stdio only, never registered by an HTTP process. |
 
 **Which tools are listed.** With no `access:` block every tool above is listed to every
 caller (an HTTP process never lists the three `approve` acts). With an `access:` block an

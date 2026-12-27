@@ -55,7 +55,9 @@ compiles. Type:
 Claude runs the compile and tells you how many pages it wrote, how many notes
 are left and what went wrong. If Claude Code is not logged in for command-line
 use, run `claude` in a terminal, type `/login`, and compile again. No note is
-lost.
+lost. If your knowledge folder is not set up as a store, the compile changes
+nothing and names the command that sets it up (see "Setting up the knowledge
+store").
 
 **What one compile uses.**
 
@@ -153,21 +155,18 @@ difference: its hooks are self-contained.
 `hooks/hooks.json` here references `${CLAUDE_PLUGIN_ROOT}/../claude-code/...`,
 which resolves only because `examples/claude-code-plugin/` and
 `examples/claude-code/` are siblings in this repo. `hooks.json` references
-four reused hook scripts. The thin repo has no such sibling, so:
+three reused hook scripts, as the argument of a `hooks/launcher.sh` mode. The
+thin repo has no such sibling, so:
 
-- **Four are vendored** into the thin repo's `hooks/` as verbatim copies, and
+- **Three are vendored** into the thin repo's `hooks/` as verbatim copies, and
   its `hooks.json` points at `${CLAUDE_PLUGIN_ROOT}/hooks/<script>`:
-  `session-start-recall.sh`, `user-prompt-recall.sh`,
-  `wiki-context-inject.sh`, `pre-compact-save.sh`.
-- The decision-queue session-start entry runs
-  `hooks/launcher.sh --session-start-hook`, which is already part of the
-  plugin tree, so there is nothing to vendor for it (athenaeum#2532 removed
-  `pending-questions-surface.sh`). The launcher runs the packaged
-  `athenaeum-claude-hook --session-start` command from the same pinned
-  release it uses for the MCP server, so the entry needs no athenaeum on
-  `PATH` (athenaeum#3768). Until that release has been prepared through `uv`
-  (the `--ensure-ready` entry starts it on the first session), the entry
-  prints nothing.
+  `session-start-recall.sh`, `wiki-context-inject.sh`, `pre-compact-save.sh`.
+  `user-prompt-recall.sh` is no longer used by the plugin (athenaeum#4371):
+  delete the thin repo's copy at the next sync.
+- The per-prompt recall and the decision-queue entries are
+  `launcher.sh --user-prompt-hook` and `launcher.sh --session-start-hook`,
+  already part of the plugin tree, so there is nothing to vendor for them
+  (athenaeum#2532 removed `pending-questions-surface.sh`).
 
 This repo's copies in `examples/claude-code/` remain the single source of
 truth. The thin repo's copies must not be edited in place.
@@ -178,7 +177,7 @@ re-sync any that differ:
 
 ```bash
 # from an athenaeum checkout at the release commit; THIN is the thin repo's clone
-for f in session-start-recall user-prompt-recall wiki-context-inject pre-compact-save; do
+for f in session-start-recall wiki-context-inject pre-compact-save; do
   diff -q "examples/claude-code/$f.sh" "$THIN/hooks/$f.sh"
 done
 cp examples/claude-code/<script>.sh "$THIN/hooks/"   # for each one that differs
@@ -280,6 +279,60 @@ the pinned release, which starts now that `uv` exists. It does not mean the MCP
 server is starting; the launcher cannot see Claude Code's connection cache. If
 the tools are missing, use the retry above.
 
+## The folder Claude Code is opened in
+
+Every `uv run` goes through one function in `hooks/launcher.sh`, which passes
+`--no-project --isolated --directory /` and unsets `VIRTUAL_ENV` and `CONDA_PREFIX`. So a
+project's `pyproject.toml`, `uv.toml`, `.python-version` or `.venv` changes
+nothing and nothing is written there, while the command itself still starts in
+that folder. `--no-config` was not used: it would also drop your own user-level
+`uv` settings, such as a company package index, and `UV_*` variables, which
+must keep applying (athenaeum#4372). `--isolated` keeps the pinned release from
+being replaced: without it, `uv` runs in the environment of your Python 3.13
+when that one already has athenaeum at the pinned version.
+
+## What the hooks run, and what happens when one fails
+
+No hook needs athenaeum on `PATH`. Each goes through `hooks/launcher.sh`:
+
+| Event | Launcher mode | What it does |
+|---|---|---|
+| `SessionStart` | `--ensure-ready` | starts preparing the pinned release |
+| `SessionStart` | `--index-hook session-start-recall.sh` | builds the search index, with the pinned release's Python |
+| `SessionStart` | `--shell-hook wiki-context-inject.sh` | names wiki pages that match the folder |
+| `SessionStart` | `--session-start-hook` | the decision-queue notice |
+| `UserPromptSubmit` | `--user-prompt-hook` | adds the wiki pages that match your message |
+| `PreCompact` | `--shell-hook pre-compact-save.sh` | reminds Claude to save |
+
+The three that run athenaeum run the pinned release with `uv run --offline`, so
+none ever downloads. Until the release has been prepared they add nothing; on a
+first install that means the index is built at the next session start. They also
+open only a folder that is set up as a store (a `wiki/_schema/`, or a
+configuration other than the marker), because opening one writes into it. For a
+folder that the server will not set up either, the session-start notice says so
+and names the `launcher.sh init --path` command that does, at most once a day for
+the same folder.
+
+A hook that fails never blocks the session or the prompt. You see one message
+per hook per session (at most hourly if Claude Code sends no session id),
+naming a log under
+`~/.cache/athenaeum/claude-code-plugin/` (athenaeum#4371).
+
+The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
+`knowledgePath` option, which reaches only the MCP server.
+
+## Setting up the knowledge store
+
+At each server start, and before a compile, the launcher runs `athenaeum init`
+if the store was never set up (athenaeum#4373). `init` makes a git repository and commits what is
+there, so it runs only when the folder is missing or empty, or holds nothing but
+what athenaeum makes before `init`: the marker configuration (also with the empty
+`storage: intake_roots: []` that a failed compile adds to it) or
+`wiki/_decisions_queue.jsonl`, the lock and journal, and notes under
+`raw/<source>/` with athenaeum's own file names. A folder with anything else, or
+one that cannot be listed, is left alone; `hooks/launcher.sh init --path
+<folder>` sets it up if you want that.
+
 ## First run while the dependency build is pending (AC4)
 
 The pinned athenaeum release is resolved through `uv run --with
@@ -297,7 +350,7 @@ background job, and returns immediately either way — the pattern
 `examples/claude-code/session-start-recall.sh` already uses for its own
 background vector-index rebuild (issue athenaeum#2204), reused here rather
 than reinvented. The MCP start itself (`launcher.sh serve ...`) installs the pinned release and
-creates a missing knowledge directory synchronously, so it never depends on
+sets up the knowledge store synchronously when it has to, so it never depends on
 this warm-up having finished: Claude Code caches a failed first MCP connect
 for about 15 minutes, and a first-session race must not turn into a dead
 server. The session is told it is still preparing (recall running
@@ -347,7 +400,7 @@ confirm the latter from the primary source. Specifically:
 **`knowledgePath` is wired through `.mcp.json`.** The server entry's args
 are `["serve", "--path", "${user_config.knowledgePath}"]`, so a configured
 value reaches `athenaeum serve --path`. The launcher reads that `--path`
-too: when the directory is missing, the first MCP start runs `athenaeum
+too: when the store is not set up, the MCP start runs `athenaeum
 init --path <dir>` (non-interactive, output sent to stderr) before `serve`,
 and an empty or unsubstituted value falls back to `~/knowledge`. The
 `${user_config.<key>}` substitution syntax follows Claude Code's plugin
@@ -412,19 +465,12 @@ intake. How to opt in, what it stops and how to check it:
 
 ## Why the hooks are referenced here, not copied
 
-`hooks/hooks.json` points every recall-hook command at
-`examples/claude-code/<script>.sh` via `${CLAUDE_PLUGIN_ROOT}/../claude-code/`,
-not at a second copy under this directory. The issue this directory was
-built for is explicit about why: a second copy of
-`session-start-recall.sh`/`user-prompt-recall.sh`/etc. is a second copy that
-can drift from the one actually tested and shipped in the wheel. Only
-`hooks/launcher.sh` is new; it owns exactly the two things neither existing
-script does — running everything through a pinned `uv` environment with no
-pip fallback, and keeping `SessionStart` fast on a cold cache (see AC3/AC4
-above). Neither `session-start-recall.sh` nor `user-prompt-recall.sh` was
-modified to build this (both are the `.github/llm-surface.txt`-designated
-sidecar delivery path; this directory's tests exercise them read-only, by
-path resolution, never by editing their contents).
+`hooks/hooks.json` hands the launcher
+`${CLAUDE_PLUGIN_ROOT}/../claude-code/<script>.sh`, not a second copy under
+this directory. A second copy of `session-start-recall.sh` and the others is a
+copy that can drift from the one tested and shipped in the wheel. Per-prompt
+recall needs no script: the launcher runs the packaged
+`athenaeum-claude-hook` directly, which is all `user-prompt-recall.sh` does.
 
 The thin repo is the one place a copy is made, and only as a release-time
 vendoring of this repo's scripts (see "Keeping the thin repo in sync"), never

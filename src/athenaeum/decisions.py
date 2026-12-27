@@ -170,7 +170,7 @@ from athenaeum.tier_movement_proposals import (
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
-from athenaeum.triage_recommendations import with_quotes
+from athenaeum.triage_recommendations import PageMap, with_quotes
 from athenaeum.verdicts import page_id_for_path
 
 log = logging.getLogger(__name__)
@@ -1626,7 +1626,8 @@ def _list_pending_decisions_unresolved(
     # athenaeum#4155: recommendation quotes are read from the live pages here,
     # after the save and the fingerprint, so neither holds page text.
     page = paginate(decisions, offset=offset, limit=limit)["items"]
-    return [with_quotes(store, d, location=location) for d in page]
+    page_map = PageMap(store, location=location)  # athenaeum#4353: listed once
+    return [with_quotes(store, d, location=location, pages=page_map) for d in page]
 
 
 def _replace_in_strings(node: object, views: dict[str, str]) -> object:
