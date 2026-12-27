@@ -53,7 +53,7 @@ from athenaeum.verdict_effects import (
 from tests.conftest import init_git_repo
 from tests.test_create_name_gate_1173 import _classified
 
-UIDS = {
+KEYS = {
     "alpha": "a1a1a1a1",
     "beta": "b2b2b2b2",
     "gamma": "c3c3c3c3",
@@ -65,7 +65,7 @@ UIDS = {
 
 
 def page_id(name: str) -> str:
-    return f"{UIDS[name]}-{name}"
+    return f"{KEYS[name]}-{name}"
 
 
 ALPHA, BETA = page_id("alpha"), page_id("beta")
@@ -103,7 +103,7 @@ def write(root: Path, name: str, extra: str = "", body: str | None = None) -> Pa
     path = path_of(root, name)
     text = f"Invented note about {name}." if body is None else body
     path.write_text(
-        f"---\nuid: {UIDS[name]}\ntype: concept\nname: {name}\n{extra}---\n{text}\n",
+        f"---\nuid: {KEYS[name]}\ntype: concept\nname: {name}\n{extra}---\n{text}\n",
         encoding="utf-8",
     )
     return path
@@ -326,7 +326,7 @@ def test_one_unusable_page_declines_the_whole_item(
     assert page_id(name) not in result.basis
 
 
-@pytest.mark.parametrize("twin", [f"{UIDS['beta']}_beta.md", f".{page_id('beta')}.md"])
+@pytest.mark.parametrize("twin", [f"{KEYS['beta']}_beta.md", f".{page_id('beta')}.md"])
 def test_two_pages_that_share_an_id_are_a_decline(root: Path, kstore: Any, twin: str) -> None:
     item = raised(root, kstore, contradiction)
     shutil.copy(path_of(root, "beta"), root / "wiki" / twin)
@@ -717,15 +717,15 @@ def test_a_short_name_answer_is_the_uid_of_a_page_that_was_read(root: Path, ksto
     write(root, "alpha")
     evidence = collected(root, kstore, short_name)
     quote = [{"page": page_id("develop"), "quote": "Invented note about develop."}]
-    result = accepted(evidence, kstore, reply(UIDS["develop"], evidence=quote))
-    assert (result.value, result.confidence) == (UIDS["develop"], "high")
+    result = accepted(evidence, kstore, reply(KEYS["develop"], evidence=quote))
+    assert (result.value, result.confidence) == (KEYS["develop"], "high")
     # A live page's uid, but not of a page the researcher read.
-    assert entity_rename.resolve_rename_target(kstore, UIDS["alpha"]) is not None
-    assert declined(evidence, kstore, UIDS["alpha"]) == "not-an-allowed-answer"
+    assert entity_rename.resolve_rename_target(kstore, KEYS["alpha"]) is not None
+    assert declined(evidence, kstore, KEYS["alpha"]) == "not-an-allowed-answer"
     assert declined(evidence, kstore, "develop") == "not-an-allowed-answer"
     # And no longer once the applier would not find it.
     path_of(root, "develop").unlink()
-    assert declined(evidence, kstore, UIDS["develop"]) == "not-an-allowed-answer"
+    assert declined(evidence, kstore, KEYS["develop"]) == "not-an-allowed-answer"
 
 
 @pytest.mark.parametrize("raise_it", [merge, fold_merge])
