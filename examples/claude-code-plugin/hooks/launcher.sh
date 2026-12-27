@@ -22,6 +22,12 @@
 #      so it works with no athenaeum on PATH (athenaeum#3768). Never blocks
 #      either: before the pinned release is ready it prints nothing and
 #      exits 0.
+#      The other hooks go through here too (athenaeum#4371), so none needs
+#      athenaeum on PATH and none fails unseen: `--user-prompt-hook` (per-turn
+#      recall from the pinned release), `--index-hook <script>` (the
+#      session-start index script, with its python taken from the pinned
+#      release through `launcher.sh -c`), and `--shell-hook <script>` (a
+#      script that needs no athenaeum).
 #
 # Deliberately POSIX-ish bash with (almost) no external-command dependency
 # on its two tested paths (see tests/test_claude_code_plugin.py):
@@ -51,6 +57,66 @@ _script_dir="${0%/*}"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${_script_dir}/..}"
 MANIFEST="${PLUGIN_ROOT}/.claude-plugin/plugin.json"
 
+CACHE_DIR="${ATHENAEUM_CACHE_DIR:-${HOME:-}/.cache/athenaeum}"
+PLUGIN_CACHE_DIR="${CACHE_DIR}/claude-code-plugin"
+
+# ---------------------------------------------------------------------------
+# _run_hook <name> <command...> (athenaeum#4371). Runs one hook command with
+# the hook's stdin and ALWAYS exits 0, so a failing hook never blocks a prompt
+# (exit 2 would). On success its stdout passes through unchanged. On failure
+# that output is dropped, and the first failure of each hook in a session is
+# reported to the user as `systemMessage`. stderr goes to a log file holding
+# the last run. _PINNED_HOOK=1 marks a hook that runs the pinned release.
+# ---------------------------------------------------------------------------
+_PINNED_HOOK=0
+_run_hook() {
+  _rh_name="$1"
+  shift
+  _rh_payload=$(cat)
+  _rh_log="${PLUGIN_CACHE_DIR}/hook-${_rh_name}.log"
+  mkdir -p "$PLUGIN_CACHE_DIR" 2>/dev/null
+  { : >"$_rh_log"; } 2>/dev/null || _rh_log=/dev/null
+  # The trailing x keeps the command substitution from eating final newlines.
+  _rh_out=$(printf '%s' "$_rh_payload" | {
+    "$@" 2>>"$_rh_log"
+    _rh_ec=$?
+    printf x
+    exit "$_rh_ec"
+  })
+  _rh_status=$?
+  if [ "$_rh_status" -eq 0 ]; then
+    printf '%s' "${_rh_out%x}"
+    exit 0
+  fi
+  # A plain script that stops with status 1 and says nothing had nothing to
+  # add (wiki-context-inject.sh, in a folder with no usable path segment).
+  if [ "$_PINNED_HOOK" = 0 ] && [ "$_rh_status" -eq 1 ] && [ -z "${_rh_out%x}" ] && [ ! -s "$_rh_log" ]; then
+    exit 0
+  fi
+  # The ready marker outlives a cleared uv cache. Drop it when the release can
+  # no longer run offline, so the next session prepares it again.
+  if [ "$_PINNED_HOOK" = 1 ] && ! _uv_run --offline python -c '' >/dev/null 2>&1; then
+    rm -f "$READY_MARKER" 2>/dev/null
+  fi
+  _rh_sid=$(printf '%s' "$_rh_payload" |
+    sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)
+  _rh_mark="${PLUGIN_CACHE_DIR}/hook-failed/${_rh_sid:-ppid-$PPID}--${_rh_name}"
+  [ -e "$_rh_mark" ] && exit 0
+  mkdir -p "${_rh_mark%/*}" 2>/dev/null
+  { : >"$_rh_mark"; } 2>/dev/null
+  _rh_where="${_rh_log//\\/\\\\}"
+  _rh_where="${_rh_where//\"/\\\"}"
+  printf '{"systemMessage": "[athenaeum plugin] the %s hook failed (exit %s) and added nothing. The session goes on without it. Details: %s"}\n' \
+    "$_rh_name" "$_rh_status" "$_rh_where"
+  exit 0
+}
+
+# A hook script that needs no athenaeum, so it runs with or without uv.
+if [ "${1:-}" = "--shell-hook" ]; then
+  _sh_name="${2##*/}"
+  _run_hook "${_sh_name%.sh}" "$2"
+fi
+
 # ---------------------------------------------------------------------------
 # AC3: uv is a hard prerequisite, no pip fallback. Exit 0 either way -- a
 # missing optional tool must not kill the session -- but ALWAYS name `uv`
@@ -68,11 +134,13 @@ MANIFEST="${PLUGIN_ROOT}/.claude-plugin/plugin.json"
 # ---------------------------------------------------------------------------
 if ! command -v uv >/dev/null 2>&1; then
   _uv_msg="[athenaeum plugin] 'uv' was not found on PATH. This plugin requires uv to run the pinned athenaeum release -- there is no pip fallback here. Install it (see https://docs.astral.sh/uv/getting-started/installation/ or run: curl -LsSf https://astral.sh/uv/install.sh | sh), then restart this session. Note: if this plugin's MCP server already failed to connect once, Claude Code caches that failure and may keep athenaeum skipped for about 15 minutes even after uv is installed. To retry at once, edit the plugin config: run /plugin, open athenaeum and save its configuration (or run: claude plugin configure athenaeum@athenaeum-claude-plugin)."
-  if [ "${1:-}" = "--session-start-hook" ]; then
-    # The --ensure-ready entry that runs just before this one in hooks.json
-    # already showed the uv message; saying it twice adds nothing.
-    exit 0
-  fi
+  case "${1:-}" in
+    --session-start-hook | --index-hook | --user-prompt-hook)
+      # The --ensure-ready entry at session start already showed the uv
+      # message; saying it again, or on every prompt, adds nothing.
+      exit 0
+      ;;
+  esac
   if [ "${1:-}" = "--ensure-ready" ]; then
     # SessionStart hook: stdout is the ONLY channel the user and the model
     # both see (stderr only reaches a debug log -- athenaeum#3046). Emit hook
@@ -111,8 +179,6 @@ if [ -f "$MANIFEST" ]; then
   done < "$MANIFEST"
 fi
 
-CACHE_DIR="${ATHENAEUM_CACHE_DIR:-$HOME/.cache/athenaeum}"
-PLUGIN_CACHE_DIR="${CACHE_DIR}/claude-code-plugin"
 READY_MARKER="${PLUGIN_CACHE_DIR}/ready-mcp-${PINNED_VERSION}"
 LOCK_DIR="${PLUGIN_CACHE_DIR}/prepare.lock"
 PREPARE_LOG="${PLUGIN_CACHE_DIR}/prepare.log"
@@ -158,6 +224,7 @@ _uv_exec() {
     shift
   fi
   unset VIRTUAL_ENV CONDA_PREFIX
+  # shellcheck disable=SC2016 # sh -c expands $0 and $@, not this shell
   exec uv run --no-project --directory / ${_ur_offline} --python 3.13 --with "$PINNED_SPEC" \
     sh -c 'cd -- "$0" 2>/dev/null; exec "$@"' "$PWD" "$@"
 }
@@ -310,22 +377,60 @@ if [ "${1:-}" = "--ensure-ready" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Decision-queue SessionStart hook (athenaeum#3768): run the packaged
-# `athenaeum-claude-hook --session-start` from the pinned release rather than
-# from PATH, which a uv-only plugin install does not populate. Only once the
-# ready marker exists -- then the environment is already in uv's cache and
-# `uv run` starts in well under the hook's timeout. Before that it prints
-# nothing and exits 0: the --ensure-ready entry has already started the
-# build, and a cold dependency resolution must never stall a session.
-# stdin (the SessionStart payload) passes through to the hook.
+# The hooks that run the pinned release (athenaeum#3768, athenaeum#4371),
+# never an athenaeum on PATH. Only once the ready marker exists, and always
+# `--offline`, so no hook ever downloads anything: before that they print
+# nothing and exit 0, while --ensure-ready prepares the release. A source
+# checkout named by ATHENAEUM_SRC is not the pinned release, and
+# PYTHONSAFEPATH keeps the current folder off `sys.path`.
 # ---------------------------------------------------------------------------
-if [ "${1:-}" = "--session-start-hook" ]; then
-  if [ ! -f "$READY_MARKER" ]; then
-    exit 0
-  fi
-  _uv_run athenaeum-claude-hook --session-start
-  exit $?
+
+# Python from the pinned release. --index-hook names this script as
+# ATHENAEUM_PYTHON, so session-start-recall.sh's `"$PYTHON" -c ...` calls land
+# here, including those of the background build it leaves running.
+if [ "${1:-}" = "-c" ]; then
+  unset ATHENAEUM_SRC
+  export PYTHONSAFEPATH=1
+  _uv_exec --offline python "$@"
 fi
+
+# Opening a store creates it, so the two adapter hooks stay away until it
+# exists: setting it up is `init`'s job (athenaeum#4373). The root is resolved
+# the way the adapter does it.
+_hook_store_exists() {
+  _hs_root="${KNOWLEDGE_ROOT:-}"
+  if [ -z "$_hs_root" ] && [ -f "${CACHE_DIR}/config.env" ]; then
+    _hs_root=$(sed -n 's/^KNOWLEDGE_ROOT=//p' "${CACHE_DIR}/config.env" | tail -n 1)
+  fi
+  [ -d "${_hs_root:-$HOME/knowledge}" ]
+}
+
+case "${1:-}" in
+  --session-start-hook | --index-hook | --user-prompt-hook)
+    [ -f "$READY_MARKER" ] || exit 0
+    _PINNED_HOOK=1
+    unset ATHENAEUM_SRC
+    export PYTHONSAFEPATH=1
+    ;;
+esac
+
+case "${1:-}" in
+  --session-start-hook)
+    _hook_store_exists || exit 0
+    _run_hook decision-queue _uv_run --offline athenaeum-claude-hook --session-start
+    ;;
+  --user-prompt-hook)
+    _hook_store_exists || exit 0
+    _run_hook prompt-recall _uv_run --offline athenaeum-claude-hook
+    ;;
+  --index-hook)
+    case "$0" in
+      /*) export ATHENAEUM_PYTHON="$0" ;;
+      *) export ATHENAEUM_PYTHON="${PWD}/$0" ;;
+    esac
+    _run_hook knowledge-index "$2"
+    ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Passthrough mode (.mcp.json's command): run the pinned release for real.

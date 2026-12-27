@@ -128,6 +128,21 @@ def _resolve_command_target(command: str) -> Path | None:
     return None
 
 
+def test_every_script_a_hook_command_names_exists() -> None:
+    """The launcher takes the script to run as an argument, so the arguments
+    are checked too, not only the first token."""
+    hooks_config = json.loads(_HOOKS_JSON.read_text(encoding="utf-8"))
+    named = [
+        token
+        for command in _iter_hook_commands(hooks_config)
+        for token in shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(_PLUGIN_DIR)))
+        if token.endswith(".sh")
+    ]
+    assert any("session-start-recall.sh" in token for token in named), named
+    for token in named:
+        assert Path(token).is_file(), token
+
+
 def test_every_hook_command_points_at_a_real_script_in_scope() -> None:
     hooks_config = json.loads(_HOOKS_JSON.read_text(encoding="utf-8"))
     commands = _iter_hook_commands(hooks_config)
@@ -777,6 +792,9 @@ def test_session_start_hook_runs_the_packaged_hook_from_the_pinned_release(
     tmp_path: Path,
 ) -> None:
     bin_dir, log = _stubbed_path_dir(tmp_path)
+    for tool in ("sed", "head", "tail"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    (tmp_path / "knowledge").mkdir()
     cache_dir = tmp_path / "cache"
     version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
     marker = cache_dir / "claude-code-plugin" / f"ready-mcp-{version}"
@@ -967,6 +985,216 @@ def test_real_uv_ignores_the_current_folder(tmp_path: Path, project: str) -> Non
     assert _tree(folder) == before
 
 
+# ---------------------------------------------------------------------------
+# athenaeum#4371: with only the plugin installed, every command in hooks.json
+# works with nothing but `uv`, and athenaeum comes from the pinned release.
+#
+# The `uv` here is a stand-in that checks how it is called and then runs the
+# command with this checkout as "the pinned release". `python3`, `athenaeum`
+# and `athenaeum-claude-hook` outside it are decoys that fail and record it.
+# ---------------------------------------------------------------------------
+
+_HOOK_TOOLS = (
+    "awk", "basename", "bash", "cat", "chmod", "cut", "date", "env", "find", "grep",
+    "head", "kill", "mkdir", "mktemp", "mv", "nohup", "rm", "sed", "sh", "sleep",
+    "sort", "stat", "tail", "tr", "xargs",
+)
+_PAGE_NAME = "Larkfen Chess Society"
+
+
+def _script(path: Path, body: str) -> None:
+    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    path.chmod(0o755)
+
+
+class _PluginOnly:
+    """A home where the plugin is installed and athenaeum is not."""
+
+    def __init__(self, tmp_path: Path, *, flat: bool = False, ready: bool = True) -> None:
+        self.home = tmp_path / "home"
+        self.log = tmp_path / "uv.log"
+        self.outside = tmp_path / "outside.log"
+        self.cache = self.home / ".cache" / "athenaeum"
+        self.plugin = tmp_path / "install" / "claude-code-plugin"
+        shutil.copytree(_PLUGIN_DIR, self.plugin)
+        hooks = self.plugin / "hooks" / "hooks.json"
+        scripts = tmp_path / "install" / "claude-code"
+        shutil.copytree(_CLAUDE_CODE_DIR, scripts)
+        if flat:  # the published repository: the scripts sit beside the launcher
+            for script in scripts.glob("*.sh"):
+                shutil.copy(script, self.plugin / "hooks")
+            shutil.rmtree(scripts)
+            hooks.write_text(
+                hooks.read_text(encoding="utf-8").replace("/../claude-code/", "/hooks/"),
+                encoding="utf-8",
+            )
+        self.config = json.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+
+        release = tmp_path / "release"
+        self.bin = tmp_path / "bin"
+        release.mkdir()
+        self.bin.mkdir()
+        python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+        _script(release / "python", f'{python} "$@"\n')
+        _script(release / "athenaeum", f'{python} -m athenaeum "$@"\n')
+        _script(
+            release / "athenaeum-claude-hook",
+            f'{python} -m athenaeum.claude_code_adapter "$@"\n',
+        )
+        for tool in _HOOK_TOOLS:
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        for decoy in ("python3", "athenaeum", "athenaeum-claude-hook"):
+            _script(
+                self.bin / decoy,
+                f'echo "{decoy} $*" >> "{self.outside}"\n'
+                "echo \"No module named 'athenaeum'\" >&2\nexit 1\n",
+            )
+        version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+        _script(
+            self.bin / "uv",
+            f'echo "$1 $2 $3 $4 $5" >> "{self.log}"\n'
+            'while [ "$#" -gt 0 ] && [ "$1" != "--with" ]; do shift; done\n'
+            f'[ "$2" = "athenaeum[mcp]=={version}" ] || exit 9\n'
+            "shift 2\n"
+            f'PATH="{release}:$PATH" exec "$@"\n',
+        )
+        if ready:
+            marker = self.cache / "claude-code-plugin" / f"ready-mcp-{version}"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+
+    def add_page(self) -> None:
+        wiki = self.home / "knowledge" / "wiki"
+        wiki.mkdir(parents=True, exist_ok=True)
+        (wiki / "ab12cd34-larkfen-chess-society.md").write_text(
+            f"---\nuid: ab12cd34\ntype: concept\nname: {_PAGE_NAME}\n"
+            "description: Meets on Tuesdays at Coldharbour Hall.\n---\n\n"
+            f"The {_PAGE_NAME} meets on Tuesdays at Coldharbour Hall.\n",
+            encoding="utf-8",
+        )
+
+    def commands(self, event: str) -> list[str]:
+        """The event's commands without the `|| true` that would hide a failure."""
+        found = _iter_hook_commands({"hooks": {event: self.config[event]}})
+        return [c.removesuffix(" || true").removesuffix(" 2>/dev/null") for c in found]
+
+    def run(self, command: str, event: str, session: str = "s1") -> subprocess.CompletedProcess[str]:
+        self.home.mkdir(exist_ok=True)
+        payload = {
+            "hook_event_name": event,
+            "session_id": session,
+            "prompt": f"When does the {_PAGE_NAME} meet?",
+        }
+        return subprocess.run(
+            ["sh", "-c", command],
+            input=json.dumps(payload),
+            env={
+                "PATH": str(self.bin),
+                "HOME": str(self.home),
+                "CLAUDE_PLUGIN_ROOT": str(self.plugin),
+                "ATHENAEUM_DISABLED": "",
+            },
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+    def calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+
+def _broken_commands(install: _PluginOnly) -> list[tuple[str, int, str]]:
+    """Run every hooks.json command; return those that failed or left the release."""
+    broken = []
+    for event in install.config:
+        for command in install.commands(event):
+            before = install.outside.read_text() if install.outside.exists() else ""
+            result = install.run(command, event)
+            after = install.outside.read_text() if install.outside.exists() else ""
+            if result.returncode != 0 or "hook failed" in result.stdout or before != after:
+                broken.append((command, result.returncode, result.stdout + result.stderr))
+    return broken
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["this-repo", "published-repo"])
+def test_every_hook_command_works_with_only_uv(tmp_path: Path, flat: bool) -> None:
+    install = _PluginOnly(tmp_path, flat=flat)
+    install.add_page()
+    assert _broken_commands(install) == []
+    assert (install.cache / "wiki-index.db").is_file(), "session start built no index"
+    (prompt,) = install.commands("UserPromptSubmit")
+    output = json.loads(install.run(prompt, "UserPromptSubmit", session="s2").stdout)
+    assert _PAGE_NAME in output["hookSpecificOutput"]["additionalContext"]
+    assert install.calls()
+    assert all(" --offline " in f" {c} " for c in install.calls()), "a hook may download"
+
+
+def test_the_check_catches_hooks_that_run_athenaeum_from_outside(tmp_path: Path) -> None:
+    """The counter-example: the two commands as they were before athenaeum#4371."""
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    old = {
+        "SessionStart": "session-start-recall",
+        "UserPromptSubmit": "user-prompt-recall",
+    }
+    for event, script in old.items():
+        command = f'"${{CLAUDE_PLUGIN_ROOT}}/../claude-code/{script}.sh" 2>/dev/null || true'
+        install.config[event] = [{"matcher": "", "hooks": [{"command": command}]}]
+    broken = [command for command, _, _ in _broken_commands(install)]
+    for script in old.values():
+        assert any(script in command for command in broken), broken
+
+
+def test_hooks_add_nothing_and_skip_uv_before_the_release_is_ready(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path, ready=False)
+    install.add_page()
+    pinned = [
+        (event, command)
+        for event in install.config
+        for command in install.commands(event)
+        if re.search(r"--(index|session-start|user-prompt)-hook", command)
+    ]
+    assert len(pinned) == 3, pinned
+    for event, command in pinned:
+        started = time.monotonic()
+        result = install.run(command, event)
+        assert time.monotonic() - started < 5
+        assert (result.returncode, result.stdout) == (0, ""), command
+    assert install.calls() == []
+
+
+def test_a_failing_hook_tells_the_user_once_per_session(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    _script(tmp_path / "release" / "athenaeum-claude-hook", "echo boom >&2\nexit 2\n")
+    (prompt,) = install.commands("UserPromptSubmit")
+
+    first = install.run(prompt, "UserPromptSubmit")
+    assert first.returncode == 0, "exit 2 would block the prompt"
+    message = json.loads(first.stdout)["systemMessage"]
+    assert "prompt-recall hook failed (exit 2)" in message
+    log = install.cache / "claude-code-plugin" / "hook-prompt-recall.log"
+    assert str(log) in message
+    assert "boom" in log.read_text(encoding="utf-8")
+
+    again = install.run(prompt, "UserPromptSubmit")
+    assert (again.returncode, again.stdout) == (0, "")
+    other = install.run(prompt, "UserPromptSubmit", session="s2")
+    assert "systemMessage" in other.stdout
+
+
+def test_a_release_gone_from_uv_cache_is_prepared_again(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    _script(tmp_path / "bin" / "uv", "echo 'not in the cache' >&2\nexit 1\n")
+    (prompt,) = install.commands("UserPromptSubmit")
+    result = install.run(prompt, "UserPromptSubmit")
+    assert result.returncode == 0
+    assert "systemMessage" in result.stdout
+    assert not list((install.cache / "claude-code-plugin").glob("ready-mcp-*"))
+
+
 def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
     """Claude Code stops the server by signalling the process it started, so
     that process must become uv, not a shell waiting for it."""
@@ -986,3 +1214,12 @@ def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
     )
     out, _ = process.communicate(timeout=10)
     assert int(out.split()[-1]) == process.pid
+
+
+def test_a_plain_script_with_nothing_to_add_is_not_a_failure(tmp_path: Path) -> None:
+    """``/`` has no path segment to search for; the script exits 1 in silence."""
+    install = _PluginOnly(tmp_path)
+    install.add_page()
+    (command,) = [c for c in install.commands("SessionStart") if "wiki-context" in c]
+    result = install.run(f"cd / && {command}", "SessionStart")
+    assert (result.returncode, result.stdout) == (0, "")
