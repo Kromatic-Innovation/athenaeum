@@ -116,14 +116,14 @@ class TestRunRefreshesIndex:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: 0)
         monkeypatch.setattr(
-            "athenaeum.librarian._reindex_would_change",
+            "athenaeum.search.reindex_would_change",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
         )
         assert cmd_run(_build_args(["run", "--knowledge-root", str(knowledge)])) == 0
         assert "athenaeum reindex" in capsys.readouterr().err
 
     @pytest.mark.parametrize("compile_rc", [0, 1, 2])
-    @pytest.mark.parametrize("failing", ["_reindex_would_change", "reindex"])
+    @pytest.mark.parametrize("failing", ["search.reindex_would_change", "librarian.reindex"])
     def test_refresh_failure_never_changes_run_exit_code(
         self,
         tmp_path: Path,
@@ -139,12 +139,12 @@ class TestRunRefreshesIndex:
         store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         monkeypatch.setattr("athenaeum.librarian.run", lambda *a, **k: compile_rc)
-        monkeypatch.setattr("athenaeum.librarian._reindex_would_change", lambda *a, **k: True)
+        monkeypatch.setattr("athenaeum.search.reindex_would_change", lambda *a, **k: True)
 
         def _boom(*a: object, **k: object) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(f"athenaeum.librarian.{failing}", _boom)
+        monkeypatch.setattr(f"athenaeum.{failing}", _boom)
         rc = cmd_run(_build_args(["run", "--knowledge-root", str(knowledge)]))
         assert rc == compile_rc
         err = capsys.readouterr().err
@@ -163,7 +163,7 @@ class TestRunRefreshesIndex:
         def _interrupt(*a: object, **k: object) -> bool:
             raise KeyboardInterrupt
 
-        monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _interrupt)
+        monkeypatch.setattr("athenaeum.search.reindex_would_change", _interrupt)
         with pytest.raises(KeyboardInterrupt):
             cmd_run(_build_args(["run", "--knowledge-root", str(knowledge)]))
 

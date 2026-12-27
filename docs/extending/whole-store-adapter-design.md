@@ -349,7 +349,7 @@ three of them are incremental:
 | W3 | **Raw-intake delta snapshot** | `librarian._raw_hash_snapshot`, `src/athenaeum/librarian.py:5362` | **Yes** — a *second*, independent stat+hash manifest |
 | W4 | **Delta-scoped clustering** | `delta.compute_affected_clusters`, `src/athenaeum/delta.py:159` | **Yes** — but see the caveat below |
 | W5 | **Auto-memory intake discovery** | `intake.discover_auto_memory_files`, `src/athenaeum/intake.py:115`; unconditional `read_text` per file at `intake.py:177` | No |
-| W6 | **`_index.md` rebuild** | `librarian.rebuild_index`, `librarian.py:451`; full read of every page at `librarian.py:460` | No |
+| W6 | **`_index.md` rebuild** | `wiki_index.rebuild_index`, `wiki_index.py`, which reads every page in full | No |
 | W7 | **Dedupe person load** | `dedupe._load_persons`, `src/athenaeum/dedupe.py:288` | No |
 | W8 | **~13 further full walks** — duplicate-topic lint (`authority.py:385`), status (`status.py:140`), registry build (`registry.py:147`), wiki-dedupe candidates (`wiki_dedupe.py:168`), repair (`repair.py:85`), entity load (`models.py:2286`), excluded-surface sweeps (`pii.py:1008`, `pii.py:1823`), bounce divergence (`bounce_divergence.py:288`), pending merges (`pending_merges.py:754`), corrections (`corrections.py:1518`) | No |
 
