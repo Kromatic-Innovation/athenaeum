@@ -24,13 +24,11 @@ answers -> resolutions
 audit -> batch
 config -> dimensions
 fingerprint -> search
-identity_resolution -> corrections
 pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-raise_messages -> corrections
 retire_pages -> librarian
 transcript_receipts -> intake
 wiki_dedupe -> decisions
@@ -60,12 +58,3 @@ store_boundary -> storage.facade
 store_boundary -> storage.loading
 
 [libraries]
-batch -> anthropic
-claim_kind -> anthropic
-comparator -> anthropic
-contradictions -> anthropic
-decay_bucket -> anthropic
-decision_answers -> anthropic
-pii_attribution -> anthropic
-resolutions -> anthropic
-tiers -> anthropic

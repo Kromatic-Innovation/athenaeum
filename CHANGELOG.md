@@ -86,6 +86,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+**Upgrading from 0.37.0**
+
+1. If you pin or constrain dependencies of the `mcp` extra, allow
+   `mcp>=2.2.0` and `fastmcp>=4.1.0`; for the `dev` or `bench` extra, allow
+   `pytest>=9.0.3`. An install held below these floors no longer resolves
+   (see `### Security`).
+
 ### Changed
 
 - The nightly run now archives a merge question when fewer than two of its
@@ -99,6 +106,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
 - Docs: the `resolve_merge`, `review_audit_item` and `resolve_question` descriptions say the answer is applied at once by default (question answers still reach pages on the next `athenaeum ingest-answers` run); `resolve_merge` lists every accepted decision and how to undo a fold; `review_audit_item` says what confirms and what overturns; `remember` and `recall` say when a note is findable and what `include_sensitive` reads. No behaviour change (athenaeum#4368).
 - Docs: the README's compatibility promise now matches [What counts as stable](docs/guides/stability.md), it says recall is scoped by access grants and not by page labels, and it says an `active` trust policy can change the source ranking for field corrections; [Trust policy](docs/extending/trust-policy.md) lists two cases it left out (athenaeum#4179).
+- Eval harness: the eval workflow and the release build now install only packages pinned by version and sha256 hash, so two eval runs of one commit use the same versions. Eval runs move from the newest releases to the versions CI tests. What `pip install athenaeum` resolves is unchanged (athenaeum#4404).
 
 ### Added
 
@@ -107,6 +115,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The trust-policy interface: a deployment can install a policy that answers questions about sources as a Python package (entry-point group `athenaeum.trust_policies`), select it with the new `trust_policy` section (`provider`, `mode`, `options`), check it with `TrustPolicyConformanceTests`, and see it in a new `trust_policy` row of `athenaeum doctor`. The contract is in [Trust policy](docs/extending/trust-policy.md) (athenaeum#4176).
 - A selected trust policy is now asked `compare` when a field correction changes a value or removes one from a list: `trust_policy.mode: shadow` asks and ignores the answer, and `mode: active`, now accepted, lets the answer decide, sending a person anything the policy calls incomparable or fails on where athenaeum would have applied it. The built-in policy, the default, behaves as before. See [Trust policy](docs/extending/trust-policy.md) (athenaeum#4177).
 - An example trust policy, [field stewards](examples/field-stewards/README.md): a table says which source is responsible for a field, from which date, and whom to ask. It is a separate package that installs from its folder and implements all three methods. In shadow it can log each record where its answer would have changed athenaeum's decision, and `python -m field_stewards <log file>` prints a summary (athenaeum#4178).
+- `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
 
 ### Fixed
 
@@ -127,9 +136,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A command whose `storage:` settings the store cannot be opened with (an unknown `storage.backend`, a `storage.adapters` entry without `backing_store`) prints one `error:` line with the reason and a pointer to `athenaeum doctor`, where it printed a Python traceback. It still exits `1` (athenaeum#4340).
 - A compile run while the `claude` CLI is not logged in, with no key, or with a refused key puts no note on hold and counts no failure against it. It held every note for an hour, and for good after three such runs. The next run after you log in compiles them at once, and it releases notes an earlier version held for this reason. A run that finds only notes on hold says how many there are and when they are tried again, where it said there was nothing to do (athenaeum#4375).
 - Plugin: the hooks ignored the `knowledgePath` option, and the index scripts ignored `ATHENAEUM_CACHE_DIR`, so recall on each prompt could read another folder or find no index. Every hook now uses both. The index records its wiki folder: a prompt is not answered from an index that records another folder, and the next build replaces it. An index from an earlier version records no folder, so it still answers until the next session start, which builds a full new one (athenaeum#4389).
+- Code replaced under a running `run`, `ingest` or `serve --transport http`, as by an upgrade, no longer reaches it. A module needed late was read from the new version and could fail with an `ImportError`, which cost a `run` that phase and ended an `ingest` with exit 1. These commands now load the whole package first, about two seconds: `run` before it waits for the lock, `ingest` once it has something to do, the HTTP server in the background. A stdio server, one per client session, does not, to save memory. Not covered: package data, third-party packages imported late, the yes/no worker process, and an update that lands while an `ingest` told to wait is waiting for the lock (athenaeum#4410).
 
 ### Security
 
+- The `mcp` extra needs `mcp>=2.2.0` (was `>=2.0`) and `fastmcp>=4.1.0` (was `>=4.0.0`), and the `dev` and `bench` extras need `pytest>=9.0.3` (was `>=8.0`). `mcp` 2.0.0 to 2.1.1 have five published advisories (GHSA-84m7-p3x7-pcfv, GHSA-w4fh-qvv9-3v23, GHSA-qx49-fqc8-xw99, GHSA-5h93-6whr-6q8j, GHSA-rwrf-2pqf-9j8j), and `pytest` before 9.0.3 has PYSEC-2026-1845. `fastmcp` 4.0.x turned off the idle-session cleanup that fixes the first one; from these floors on, `athenaeum serve --transport http` closes a session after 30 minutes without a request, and the client starts a new one (athenaeum#4405).
 - Docs: `SECURITY.md` lists four `orjson` advisories that have no fixed release and says why athenaeum does not reach that code; a test keeps the statement true (athenaeum#4350).
 
 ## [0.37.0] - 2026-12-26

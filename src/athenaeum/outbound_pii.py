@@ -33,9 +33,9 @@ themselves iterate :mod:`athenaeum.contact_patterns`'s compiled
 change in one place.
 
 **Migrated onto the sensitivity registry (issue athenaeum#992).** This module used
-to import :mod:`athenaeum.pii`'s then-private ``EMAIL_RE`` / ``PHONE_RE`` /
-``has_enough_digits`` / ``is_excluded_phone_shape`` directly — never
-:func:`~athenaeum.contact_patterns.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
+to import :mod:`athenaeum.pii`'s private ``_EMAIL_RE`` / ``_PHONE_RE`` /
+``_has_enough_digits`` / ``_is_excluded_phone_shape`` directly — never
+``find_inline_emails``/``find_inline_phones``
 (``docs/design/sensitivity-class-vocabulary.md`` §2.1/§9 previously claimed
 otherwise; that claim is corrected in this PR). Migration was viable because
 :mod:`athenaeum.sensitivity`'s built-in recognisers populate
@@ -97,14 +97,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 # Single source of truth for email-key normalization: athenaeum.contact_patterns'
-# PUBLIC normalize_identifier (issue athenaeum#2444 — this module used to carry its own
-# byte-identical duplicate, `_normalize_email`). A public name, never a
-# private one: see this module's own "Migrated onto the sensitivity
-# registry" note below for why a private-name import of athenaeum.pii is
-# off the table here.
-from athenaeum.contact_patterns import (
-    normalize_identifier,
-)
+# normalize_identifier (issue athenaeum#2444 — this module used to carry its own
+# byte-identical duplicate, `_normalize_email`). Detection is not imported from
+# there: see this module's "Migrated onto the sensitivity registry" note above.
+from athenaeum.contact_patterns import normalize_identifier
 
 # Single source of truth for detection: the sensitivity registry's shipped
 # `email`/`phone` recognisers (issue athenaeum#992). Importing sensitivity here

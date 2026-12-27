@@ -43,7 +43,7 @@ mirroring the read / transform / write split ``authority.py`` /
 
 Detection is obtained through :func:`athenaeum.sensitivity.classify` (issue
 athenaeum#992) — the ``email``/``phone`` shipped recognisers, which iterate the same
-compiled patterns :mod:`athenaeum.pii` defines, rather than importing
+compiled patterns :mod:`athenaeum.contact_patterns` defines, rather than importing
 :func:`athenaeum.contact_patterns.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
 by name. :data:`~athenaeum.pii.DURABLE_IDENTIFIER_FIELDS` is still consumed
 directly, since that is identity/field policy, not detection.

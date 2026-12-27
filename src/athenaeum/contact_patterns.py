@@ -57,7 +57,7 @@ PII_FLAG = "pii"
 
 #: The email-shaped pattern string behind :data:`EMAIL_RE` below, exposed
 #: PUBLICLY so a sibling module that needs "does this token look like an
-#: email" can share this module's definition without importing its private
+#: email" can share this module's definition without importing the
 #: compiled pattern by name (issue athenaeum#2444: :mod:`athenaeum.pii_restore`
 #: used to carry its own byte-identical duplicate of this regex). Good
 #: enough to flag a body/narrative line as "looks like inline contact data"

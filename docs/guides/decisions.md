@@ -116,8 +116,8 @@ re-deriving it from two different file formats.
 `athenaeum triage run` walks the queue once. Besides answering an item or
 leaving it to you, a researcher plugged into it may **recommend** an answer to a
 `merge`, `question` or `coordinate` item: a value, a confidence band (`high`,
-`medium` or `low`), a rationale and quotes from the pages it read. The
-researcher that ships recommends nothing.
+`medium` or `low`), a rationale and quotes from the pages it read. The default
+researcher recommends nothing; the page reader below does.
 
 The lane submits no answer for a `merge` item or for a fold question (a
 `question` with conflict type `duplicate`); it can only recommend on them.
@@ -151,6 +151,50 @@ on, or the researcher's version changes. Each new row also records the kind of
 item (such as `merge` or `question-contradiction`), the class of the answer
 (such as `reject`, `supersedes` or `apart`) and that version. Older rows read
 with these empty.
+
+### Turning on the page reader
+
+The page reader reads the pages an item names with a model and recommends an
+answer. It is off by default.
+
+```yaml
+triage:
+  researcher: page-reader    # default: deterministic
+  max_items_per_run: 50      # default
+  max_usd_per_run: 1.00      # default
+```
+
+`athenaeum triage run --researcher page-reader` turns it on for one run, and
+`--limit N` replaces the item limit. `--dry-run` calls no model and says how many
+items would be read, so `--dry-run --researcher page-reader` previews a run.
+
+**What it reads.** The default researcher still goes first, and the model is
+asked only about what it leaves: `merge`, `coordinate` and `question` items. It
+never sees an item that needs your authority, one set aside for a scheduled
+review, or an `audit` item. An item with a page that is gone, retired, marked as
+personal data or otherwise unusable is declined without a model call. The page
+text is sent to the provider as fenced data.
+
+**What it costs.** Up to one model call per item. The model is the `triage` knob
+(`models.triage` or `ATHENAEUM_TRIAGE_MODEL`); it defaults to the writer's
+model. The two limits above are checked before each call, so a run can pass the
+dollar limit by the cost of one call. The usual per-run and per-day
+[spend limits](../reference/configuration.md) apply too. With `claude-cli`,
+which bills nothing, the dollar limit counts what the same tokens would cost at
+API prices. Each run that calls a model writes one spend-ledger row with run
+type `triage`. A model with no price, or no usable client, means the run says so
+and uses the default researcher.
+
+**What the report says.** Items read, recommended, declined, failed, resolved
+and not reached, and the cost. An item not reached because of a limit stores
+nothing and is read by the next run. A failed call, an empty reply or a reply
+that is not valid counts as a failure for that item, stores nothing and is tried
+again next run.
+
+**What it will not do.** The page reader submits no answer; the default
+researcher still answers the `coordinate` items it can, as before. It runs only
+when you run `athenaeum triage run`, not from the nightly run. A change of
+model or prompt makes its stored results stale.
 
 ## I want to answer a contradiction question
 

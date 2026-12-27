@@ -15,7 +15,9 @@ here means "the caller must route this to ordinary intake / reasoning",
 never "drop it."
 
 Layering: L2 primitive, same tier as :mod:`athenaeum.intake`. Imports only
-leaf/service modules — :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
+leaf/service modules — :mod:`athenaeum.corrections_envelope` and
+:mod:`athenaeum.corrections_registry` (athenaeum#3329),
+:mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
 :mod:`athenaeum.precedence`, :mod:`athenaeum.registry`,
 :mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.config`,
 :mod:`athenaeum.storage`, :mod:`athenaeum.compiled_exempt` (module-scope,
@@ -29,8 +31,7 @@ and (function-local, per call site — see
 :mod:`athenaeum.pii`. Must never import
 :mod:`athenaeum.intake`,
 :mod:`athenaeum.librarian`, :mod:`athenaeum.merge`, or :mod:`athenaeum.tiers`
-— `intake.py` imports :func:`parse_batch_envelope` from here (the "valid
-envelope" single definition, §3.1), and a back-edge would reintroduce the
+— a back-edge would reintroduce the
 import cycle those modules were split to avoid (issue athenaeum#545). The
 run-loop wiring (`librarian._run_correction_phase`), the escalation writer
 (`tiers.tier4_escalate`) and discovery (`intake.discover_raw_files`) all call
@@ -39,7 +40,8 @@ INTO this module; it never calls back.
 This module is organized in the order `docs/design/field-corrections.md` presents
 its sections:
 
-- §3.1 valid-envelope recognition (:func:`parse_batch_envelope`) — the
+- §3.1 valid-envelope recognition
+  (:func:`athenaeum.corrections_envelope.parse_batch_envelope`) — the
   single definition shared by `intake.discover_raw_files`'s skip and this
   module's own batch processing, so the two can never drift (§3.1's own
   warning: a schema_version check dropped from one site but not the other
@@ -133,6 +135,17 @@ from athenaeum.config import (
     resolve_source_trust_edges,
     resolve_source_trust_enabled,
 )
+from athenaeum.corrections_envelope import (
+    KNOWN_SCHEMA_VERSIONS,
+    parse_batch_envelope,
+)
+from athenaeum.corrections_registry import (
+    ADDRESS_HANDLE_KEYS,
+    EMAIL_HANDLE_KEY,
+    handle_matches,
+    load_target_registry,
+    note_written,
+)
 from athenaeum.models import (
     EntityIndex,
     WikiEntity,
@@ -152,8 +165,6 @@ from athenaeum.provenance import parse_source
 from athenaeum.registry import (
     LIST_HANDLE_KEYS,
     SOURCE_HANDLE_KEYS,
-    build_registry,
-    collect_handles,
 )
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
@@ -254,14 +265,6 @@ def _universal_lines(text: str) -> list[str]:
     """*text* split into lines as a universal-newline text read splits them (ends kept)."""
     translated = text.replace("\r\n", "\n").replace("\r", "\n")
     return re.findall(r"[^\n]*\n|[^\n]+", translated)
-
-#: `schema_version` values this build accepts: the corrections-batch counterpart of
-#: :data:`athenaeum.intake.PROSE_FORMAT_VERSIONS`. The current version is 1 and there is
-#: no previous one. A batch declaring any other value is deliberately NOT a valid
-#: envelope (`docs/design/field-corrections.md` §3.1 condition 3), and (athenaeum#3316)
-#: discovery sets the file aside — left in place, never compiled, reported as
-#: `unsupported_format` in the run summary — instead of compiling it as prose on a guess.
-KNOWN_SCHEMA_VERSIONS: frozenset[int] = frozenset({1})
 
 #: The exact ``reason`` text ``_raised()`` (inside
 #: :func:`process_correction_record`) emits when a correction's ``field`` has
@@ -396,47 +399,6 @@ def refuse_removed_sensitive_fields(config: dict[str, Any] | None) -> None:
         raise RemovedCorrectionsConfigError(message)
 
 
-def parse_batch_envelope(first_line: str) -> dict[str, Any] | None:
-    """Parse a `.jsonl` file's first line as a correction-batch envelope.
-
-    Returns the parsed envelope dict when ALL of
-    `docs/design/field-corrections.md` §3.1's conditions hold:
-
-    1. It parses as JSON.
-    2. ``record == "batch"``.
-    3. ``schema_version`` is present and is a version this build knows how
-       to process (:data:`KNOWN_SCHEMA_VERSIONS`).
-    4. ``batch_id`` and ``created_at`` are present (non-empty).
-
-    Returns ``None`` otherwise — deliberately not an exception. This is THE
-    single definition of "valid envelope," used by both
-    `intake.discover_raw_files`'s skip (so a conformant batch is claimed by
-    the correction phase instead of being double-processed as prose) and by
-    the correction phase itself. A line that fails this check is ordinary
-    raw intake — nothing here rejects a batch or a file; only discovery's
-    caller decides where a non-envelope line ends up (ordinary intake,
-    unchanged).
-    """
-    try:
-        obj = json.loads(first_line)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(obj, dict):
-        return None
-    if obj.get("record") != "batch":
-        return None
-    schema_version = obj.get("schema_version")
-    # bool is an int subclass; exclude it explicitly (matches the
-    # bool-is-an-int-subclass guard convention in athenaeum.config).
-    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
-        return None
-    if schema_version not in KNOWN_SCHEMA_VERSIONS:
-        return None
-    if not obj.get("batch_id") or not obj.get("created_at"):
-        return None
-    return obj
-
-
 # ---------------------------------------------------------------------------
 # §3.2 record shape, §5.2 correction_id, §3.3 target resolution
 # ---------------------------------------------------------------------------
@@ -561,59 +523,6 @@ def compute_correction_id(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
-
-
-def load_registry(
-    store: StorageFacade,
-) -> dict[str, Any]:
-    """Load the store's ``registry.json`` ``entities`` map.
-
-    Returns ``{}`` when the file is missing, unreadable, or malformed — a
-    handle-shaped target simply cannot resolve (§3.3: "a target that
-    resolves to zero entities... does not fail. It is a correction whose
-    entity identity needs reasoning, so it goes up the ladder"), never a
-    crash. A read-only look-up uses this map as it is; a correction's target
-    is matched through :func:`load_target_registry`.
-    """
-    try:
-        data = dir_view(store.directory()).files.read("registry.json")
-        if data is None:
-            return {}
-        raw = json.loads(data.decode("utf-8"))
-    except (*_READ_ERRORS, ValueError):
-        return {}
-    entities = raw.get("entities") if isinstance(raw, dict) else None
-    return entities if isinstance(entities, dict) else {}
-
-
-def load_target_registry(store: StorageFacade) -> dict[str, Any]:
-    """:func:`load_registry` for resolving what a correction writes to.
-
-    Its handle matches are checked against the live pages, which reads every
-    page once when first needed.
-    """
-    return _Registry(load_registry(store), store)
-
-
-#: The handle key resolved through the PII/contacts surface rather than
-#: through ``registry.json`` (issue athenaeum#884).
-#:
-#: It is deliberately NOT a :data:`~athenaeum.registry.SOURCE_HANDLE_KEYS`
-#: member and must never become one. ``registry.json`` is compiled from WIKI
-#: frontmatter, and the athenaeum#502/#507 migrator scans every frontmatter value,
-#: preserves only ``DURABLE_IDENTIFIER_FIELDS``, and explicitly folds
-#: ``alt_emails`` onto the excluded record — so an email seeded as a registry
-#: handle is migrated off the page on the next ``storage migrate-pii`` run and
-#: its registry entry evaporates. The address lives on the PII surface by
-#: design (athenaeum#427/#437), which is why the resolution has to read it there.
-EMAIL_HANDLE_KEY = "email"
-#: Handle keys whose value is an address. A target using one is looked up as an
-#: ``email`` target is, and never creates a page. ``alt_emails`` is also a page
-#: handle, but an address moved off its page stands on the contact record only.
-ADDRESS_HANDLE_KEYS = frozenset({EMAIL_HANDLE_KEY, "alt_emails"})
-#: Page handle keys holding an address, which may stand on the excluded record
-#: only: a page without one says nothing about ``registry.json`` being wrong.
-_OFF_PAGE_HANDLE_KEYS = frozenset({"alt_emails"})
 
 
 @dataclass(frozen=True)
@@ -1122,13 +1031,13 @@ def _resolve_live_page(
             if (
                 key == EMAIL_HANDLE_KEY
                 or found.reason in ("email-handle-ambiguous", "email-handle-orphan-uid")
-                or not _handle_matches(registry_entities, key, value.strip(), declared or "")
+                or not handle_matches(registry_entities, key, value.strip(), declared or "")
             ):
                 return _LivePage(reason=found.reason)
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
         declared = etype.strip() if isinstance(etype, str) else ""
-        matches = _handle_matches(registry_entities, key, value, declared)
+        matches = handle_matches(registry_entities, key, value, declared)
         landed_all: list[_LivePage] = []
         for match in matches:
             path = index.get_by_uid(match)
@@ -1234,127 +1143,10 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
         return False
     declared = target.get("type")
     return bool(
-        _handle_matches(
+        handle_matches(
             registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
         )
     )
-
-
-def _handle_matches(
-    registry_entities: dict[str, Any], key: str, value: str, declared_type: str = ""
-) -> list[str]:
-    """The registry uids whose ``handles.<key>`` carries *value* — shared by
-    :func:`resolve_target` and :func:`resolve_target_for_apply` so the two
-    can never drift on what "matches" means (issue athenaeum#865).
-
-    Where several types carry one handle (a person page naming the company it
-    works at), *declared_type* picks the pages of that type. A map from
-    :func:`load_registry` is matched exactly as it stands. ``registry.json``
-    is compiled separately and goes out of date both ways, so for a correction
-    target (:func:`load_target_registry`) the pages as they are come first.
-    """
-    if not isinstance(registry_entities, _Registry):
-        matches = _carrying(registry_entities, key, value)
-        return _typed(registry_entities, matches, declared_type) or matches
-    from athenaeum import contact_patterns
-
-    # Spaces around a handle are not part of it, and an address matches
-    # whatever its case, as on the contact records.
-    said: Callable[[str], str] = str.strip
-    if key in ADDRESS_HANDLE_KEYS:
-        said = contact_patterns.normalize_identifier
-    value = said(value)
-    live = registry_entities.current()
-    found = _carrying(live, key, value, said=said)
-    if typed := _typed(live, found, declared_type):
-        return typed
-    # Listed only in the compiled file. A page that was read says itself which
-    # handles it carries, except for an address, which is moved off pages.
-    listed = {
-        uid: entry
-        for uid, entry in registry_entities.items()
-        if uid not in found
-        and (
-            key in _OFF_PAGE_HANDLE_KEYS
-            or (uid not in live and uid not in registry_entities.read)
-        )
-    }
-    more = _carrying(listed, key, value, said=said)
-    return _typed(listed, more, declared_type) or found + more
-
-
-def _typed(entries: dict[str, Any], uids: list[str], declared_type: str) -> list[str]:
-    return [uid for uid in uids if _is_of(entries[uid], declared_type)]
-
-
-def _is_of(entity: dict[str, Any], declared_type: str) -> bool:
-    """Whether a registry entry may be what a target of *declared_type* names."""
-    return not declared_type or str(entity.get("type", "")) == declared_type
-
-
-def _carrying(
-    registry_entities: dict[str, Any],
-    key: str,
-    value: str,
-    *,
-    said: Callable[[str], str] | None = None,
-) -> list[str]:
-    """The uids carrying *value*, compared as *said* reads both sides."""
-    matches: list[str] = []
-    for candidate_uid, entity in registry_entities.items():
-        if not isinstance(entity, dict):
-            continue
-        handles = entity.get("handles")
-        if not isinstance(handles, dict):
-            continue
-        hv = handles.get(key)
-        held = hv if isinstance(hv, list) else [hv]
-        if any(isinstance(v, str) and (said(v) if said else v) == value for v in held):
-            matches.append(candidate_uid)
-    return matches
-
-
-class _Registry(dict[str, Any]):
-    """``registry.json``'s entities, matched against the live pages of its store."""
-
-    def __init__(self, entries: dict[str, Any], store: StorageFacade) -> None:
-        super().__init__(entries)
-        self._store = store
-        self._current: dict[str, Any] | None = None
-        #: The uid of every page read, with a handle or without.
-        self.read: set[str] = set()
-        #: What this run wrote, or would write, since the pages were read.
-        self._written: dict[str, Any] = {}
-
-    def current(self) -> dict[str, Any]:
-        """The entities as the pages stand, read once and then kept up to date."""
-        if self._current is None:
-            entities = build_registry(self._store, uids_read=self.read)["entities"]
-            self._current = {**entities, **self._written}
-        return self._current
-
-    def note(self, uid: str, entry: dict[str, Any]) -> None:
-        """This run wrote the page *uid*."""
-        self[uid] = self._written[uid] = entry
-        if self._current is not None:
-            self._current[uid] = entry
-
-
-def _note_written(registry_entities: dict[str, Any], meta: dict[str, Any]) -> None:
-    """Let a later record of this run find the page just written by its handles."""
-    uid = str(meta.get("uid") or "")
-    handles = collect_handles(meta)
-    if not uid or not (handles or uid in registry_entities):
-        return
-    entry = {
-        "type": str(meta.get("type") or ""),
-        "name": str(meta.get("name") or ""),
-        "handles": handles,
-    }
-    if isinstance(registry_entities, _Registry):
-        registry_entities.note(uid, entry)
-    else:
-        registry_entities[uid] = entry
 
 
 @dataclass(frozen=True)
@@ -1477,7 +1269,7 @@ def resolve_target_for_apply(
     value = value.strip()
 
     declared = target.get("type")
-    matches = _handle_matches(
+    matches = handle_matches(
         registry_entities, key, value, declared.strip() if isinstance(declared, str) else ""
     )
     if matches:
@@ -2745,7 +2537,7 @@ def _process_correction_record(
                 source=source,
             )
         )
-        _note_written(registry_entities, created_meta)
+        note_written(registry_entities, created_meta)
         just_created = True
 
     entity_name = str(existing_meta.get("name", "") or entity_path.stem)
@@ -3290,7 +3082,7 @@ def _process_correction_record(
         )
     except ConflictError:
         return _replan()
-    _note_written(registry_entities, merged_read)
+    note_written(registry_entities, merged_read)
     # Only after the write landed: a conflicted write left no stamp of ours.
     _note_batch_write(
         batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]

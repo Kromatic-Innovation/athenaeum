@@ -150,7 +150,7 @@ from athenaeum.storage import (
 from athenaeum.vault_declaration import require_declared_vault_data
 
 if TYPE_CHECKING:
-    from anthropic.types import MessageParam, ThinkingConfigParam
+    from athenaeum.provider import MessageParam, ThinkingConfigParam
 
 log = logging.getLogger(__name__)
 

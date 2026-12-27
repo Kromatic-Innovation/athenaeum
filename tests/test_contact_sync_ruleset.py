@@ -191,7 +191,7 @@ class TestGoogleResourceNameHandle:
         # An opaque provider id is not a contact identifier. `email` is
         # deliberately NOT a SOURCE_HANDLE_KEYS member (corrections.py's
         # EMAIL_HANDLE_KEY docstring); a resource name deliberately IS.
-        from athenaeum.corrections import EMAIL_HANDLE_KEY
+        from athenaeum.corrections_registry import EMAIL_HANDLE_KEY
 
         assert EMAIL_HANDLE_KEY not in SOURCE_HANDLE_KEYS
         assert "google_resource_name" in SOURCE_HANDLE_KEYS

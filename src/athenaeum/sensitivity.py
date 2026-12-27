@@ -58,10 +58,10 @@ false-positive suppression — athenaeum#500 / athenaeum#720 / athenaeum#732 —
 byte-for-byte), yielding a real ``(start, end)`` offset into the scanned text
 for every match and one match per occurrence rather than a deduped set. This
 is the choice that keeps a future span-consuming caller migratable onto the
-registry; :mod:`athenaeum.contact_patterns` is untouched — ``find_inline_emails``/
-``find_inline_phones`` and their existing callers keep working byte-identically
-(this module only reads their compiled patterns and private helpers, exactly
-as :mod:`athenaeum.outbound_pii` already does for the same regexes).
+registry; :func:`athenaeum.contact_patterns.find_inline_emails`,
+:func:`athenaeum.pii.find_inline_phones` and their existing callers keep
+working byte-identically (this module only reads the compiled patterns and
+helpers :mod:`athenaeum.contact_patterns` makes public).
 
 **Layering:** L3 service, peer to :mod:`athenaeum.pii` and
 :mod:`athenaeum.screening`. Imports :mod:`athenaeum.contact_patterns` (L2,

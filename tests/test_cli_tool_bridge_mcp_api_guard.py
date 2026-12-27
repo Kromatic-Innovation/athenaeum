@@ -9,7 +9,8 @@ decorator methods, which 2.x removed.
 
 athenaeum#1953 originally pinned ``mcp>=1.24,<2.0`` and asserted the
 *pre-2.0* decorators were present. athenaeum#1954 ported the bridge and
-lifted that ceiling to a ``mcp>=2.0,<3.0`` floor, so this guard is inverted:
+lifted that ceiling to a 2.x floor (``mcp>=2.2.0,<3.0`` since
+athenaeum#4405), so this guard is inverted:
 it now asserts the **2.x** surface. The failure mode is inverted with it --
 the risk is no longer "an install drifted forward onto 2.x" but "an install
 drifted BACK onto 1.x" (a resolver that picked ``fastmcp`` 3.x, which
@@ -47,12 +48,12 @@ _REQUIRED_TYPES = ("ListToolsResult", "CallToolResult", "Tool", "TextContent")
 
 
 def test_installed_mcp_is_2x() -> None:
-    """The declared floor is ``mcp>=2.0,<3.0`` -- assert the install honours it."""
+    """The declared floor is ``mcp>=2.2.0,<3.0`` -- assert the install honours it."""
     installed = Version(importlib.metadata.version("mcp"))
-    assert Version("2.0") <= installed < Version("3.0"), (
+    assert Version("2.2.0") <= installed < Version("3.0"), (
         f"mcp=={installed} is installed, but athenaeum.cli_tool_bridge targets "
         "the mcp 2.x registration API and pyproject.toml declares "
-        "`mcp>=2.0,<3.0` (athenaeum#1954). An install below 2.0 means "
+        "`mcp>=2.2.0,<3.0` (athenaeum#1954, athenaeum#4405). An install below it means "
         "something resolved outside that floor -- most likely `fastmcp` 3.x, "
         "which declares `mcp<2.0`. Fix the resolution rather than this "
         "assertion."
@@ -78,7 +79,7 @@ def test_mcp_server_accepts_the_2x_handler_callbacks() -> None:
         "constructor callbacks athenaeum.cli_tool_bridge registers its "
         "`tools/list` and `tools/call` handlers through (athenaeum#1954). "
         "Do NOT silence this by relaxing the assertion -- either fix the "
-        "resolution to land back inside `mcp>=2.0,<3.0`, or port "
+        "resolution to land back inside `mcp>=2.2.0,<3.0`, or port "
         "cli_tool_bridge.py to the registration surface this `mcp` does "
         "expose and update this test to match."
     )

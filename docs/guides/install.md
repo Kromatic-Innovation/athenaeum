@@ -459,8 +459,8 @@ the only way to find out is to notice that recall feels stale, or to run
 | Component | Supported range |
 |-----------|-----------------|
 | Python | 3.13 is supported and the only version CI tests. 3.14 resolves every extra but is not tested. On 3.15 the `vector` extra is unavailable until `onnxruntime` ships a 3.15 wheel (`pip install 'athenaeum[vector]'` succeeds there but installs without `chromadb`, and the vector backend says why and falls back to `fts5`); `mcp` and `witness` resolve. `requires-python = ">=3.13"` sets a floor, not a ceiling. |
-| `fastmcp` (`[mcp]` extra) | `>=4.0.0,<5.0` -- 4.0.0 is the oldest release that installs alongside `mcp` 2.x (the 3.x releases declare `mcp<2.0`) |
-| `mcp` (`[mcp]` extra) | `>=2.0,<3.0` |
+| `fastmcp` (`[mcp]` extra) | `>=4.1.0,<5.0` -- 4.0.x turns off the idle-session cleanup that `mcp` 2.2.0 added (a session is closed after 30 minutes without a request), and the 3.x releases declare `mcp<2.0` |
+| `mcp` (`[mcp]` extra) | `>=2.2.0,<3.0` -- 2.0.0 to 2.1.1 have published security advisories |
 | `anthropic` | `>=0.50.0,<3.0` -- older releases lack the `OverloadedError` class the retry layer classifies |
 | `cryptography` (core) | `>=42,<51` -- a core dependency since 0.36.0 (it signs with the per-installation Ed25519 key), not an extra. It is compiled: a platform with no prebuilt wheel needs a build toolchain (C compiler, Rust, OpenSSL headers) to install it; see [I want to install the package](#i-want-to-install-the-package) |
 
@@ -481,10 +481,11 @@ each, and only those three:
   of the required merge gate. A release that comes out after an athenaeum
   release was built has not been tested against that athenaeum release.
 - **The floor, SDK subset.** A separate `floors` CI job installs the oldest
-  releases the ranges admit (`anthropic` 0.50.0, `fastmcp` 4.0.0, `mcp` 2.0.0)
-  with everything else at the lock, and runs the tests that touch those
-  packages. That job is advisory: a red result there means a floor should be
-  raised, so it is not part of the required merge gate.
+  releases the ranges admit (`anthropic` 0.50.0, `fastmcp` 4.1.0, `mcp` 2.2.0,
+  and the test runner `pytest` 9.0.3) with everything else at the lock, and
+  runs the tests that touch the three SDKs. That job is advisory: a red result
+  there means a floor should be raised, so it is not part of the required merge
+  gate.
 
 `requirements-ci.txt` governs CI installs only (it is applied with `-c`); a plain `pip install athenaeum` or `uv tool install athenaeum` resolves from the ranges in the package metadata, and no lockfile (`uv.lock` is git-ignored) is committed or used by CI, so the two can resolve different patch versions.
 

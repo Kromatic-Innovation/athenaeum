@@ -636,7 +636,8 @@ and the server keeps those sessions in process memory. Any restart of `athenaeum
 drops all of them: the `kickstart -k` above, the launchd or systemd unit restarting a
 crashed process, and the restart that revoking an identity or rotating a key calls for.
 Nothing is written to the store, and a client's access token is not affected: the same
-token is still accepted after the restart.
+token is still accepted after the restart. The server also closes a session that has had
+no request for 30 minutes, which has the same effect on that one client.
 
 The server answers a request that carries a session id it does not know with
 `404 Not Found` and the JSON-RPC error `-32600`, `Session not found`. That is the status

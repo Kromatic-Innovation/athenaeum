@@ -68,7 +68,7 @@ from athenaeum.provider import (
 from athenaeum.storage import BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:
-    from anthropic.types import MessageParam, ThinkingConfigParam
+    from athenaeum.provider import MessageParam, ThinkingConfigParam
 
 log = logging.getLogger(__name__)
 

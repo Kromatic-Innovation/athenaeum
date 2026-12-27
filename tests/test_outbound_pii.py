@@ -401,8 +401,8 @@ class TestCli:
 #
 # outbound_pii never imported `find_inline_emails`/`find_inline_phones` (the
 # design note originally claimed it did — corrected in this PR). It imported
-# `athenaeum.pii`'s private `EMAIL_RE`/`PHONE_RE`/`has_enough_digits`/
-# `is_excluded_phone_shape` directly; those are now obtained through
+# `athenaeum.pii`'s private `_EMAIL_RE`/`_PHONE_RE`/`_has_enough_digits`/
+# `_is_excluded_phone_shape` directly; those are now obtained through
 # `athenaeum.sensitivity.classify()` instead (AC1, disposition (a): migrated,
 # viable because the built-in recognisers populate `SensitivityMatch.span`,
 # which redaction needs).
@@ -443,7 +443,7 @@ class TestOutboundPiiUnchangedOnFixtures:
 
     def test_redact_outbound_text_byte_identical_on_fixtures(self) -> None:
         # Re-derive what pre-change scan_outbound_text would have found,
-        # directly off the private detection primitives (the pre-change
+        # directly off the detection primitives (the pre-change
         # implementation), and assert the migrated path matches exactly.
         from athenaeum.contact_patterns import (
             EMAIL_RE,

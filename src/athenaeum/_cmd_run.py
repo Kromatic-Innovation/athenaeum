@@ -434,6 +434,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 return 1
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
 
+    # athenaeum#4410: an update that lands from here on cannot reach this run. Before
+    # the lock, not after: the wait for it can take an hour, and the modules loaded
+    # above are already of the version on disk now.
+    from athenaeum.preload import load_own_modules
+
+    load_own_modules()
+
     # Issue athenaeum#309: a --dry-run reads nothing mutating, so it does NOT take the
     # single-machine run lock. A real run acquires it so overlapping runs
     # (nightly cron + manual) don't race wiki writes or the API-call budget.

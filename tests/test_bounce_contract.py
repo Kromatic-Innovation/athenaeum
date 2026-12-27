@@ -393,7 +393,7 @@ class TestNoDirectPiiDetectorImport:
         )
 
         assert not hasattr(bc, "find_inline_emails")
-        # athenaeum.pii's own export is untouched (AC8).
+        # The detector itself still works where it is defined (athenaeum#992 AC8).
         assert find_inline_emails("reach a@example.com") == ["a@example.com"]
 
 
