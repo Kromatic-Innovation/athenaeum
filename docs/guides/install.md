@@ -59,6 +59,28 @@ the declared floor to 3.13, so anything older is a version pip could only
 have chosen for an older interpreter — you are on the wrong interpreter, not
 looking at a broken install.
 
+## I want to upgrade an install that has extras
+
+With pip, name the extras again. This is the command for the `mcp` extra:
+
+```bash
+pip install -U 'athenaeum[mcp]'
+pip show mcp fastmcp                                   # the versions you now have
+```
+
+Without the extra, pip upgrades athenaeum and leaves the extra's own packages at their old
+versions, even when the new athenaeum needs newer ones. The oldest versions it needs are
+under [Supported dependency ranges](#supported-dependency-ranges).
+
+If you installed with `uv tool`, your extras are remembered:
+
+```bash
+uv tool upgrade athenaeum
+uv pip list --python "$(uv tool dir)/athenaeum/bin/python"
+```
+
+What changed in each release is in [Upgrading](upgrading.md).
+
 ## I want a knowledge directory to start from
 
 ```bash

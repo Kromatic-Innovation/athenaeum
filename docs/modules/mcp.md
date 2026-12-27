@@ -36,7 +36,7 @@ athenaeum test-mcp          # smoke-test the round-trip without a live session
 | `raise_decision` | WRITE | Files a new agent-raised question or confirmation into the pending-decisions queue, so a mid-session flag has somewhere durable to live. |
 | `resolve_question` | WRITE | Flips a pending question to answered and records the answer body, at once by default; pages change on the next `athenaeum ingest-answers` run, except that a short-name collision answer changes its page at once. An `approve` act: served over local stdio only, never registered by an HTTP process. |
 | `resolve_merge` | WRITE | Approves or rejects a pending merge proposal. Approval folds or creates the merged wiki page, at once by default; `athenaeum decisions unfold` reverses a fold, with limits ([decisions guide](../guides/decisions.md)). An `approve` act: served over local stdio only, never registered by an HTTP process. |
-| `review_audit_item` | WRITE | Records a human's confirm/overturn verdict on a sampled tier-audit item, at once by default: the item's own verdict confirms, any other text overturns. Never re-executes a merge. An `approve` act: served over local stdio only, never registered by an HTTP process. |
+| `review_audit_item` | WRITE | Records a human's confirm/overturn verdict on a sampled tier-audit item, at once by default. A triage audit takes `confirm` or `overturn`; for any other the item's own verdict confirms and any other text overturns. Never re-executes a merge. An `approve` act: served over local stdio only, never registered by an HTTP process. |
 
 **Which tools are listed.** With no `access:` block every tool above is listed to every
 caller (an HTTP process never lists the three `approve` acts). With an `access:` block an

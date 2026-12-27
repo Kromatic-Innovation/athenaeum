@@ -1610,7 +1610,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
 
 class TestRebuildIndex:
     def test_creates_index(self, wiki_dir: Path, open_test_store) -> None:
-        from athenaeum.librarian import rebuild_index
+        from athenaeum.wiki_index import rebuild_index
 
         rebuild_index(open_test_store(wiki_dir.parent))
         index_path = wiki_dir / "_index.md"
@@ -1620,7 +1620,7 @@ class TestRebuildIndex:
         assert "Acme Corp" in content
 
     def test_groups_by_type(self, wiki_dir: Path, open_test_store) -> None:
-        from athenaeum.librarian import rebuild_index
+        from athenaeum.wiki_index import rebuild_index
 
         rebuild_index(open_test_store(wiki_dir.parent))
         content = (wiki_dir / "_index.md").read_text()
@@ -1628,7 +1628,7 @@ class TestRebuildIndex:
         assert "## Project" in content
 
     def test_empty_wiki(self, tmp_path: Path, open_test_store) -> None:
-        from athenaeum.librarian import rebuild_index
+        from athenaeum.wiki_index import rebuild_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -1637,7 +1637,7 @@ class TestRebuildIndex:
         assert "Total entities: 0" in content
 
     def test_skips_underscore_files(self, wiki_dir: Path, open_test_store) -> None:
-        from athenaeum.librarian import rebuild_index
+        from athenaeum.wiki_index import rebuild_index
 
         # Add an underscore file that should not appear in index
         (wiki_dir / "_config.md").write_text("---\nname: Config\ntype: tool\n---\n")
@@ -2387,7 +2387,7 @@ def test_module_docstring_references_model_constants_not_literals() -> None:
 
 class TestStoreArgument:
     def test_rebuild_index_takes_the_store(self, store: object, tmp_path: Path) -> None:
-        from athenaeum.librarian import rebuild_index
+        from athenaeum.wiki_index import rebuild_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(exist_ok=True)
@@ -2403,9 +2403,9 @@ class TestStoreArgument:
         from athenaeum.librarian import (
             _auto_memory_hash_snapshot,
             _load_quarantine_candidates,
-            rebuild_index,
             resolve_raw_targets,
         )
+        from athenaeum.wiki_index import rebuild_index
 
         path = tmp_path / folder
         call = {

@@ -1601,6 +1601,7 @@ def _apply_answers(
         "held": report.held,
         "held_reasons": report.could_not_apply,
         "closed": report.closed,
+        "carried_over": report.carried_over,
         **({"stopped_at_deadline": True} if stopped else {}),
     }
 

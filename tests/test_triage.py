@@ -22,6 +22,7 @@ Acceptance criteria under test:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import Iterator
@@ -41,7 +42,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome, page_from_text
-from athenaeum.decision_answers import apply_decision_answers
+from athenaeum.decision_answers import apply_decision_answers, render_decision_answer
 from athenaeum.decision_budget import read_decision_budget_events
 from athenaeum.decision_framing import (
     ROUTING_AUTHORITY,
@@ -710,11 +711,11 @@ class TestConfirmedWrongThreshold:
         )
         assert rec1 is not None and rec2 is not None
 
-        record_audit_review(store, audit_id=rec1["id"], human_verdict="NOT A")
+        record_audit_review(store, audit_id=rec1["id"], human_verdict="overturn")
         assert triage_confirmed_wrong_count(store) == 1
         assert triage_confirmed_wrong_threshold_breached(store) is False
 
-        record_audit_review(store, audit_id=rec2["id"], human_verdict="NOT B")
+        record_audit_review(store, audit_id=rec2["id"], human_verdict="overturn")
         assert triage_confirmed_wrong_count(store) == 2
         assert triage_confirmed_wrong_threshold_breached(store) is True
 
@@ -729,7 +730,7 @@ class TestConfirmedWrongThreshold:
             config=_SAMPLE_ALL_TRIAGE_CONFIG,
         )
         assert rec is not None
-        record_audit_review(store, audit_id=rec["id"], human_verdict="A")
+        record_audit_review(store, audit_id=rec["id"], human_verdict="confirm")
         assert triage_confirmed_wrong_count(store) == 0
 
 
@@ -1067,3 +1068,227 @@ class TestClosedAnswersCarryNoStamp:
         answer_path = report.outcomes[0].answer_path
         assert answer_path is not None
         assert "(decided_by: agent:fixed)" in answer_path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4358 -- a triage audit is reviewed with `confirm` or `overturn`
+# ---------------------------------------------------------------------------
+
+
+def _sample(store: Any, proposal_id: str = "q-1", **extra: Any) -> str:
+    from athenaeum.calibration import sample_triage_decision
+
+    rec = sample_triage_decision(
+        store,
+        proposal_id=proposal_id,
+        verdict='{"answers": []}',
+        reason="r",
+        config=_SAMPLE_ALL_TRIAGE_CONFIG,
+        **extra,
+    )
+    assert rec is not None
+    return str(rec["id"])
+
+
+def test_confirming_a_triage_audit_is_not_an_overturn(store: Any) -> None:
+    audit_id = _sample(store)
+    review = record_audit_review(store, audit_id=audit_id, human_verdict="confirm")
+    assert review["overturned"] is False
+
+
+def _absorbed_audit(root: Path, store: Any) -> str:
+    """One applied triage answer and the audit item it was sampled into."""
+    wiki_root = root / "wiki"
+    _write_subject_page(wiki_root, uid="page-a", subject="alice")
+    _write_subject_page(wiki_root, uid="page-b", subject="alice")
+    _queue_coordinate_item(store, wiki_root, id_a="page-a", id_b="page-b")
+    report = run_triage(store, config=_SAMPLE_ALL_TRIAGE_CONFIG)
+    with RunLock(root) as lock:
+        apply_decision_answers(store, lock=lock)
+    assert report.outcomes[0].audit_id is not None
+    return report.outcomes[0].audit_id
+
+
+def _audit_reviews(store: Any) -> list[dict[str, Any]]:
+    return [r for r in read_calibration_ledger(store) if r.get("kind") == "review"]
+
+
+def _answer(root: Path, audit_id: str, verdict: str, *extra: str) -> int:
+    return cli_main(
+        [
+            "decisions", "answer", "--path", str(root), "--id", audit_id,
+            "--type", "audit", "--answer", json.dumps({"verdict": verdict}),
+            "--json", *extra,
+        ]
+    )
+
+
+def _calibration_review(root: Path, audit_id: str, verdict: str) -> int:
+    return cli_main(
+        [
+            "calibration", "review", "--path", str(root), "--id", audit_id,
+            "--verdict", verdict, "--json",
+        ]
+    )
+
+
+class TestTriageAuditTwoWords:
+    def test_the_item_publishes_a_closed_answer_and_names_the_pages(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        _absorbed_audit(knowledge_root, kstore)
+        (item,) = [d for d in list_pending_decisions(kstore) if d["type"] == "audit"]
+        assert item["response_schema"]["properties"]["verdict"]["enum"] == [
+            "confirm",
+            "overturn",
+        ]
+        assert [o["value"] for o in item["presentation"]["options"]] == [
+            "confirm",
+            "overturn",
+        ]
+        assert "page-a" in item["summary"] and "page-b" in item["summary"]
+        assert "answer 'confirm' or 'overturn'" in item["summary"]
+
+        (knowledge_root / "wiki" / "page-b.md").unlink()
+        (item,) = [d for d in list_pending_decisions(kstore) if d["type"] == "audit"]
+        assert [s["title"] for s in item["payload"]["subjects"]] == ["page-a"]
+
+    def test_the_sample_records_kind_class_confidence_and_version(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        _absorbed_audit(knowledge_root, kstore)
+        (sample,) = [r for r in read_calibration_ledger(kstore) if r.get("kind") == "audit"]
+        assert sample["item_kind"] == "coordinate"
+        assert sample["answer_class"] in ("apart", "same")
+        assert sample["confidence"] == ""
+        assert sample["researcher_version"] == ""
+
+    @pytest.mark.parametrize(
+        ("verdict", "overturned"),
+        [("confirm", False), ("overturn", True), ("  Confirm ", False)],
+    )
+    @pytest.mark.parametrize("path", ["answer", "calibration"])
+    def test_the_two_words_record_a_review(
+        self,
+        knowledge_root: Path,
+        kstore: Any,
+        path: str,
+        verdict: str,
+        overturned: bool,
+    ) -> None:
+        audit_id = _absorbed_audit(knowledge_root, kstore)
+        run = _answer if path == "answer" else _calibration_review
+        assert run(knowledge_root, audit_id, verdict) == 0
+        (review,) = _audit_reviews(kstore)
+        assert review["overturned"] is overturned
+        assert review["human_verdict"] == verdict.strip().lower()
+
+    @pytest.mark.parametrize("path", ["answer", "deferred", "calibration"])
+    def test_another_word_is_refused_by_name(
+        self, knowledge_root: Path, kstore: Any, path: str, capsys: Any
+    ) -> None:
+        audit_id = _absorbed_audit(knowledge_root, kstore)
+        capsys.readouterr()
+        if path == "calibration":
+            code = _calibration_review(knowledge_root, audit_id, "looks fine")
+        else:
+            extra = ("--apply", "deferred") if path == "deferred" else ()
+            code = _answer(knowledge_root, audit_id, "looks fine", *extra)
+        out = capsys.readouterr()
+        assert code != 0
+        text = out.out + out.err
+        assert "invalid_audit_verdict" in text
+        assert "confirm" in text and "overturn" in text
+        assert _audit_reviews(kstore) == []
+        assert _answer(knowledge_root, audit_id, "confirm") == 0
+
+    def test_a_file_that_arrived_another_way_is_refused_at_apply(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        audit_id = _absorbed_audit(knowledge_root, kstore)
+        (knowledge_root / "raw" / "answers" / "29990101T000000Z-audit-x.md").write_text(
+            render_decision_answer(
+                decision_id=audit_id,
+                decision_type="audit",
+                verdict="looks fine",
+                note="",
+                resolved_at="2999-01-01T00:00:00Z",
+            ),
+            encoding="utf-8",
+        )
+        with RunLock(knowledge_root) as lock:
+            report = apply_decision_answers(kstore, lock=lock)
+        codes = [o.error_code for o in report.outcomes if o.decision_id == audit_id]
+        assert codes == ["invalid_audit_verdict"]
+        assert _audit_reviews(kstore) == []
+
+    def test_decisions_review_takes_the_words_and_names_them_on_refusal(
+        self,
+        knowledge_root: Path,
+        kstore: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: Any,
+    ) -> None:
+        _absorbed_audit(knowledge_root, kstore)
+        replies = iter(["looks fine", "OVERTURN"])
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(replies))
+        assert cli_main(["decisions", "review", "--path", str(knowledge_root)]) == 0
+        err = capsys.readouterr().err
+        assert "invalid_audit_verdict" in err
+        assert "'confirm' or 'overturn'" in err
+        (review,) = _audit_reviews(kstore)
+        assert review["overturned"] is True
+
+    def test_an_agent_answer_is_a_recommendation_not_a_review(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        audit_id = _absorbed_audit(knowledge_root, kstore)
+        agent = ("--answerer-id", "agent-1", "--answerer-kind", "agent")
+        assert _answer(knowledge_root, audit_id, "overturn", *agent) == 0
+        assert _audit_reviews(kstore) == []
+        assert triage_confirmed_wrong_count(kstore) == 0
+        ledger = read_calibration_ledger(kstore)
+        assert [r["verdict"] for r in ledger if r.get("kind") == "recommendation"] == [
+            "overturn"
+        ]
+
+    def test_report_counts_per_kind_including_an_old_sample(
+        self, knowledge_root: Path, kstore: Any, capsys: Any
+    ) -> None:
+        audit_id = _absorbed_audit(knowledge_root, kstore)
+        old = {"v": 1, "kind": "audit", "id": "old-1", "tier": TRIAGE_TIER_NAME,
+               "verdict": "A", "proposal_id": "q-old", "applied": True}
+        with (knowledge_root / "wiki" / "_calibration.jsonl").open("a") as fh:
+            fh.write(json.dumps(old) + "\n")
+        record_audit_review(kstore, audit_id="old-1", human_verdict="overturn")
+        record_audit_review(kstore, audit_id=audit_id, human_verdict="confirm")
+
+        capsys.readouterr()
+        assert cli_main(["triage", "report", "--path", str(knowledge_root), "--json"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert (report["sampled"], report["reviewed"], report["overturned"]) == (2, 2, 1)
+        assert report["by_kind"] == {
+            "coordinate": {"sampled": 1, "reviewed": 1, "overturned": 0},
+            "unknown": {"sampled": 1, "reviewed": 1, "overturned": 1},
+        }
+        assert cli_main(["triage", "report", "--path", str(knowledge_root)]) == 0
+        text = capsys.readouterr().out
+        assert "  coordinate: sampled=1 reviewed=1 overturned=0" in text
+        assert "  unknown: sampled=1 reviewed=1 overturned=1" in text
+
+
+def test_the_mcp_tool_refuses_another_word_by_name(
+    knowledge_root: Path, kstore: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.mcp_server import create_server
+
+    audit_id = _absorbed_audit(knowledge_root, kstore)
+    monkeypatch.setenv("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", "1")
+    server = create_server(storage.facade_for(knowledge_root))
+    tool = asyncio.run(server.get_tool("review_audit_item"))
+    refused = tool.fn(id=audit_id, human_verdict="looks fine")
+    assert (refused["ok"], refused["error_code"]) == (False, "invalid_audit_verdict")
+    assert tool.fn(id=audit_id, human_verdict="confirm")["ok"] is True
+    (review,) = _audit_reviews(kstore)
+    assert review["overturned"] is False

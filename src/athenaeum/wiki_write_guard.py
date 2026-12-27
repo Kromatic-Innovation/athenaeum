@@ -42,7 +42,7 @@ been written is instead parked at
 it later. Both live under a leading-underscore name, so they are invisible
 to every existing shallow, underscore-excluding wiki scan
 (``models.EntityIndex._load``, ``entity_schema.resolve_entity_classes``,
-``librarian.rebuild_index``) without this module having to touch that
+``wiki_index.rebuild_index``) without this module having to touch that
 exclusion convention itself.
 
 Layering: L2 leaf. Imports only :mod:`athenaeum.entity_schema` (declared

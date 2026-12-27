@@ -427,7 +427,7 @@ def apply_tombstone_retirement(
 ) -> TombstoneReport:
     """Stamp every entry of *plan*, withdraw the pending items, commit once.
 
-    *index_rebuilder*, when given (the CLI passes ``librarian.rebuild_index``, which
+    *index_rebuilder*, when given (the CLI passes ``wiki_index.rebuild_index``, which
     this lower tier cannot import), rebuilds ``wiki/_index.md`` without the retired
     pages and its change joins the commit. It is handed *store*, whose default wiki
     is the ``wiki/`` folder retired from (athenaeum#3919).

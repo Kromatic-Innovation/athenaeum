@@ -473,6 +473,7 @@ verdicts 4 records
 viewer_corpus 5 recall
 viewer_static 0 foundation
 wiki_dedupe 6 routines
+wiki_index 6 routines
 wiki_write_guard 4 records
 witness_anchor 6 routines
 witness_attestation 4 records

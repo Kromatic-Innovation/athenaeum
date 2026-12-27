@@ -16,7 +16,7 @@ of that function's body by this issue specifically so both callers share
 one implementation. This module adds two things decay-sweep's kill-list
 archive does not need: withdrawing pending-merge proposals that reference
 a retired page (:func:`athenaeum.pending_merges.withdraw_pending_merges_for_retired_pages`)
-and rebuilding ``wiki/_index.md`` (:func:`athenaeum.librarian.rebuild_index`)
+and rebuilding ``wiki/_index.md`` (:func:`athenaeum.wiki_index.rebuild_index`)
 — both folded into the SAME commit as the ``git rm`` (via
 ``archive_via_two_commit_git_rm``'s ``after_remove`` hook) so the whole
 retirement still lands in exactly two commits total: Commit A (provenance
@@ -37,7 +37,7 @@ every bad uid, not just the first) before :func:`apply_retirement` ever
 touches git, so a caller can refuse the whole batch up front.
 
 Layering: L4 domain/pipeline, same layer as :mod:`athenaeum.decay_sweep`,
-:mod:`athenaeum.pending_merges`, and :mod:`athenaeum.librarian` — all three
+:mod:`athenaeum.pending_merges`, and :mod:`athenaeum.wiki_index` — all three
 are imported here directly (same-layer imports are allowed; see
 ``tests/test_layer_boundary.py``).
 """
@@ -55,13 +55,13 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records_after_removal,
 )
 from athenaeum.decay_sweep import _READ_ERRORS, _read_text, archive_via_two_commit_git_rm
-from athenaeum.librarian import rebuild_index
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import (
     WithdrawnMergeProposal,
     withdraw_pending_merges_for_retired_pages,
 )
 from athenaeum.storage import dir_view, local, refuse_read_only_write
+from athenaeum.wiki_index import rebuild_index
 
 log = logging.getLogger(__name__)
 
@@ -253,7 +253,7 @@ def apply_retirement(
     same commit, withdraws every pending-merge proposal referencing a
     retired page and rebuilds ``wiki/_index.md`` — both performed by the
     ``after_remove`` hook, which runs after the pages are gone from disk
-    (so :func:`athenaeum.librarian.rebuild_index`'s directory scan
+    (so :func:`athenaeum.wiki_index.rebuild_index`'s directory scan
     naturally excludes them) and stages its own changes before Commit B
     runs, so the whole retirement still lands in exactly two commits.
 

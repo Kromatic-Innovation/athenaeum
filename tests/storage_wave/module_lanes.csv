@@ -275,6 +275,7 @@ verdict_effects,wb07-decisions-verdicts
 verdicts,wb07-decisions-verdicts
 viewer_corpus,wb17-recall-surfaces
 wiki_dedupe,wb10-merge-dedupe
+wiki_index,wl1-wl3-librarian
 wiki_write_guard,wb14-intake
 witness_anchor,wb20-raise-witness
 witness_attestation,wb20-raise-witness

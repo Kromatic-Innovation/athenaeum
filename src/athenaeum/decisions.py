@@ -126,6 +126,9 @@ from athenaeum.calibration import (
     AUDIT_KIND,
     RECOMMENDATION_KIND,
     REVIEW_KIND,
+    TRIAGE_REVIEW_CONFIRM,
+    TRIAGE_REVIEW_OVERTURN,
+    TRIAGE_TIER_NAME,
     read_calibration_ledger,
 )
 from athenaeum.decision_framing import (
@@ -910,11 +913,15 @@ def audit_to_decision(rec: dict, *, resolver: SubjectResolver | None = None) -> 
     reason_tail = f" (tier reason: {_one_line(reason)})" if reason else ""
     class_tail = f" [{question_class}]" if question_class else ""
     subjects = _audit_subjects(rec, resolver or SubjectResolver(None))
+    ask = "confirm the verdict or overturn it"
+    if tier == TRIAGE_TIER_NAME:
+        # athenaeum#4358: only the pages still on disk are named.
+        subjects = [s for s in subjects if s["resolved"]]
+        ask = f"answer '{TRIAGE_REVIEW_CONFIRM}' or '{TRIAGE_REVIEW_OVERTURN}'"
     about = f" about {_subjects_text(subjects)}" if subjects else ""
     summary = (
         f"Calibration audit: tier {tier}{class_tail} returned {verdict!r} on "
-        f"proposal {proposal_id}{about} — confirm the verdict or overturn "
-        f"it.{reason_tail}"
+        f"proposal {proposal_id}{about} — {ask}.{reason_tail}"
     )
     payload: dict = {
         "tier": tier,

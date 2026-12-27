@@ -362,7 +362,7 @@ class TestMergePreservesFieldSources:
         apath = _write_person(
             wiki_root,
             uid="22222222",
-            name="Alice Absorb",
+            name="Alice C",
             apollo_id="apo-x",
             emails=["alice@example.net"],
             field_sources={"emails": "linkedin:profile-2"},
@@ -403,7 +403,7 @@ class TestMergePreservesFieldSources:
         apath = _write_person(
             wiki_root,
             uid="44444444",
-            name="Bob Absorb",
+            name="Bob C",
             apollo_id="apo-y",
             emails=["bob@example.net"],
             source="apollo:export-2026",
@@ -486,7 +486,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv222222",
-            name="Pat Absorb",
+            name="Pat C",
             apollo_id="apo-pv",
             emails=["pat@example.net"],
             per_value_emails=[
@@ -525,7 +525,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv444444",
-            name="Pat Absorb",
+            name="Pat C",
             apollo_id="apo-ov",
             emails=["shared@example.org", "absorb-only@example.org"],
             per_value_emails=[
@@ -563,7 +563,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv666666",
-            name="Pat New",
+            name="Pat L",
             apollo_id="apo-mix",
             emails=["new@example.org"],
             per_value_emails=[
@@ -603,7 +603,7 @@ class TestSocialUrlCoalesce:
         apath = _write_person(
             wiki_root,
             uid="s2222222",
-            name="Social Absorb",
+            name="Social C",
             apollo_id="apo-soc",
             extra={
                 "twitter_url": "https://twitter.com/socialabsorb",
@@ -636,7 +636,7 @@ class TestSocialUrlCoalesce:
         apath = _write_person(
             wiki_root,
             uid="s4444444",
-            name="Social Absorb2",
+            name="Social C",
             apollo_id="apo-soc2",
             extra={
                 "twitter_url": "https://twitter.com/absorbed",
@@ -667,7 +667,7 @@ class TestIdempotency:
         apath = _write_person(
             wiki_root,
             uid="66666666",
-            name="Carol Absorb",
+            name="Carol C",
             apollo_id="apo-z",
         )
         pair = DuplicatePair(
@@ -715,7 +715,7 @@ class TestMaxMerge:
         apath = _write_person(
             wiki_root,
             uid="m2222222",
-            name="Max Absorb",
+            name="Max C",
             apollo_id="apo-m",
             extra={
                 "warm_score": 0.9,
@@ -748,7 +748,7 @@ class TestMaxMerge:
         apath = _write_person(
             wiki_root,
             uid="m4444444",
-            name="Max2 Absorb",
+            name="Max2 C",
             apollo_id="apo-m2",
             extra={"warm_score": 0.1, "last_touch": "2025-01-01"},
         )
@@ -776,7 +776,7 @@ class TestCoalesceOnGap:
         apath = _write_person(
             wiki_root,
             uid="g2222222",
-            name="Gap Absorb",
+            name="Gap C",
             apollo_id="apo-gap",
             linkedin_url="https://linkedin.com/in/gap",
         )
@@ -801,7 +801,7 @@ class TestCoalesceOnGap:
         apath = _write_person(
             wiki_root,
             uid="g4444444",
-            name="Gap2 Absorb",
+            name="Gap2 C",
             apollo_id="apo-shared",
             linkedin_url="https://linkedin.com/in/gap2",
         )
@@ -828,7 +828,7 @@ class TestBodyMerge:
         apath = _write_person(
             wiki_root,
             uid="b2222222",
-            name="Body Absorb",
+            name="Body C",
             apollo_id="apo-b",
         )
         pair = DuplicatePair(
@@ -844,7 +844,7 @@ class TestBodyMerge:
         assert "Body for Body Canon." in body
         # Absorbed body appended under heading with absorbed uid
         assert "## Merged from b2222222" in body
-        assert "Body for Body Absorb." in body
+        assert "Body for Body C." in body
         # Heading appears AFTER canonical body
         assert body.index("Body for Body Canon.") < body.index(
             "## Merged from b2222222"
@@ -1378,7 +1378,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
         return DuplicatePair(
             canonical_uid="c0ffee01",
             absorbed_uid="c0ffee02",
-            match_signal="name_exact",
+            match_signal="apollo_id",
             canonical_path=str(cpath),
             absorbed_path=str(apath),
         )
@@ -1389,13 +1389,13 @@ class TestOwnerAddressGuardOnTheMergeRun:
         cpath = _write_person(
             wiki_root,
             uid="c0ffee01",
-            name="Ada Lovelace",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["ada@lovelace.example"],
         )
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada L",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1413,12 +1413,13 @@ class TestOwnerAddressGuardOnTheMergeRun:
         # operator's own mailbox — it must not travel in a report that gets
         # printed to a terminal or captured in a log.
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada L",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["tristan@example.com", "user_tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1429,10 +1430,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
 
     def test_dry_run_reports_the_drop_without_writing(self, wiki_root: Path) -> None:
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["tristan@example.com"],
         )
         before = cpath.read_text(encoding="utf-8")
         report = merge_duplicate_persons(
@@ -1443,10 +1446,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
 
     def test_clean_run_reports_no_drops(self, wiki_root: Path) -> None:
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["b@ex.example"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["b@ex.example"],
         )
         report = merge_duplicate_persons(
             [self._pair(cpath, apath)], apply=True, owner=OWNER
@@ -1456,10 +1461,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
     def test_no_owner_leaves_the_run_unchanged(self, wiki_root: Path) -> None:
         # AC4 at the run level: the default call site is byte-identical.
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["tristan@example.com"],
         )
         report = merge_duplicate_persons([self._pair(cpath, apath)], apply=True)
         assert report.owner_addresses_dropped == {}
@@ -1488,6 +1495,7 @@ class TestDedupeApplyCliWiresTheOwner:
             apply=True,
             out=None,
             from_path=pairs_path,
+            without_history=True,
             wait=None,
             force=False,
         )
@@ -1499,10 +1507,12 @@ class TestDedupeApplyCliWiresTheOwner:
         wiki.mkdir(parents=True)
         (knowledge_root / "athenaeum.yaml").write_text(owner_block, encoding="utf-8")
         cpath = _write_person(
-            wiki, uid="c0ffee01", name="Ada Lovelace", emails=["ada@lovelace.example"]
+            wiki, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["ada@lovelace.example"],
         )
         apath = _write_person(
-            wiki, uid="c0ffee02", name="Ada L", emails=["owner@example.com"]
+            wiki, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["owner@example.com"],
         )
         pairs_path = tmp_path / "pairs.yaml"
         pairs_path.write_text(
@@ -1511,7 +1521,7 @@ class TestDedupeApplyCliWiresTheOwner:
                     DuplicatePair(
                         canonical_uid="c0ffee01",
                         absorbed_uid="c0ffee02",
-                        match_signal="name_exact",
+                        match_signal="apollo_id",
                         canonical_path=str(cpath),
                         absorbed_path=str(apath),
                     )
