@@ -153,6 +153,8 @@ It also ships one eval-harness change, which does not change behaviour.
 
 ### Changed
 
+- `dedupe persons` marks a pair `HIGH` only when every word of one name is accounted for by the other, by the same word or by an initial; accents, titles and word order do not count. A pair whose names agree only in part, or where one page may name a second person or an organisation, is `REVIEW`, and so is one that shares only a name when it is one word or the pages' ids, employers or addresses differ. It is merged only when you set `approved: true` in the report. A pair with a shared id and no word in common is `WRONG_ID` and `--apply` never merges it. `--apply` checks every pair again on the pages as they are and leaves out one whose pages changed since the report. A page is no longer taken for the owner's because the owner confirmed or ruled on it (athenaeum#4427).
+- `dedupe persons --apply` stops with exit 1 before it writes anything when the store has no git history, or when a page of the report is not committed as it is now, because it deletes the absorbed pages. Commit first, or pass the new `--without-history` (athenaeum#4427).
 - The nightly run now archives a merge question when fewer than two of its
   source pages exist, instead of only logging a hint; it waits until the absence
   has been seen twice, a day apart. `decisions count` and `list` stop offering
@@ -176,6 +178,8 @@ It also ships one eval-harness change, which does not change behaviour.
 
 ### Fixed
 
+- `dedupe persons --find` compares the fields listed under `dedupe.google_contact_keys`, each with the same field on other pages; it only compared `google_contact`. It names on stderr the `google_contact_*` fields it saw that are not listed, and leaves folded and retired pages out (athenaeum#4427).
+- `dedupe persons --apply` no longer loses what only the absorbed page said. Fields it had no rule for were dropped, `do_not_email` among them; they now move to the merged page, without the owner's addresses. `merged_from_differing` names each field whose value differed and the file that had it; the value stays in the store's history. A differing current job is also written in the body, and a title is no longer joined to the other page's company. Footnotes of the two pages no longer collide, which made a claim cite the other page's source. A do-not-email mark on the absorbed contact record is put on the merged page, links by file name follow the merge, and applying a report again finishes a run that was stopped (athenaeum#4427).
 - Plugin: if the server could not start in the first sessions, as when `uv` was installed after the plugin, the knowledge store was never set up and compiles ignored your Claude login. `init` now runs for a store that was never set up, also when its folder exists, and keeps the notes in it; a folder with your own files is left alone. No hook creates the folder (athenaeum#4373).
 - Plugin: with only the plugin installed, recall on each prompt never worked and the session-start hook built no index, both without a word. The hooks now run the pinned release through `uv`, never download, and say so once per session when they fail (athenaeum#4371).
 - Plugin: `uv` no longer adopts the project of the folder Claude Code is opened in. There the server could fail to start, or `uv` could install that project's dependencies and write `.venv` and `uv.lock` into it. The folder's `uv.toml`, `[tool.uv]`, `.venv` and an activated environment are ignored too, and an athenaeum installed in your Python no longer stands in for the pinned release. Your own user-level `uv` settings and `UV_*` variables still apply (athenaeum#4372).
@@ -197,6 +201,7 @@ It also ships one eval-harness change, which does not change behaviour.
 
 ### Security
 
+- `dedupe persons --apply` keeps the narrower `access` of the two pages, only the `audience` roles both allow, and `embedded: false`. It kept the surviving page's values, so a `personal` page merged into an `internal` one became `internal`. Pages merged by an earlier version are not corrected: check the `access` of pages that have `merged_from` (athenaeum#4427).
 - The `mcp` extra needs `mcp>=2.2.0` (was `>=2.0`) and `fastmcp>=4.1.0` (was `>=4.0.0`), and the `dev` and `bench` extras need `pytest>=9.0.3` (was `>=8.0`). `mcp` 2.0.0 to 2.1.1 have five published advisories (GHSA-84m7-p3x7-pcfv, GHSA-w4fh-qvv9-3v23, GHSA-qx49-fqc8-xw99, GHSA-5h93-6whr-6q8j, GHSA-rwrf-2pqf-9j8j), and `pytest` before 9.0.3 has PYSEC-2026-1845. `fastmcp` 4.0.x turned off the idle-session cleanup that fixes the first one; from these floors on, `athenaeum serve --transport http` closes a session after 30 minutes without a request, and the client starts a new one (athenaeum#4405).
 - Docs: `SECURITY.md` lists four `orjson` advisories that have no fixed release and says why athenaeum does not reach that code; a test keeps the statement true (athenaeum#4350).
 

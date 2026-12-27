@@ -257,7 +257,7 @@ def test_dedupe_persons_apply_merges_and_rewrites_references_bound(tmp_path: Pat
     wiki = root / "wiki"
     wiki.mkdir()
     canonical = _person(wiki, "11111111", "Carol Canon")
-    absorbed = _person(wiki, "22222222", "Carol Absorb")
+    absorbed = _person(wiki, "22222222", "Carol C")
     referrer = wiki / "note.md"
     referrer.write_text("---\nname: note\ntype: concept\n---\nSee [[22222222]].\n", "utf-8")
     report = tmp_path / "pairs.yaml"
@@ -280,6 +280,7 @@ def test_dedupe_persons_apply_merges_and_rewrites_references_bound(tmp_path: Pat
         "dedupe",
         "persons",
         "--apply",
+        "--without-history",
         "--knowledge-root",
         str(wiki.parent),
         "--wiki-root",
