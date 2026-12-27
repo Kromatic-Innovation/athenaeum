@@ -3625,7 +3625,7 @@ def _dry_pass(
     *,
     store: StorageFacade,
     config: dict[str, Any] | None,
-    trust_run: TrustPolicyRun | None,
+    trust_run: TrustPolicyRun | None = None,
 ) -> list[BatchOutcome]:
     """Run every correction batch in *store*'s raw intake once, ``dry_run=True``,
     against a FRESH :class:`EntityIndex`/registry/overlay -- never shared
