@@ -1143,8 +1143,8 @@ def _without_addresses(value: Any, addresses: Iterable[str]) -> tuple[Any, int]:
     """*value* without *addresses*, and how many times one was removed.
 
     An entry that is the address goes; in prose the address alone is replaced, so the
-    rest of the sentence stays. Whole addresses only: ``an@x.com`` is not in
-    ``jan@x.com``.
+    rest of the sentence stays. Whole addresses only: ``an@example.com`` is
+    not in ``jan@example.com``.
     """
     if isinstance(value, list | dict):
         entries = list(value.items() if isinstance(value, dict) else enumerate(value))

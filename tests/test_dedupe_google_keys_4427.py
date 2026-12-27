@@ -756,6 +756,15 @@ class TestWayBack:
         b.write_text(text, "utf-8")
         assert "1 page(s)" in self._refused(root, report, capsys)
 
+    @pytest.mark.parametrize("committed", [True, False])
+    def test_a_wiki_with_a_repository_of_its_own(self, root: Path, committed: bool) -> None:
+        _a, _b, report = self._ready(root)
+        _commit(root)
+        _git(root / "wiki", "init", "-q")
+        if committed:
+            _commit(root / "wiki")
+        assert _cli(root, "--apply", "--from", str(report)) == (0 if committed else 1)
+
     def test_committed_pages_are_merged_and_a_change_elsewhere_does_not_matter(
         self, root: Path
     ) -> None:
@@ -999,7 +1008,7 @@ class TestMergeKeeps:
         kept = {
             "assistant": "jan@example.com",
             "other": "x.an@example.com",
-            "mirror": ["an@example.com.au"],
+            "mirror": ["an@example.com.test"],
         }
         summary = "Runs Globex; met through <An@Example.com>."
         out = _merge_meta(

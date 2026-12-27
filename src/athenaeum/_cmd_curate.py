@@ -361,13 +361,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         return lock
     try:
         if not getattr(args, "without_history", False):
+            from athenaeum.storage import repository
+
             pages = {
                 wiki_root / recorded  # an absolute path stays as it is
                 for pair in pairs
                 for recorded in (pair.canonical_path, pair.absorbed_path)
                 if recorded
             }
-            refusal = _no_way_back(store.repository(store.location_for(None)), pages)
+            # The repository that holds the wiki itself: it can be nested in the store's.
+            refusal = _no_way_back(repository(wiki_root), pages)
             if refusal is not None:
                 print(f"error: {refusal}", file=sys.stderr)
                 return 1
