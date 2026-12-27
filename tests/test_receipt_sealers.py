@@ -844,7 +844,7 @@ class TestReceiptsVerifyCli:
         assert secret not in json.dumps(payload)
 
     def test_verify_opens_the_store_so_an_invalid_storage_config_stops_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A read-only verb opens the root's store too (athenaeum#3919, ruling athenaeum#4109)."""
         from athenaeum.cli import main
@@ -855,8 +855,8 @@ class TestReceiptsVerifyCli:
 
         knowledge_root, _key = self._fixture(tmp_path, "zzsecretzz")
         monkeypatch.setattr("athenaeum._cmd_receipts.facade_for", refuse)
-        with pytest.raises(StorageConfigError):
-            main(["receipts", "verify", "--path", str(knowledge_root)])
+        assert main(["receipts", "verify", "--path", str(knowledge_root)]) == 1
+        assert "the storage settings cannot be used" in capsys.readouterr().err
 
     def test_verify_runs_with_no_credential_and_no_op_binary(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
