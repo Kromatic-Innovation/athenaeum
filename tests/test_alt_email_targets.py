@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.corrections import load_target_registry, process_correction_record
+from athenaeum.corrections import process_correction_record
+from athenaeum.corrections_registry import load_target_registry
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
 from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _pending, _run, _seed

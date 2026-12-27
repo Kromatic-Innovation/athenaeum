@@ -13,12 +13,11 @@ import pytest
 from athenaeum import intake_check
 from athenaeum.cli import main
 from athenaeum.corrections import (
-    KNOWN_SCHEMA_VERSIONS,
     compute_correction_id,
     find_correction_batches,
-    parse_batch_envelope,
     process_correction_record,
 )
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
 from athenaeum.intake import discover_raw_files
 from athenaeum.storage import load_config
 from tests.store_support import wiki_index

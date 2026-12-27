@@ -2495,11 +2495,11 @@ class _CorrectionPass:
         return corrections.sharing_pointer_maps(self._pointer_maps)
 
     def registry(self) -> "dict[str, Any]":
-        from athenaeum import corrections
+        from athenaeum import corrections_registry
 
         if self._registry is None:
             assert self._store is not None
-            self._registry = corrections.load_target_registry(self._store)
+            self._registry = corrections_registry.load_target_registry(self._store)
         return self._registry
 
     def index(self) -> "EntityIndex":

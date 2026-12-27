@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import corrections
+from athenaeum import corrections, corrections_registry
 from athenaeum._cmd_pending import _FoldPageLookup
 from athenaeum.compile_routing import CorrespondentRef, resolve_correspondent_page
 from athenaeum.librarian import _run_correction_phase
@@ -125,7 +125,7 @@ def _held_reason(root: Path, target: dict[str, Any]) -> str:
     resolution = corrections.resolve_target_for_apply(
         target,
         index=index,
-        registry_entities=corrections.load_registry(store),
+        registry_entities=corrections_registry.load_registry(store),
         store=store,
         config=CONFIG,
     )
