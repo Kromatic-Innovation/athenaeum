@@ -50,6 +50,7 @@ from typing import Any, Iterable
 import yaml
 
 from athenaeum import storage
+from athenaeum.footnote_markers import parse_footnote_definitions
 from athenaeum.merge_drop_guard import (
     AUDIT_BOOKKEEPING_KEYS,
     CANONICAL_ONLY_KEYS,
@@ -325,15 +326,31 @@ _NAME_PARTICLES = {
     "y", "zu",
 }  # fmt: skip
 _GENERATIONS = {"jr", "sr", "ii", "iii", "iv"}
+#: Titles that follow a name. In front, or spelled "J.R.", they are initials.
+_AFTER_NAME = {s.strip(".") for s in _SUFFIXES} | {
+    "phd", "dphil", "mba", "emba", "msc", "bsc", "mph", "mfa", "cpa", "cfa", "pmp", "dds",
+}  # fmt: skip
+#: Words that make a name an organisation's, or one of its mailboxes'.
+_ORG_WORDS = {
+    "admin", "associates", "billing", "consulting", "corp", "corporation", "gmbh", "group",
+    "inc", "info", "limited", "llc", "ltd", "office", "partners", "sales", "service",
+    "services", "support", "team",
+}  # fmt: skip
 #: A page named for two people at once.
+_JOINER = re.compile(r"[&+/]")
 _TWO_NAMES = re.compile(r"[&+/]|\b(?:and|und)\b", re.IGNORECASE)
+#: Lower case only: "John E Smith" has an initial.
+_LISTED_NAMES = re.compile(r"\s(?:y|e|et)\s|,")
+_KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")
+#: "Mueller" for "Müller". Not before a final "l": "Manuel", "Michael", "Joel".
+_SPELLED_UMLAUT = re.compile(r"(?<=[aou])e(?!l$|la$)")
 _PH_D = re.compile(r"\bph\.?\s+d\b\.?", re.IGNORECASE)
 _APOSTROPHES = re.compile(r"['’‘ʼ`´]")
 
 
 def _name_words(name: str) -> list[str]:
     """The words of *name* for :func:`compare_person_names`, without titles or accents."""
-    text = re.sub(r"\([^)]*\)", " ", name)
+    text = _KEYCAP.sub(" ", re.sub(r"\([^)]*\)", " ", name))
     text = unicodedata.normalize("NFKD", _APOSTROPHES.sub("", text))
     text = "".join(c for c in text if not "\u0300" <= c <= "\u036f")
     text = unicodedata.normalize("NFC", text).translate(_UNSPLIT_LETTERS)
@@ -346,7 +363,11 @@ def _name_words(name: str) -> list[str]:
             kept.append(" ")
     words: list[str] = []
     for token in "".join(kept).split():
-        if token.replace(".", "").casefold() in _COMPARE_TITLES:
+        title = token.replace(".", "").casefold()
+        initials = "." in token and all(len(part) < 2 for part in token.split("."))
+        if title in _COMPARE_TITLES and (
+            title not in _AFTER_NAME or len(words) >= (2 if initials else 1)
+        ):
             continue
         words.extend(w for w in token.split(".") if any(c.isalpha() for c in w))
     while (
@@ -376,16 +397,64 @@ def _match_initials(initials: list[str], words: list[str]) -> int:
     return matched
 
 
+def _generations(name: str) -> set[str]:
+    tokens = [t.strip(".,").casefold() for t in re.split(r"[\s,]+", name.strip())]
+    return set(tokens[1:]) & _GENERATIONS
+
+
+def _numbers(name: str) -> set[str]:
+    return set(re.findall(r"(?<!\w)\d+(?!\w)", _KEYCAP.sub(" ", name)))
+
+
+def _names_another_person(name: str, other_words: list[str]) -> bool:
+    """Whether *name* lists somebody before the person *other_words* names.
+
+    "Juan y Maria Garcia" or "John, Jane Smith" beside the last of them. "Stone, Ada"
+    and "Juan Ortega y Gasset" list nobody.
+    """
+    mark = _LISTED_NAMES.search(name)
+    first = _name_words(name[: mark.start()]) if mark else []
+    if mark is None or not first:
+        return False
+    known = any(
+        w in other_words or _match_initials([w], [*other_words]) or w[0] in other_words
+        for w in first
+    )
+    return not known or (mark.group() != "," and len(first) == 1)
+
+
+def _without_note(name: str, other: str) -> str:
+    """*name* without one word after a "/", "&" or "+" that *other* has nothing like."""
+    bare = re.sub(r"\([^)]*\)", " ", name)
+    mark = _JOINER.search(bare)
+    if mark is None or _JOINER.search(other):
+        return name
+    head, tail = _name_words(bare[: mark.start()]), _name_words(bare[mark.end() :])
+    if len(head) < 2 or len(tail) > 1 or set(tail) & {*head, *_name_words(other)}:
+        return name
+    return bare[: mark.start()]
+
+
 def _conflicting_extras(a: str, b: str) -> bool:
-    """Jr against Sr, one bracketed note against another, or one name against two."""
-    generations = [
-        {t.strip(".,") for t in re.split(r"[\s,]+", n.casefold())} & _GENERATIONS for n in (a, b)
-    ]
+    """Whether something beside the names themselves tells the two apart.
+
+    Jr against Sr or against nothing, another number or bracketed note, one name against
+    two, or a word such as "Support" on one side only.
+    """
+    bare = [re.sub(r"\([^)]*\)", " ", n) for n in (a, b)]
     notes = [" ".join(re.findall(r"\(([^)]*)\)", n)).casefold().split() for n in (a, b)]
-    two = [bool(_TWO_NAMES.search(re.sub(r"\([^)]*\)", " ", n))) for n in (a, b)]
-    return (
-        any(all(pair) and pair[0] != pair[1] for pair in (generations, notes))
-        or two[0] != two[1]
+    words = [_name_words(n) for n in bare]
+    if (
+        _generations(bare[0]) != _generations(bare[1])
+        or _numbers(bare[0]) != _numbers(bare[1])
+        or (all(notes) and notes[0] != notes[1])
+        or bool(_TWO_NAMES.search(bare[0])) != bool(_TWO_NAMES.search(bare[1]))
+        or (set(words[0]) ^ set(words[1])) & _ORG_WORDS
+    ):
+        return True
+    listed_names = [bool(_LISTED_NAMES.search(n)) for n in bare]
+    return listed_names[0] != listed_names[1] and (
+        _names_another_person(bare[0], words[1]) or _names_another_person(bare[1], words[0])
     )
 
 
@@ -411,17 +480,28 @@ def compare_person_names(a: str, b: str) -> str:
       surname ("de la") must match too, but are not one of the two.
     - ``"WRONG_ID"``: they have no word in common.
     - ``"REVIEW"``: anything between. That is a word left over on both sides ("Maria
-      Garcia Lopez", "Juan Garcia Lopez"), initials or Jr/Sr that conflict, and a name
-      that cannot be compared: an email address, one with no letters, or one made of
-      initials that all fit the other.
+      Garcia Lopez", "Juan Garcia Lopez"), initials that conflict, something else that
+      tells the names apart (:func:`_conflicting_extras`), and a name that cannot be
+      compared: an email address, one with no letters, or one made of initials that all
+      fit the other.
     """
+    a, b = _without_note(a, b), _without_note(b, a)
     conflict = _conflicting_extras(a, b)
-    normalized = _normalize_name(a)
-    if normalized and normalized == _normalize_name(b):
-        return CONFIDENCE_REVIEW if conflict else CONFIDENCE_HIGH
     words_a, words_b = _name_words(a), _name_words(b)
     if not words_a or not words_b or "@" in a or "@" in b:
-        return CONFIDENCE_REVIEW
+        same = _normalize_name(a) == _normalize_name(b) != ""
+        return CONFIDENCE_HIGH if same and not conflict else CONFIDENCE_REVIEW
+    ratings = [_compare_words(words_a, words_b, conflict)]
+    spelled = [
+        [_SPELLED_UMLAUT.sub("", w) if len(w) > 4 else w for w in words]
+        for words in (words_a, words_b)
+    ]
+    if spelled != [words_a, words_b]:
+        ratings.append(_compare_words(spelled[0], spelled[1], conflict))
+    return min(ratings, key=_CONFIDENCE_ORDER.__getitem__)
+
+
+def _compare_words(words_a: list[str], words_b: list[str], conflict: bool) -> str:
     shared = Counter(words_a) & Counter(words_b)
     rest_a = list((Counter(words_a) - shared).elements())
     rest_b = list((Counter(words_b) - shared).elements())
@@ -681,7 +761,8 @@ def find_duplicate_persons(
     two others that do not fit each other ("Ada S" beside "Ada Stone" and "Ada
     Swift"), merging both would make one person of two, so both pairs are
     REVIEW; the names an earlier merge left as aliases count too. Pages paired by name
-    alone are REVIEW when their ids conflict.
+    alone are REVIEW when the name is one word, or when their ids, employers or
+    addresses contradict it.
 
     ``google_contact_keys``: resolve it via
     :func:`athenaeum.config.resolve_google_contact_keys`.
@@ -755,7 +836,7 @@ def find_duplicate_persons(
             absorbed_uid=absorbed["uid"],
             match_signal=signal,
             confidence=_rate_pair(
-                signal, canonical["meta"], absorbed["meta"], owner, identifier_key, google_keys
+                signal, canonical["meta"], absorbed["meta"], owner, identifier_key
             ),
             canonical_path=str(canonical["path"]),
             absorbed_path=str(absorbed["path"]),
@@ -849,18 +930,37 @@ def _all_agree(names_a: Iterable[str], names_b: Iterable[str]) -> bool:
     return all(compare_person_names(a, b) == CONFIDENCE_HIGH for a in names_a for b in others)
 
 
-def _ids_conflict(
-    a: dict[str, Any], b: dict[str, Any], identifier_key: str | None, google_keys: Iterable[str]
+def _contradicted(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    identifier_key: str | None,
+    owner: dict[str, Any] | None,
 ) -> bool:
-    """Whether both pages fill the same identifier with different values."""
+    """Whether the pages disagree on something a name alone cannot outweigh.
+
+    The same identifier with different values (any ``google_contact*`` field, listed in
+    the configuration or not), different employers, or addresses with none in common. The
+    owner's address does not count: imports leave it on other people's pages.
+    """
+    from athenaeum.config import owner_addresses
+
     links = [_canonical_linkedin(str(m.get("linkedin_url") or "")) for m in (a, b)]
     if all(links) and links[0] != links[1]:
         return True
-    for key in (identifier_key, *google_keys):
-        ids = [str(m.get(key) or "").strip() if key else "" for m in (a, b)]
+    keys = {k for k in a if str(k).startswith(_GOOGLE_CONTACT_KEY)}
+    for key in keys | ({identifier_key} if identifier_key else set()):
+        ids = [str(m.get(key) or "").strip() for m in (a, b)]
         if all(ids) and ids[0] != ids[1]:
             return True
-    return False
+    jobs = [str(m.get("current_company") or "").strip() for m in (a, b)]
+    if all(jobs) and not _same_text(*jobs):
+        return True
+    addresses = [
+        {str(v).strip().lower() for k in ("email", *_ADDRESS_KEYS) for v in listed(m.get(k))}
+        - owner_addresses(owner)
+        for m in (a, b)
+    ]
+    return all(addresses) and not addresses[0] & addresses[1]
 
 
 def _rate_pair(
@@ -869,7 +969,6 @@ def _rate_pair(
     absorbed: dict[str, Any],
     owner: dict[str, Any] | None,
     identifier_key: str | None,
-    google_keys: Iterable[str],
 ) -> str:
     """The confidence of a pair found by *signal*, from the two pages' frontmatter."""
     names = [str(m.get("name") or "") for m in (canonical, absorbed)]
@@ -886,7 +985,10 @@ def _rate_pair(
         not _all_agree(_known_names(canonical), _known_names(absorbed))
         or (
             signal == "name_exact"
-            and _ids_conflict(canonical, absorbed, identifier_key, google_keys)
+            and (
+                any(len(_name_words(n)) < 2 for n in names)
+                or _contradicted(canonical, absorbed, identifier_key, owner)
+            )
         )
     ):
         return CONFIDENCE_REVIEW
@@ -1005,7 +1107,12 @@ def _as_map(value: Any) -> dict[str, Any]:
 
 
 def _without_addresses(value: Any, addresses: Iterable[str]) -> tuple[Any, int]:
-    """*value* without the entries that hold one of *addresses*, and how many went."""
+    """*value* without *addresses*, and how many times one was removed.
+
+    An entry that is the address goes; in prose the address alone is replaced, so the
+    rest of the sentence stays. Whole addresses only: ``an@x.com`` is not in
+    ``jan@x.com``.
+    """
     if isinstance(value, list | dict):
         entries = list(value.items() if isinstance(value, dict) else enumerate(value))
         kept, gone = [], 0
@@ -1015,9 +1122,15 @@ def _without_addresses(value: Any, addresses: Iterable[str]) -> tuple[Any, int]:
             if not n or not is_empty(clean):
                 kept.append((key, clean))
         return (dict(kept) if isinstance(value, dict) else [v for _, v in kept]), gone
-    if isinstance(value, str) and any(a in value.lower() for a in addresses):
+    if not isinstance(value, str):
+        return value, 0
+    any_of = "|".join(re.escape(a) for a in sorted(addresses, key=len, reverse=True))
+    whole = rf"(?<![\w.+%-])(?:{any_of})(?![\w-]|\.\w)"
+    if not any_of or not re.search(whole, value, re.IGNORECASE):
+        return value, 0
+    if re.fullmatch(rf"\s*(?:mailto:)?{whole}\s*", value, re.IGNORECASE):
         return None, 1
-    return value, 0
+    return re.subn(whole, "[address removed]", value, flags=re.IGNORECASE)
 
 
 def _carry_remaining_fields(
@@ -1036,7 +1149,7 @@ def _carry_remaining_fields(
     A field only the absorbed page fills moves to the merged page, and two lists are
     joined. A differing value, and a field in *not_adopted* or one that speaks for the
     absorbed page only, is named under :data:`_DIFFERING_KEY`. *owner_addresses* are
-    never carried; what goes is counted into *dropped*.
+    never carried; what goes is counted into *dropped* and its field named too.
     """
     settled = (
         {"uid", "name", "type", "source", "field_sources", "merged_from", *_MERGE_MAP_KEYS}
@@ -1048,7 +1161,7 @@ def _carry_remaining_fields(
         | _MAX_KEYS_DATE
     )
     not_adopted = not_adopted | CANONICAL_ONLY_KEYS | NEVER_ADOPTED_KEYS | FOLD_WIDENED_KEYS
-    differing: list[str] = []
+    differing: set[str] = set()
     for k, v in absorbed.items():
         held = out.get(k)
         if k in settled or is_empty(v) or value_key(held) == value_key(v):
@@ -1057,6 +1170,7 @@ def _carry_remaining_fields(
             v, gone = _without_addresses(v, owner_addresses)
             if gone:
                 _add_counts(dropped, {k: gone})
+                differing.add(str(k))
             if is_empty(v):
                 continue
         # An unlisted Google field is not carried: nothing here knows whose account it is.
@@ -1067,7 +1181,7 @@ def _carry_remaining_fields(
             if isinstance(held, list) and isinstance(v, list):
                 out[k] = _union_list(held, v)
                 continue
-        differing.append(str(k))
+        differing.add(str(k))
     if isinstance(out.get("related"), list):
         # A relation between the two pages would now point at the page itself.
         both = {str(canonical.get("uid") or ""), absorbed_uid}
@@ -1422,14 +1536,16 @@ def _merge_meta(
     return out
 
 
-#: Fenced blocks and inline code: ``[^a-z]`` in there is no footnote.
-_CODE = re.compile(
-    r"^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[^\n]*$|`+[^`\n]+`+", re.MULTILINE | re.DOTALL
+#: Fenced blocks, where ``[^1]`` is text. Only a closed one: anything less sure is prose.
+_FENCE = re.compile(
+    r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", re.MULTILINE | re.DOTALL
 )
+#: What may be inline code, or text between two stray backticks.
+_BACKTICKS = re.compile(r"`+[^`\n]+`+")
 _FOOTNOTE_LABEL = re.compile(r"\[\^([^\]\s]+)\]")
 
 
-def _own_footnotes(body: str, uid: str) -> str:
+def _own_footnotes(body: str, uid: str, taken: Iterable[str] = ()) -> str:
     """*body* with its footnote labels made its own by *uid* (``[^1]`` -> ``[^<uid>-1]``).
 
     Two pages both use ``[^1]``, and on one page the first definition wins, so every
@@ -1439,12 +1555,19 @@ def _own_footnotes(body: str, uid: str) -> str:
     Where *body* defines one label more than once, as a page merged earlier does, each
     reference belongs to the next definition below it, else to the last. A label with no
     definition is renamed too, or it could find a wrong one.
+
+    Between backticks a label is renamed when *body* defines it or it is in *taken*, the
+    labels the other page defines: it may be a reference beside a stray backtick, and in
+    code a renamed label misleads nobody. Any other, such as ``[^a-z]``, is code.
     """
-    code = [m.span() for m in _CODE.finditer(body)]
+    fences = [m.span() for m in _FENCE.finditer(body)]
+    ticks = [m.span() for m in _BACKTICKS.finditer(body)]
+    real = {*parse_footnote_definitions(body), *taken}
     found = [
         m
         for m in _FOOTNOTE_LABEL.finditer(body)
-        if not any(start <= m.start() < end for start, end in code)
+        if not any(start <= m.start() < end for start, end in fences)
+        and (m[1] in real or not any(start <= m.start() < end for start, end in ticks))
     ]
     defined: dict[str, list[int]] = defaultdict(list)
     for m in found:
@@ -1475,7 +1598,8 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
         return absorbed_body
     if absorbed_stripped in canonical_stripped:
         return canonical_body
-    absorbed_stripped = _own_footnotes(absorbed_stripped, absorbed_uid)
+    taken = parse_footnote_definitions(canonical_stripped)
+    absorbed_stripped = _own_footnotes(absorbed_stripped, absorbed_uid, taken)
     if absorbed_stripped in canonical_stripped:
         return canonical_body  # an interrupted run already appended it
     return (
@@ -1504,7 +1628,6 @@ def _recheck_pairs(
     wiki_path: Path | None,
     owner: dict[str, Any] | None,
     identifier_key: str | None,
-    google_keys: Iterable[str],
 ) -> list[DuplicatePair]:
     """Copies of *pairs* as the finder would rate them on the pages as they are.
 
@@ -1534,7 +1657,7 @@ def _recheck_pairs(
         pair = replace(pair)
         if len(metas) == 2 and pair.confidence.strip().upper() == CONFIDENCE_HIGH:
             pair.confidence = _rate_pair(
-                pair.match_signal, metas[0], metas[1], owner, identifier_key, google_keys
+                pair.match_signal, metas[0], metas[1], owner, identifier_key
             )
         checked.append(pair)
     _review_bridging_pairs(checked, known)
@@ -1571,7 +1694,6 @@ def _held_back(
     absorbed: dict[str, Any],
     owner: dict[str, Any] | None,
     identifier_key: str | None,
-    google_keys: Iterable[str],
 ) -> str | None:
     """Why an apply must leave *pair* alone (a ``SKIP_*`` outcome), or ``None``.
 
@@ -1582,9 +1704,7 @@ def _held_back(
     if not _still_a_pair(pair, canonical, absorbed, owner):
         return "SKIP_STALE"
     reported = pair.confidence.strip().upper()
-    present = _rate_pair(
-        pair.match_signal, canonical, absorbed, owner, identifier_key, google_keys
-    )
+    present = _rate_pair(pair.match_signal, canonical, absorbed, owner, identifier_key)
     if CONFIDENCE_WRONG_ID in (reported, present):
         return "SKIP_WRONG_ID"
     if (reported != CONFIDENCE_HIGH or present != CONFIDENCE_HIGH) and pair.approved is not True:
@@ -1648,12 +1768,7 @@ def _perform_merge(
             # Checked on the pages as they are now, so a report written before
             # athenaeum#4427, or edited since, cannot merge two unrelated people.
             held_back = _held_back(
-                pair,
-                cmeta,
-                ameta,
-                owner,
-                next(iter(strong_identifier_keys), None),
-                (_GOOGLE_CONTACT_KEY, *google_contact_keys),
+                pair, cmeta, ameta, owner, next(iter(strong_identifier_keys), None)
             )
             if held_back is not None:
                 take_back()
@@ -1820,6 +1935,31 @@ def rewrite_references(
     return n
 
 
+def _merged_uids(path: Path) -> tuple[str, set[str]] | None:
+    """``(uid, uids merged into it)`` of the page at *path*; ``None`` when unreadable."""
+    try:
+        meta = parse_frontmatter(_read_page(path)[1])[0] or {}
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        raise
+    except (OSError, UnicodeDecodeError):
+        return None
+    return str(meta.get("uid") or ""), {str(u) for u in listed(meta.get("merged_from"))}
+
+
+def _survivors(wiki_dir: Path) -> dict[str, tuple[str, Path]]:
+    """Every merged uid of the wiki, with the uid and path of the page that holds it now."""
+    out: dict[str, tuple[str, Path]] = {}
+    if not local.probe(wiki_dir).is_dir:
+        return out
+    for found in dir_view(wiki_dir).files.list(recursive=False, pattern="*.md"):
+        path = wiki_dir / found.key.name
+        holder = None if path.name.startswith("_") else _merged_uids(path)
+        if holder is not None and holder[0]:
+            for uid in holder[1]:
+                out.setdefault(uid, (holder[0], path))
+    return out
+
+
 def merge_duplicate_persons(
     pairs: Iterable[DuplicatePair],
     apply: bool = False,
@@ -1947,9 +2087,7 @@ def merge_duplicate_persons(
                     ],
                 )
 
-    pair_list = _recheck_pairs(
-        pair_list, wiki_path, owner, next(iter(si_keys), None), (_GOOGLE_CONTACT_KEY, *gc_keys)
-    )
+    pair_list = _recheck_pairs(pair_list, wiki_path, owner, next(iter(si_keys), None))
 
     def finish(pair: DuplicatePair, cpath: Path, apath: Path) -> None:
         """What follows the page merge: the contact record, then links to the old page."""
@@ -1994,12 +2132,11 @@ def merge_duplicate_persons(
             cpath = wiki_path / cpath
         if not apath.is_absolute() and wiki_path is not None:
             apath = wiki_path / apath
+        if not local.probe(apath).exists:
+            gone.append((pair, cpath, apath))
+            continue
         if not local.probe(cpath).exists:
             report.missing_canonical += 1
-            continue
-        if not local.probe(apath).exists:
-            report.already_merged += 1
-            gone.append((pair, cpath, apath))
             continue
         pair_dropped: dict[str, int] = {}
         pair_not_kept: dict[str, int] = {}
@@ -2057,22 +2194,26 @@ def merge_duplicate_persons(
     # A run can stop between the page merge and what follows it. Both steps find nothing
     # to do when they were done. After the loop, because of three pages the third may
     # take in the first by way of the second, merged later in the same report.
+    survivors: dict[str, tuple[str, Path]] | None = None
     for pair, cpath, apath in gone:
+        if local.probe(cpath).exists:
+            holder = _merged_uids(cpath)
+            if holder is not None and holder[0] == pair.canonical_uid:
+                if pair.absorbed_uid in holder[1]:
+                    report.already_merged += 1
+                    finish(pair, cpath, apath)
+                    continue
+        # The page that took it in was itself merged, in this report or since.
+        if survivors is None:
+            survivors = _survivors(cpath.parent if wiki_path is None else wiki_path)
+        if pair.absorbed_uid in survivors:
+            uid, path = survivors[pair.absorbed_uid]
+            report.already_merged += 1
+            finish(replace(pair, canonical_uid=uid), path, apath)
+            continue
         if not local.probe(cpath).exists:
-            continue
-        try:
-            merged_meta = parse_frontmatter(_read_page(cpath)[1])[0] or {}
-        except (local.LocalRefusal, AccessDenied, BackendKeyError):
-            raise
-        except (OSError, UnicodeDecodeError) as exc:
-            report.errors.append(f"{pair.absorbed_uid}: {exc}")
-            continue
-        if str(merged_meta.get("uid") or "") == pair.canonical_uid and pair.absorbed_uid in {
-            str(u) for u in listed(merged_meta.get("merged_from"))
-        }:
-            finish(pair, cpath, apath)
-        else:
-            report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+            report.missing_canonical += 1
+        report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
     return report
 
 
@@ -2081,8 +2222,9 @@ def merge_duplicate_persons(
 
 _REPORT_HEADER = """\
 # HIGH: `dedupe persons --apply` merges the pair.
-# REVIEW: the pages share an id but the names only partly agree, or share a name but
-#   not their ids. To merge the pair, change its `approved: false` to `approved: true`.
+# REVIEW: the pages share an id but the names only partly agree, or share only a name,
+#   and it is one word or the pages contradict it. To merge the pair, change its
+#   `approved: false` to `approved: true`.
 # WRONG_ID: the pages share an id and no word of their names. One of them probably
 #   carries another person's id. --apply never merges it; remove the wrong id.
 """

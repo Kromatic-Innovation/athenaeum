@@ -7,6 +7,7 @@ what the merge drops, it drops for good, since the absorbed page is deleted.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,18 @@ def _cli(root: Path, *argv: str) -> int:
     return main(["dedupe", "persons", *argv, *wiki])
 
 
+def _git(root: Path, *argv: str) -> None:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", *who, *argv], cwd=root, check=True, capture_output=True)
+
+
+def _commit(root: Path) -> None:
+    if not (root / ".git").exists():
+        _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "store")
+
+
 def _configure(root: Path, *keys: str) -> None:
     text = yaml.safe_dump({"dedupe": {"google_contact_keys": list(keys)}})
     (root / "athenaeum.yaml").write_text(text, "utf-8")
@@ -105,6 +118,7 @@ class TestFinder:
             _page(root, TWO, "Carl Wirth", **{WORK: "people/c1"}),
         ]
         before = [p.read_bytes() for p in pages]
+        _commit(root)
         out = root.parent / "pairs.yaml"
         assert _cli(root, "--find", "--out", str(out)) == 0
         assert "WRONG_ID: 1 " in capsys.readouterr().err
@@ -197,7 +211,30 @@ class TestFinder:
     [
         ("Kurt Falkenstein", "Kurt Sunship Falkenstein", "HIGH"),
         ("J Smith", "Jane Smith", "HIGH"),
-        ("John Smith", "John A. Smith Jr", "HIGH"),
+        ("J.R. Smith", "John Robert Smith", "HIGH"),
+        ("JR Smith", "J.R. Smith", "HIGH"),
+        ("M.D. Jones", "Mary Dana Jones", "HIGH"),
+        ("Ada Stone, M.D.", "Ada B. Stone", "HIGH"),
+        ("Zoë Mueller", "Zoe Müller", "HIGH"),
+        ("Juergen Stone", "Jurgen Stone", "HIGH"),
+        ("Ada Stone / Acme", "Ada Stone", "HIGH"),
+        ("Ada Stone, CFA/MBA", "Ada B Stone", "HIGH"),
+        ("Ada Stone & Associates", "Ada Stone", "HIGH"),
+        ("Juan Ortega y Gasset", "Juan Ortega", "HIGH"),
+        ("John E Smith", "John Smith", "HIGH"),
+        ("Ada Stone 1\ufe0f\u20e3", "Ada B Stone", "HIGH"),
+        # Something beside the name tells the two apart.
+        ("John Smith", "John Smith Jr", "REVIEW"),
+        ("John Smith 1", "John Smith 2", "REVIEW"),
+        ("Acme Corp", "Acme Corp Support", "REVIEW"),
+        ("Maria Garcia", "Juan y Maria Garcia", "REVIEW"),
+        ("Maria Garcia", "Maria y Juan Garcia", "REVIEW"),
+        ("Marie Dubois", "Jean et Marie Dubois", "REVIEW"),
+        ("Ada Rossi", "Bruno e Ada Rossi", "REVIEW"),
+        ("Jane Smith", "John, Jane Smith", "REVIEW"),
+        ("Ada Stone / Carl Wirth", "Ada Stone", "REVIEW"),
+        ("Manuel Stone", "Manul Stone", "REVIEW"),
+        ("JR Smith", "MD Smith", "REVIEW"),
         # A word nothing accounts for on both sides, or an initial that hides one.
         ("John Smith", "Mary J. Smith", "REVIEW"),
         ("John A Smith", "Mary A Smith", "REVIEW"),
@@ -398,6 +435,42 @@ class TestRecheck:
         assert [p.confidence for p in _find(root, google_contact_keys=[WORK])] == ["HIGH"]
 
 
+    @pytest.mark.parametrize(
+        ("a", "b", "confidence"),
+        [
+            ({"current_company": "Acme"}, {"current_company": "Globex"}, "REVIEW"),
+            ({"emails": ["a@x.example"]}, {"emails": ["b@y.example"]}, "REVIEW"),
+            ({"google_contact_unlisted": "1"}, {"google_contact_unlisted": "2"}, "REVIEW"),
+            ({"current_company": "Acme"}, {"current_company": " acme"}, "HIGH"),
+            ({"emails": ["A@x.example"]}, {"alt_emails": ["a@x.example", "b@y.example"]}, "HIGH"),
+            ({"current_company": "Acme"}, {"emails": ["b@y.example"]}, "HIGH"),
+        ],
+    )
+    def test_a_name_alone_does_not_outweigh_a_contradiction(
+        self, root: Path, a: dict, b: dict, confidence: str
+    ) -> None:
+        _page(root, ONE, "Ada Stone", **a)
+        _page(root, TWO, "Ada Stone", **b)
+        assert [p.confidence for p in _find(root)] == [confidence]
+        # With a shared id the same differences are two jobs or addresses of one person.
+        _page(root, ONE, "Ada Stone", apollo_id="z", **a)
+        _page(root, TWO, "Ada Stone", apollo_id="z", **b)
+        assert [p.confidence for p in _find(root)] == ["HIGH"]
+
+    def test_the_owners_address_on_one_page_contradicts_nothing(self, root: Path) -> None:
+        owner = {"uid": "eeee5555", "emails": ["owner@example.com"], "aliases": []}
+        _page(root, ONE, "Ada Stone", emails=["ada@example.com"])
+        _page(root, TWO, "Ada Stone", emails=["owner@example.com"])
+        assert [p.confidence for p in _find(root, owner=owner)] == ["HIGH"]
+        assert [p.confidence for p in _find(root)] == ["REVIEW"]
+
+    @pytest.mark.parametrize("name", ["Jesse", "Dr. Jesse"])
+    def test_one_word_is_not_enough_of_a_name(self, root: Path, name: str) -> None:
+        _page(root, ONE, "Jesse")
+        _page(root, TWO, name)
+        assert [p.confidence for p in _find(root)] == ["REVIEW"]
+
+
 class TestOwnerBindings:
     OWNER = {"uid": ONE, "aliases": ["Ada Stone", "ada@example.com"]}
 
@@ -474,10 +547,30 @@ class TestFootnotes:
         ]  # fmt: skip
 
     def test_a_marker_without_a_source_does_not_find_a_wrong_one(self, root: Path) -> None:
-        body = self._bodies(root, "Oslo.[^1]\n\n[^1]: oslo", "Rome.[^1] Bonn.[^9] Set `[^1]`.")
+        body = self._bodies(root, "Oslo.[^1]\n\n[^1]: oslo", "Rome.[^1] Bonn.[^9] Use `[^a-z]`.")
         with pytest.raises(KeyError):
             self._source(body, "Rome")
-        assert "Set `[^1]`." in body  # code is no footnote
+        assert "Use `[^a-z]`." in body  # code is no footnote
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The dev`s note.[^1] It`s here.",
+            "Use ``a`b`` ok[^1] and ``c``.",
+            "Use `a\nb` ok[^1] and `c`.",
+            "Not closed.[^1]\n\n```\ncode",
+            "```\n[^1]\n```\n\nAfter a block.[^1]",
+        ],
+    )
+    @pytest.mark.parametrize("source", ["\n\n[^1]: rome", ""])
+    def test_a_marker_beside_stray_backticks(self, root: Path, text: str, source: str) -> None:
+        """With or without a source of its own, it never cites the other page's."""
+        if source and "```\ncode" in text:
+            text, source = f"{text.split('```')[0].rstrip()}{source}\n\n```\ncode", ""
+        body = self._bodies(root, "Oslo.[^1]\n\n[^1]: oslo", text + source)
+        merged = body.split(f"## Merged from {TWO}")[1]
+        prose = merged.replace("```\n[^1]\n```", "")
+        assert "[^1]" not in prose and f"[^{TWO}-1]" in prose
 
 
 class TestInterruptedRun:
@@ -485,6 +578,27 @@ class TestInterruptedRun:
         a = _page(root, ONE, "Ada Stone", "Canonical.", apollo_id="z", current_title="Engineer")
         b = _page(root, TWO, "Ada B Stone", "Absorbed.", apollo_id="z", current_title="Director")
         return a, b, DuplicatePair(ONE, TWO, "apollo_id", "HIGH", str(a), str(b))
+
+    def _contacts(self, root: Path, *uids: str) -> Path:
+        contacts = root.parent / "contacts"
+        contacts.mkdir()
+        for uid in uids:
+            front = {"uid": uid, "pii": True, "emails": [f"{uid}@example.org"]}
+            (contacts / f"{uid}-ada.md").write_text(render_frontmatter(front) + "\nR.\n", "utf-8")
+        return contacts
+
+    def _stop_before_the_fold(
+        self, root: Path, pairs: list, contacts: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import contact_record_fold
+
+        def stop(*args: Any, **kwargs: Any) -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(contact_record_fold, "fold_absorbed_contact_records", stop)
+            with pytest.raises(KeyboardInterrupt):
+                _apply(root, pairs, contacts_root=contacts)
 
     def test_stopped_before_the_absorbed_page_went(self, root: Path) -> None:
         a, b, pair = self._pages(root)
@@ -499,24 +613,11 @@ class TestInterruptedRun:
     def test_stopped_before_the_links_and_the_contact_record(
         self, root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import contact_record_fold
-
-        a, b, pair = self._pages(root)
+        _a, b, pair = self._pages(root)
         note = root / "wiki" / "note.md"
         note.write_text(f"[[{TWO}-ada]] and {TWO}\n", "utf-8")
-        contacts = root.parent / "contacts"
-        contacts.mkdir()
-        for uid in (ONE, TWO):
-            front = {"uid": uid, "pii": True, "emails": [f"{uid}@example.org"]}
-            (contacts / f"{uid}-ada.md").write_text(render_frontmatter(front) + "\nR.\n", "utf-8")
-
-        def stop(*args: Any, **kwargs: Any) -> None:
-            raise KeyboardInterrupt
-
-        with monkeypatch.context() as patch:
-            patch.setattr(contact_record_fold, "fold_absorbed_contact_records", stop)
-            with pytest.raises(KeyboardInterrupt):
-                _apply(root, [pair], contacts_root=contacts)
+        contacts = self._contacts(root, ONE, TWO)
+        self._stop_before_the_fold(root, [pair], contacts, monkeypatch)
         assert not b.exists() and TWO in note.read_text("utf-8")
 
         report = _apply(root, [pair], contacts_root=contacts)
@@ -532,6 +633,29 @@ class TestInterruptedRun:
         report = _apply(root, _find(root))
         assert (report.merged, report.already_merged) == (2, 1)
         assert (report.stale, report.errors) == ([], [])
+
+    def test_a_survivor_merged_on_in_the_same_report(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B goes into A, the run stops, and the rerun merges A into C."""
+        three = "cccc3333"
+        a = _page(root, ONE, "Ada Stone", google_contact="c1", apollo_id="z")
+        b = _page(root, TWO, "Ada B Stone", google_contact="c1")
+        c = _page(root, three, "Ada Stone PhD", apollo_id="z")
+        note = root / "wiki" / "note.md"
+        note.write_text(f"[[{TWO}-ada]] [[{ONE}-ada]]\n", "utf-8")
+        contacts = self._contacts(root, ONE, TWO, three)
+        pairs = [
+            DuplicatePair(ONE, TWO, "google_contact", "HIGH", str(a), str(b)),
+            DuplicatePair(three, ONE, "apollo_id", "HIGH", str(c), str(a)),
+        ]
+        self._stop_before_the_fold(root, pairs, contacts, monkeypatch)
+        report = _apply(root, pairs, contacts_root=contacts)
+        assert (report.merged, report.already_merged, report.stale) == (1, 1, [])
+        assert note.read_text("utf-8") == f"[[{three}-ada]] [[{three}-ada]]\n"
+        assert [p.name for p in contacts.glob("*.md")] == [f"{three}-ada.md"]
+        again = _apply(root, pairs, contacts_root=contacts)
+        assert (again.already_merged, again.missing_canonical, again.stale) == (2, 0, [])
 
     def test_a_page_gone_without_a_merge_is_said(self, root: Path) -> None:
         _a, b, pair = self._pages(root)
@@ -573,6 +697,56 @@ class TestInterruptedRun:
         assert not any("kept changing" in e for e in report.errors)  # refused, not worn out
         assert a.read_bytes() == before
         assert b.exists()
+
+
+class TestWayBack:
+    """``--apply`` deletes pages, so it first checks that git can give them back."""
+
+    def _ready(self, root: Path) -> tuple[Path, Path, Path]:
+        a = _page(root, ONE, "Ada Stone", apollo_id="z")
+        b = _page(root, TWO, "Ada Stone", apollo_id="z")
+        report = root.parent / "pairs.yaml"
+        report.write_text(pairs_to_yaml(_find(root)), "utf-8")
+        return a, b, report
+
+    def _refused(self, root: Path, report: Path, capsys: pytest.CaptureFixture[str]) -> str:
+        before = {p: p.read_bytes() for p in (root / "wiki").iterdir()}
+        assert _cli(root, "--apply", "--from", str(report)) == 1
+        assert {p: p.read_bytes() for p in (root / "wiki").iterdir()} == before
+        err = capsys.readouterr().err
+        assert "Nothing was written" in err and "--without-history" in err
+        return err
+
+    def test_no_git(self, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        _a, _b, report = self._ready(root)
+        assert "no git history" in self._refused(root, report, capsys)
+        assert _cli(root, "--apply", "--from", str(report), "--without-history") == 0
+        assert len(list((root / "wiki").iterdir())) == 1
+
+    @pytest.mark.parametrize("state", ["changed", "untracked", "ignored"])
+    def test_a_page_git_does_not_have(
+        self, root: Path, state: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        a, b, report = self._ready(root)
+        if state != "changed":
+            text = b.read_text("utf-8")
+            b.unlink()
+            if state == "ignored":
+                (root / ".gitignore").write_text(f"wiki/{b.name}\n", "utf-8")
+        _commit(root)
+        if state == "changed":
+            text = b.read_text("utf-8") + "A line more.\n"
+        b.write_text(text, "utf-8")
+        assert "1 page(s)" in self._refused(root, report, capsys)
+
+    def test_committed_pages_are_merged_and_a_change_elsewhere_does_not_matter(
+        self, root: Path
+    ) -> None:
+        _a, _b, report = self._ready(root)
+        _commit(root)
+        (root / "wiki" / "note.md").write_text("new\n", "utf-8")
+        assert _cli(root, "--apply", "--from", str(report)) == 0
+        assert len(list((root / "wiki").iterdir())) == 2
 
 
 class TestMergeKeeps:
@@ -786,6 +960,25 @@ class TestMergeKeeps:
         assert set(report.owner_addresses_dropped) == {
             "email", "primary_email", "alt_emails", "handles", "contacts", "note"
         }  # fmt: skip
+        assert meta["note"] == "write to [address removed]"
+        assert _differing(meta) == ["contacts", "email", "handles", "note", "primary_email"]
+
+    def test_an_address_that_only_ends_like_the_owners_stays(self) -> None:
+        kept = {
+            "assistant": "jan@example.com",
+            "other": "x.an@example.com",
+            "mirror": ["an@example.com.au"],
+        }
+        summary = "Runs Globex; met through <An@Example.com>."
+        out = _merge_meta(
+            {"uid": ONE, "name": "Ada Stone"},
+            {"uid": TWO, "name": "Ada Stone", "summary": summary, **kept},
+            TWO,
+            owner={"uid": "eeee5555", "emails": ["an@example.com"], "aliases": []},
+        )
+        assert {k: out[k] for k in kept} == kept
+        assert out["summary"] == "Runs Globex; met through <[address removed]>."
+        assert _differing(out) == ["summary"]
 
     @pytest.mark.parametrize(
         "extra", [{"authored_by": "Ann Owner"}, {"aliases": ["owner@example.com"]}]

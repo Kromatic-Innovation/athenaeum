@@ -280,6 +280,7 @@ def test_dedupe_persons_apply_merges_and_rewrites_references_bound(tmp_path: Pat
         "dedupe",
         "persons",
         "--apply",
+        "--without-history",
         "--knowledge-root",
         str(wiki.parent),
         "--wiki-root",

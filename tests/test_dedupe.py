@@ -1378,7 +1378,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
         return DuplicatePair(
             canonical_uid="c0ffee01",
             absorbed_uid="c0ffee02",
-            match_signal="name_exact",
+            match_signal="apollo_id",
             canonical_path=str(cpath),
             absorbed_path=str(apath),
         )
@@ -1389,13 +1389,13 @@ class TestOwnerAddressGuardOnTheMergeRun:
         cpath = _write_person(
             wiki_root,
             uid="c0ffee01",
-            name="Ada Lovelace",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["ada@lovelace.example"],
         )
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada Lovelace",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1413,12 +1413,13 @@ class TestOwnerAddressGuardOnTheMergeRun:
         # operator's own mailbox — it must not travel in a report that gets
         # printed to a terminal or captured in a log.
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada Lovelace",
+            name="Ada Lovelace", apollo_id="apo-1",
             emails=["tristan@example.com", "user_tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1429,10 +1430,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
 
     def test_dry_run_reports_the_drop_without_writing(self, wiki_root: Path) -> None:
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["tristan@example.com"],
         )
         before = cpath.read_text(encoding="utf-8")
         report = merge_duplicate_persons(
@@ -1443,10 +1446,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
 
     def test_clean_run_reports_no_drops(self, wiki_root: Path) -> None:
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["b@ex.example"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["b@ex.example"],
         )
         report = merge_duplicate_persons(
             [self._pair(cpath, apath)], apply=True, owner=OWNER
@@ -1456,10 +1461,12 @@ class TestOwnerAddressGuardOnTheMergeRun:
     def test_no_owner_leaves_the_run_unchanged(self, wiki_root: Path) -> None:
         # AC4 at the run level: the default call site is byte-identical.
         cpath = _write_person(
-            wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
+            wiki_root, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["a@ex.example"],
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["tristan@example.com"],
         )
         report = merge_duplicate_persons([self._pair(cpath, apath)], apply=True)
         assert report.owner_addresses_dropped == {}
@@ -1488,6 +1495,7 @@ class TestDedupeApplyCliWiresTheOwner:
             apply=True,
             out=None,
             from_path=pairs_path,
+            without_history=True,
             wait=None,
             force=False,
         )
@@ -1499,10 +1507,12 @@ class TestDedupeApplyCliWiresTheOwner:
         wiki.mkdir(parents=True)
         (knowledge_root / "athenaeum.yaml").write_text(owner_block, encoding="utf-8")
         cpath = _write_person(
-            wiki, uid="c0ffee01", name="Ada Lovelace", emails=["ada@lovelace.example"]
+            wiki, uid="c0ffee01", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["ada@lovelace.example"],
         )
         apath = _write_person(
-            wiki, uid="c0ffee02", name="Ada Lovelace", emails=["owner@example.com"]
+            wiki, uid="c0ffee02", name="Ada Lovelace", apollo_id="apo-1",
+            emails=["owner@example.com"],
         )
         pairs_path = tmp_path / "pairs.yaml"
         pairs_path.write_text(
@@ -1511,7 +1521,7 @@ class TestDedupeApplyCliWiresTheOwner:
                     DuplicatePair(
                         canonical_uid="c0ffee01",
                         absorbed_uid="c0ffee02",
-                        match_signal="name_exact",
+                        match_signal="apollo_id",
                         canonical_path=str(cpath),
                         absorbed_path=str(apath),
                     )

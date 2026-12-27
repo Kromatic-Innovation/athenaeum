@@ -95,7 +95,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
-- `dedupe persons` marks a pair `HIGH` only when every word of one name is accounted for by the other, by the same word or by an initial; accents, titles and word order do not count. A pair whose names agree only in part, or that shares a name but has conflicting ids, is `REVIEW`, merged only when you set `approved: true` in the report. A pair with a shared id and no word in common is `WRONG_ID` and `--apply` never merges it. `--apply` checks every pair again on the pages as they are and leaves out one whose pages changed since the report. A page is no longer taken for the owner's because the owner confirmed or ruled on it (athenaeum#4427).
+- `dedupe persons` marks a pair `HIGH` only when every word of one name is accounted for by the other, by the same word or by an initial; accents, titles and word order do not count. A pair whose names agree only in part is `REVIEW`, and so is one that shares only a name when it is one word or the pages' ids, employers or addresses differ. It is merged only when you set `approved: true` in the report. A pair with a shared id and no word in common is `WRONG_ID` and `--apply` never merges it. `--apply` checks every pair again on the pages as they are and leaves out one whose pages changed since the report. A page is no longer taken for the owner's because the owner confirmed or ruled on it (athenaeum#4427).
+- `dedupe persons --apply` stops with exit 1 before it writes anything when the store has no git history, or when a page of the report is not committed as it is now, because it deletes the absorbed pages. Commit first, or pass the new `--without-history` (athenaeum#4427).
 - The nightly run now archives a merge question when fewer than two of its
   source pages exist, instead of only logging a hint; it waits until the absence
   has been seen twice, a day apart. `decisions count` and `list` stop offering

@@ -93,6 +93,12 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Path to the YAML report to apply (default: stdin). --apply only.",
     )
+    dedupe_persons.add_argument(
+        "--without-history",
+        action="store_true",
+        help="Apply although the pages cannot be read back from git history. The absorbed "
+        "pages are deleted and a value the merge does not keep is then gone. --apply only.",
+    )
     _add_lock_args(dedupe_persons)
     dedupe_persons.set_defaults(func=cmd_dedupe)
 
@@ -156,6 +162,45 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Cosine similarity cutoff (default: 0.85)",
     )
     claims_parser.set_defaults(func=cmd_claims)
+
+
+def _no_way_back(store: Any, wiki_root: Path, pairs: list[Any]) -> str | None:
+    """Why the pages of *pairs* could not be read back after a merge, or ``None``.
+
+    The merge deletes the absorbed page and names, but does not keep, a value that
+    differed. So each page of the report must be in the last commit as it is now
+    (athenaeum#4427). Anything git cannot answer counts as not committed.
+    """
+    from athenaeum.storage import HistoryError, repository
+
+    go_on = "or pass --without-history to merge without a way back"
+    repo = repository(store.directory("wiki"))
+    if repo is None:
+        return (
+            "the store has no git history, and a merge deletes the absorbed pages. "
+            f"Nothing was written. Make a copy of the store or put it under git, {go_on}."
+        )
+    pages = {
+        wiki_root / recorded  # an absolute path stays as it is
+        for pair in pairs
+        for recorded in (pair.canonical_path, pair.absorbed_path)
+        if recorded
+    }
+    existing = sorted(p for p in pages if _local_storage.probe(p).exists)
+    try:
+        # An ignored file is not reported as changed, so ask for the committed copy too.
+        unsaved = len(repo.uncommitted(existing))
+        if not unsaved:
+            unsaved = sum(repo.content_id_at(p, "HEAD") is None for p in existing)
+    except (HistoryError, ValueError):
+        unsaved = len(existing)
+    if not unsaved:
+        return None
+    return (
+        f"{unsaved} page(s) of the report are not committed as they are now, and a merge "
+        "deletes the absorbed pages. Nothing was written. Commit the store and run this "
+        f"again, {go_on}."
+    )
 
 
 @exit_when_compile_disabled("dedupe")
@@ -322,6 +367,11 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
+        if not getattr(args, "without_history", False):
+            refusal = _no_way_back(store, wiki_root, pairs)
+            if refusal is not None:
+                print(f"error: {refusal}", file=sys.stderr)
+                return 1
         gc_keys = resolve_google_contact_keys(cfg)
         # Owner is resolved on the APPLY path too, not just --find: it arms
         # the owner-address guard in the merge (issue athenaeum#1739). Without it
@@ -375,7 +425,8 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     if merge_report.fields_not_kept:
         # Names and counts: a value can be private.
         fields = ", ".join(f"{k}={n}" for k, n in sorted(merge_report.fields_not_kept.items()))
-        print(f"fields that differed, left in the merged pages' history: {fields}")
+        where = "not kept" if getattr(args, "without_history", False) else "left in git history"
+        print(f"fields that differed, {where}: {fields}")
     if merge_report.missing_canonical:
         print(
             "note: a surviving page of the report is gone, as when it was merged into a "
