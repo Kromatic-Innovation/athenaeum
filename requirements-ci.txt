@@ -52,7 +52,14 @@
 # `.lock` name the ~100 transitive pins were invisible to it. This file holds
 # only plain `name==version` lines (no hashes, `--` options or markers) so it
 # stays parseable; keep it that way when regenerating. It is the single source
-# of truth for the pinned set -- there is no second, generated export.
+# of truth for the pinned set. requirements-evals.txt and
+# requirements-release.txt (athenaeum#4404) take their versions from it and add
+# sha256 hashes; after changing a version here, run
+# `python scripts/lock_hashed_requirements.py`.
+#
+# `editables` IS KEPT BY HAND (athenaeum#4404): hatchling needs it to build an
+# editable install, but pip normally puts it in a temporary build environment,
+# so `pip freeze` never lists it. Add it back after a regen.
 #
 # EXACT-PINNED DIRECT DEPS ARE DELIBERATELY NOT DUPLICATED HERE (athenaeum#2324):
 # pyproject.toml exact-pins a couple of dev/type-check tools with `==` (`ruff`
@@ -96,6 +103,7 @@ distro==1.9.0
 dnspython==2.9.2
 docstring_parser==0.18.0
 durationpy==0.12
+editables==0.6
 email-validator==2.4.0
 exceptiongroup==1.3.2
 execnet==2.1.2
@@ -112,9 +120,11 @@ h11==0.16.0
 hatchling==1.33.0
 hf-xet==1.8.0
 httpcore==1.0.9
+httpcore2==2.18.2
 httptools==0.9.0
 httpx-sse==0.4.3
 httpx==0.29.0
+httpx2==2.18.2
 huggingface_hub==2.5.0
 idna==3.20
 importlib_metadata==10.2.0
@@ -174,6 +184,7 @@ PyPika==0.51.1
 pyproject_hooks==1.3.3
 pytest-cov==7.1.0
 pytest==9.2.0
+pytest-github-actions-annotate-failures==0.4.3
 pytest-xdist==3.8.0
 python-bitcoinlib==0.12.2
 python-dateutil==2.9.0.post0
@@ -194,8 +205,10 @@ sse-starlette==3.7.1
 starlette==1.10.0
 tenacity==9.2.1
 tokenizers==0.23.3
+tomlkit==0.15.3
 tqdm==4.70.1
 trove-classifiers==2026.9.21.13
+truststore==0.10.5
 typer==0.29.3
 typing-inspection==0.4.5
 typing_extensions==4.16.0
