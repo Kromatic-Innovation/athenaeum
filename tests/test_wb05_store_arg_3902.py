@@ -156,3 +156,31 @@ def test_staged_path_reads_any_store_of_the_root(store: Any, tmp_path: Path) -> 
     file = MemoryFile(path=tmp_path / "src" / "n.md", size_bytes=1, mtime=1.0)
     project = ProjectMemory(scope="proj", memory_dir=tmp_path / "src", files=(file,))
     assert _staged_path(store, project, file) == tmp_path / "raw" / "auto-memory" / "proj" / "n.md"
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize(
+    "function",
+    ["discover_raw_files", "EntityIndex", "build_fts5_index", "build_vector_index"],
+)
+def test_the_exported_readers_and_index_builders_refuse_a_folder(
+    tmp_path: Path, content_reader: Any, function: str, as_text: bool
+) -> None:
+    """athenaeum#4339: the call itself raises, and writes nothing."""
+    import athenaeum
+    from athenaeum import search, storage
+
+    folder: Any = str(tmp_path) if as_text else tmp_path
+    cache = tmp_path / "cache"
+    calls: dict[str, Any] = {
+        "discover_raw_files": lambda: athenaeum.discover_raw_files(folder, reader=content_reader),
+        "EntityIndex": lambda: athenaeum.EntityIndex(
+            folder, storage.PageLocator(_wiki(tmp_path), reader=content_reader)
+        ),
+        "build_fts5_index": lambda: search.build_fts5_index(folder, cache),
+        "build_vector_index": lambda: search.build_vector_index(folder, cache),
+    }
+    message = rf"{function}\(\) takes an open StorageFacade.*athenaeum\.storage\.facade_for"
+    with pytest.raises(TypeError, match=message):
+        calls[function]()
+    assert not cache.exists()

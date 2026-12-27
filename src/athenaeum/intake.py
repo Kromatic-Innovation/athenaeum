@@ -101,6 +101,7 @@ from athenaeum.models import (
     parse_refines,
     parse_superseded_by,
     parse_supersedes,
+    refuse_folder_as_store,
     render_frontmatter,
     safe_source_ref,
     slugify,
@@ -1529,6 +1530,7 @@ def discover_raw_files(
     :func:`_raise_if_raw_root_is_actually_knowledge_root`) -- the shape
     only the knowledge root, never a genuine raw root, ever has.
     """
+    refuse_folder_as_store("discover_raw_files", store)
     raw_dir = store.directory("raw", location=location)
     files: list[RawFile] = []
     raw_view = _raw_view(store, location=location)
