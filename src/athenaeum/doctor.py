@@ -2001,6 +2001,35 @@ def check_spend_limits(config: dict) -> CheckResult:
     )
 
 
+def check_trust_policy(config: dict) -> CheckResult:
+    """Report the selected trust policy, and FAIL when it cannot be loaded (athenaeum#4176).
+
+    Loading a named policy imports its package and calls its factory once; no
+    question is put to it and nothing is written.
+    """
+    from athenaeum.trust_policy import (
+        ASKED_QUESTIONS,
+        POLICY_METHODS,
+        TrustPolicyLoadError,
+        load_trust_policy,
+    )
+
+    try:
+        loaded = load_trust_policy(config)
+    except TrustPolicyLoadError as exc:
+        return CheckResult("trust_policy", "fail", str(exc), fix=exc.fix)
+    if loaded is None:
+        return CheckResult("trust_policy", "ok", "builtin: athenaeum's own rules")
+    implements = ", ".join(name for name in POLICY_METHODS if name in loaded.methods)
+    return CheckResult(
+        "trust_policy",
+        "ok",
+        f"{loaded.name}, mode {loaded.mode}, interface version {loaded.interface_version}; "
+        f"implements {implements}; "
+        f"questions this version asks: {', '.join(ASKED_QUESTIONS) or 'none'}",
+    )
+
+
 def check_placement_conflicts(config: dict) -> CheckResult:
     """FAIL when two settings place the same information in different locations.
 
@@ -2719,6 +2748,7 @@ def _checks_without_store(
             check_witness_hook_errors(config, resolved_cache_dir),
             check_removed_config_keys(config),
             check_spend_limits(config),
+            check_trust_policy(config),
             check_placement_conflicts(config),
             check_unmarked_vault_locations(config),
         ]
@@ -2971,6 +3001,7 @@ def run_checks(
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
+        check_trust_policy(config),
         check_placement_conflicts(config),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),

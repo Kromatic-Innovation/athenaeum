@@ -449,6 +449,9 @@ transcript_verify 0 foundation
 triage 7 orchestration
 triage_recommendations 4 records
 trust_graph 0 foundation
+trust_policy 2 policy
+trust_policy_conformance 2 policy
+trust_policy_settings 1 settings
 turn_context 5 recall
 type_guidance 6 routines
 uid_collision_lint 7 orchestration

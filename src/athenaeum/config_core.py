@@ -478,6 +478,7 @@ KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
         "spend",
         "storage",
         "thinking",
+        "trust_policy",
         "vector",
     }
 )

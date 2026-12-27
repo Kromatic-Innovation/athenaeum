@@ -195,6 +195,7 @@ from athenaeum.trust_graph import (
     SourceTrustEdge,
     compare_sources,
 )
+from athenaeum.trust_policy_settings import resolve_trust_policy_mode
 
 log = logging.getLogger(__name__)
 
@@ -5220,6 +5221,9 @@ def run_correction_phase(
     # gate `process_correction_record` already applies per record.
     if resolve_source_trust_enabled(config):
         resolve_source_trust_edges(config)
+    # athenaeum#4176: no policy is asked yet, so `trust_policy.mode: active` raises
+    # here, before any write, instead of being silently ignored.
+    resolve_trust_policy_mode(config)
 
     summary: dict[str, Any] = {
         "batches_processed": 0,

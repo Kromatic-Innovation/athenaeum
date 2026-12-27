@@ -6,7 +6,7 @@ This page is GENERATED from `src/athenaeum/config.py` by `scripts/gen_config_ref
 python scripts/gen_config_reference.py
 ```
 
-Every `resolve_*` function in `athenaeum.config` appears below, grouped by the top-level `athenaeum.yaml` section it reads (or under **Other** when it reads no yaml key of its own). `athenaeum.yaml` lives at the knowledge root (`<knowledge_root>/athenaeum.yaml`, default `~/knowledge/athenaeum.yaml`). An em dash (—) means that layer does not exist for a given knob.
+Every `resolve_*` function in `athenaeum.config` and the settings modules beside it appears below, grouped by the top-level `athenaeum.yaml` section it reads (or under **Other** when it reads no yaml key of its own). `athenaeum.yaml` lives at the knowledge root (`<knowledge_root>/athenaeum.yaml`, default `~/knowledge/athenaeum.yaml`). An em dash (—) means that layer does not exist for a given knob.
 
 Defaults were captured by actually invoking each resolver with no config and no `ATHENAEUM_*` environment variables set, except for a small, explicit set of resolvers whose signature takes a required non-config argument (a model knob, a decay bucket, a recall backend) or whose return value is a filesystem path relative to a knowledge root — those are hand-annotated because invoking them generically would either be meaningless (no single "the" default) or bake this generator's own machine into a committed file.
 
@@ -6634,6 +6634,60 @@ in both ``storage.routes`` and ``storage.mapping``, an unknown ``to``, a
 field rule whose target is not sensitive, a ``to`` of several names)
 and each raises ``StorageConfigError``. Records already on disk are read
 through a rule without being moved.
+
+## `trust_policy`
+
+### `resolve_trust_policy_mode`
+
+- **YAML path:** `trust_policy.mode`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `'shadow'`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``trust_policy.mode``: what athenaeum does with a policy's answers.
+
+``shadow``, the default, is the only value this version accepts for a named
+policy: athenaeum's own rules decide. ``active``, and any value that is not
+known, raise ``ValueError``. This version does not ask a policy yet, so it
+refuses ``active`` instead of ignoring it.
+
+The key is not read when the provider is ``builtin``.
+
+### `resolve_trust_policy_options`
+
+- **YAML path:** `trust_policy.options`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `{}`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``trust_policy.options``: the settings of the selected policy.
+
+athenaeum hands the mapping to the policy's factory and does not interpret
+it. The factory gets a copy, so a policy that changes it changes nothing in
+the configuration. An absent or blank key means no options. A value that is
+not a mapping raises ``ValueError``.
+
+The key is not read when the provider is ``builtin``.
+
+### `resolve_trust_policy_provider`
+
+- **YAML path:** `trust_policy.provider`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `'builtin'`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``trust_policy.provider``: which trust policy is selected.
+
+``builtin`` means athenaeum's own rules, and nothing is asked. Any other
+value is the name of an installed entry point in the group
+``athenaeum.trust_policies``. The setting can only name a policy that is
+already installed: a module path, a file path or a command is not accepted.
+
+An absent section or key means ``builtin``. A section that is not a mapping,
+or a value that is not a non-empty string, raises ``ValueError``.
 
 ## `vector`
 

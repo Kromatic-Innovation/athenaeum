@@ -5147,6 +5147,95 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
         assert "500" not in page.read_text(encoding="utf-8")
 
 
+class TestTrustPolicyModeIsReadBeforeAnyWrite:
+    """athenaeum#4176: no policy is asked yet, so `trust_policy.mode: active`
+    stops the phase before it writes; `builtin` and `shadow` change nothing."""
+
+    def _run(self, root: Path, section: Any, content_reader, open_test_store: Any) -> Any:
+        page = _write_page(
+            root / "wiki",
+            "p.md",
+            {
+                "uid": "person-a",
+                "type": "person",
+                "name": "A",
+                "revenue": "100",
+                "source": "api:govdb",
+            },
+        )
+        raw = root / "raw" / "govdb-feed"
+        raw.mkdir(parents=True)
+        (raw / "20260806T030000Z-1a2b3c4d.jsonl").write_text(
+            _corrections_batch(
+                {"record": "correction", "target": {"uid": "person-a"}, "value": "500"},
+                submitter="govdb-feed",
+                defaults={
+                    "op": "set",
+                    "field": "revenue",
+                    "source": "user:self-report",
+                    "observed_at": "2026-08-06T00:00:00Z",
+                },
+            )
+        )
+        config = _fields_config(revenue={"shape": "scalar", "writers": ["govdb-feed"]})
+        if section is not None:
+            config = {**config, "trust_policy": section}
+
+        def files() -> dict[str, bytes]:
+            return {
+                str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()
+            }
+
+        before = files()
+        raised = None
+        summary = None
+        try:
+            summary = run_correction_phase(
+                raw_store=open_test_store.for_directory(root / "raw").store,
+                wiki_store=open_test_store.for_directory(root / "wiki").store,
+                knowledge_store=open_test_store(root),
+                index=wiki_index(root / "wiki", reader=content_reader),
+                config=config,
+                escalate_one=lambda result, outcome: True,
+            )
+        except ValueError as exc:
+            raised = exc
+        return summary, raised, before, files(), page.read_text(encoding="utf-8")
+
+    def test_active_stops_the_phase_and_writes_nothing(
+        self, tmp_path: Path, content_reader, open_test_store: Any
+    ) -> None:
+        section = {"provider": "acme", "mode": "active"}
+        _, raised, before, after, _ = self._run(tmp_path, section, content_reader, open_test_store)
+        assert "trust_policy.mode 'active'" in str(raised)
+        # No page, no ledger line, no registry: the same files, byte for byte.
+        assert after == before
+
+    @pytest.mark.parametrize("section", [{"provider": "builtin"}, {"provider": "acme"}])
+    def test_builtin_and_shadow_change_nothing_and_load_nothing(
+        self,
+        tmp_path: Path,
+        content_reader,
+        open_test_store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        section: dict,
+    ) -> None:
+        import athenaeum.trust_policy as trust_policy
+
+        def _unexpected(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("no trust policy is loaded by a run")
+
+        monkeypatch.setattr(trust_policy, "_entry_points", _unexpected)
+        monkeypatch.setattr(trust_policy, "load_trust_policy", _unexpected)
+        plain = self._run(tmp_path / "plain", None, content_reader, open_test_store)
+        named = self._run(tmp_path / "named", section, content_reader, open_test_store)
+        assert plain[1] is None and named[1] is None
+        assert plain[0] == named[0]
+        assert plain[0]["dispositions"] == {"applied": 1}
+        assert plain[4] == named[4]
+        assert "500" in named[4]
+
+
 class TestTrustDryRunReport:
     """The dry-run report: read-only, works with the flag off, lists
     would-flip verdicts with their edges."""

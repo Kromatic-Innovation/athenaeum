@@ -31,6 +31,7 @@ across a minor.
 | Config keys | [Configuration reference](../reference/configuration.md) | Generated from the `resolve_*` functions. Keys that have no effect are removed rather than deprecated. |
 | MCP tool names and schemas | [The MCP surface](../modules/mcp.md) | The tool list and argument shapes are documented there. A tool or argument can change in a minor release, so pin a version if a client depends on a schema. |
 | On-disk file formats (raw intake, wiki frontmatter, run artifacts) | [Data formats](../reference/data-formats.md) | Existing knowledge directories are read by later releases; what a release does to an existing wiki is described in [Upgrading](upgrading.md). |
+| Trust-policy interface | [Trust policy](../extending/trust-policy.md) | The question and answer shapes a policy package is written against. A change that is not additive raises `INTERFACE_VERSION` and is announced in the CHANGELOG. |
 | Exit codes and environment variables | [Exit codes](../reference/exit-codes.md), [Environment variables](../reference/environment.md) | Documented; changes are announced in the CHANGELOG. |
 
 ## Experimental surfaces

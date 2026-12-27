@@ -547,6 +547,7 @@ class TestLayeringAndNoCallers:
         ``DOMAIN TRUST OVERRIDES`` rendering. Both are now expected
         alongside the existing lazy, function-local import in
         `merge_settings.py` (moved out of `config.py` by athenaeum#3340).
+        `trust_policy.py` (athenaeum#4176) reads only the relation names.
         This test's job is unchanged: catch an UNEXPECTED new importer,
         not merely count mentions."""
         src_dir = Path(__file__).resolve().parents[1] / "src" / "athenaeum"
@@ -555,7 +556,12 @@ class TestLayeringAndNoCallers:
             for path in src_dir.glob("*.py")
             if path.name != "trust_graph.py" and "trust_graph" in path.read_text()
         )
-        assert importers == ["corrections.py", "merge_settings.py", "resolutions.py"]
+        assert importers == [
+            "corrections.py",
+            "merge_settings.py",
+            "resolutions.py",
+            "trust_policy.py",
+        ]
 
 
 # ---------------------------------------------------------------------------
