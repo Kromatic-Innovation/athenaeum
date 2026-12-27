@@ -305,7 +305,7 @@ class _Forwarder(BaseHTTPRequestHandler):
         if chunked:
             self.send_header("Transfer-Encoding", "chunked")
         elif has_body:
-            self.send_header("Content-Length", length or "0")
+            self.send_header("Content-Length", _header(length or "0"))
         self.end_headers()
         if not has_body:
             return
