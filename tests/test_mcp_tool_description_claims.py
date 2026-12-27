@@ -97,6 +97,41 @@ def test_only_the_items_own_verdict_confirms(
     assert [r["overturned"] for r in reviews] == [overturned]
 
 
+@pytest.mark.parametrize(
+    ("kind", "closes"), [(None, True), ("human", True), ("agent", False), ("unknown", False)]
+)
+def test_only_a_persons_answer_closes_an_audit_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str | None, closes: bool
+) -> None:
+    from athenaeum.calibration import read_calibration_ledger, sample_tier_decision
+
+    monkeypatch.setenv("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", "1")
+    root = _root(tmp_path)
+    with scratch_store(root) as store:
+        item = sample_tier_decision(
+            store,
+            tier="T2",
+            verdict="approve",
+            proposal_id="p1",
+            reason="calibration check",
+            config={"librarian": {"audit_sample_rate_t2_approvals": 1.0}},
+        )
+    assert item is not None
+    server = create_server(facade_for(root))
+    text = _text(_tools(server)["review_audit_item"], "answerer")
+    assert "is only a recommendation: the item stays open for a person" in text
+    assert "Left out, the answer counts as a person's" in text
+
+    answerer = None if kind is None else {"id": "someone", "kind": kind}
+    result = asyncio.run(server.get_tool("review_audit_item")).fn(
+        item["id"], "approve", answerer=answerer
+    )
+
+    assert result["ok"] is True
+    ledger = read_calibration_ledger(facade_for(root))
+    assert any(r.get("kind") == "review" for r in ledger) is closes
+
+
 @pytest.mark.parametrize(("backend", "found"), [("fts5", True), ("keyword", False)])
 def test_remembered_note_before_compile(tmp_path: Path, backend: str, found: bool) -> None:
     (tmp_path / "k").mkdir()

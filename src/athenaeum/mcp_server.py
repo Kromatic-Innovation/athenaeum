@@ -6835,7 +6835,8 @@ def create_server(
                 on an authority-routed one.
             answerer: ``{"id": str, "kind": "human" | "agent" | "unknown"}``
                 -- who decided. An ``agent`` or ``unknown`` answer is only a
-                recommendation: the item stays open for a person.
+                recommendation: the item stays open for a person. Left out, the
+                answer counts as a person's.
             channel: ``{"host", "surface", "adapter", "adapter_version"}``
                 -- where the answer was given, e.g. ``{"host":
                 "claude-code", "surface": "question-ui"}``. Keys left out
