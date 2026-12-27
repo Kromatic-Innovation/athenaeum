@@ -2269,9 +2269,13 @@ class TestRunIntegration:
         from athenaeum.pending_merges import render_block
 
         root = self._seed_knowledge_root(tmp_path)
+        # The pages exist: a question short of pages is archived (athenaeum#4393).
+        pages = [root / "wiki" / f"src-{i}.md" for i in range(9)]
+        for page in pages:
+            page.write_text(f"---\nname: {page.stem}\n---\nNote.\n", encoding="utf-8")
         over_cap = render_block(
             merge_target_name="merge-workflow-pattern",
-            sources=[f"/k/src-{i}.md" for i in range(9)],  # over the cap of 5
+            sources=[str(p) for p in pages],  # over the cap of 5
             rationale="chained",
             draft_merged_body="draft",
             confidence=0.3,
