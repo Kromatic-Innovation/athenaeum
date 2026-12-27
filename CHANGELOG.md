@@ -107,8 +107,8 @@ For most users:
   `compare`. The other two in the interface are not asked yet.
 - Breaking for installs: the `mcp` extra needs `mcp>=2.2.0` and
   `fastmcp>=4.1.0`, and the `dev` and `bench` extras need `pytest>=9.0.3`
-  (step 2). No command or flag is removed, and nothing in
-  `athenaeum.__all__` changes.
+  (step 2). No command or flag is removed. `athenaeum.__all__` is
+  unchanged; `ingest` gains an optional `before_compile` argument.
 - Behaviour changes: `athenaeum serve --transport http` closes a session after
   30 minutes without a request; the nightly run archives a merge question whose
   pages are gone; `athenaeum doctor` fails when `wiki/` is a link, which `run`
