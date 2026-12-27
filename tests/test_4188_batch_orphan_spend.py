@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import batch, batch_state, librarian, spend
+from athenaeum import batch, batch_state, batch_transport, librarian, spend
 from tests.test_batch_deadline_4159 import (
     _cache,
     _raws,
@@ -52,7 +52,7 @@ def _quick_polls(monkeypatch: pytest.MonkeyPatch, *, timeout: float | None = Non
     monkeypatch.setitem(batch.process_batch_run.__kwdefaults__, "sleep", lambda s: None)
     monkeypatch.setitem(batch.collect_pending_batches.__kwdefaults__, "sleep", lambda s: None)
     if timeout is not None:
-        monkeypatch.setitem(batch.execute_batch.__kwdefaults__, "timeout", timeout)
+        monkeypatch.setitem(batch_transport.execute_batch.__kwdefaults__, "timeout", timeout)
 
 
 def _ledger() -> list[dict[str, Any]]:

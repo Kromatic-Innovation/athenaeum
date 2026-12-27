@@ -2,6 +2,7 @@
 _cmd_recovery_yield
 batch
 batch_state
+batch_transport
 killswitch
 recovery_yield
 run_summary_log

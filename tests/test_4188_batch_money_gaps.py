@@ -160,7 +160,7 @@ def test_a_sigterm_while_a_batch_is_being_booked_books_it_once(
     def interrupted(self: TokenUsage, *args: Any, **kwargs: Any) -> None:
         real(self, *args, **kwargs)
         booking = sys._getframe(2).f_code.co_name == "book_batch"
-        if booking and sys._getframe(3).f_code.co_name == "_book_batch" and not fired:
+        if booking and sys._getframe(3).f_code.co_name == "book_batch" and not fired:
             fired.append(1)
             os.kill(os.getpid(), signal.SIGTERM)
 
