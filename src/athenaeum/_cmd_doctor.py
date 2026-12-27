@@ -126,7 +126,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 )
             else:
                 options["fix"] = f"repair the git repository at {knowledge_root}"
-        results = doctor._checks_without_store(str(exc), config, **options)
+        results = doctor._checks_without_store(
+            str(exc), config, wiki_folder=knowledge_root / "wiki", **options
+        )
     else:
         results = doctor.run_checks(store, scan=bool(getattr(args, "scan", False)), **options)
     print(doctor.format_report(results))

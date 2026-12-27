@@ -12,10 +12,10 @@ cycle. ``_cmd_drain`` was the only ``_cmd_*`` module reaching back into ``cli``
 restores ``_cmd_drain`` to.
 
 Layering: L5 presentation-support leaf. Imports only stdlib plus
-:mod:`athenaeum.config` and :mod:`athenaeum.storage.runlock` (both low, neither imports
-``cli`` or any ``_cmd_*`` module back). ``cli.py`` re-exports these names, so its
-own internal call sites (``_add_lock_args(run_parser)`` etc.) keep working
-unchanged.
+:mod:`athenaeum.config`, :mod:`athenaeum.layout_migrate` and
+:mod:`athenaeum.storage.runlock` (all lower, none imports ``cli`` or any
+``_cmd_*`` module back). ``cli.py`` re-exports these names, so its own internal
+call sites (``_add_lock_args(run_parser)`` etc.) keep working unchanged.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.layout_migrate import link_target, linked_wiki_message
 from athenaeum.storage import local
 
 #: Where a help string points a reader for a document that is not in the
@@ -117,7 +118,7 @@ def _refuse_external_wiki_root(
         "One store owns one wiki: pass a --wiki-root inside the knowledge root, or omit "
         "it to use <knowledge-root>/wiki."
     )
-    target = _link_target(wiki_arg)
+    target = link_target(wiki_arg)
     if target is not None:
         advice = f"{wiki_arg} is a link to {target}. {advice}"
     return _refuse_outside_store(command, "--wiki-root", wiki_arg, store_arg, advice)
@@ -136,25 +137,16 @@ def absolute_knowledge_root(args: argparse.Namespace) -> None:
             setattr(args, attr, given.expanduser().absolute())
 
 
-def _link_target(folder: Path) -> Path | None:
-    """Where *folder* leads when it is itself a link, else ``None``."""
-    try:
-        probed = local.probe(Path(folder).expanduser())
-    except RuntimeError:  # a link loop, which Python before 3.13 raises on
-        return None
-    return probed.resolved if probed.is_symlink else None
-
-
 def linked_wiki_refused(command: str, folder: Path) -> bool:
     """Whether the wiki *folder* a command would compile into is a link, after printing why.
 
     For the default ``wiki/``, which no ``--wiki-root`` names: it is refused up front, as
     a linked ``--wiki-root`` is, because the files backend would refuse it part way through.
     """
-    target = _link_target(folder)
-    if target is None:
+    reason = linked_wiki_message(folder)
+    if reason is None:
         return False
-    print(f"error: `{command}`: {_link_refusal(folder, target)}", file=sys.stderr)
+    print(f"error: `{command}`: {reason}", file=sys.stderr)
     return True
 
 
@@ -187,26 +179,19 @@ def wiki_root_location(command: str, store: storage.StorageFacade, folder: Path)
     (athenaeum#3919). Any other folder prints why and gives ``None``. Call it right after
     the store opens, before any work.
     """
-    target = _link_target(folder)
+    linked = linked_wiki_message(folder)
     try:
         location = storage.location_of(store, Path(folder).expanduser(), "wiki")
     except TypeError as exc:
-        why = str(exc) if target is None else _link_refusal(folder, target)
+        why = linked or str(exc)
     else:
         # The store's own wiki/ is never reached through a link: the files backend
         # refuses one part way through a command.
-        if target is None or location != storage.DEFAULT_ADAPTER_NAME:
+        if linked is None or location != storage.DEFAULT_ADAPTER_NAME:
             return location
-        why = _link_refusal(folder, target)
+        why = linked
     print(f"error: `{command}` --wiki-root: {why}", file=sys.stderr)
     return None
-
-
-def _link_refusal(folder: Path, target: Path) -> str:
-    return (
-        f"{folder} is a link to {target}. A linked wiki folder is not accepted: make it a "
-        "real folder."
-    )
 
 
 class RawRootOutsideStore(ValueError):
