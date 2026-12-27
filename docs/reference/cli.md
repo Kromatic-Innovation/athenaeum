@@ -938,6 +938,7 @@ Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id,
 | `--out` | — | — | Path to write the YAML report (default: stdout). --find only. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki, else ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
+| `--without-history` | off (flag absent) | — | Apply although the pages cannot be read back from git history. The absorbed pages are deleted and a value the merge does not keep is then gone. --apply only. |
 
 ## `athenaeum dedupe wiki-pages`
 

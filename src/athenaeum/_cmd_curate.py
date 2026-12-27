@@ -164,28 +164,21 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
     claims_parser.set_defaults(func=cmd_claims)
 
 
-def _no_way_back(store: Any, wiki_root: Path, pairs: list[Any]) -> str | None:
-    """Why the pages of *pairs* could not be read back after a merge, or ``None``.
+def _no_way_back(repo: Any, pages: set[Path]) -> str | None:
+    """Why *pages* could not be read back from *repo* after a merge, or ``None``.
 
     The merge deletes the absorbed page and names, but does not keep, a value that
     differed. So each page of the report must be in the last commit as it is now
     (athenaeum#4427). Anything git cannot answer counts as not committed.
     """
-    from athenaeum.storage import HistoryError, repository
+    from athenaeum.storage import HistoryError
 
     go_on = "or pass --without-history to merge without a way back"
-    repo = repository(store.directory("wiki"))
     if repo is None:
         return (
             "the store has no git history, and a merge deletes the absorbed pages. "
             f"Nothing was written. Make a copy of the store or put it under git, {go_on}."
         )
-    pages = {
-        wiki_root / recorded  # an absolute path stays as it is
-        for pair in pairs
-        for recorded in (pair.canonical_path, pair.absorbed_path)
-        if recorded
-    }
     existing = sorted(p for p in pages if _local_storage.probe(p).exists)
     try:
         # An ignored file is not reported as changed, so ask for the committed copy too.
@@ -368,7 +361,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         return lock
     try:
         if not getattr(args, "without_history", False):
-            refusal = _no_way_back(store, wiki_root, pairs)
+            pages = {
+                wiki_root / recorded  # an absolute path stays as it is
+                for pair in pairs
+                for recorded in (pair.canonical_path, pair.absorbed_path)
+                if recorded
+            }
+            refusal = _no_way_back(store.repository(store.location_for(None)), pages)
             if refusal is not None:
                 print(f"error: {refusal}", file=sys.stderr)
                 return 1

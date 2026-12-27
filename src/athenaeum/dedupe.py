@@ -1946,13 +1946,13 @@ def _merged_uids(path: Path) -> tuple[str, set[str]] | None:
     return str(meta.get("uid") or ""), {str(u) for u in listed(meta.get("merged_from"))}
 
 
-def _survivors(wiki_dir: Path) -> dict[str, tuple[str, Path]]:
+def _survivors(wiki_view: storage.DirView) -> dict[str, tuple[str, Path]]:
     """Every merged uid of the wiki, with the uid and path of the page that holds it now."""
     out: dict[str, tuple[str, Path]] = {}
-    if not local.probe(wiki_dir).is_dir:
+    if not local.probe(wiki_view.root).is_dir:
         return out
-    for found in dir_view(wiki_dir).files.list(recursive=False, pattern="*.md"):
-        path = wiki_dir / found.key.name
+    for found in wiki_view.files.list(recursive=False, pattern="*.md"):
+        path = wiki_view.root / found.key.name
         holder = None if path.name.startswith("_") else _merged_uids(path)
         if holder is not None and holder[0]:
             for uid in holder[1]:
@@ -2205,7 +2205,7 @@ def merge_duplicate_persons(
                     continue
         # The page that took it in was itself merged, in this report or since.
         if survivors is None:
-            survivors = _survivors(cpath.parent if wiki_path is None else wiki_path)
+            survivors = _survivors(dir_view(cpath.parent if wiki_path is None else wiki_path))
         if pair.absorbed_uid in survivors:
             uid, path = survivors[pair.absorbed_uid]
             report.already_merged += 1
