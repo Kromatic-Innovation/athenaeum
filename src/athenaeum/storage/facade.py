@@ -689,6 +689,7 @@ def open_store(
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
         _describe(store, config, Path(os.path.abspath(root)), options)
+        _warn_if_memory_ended(store)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -961,14 +962,78 @@ def _memory_backend(name: str, root: Path) -> Backend:
     """
     for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial):
         for location, text in facade._view_roots:
-            if location.name != name or location.root is not None:
-                continue
-            try:
-                if _paths.names_within(root, [text])[0] == []:
-                    return location.backend
-            except _paths.PathRefused:
-                continue
+            if location.name == name and location.root is None and _is_at(root, text):
+                return location.backend
     return MemoryBackend()
+
+
+@dataclass(eq=False)
+class _MemoryRoot:
+    """The last memory backend a root had: the backend while it lives, then its end."""
+
+    name: str  # the location
+    root: str  # absolute text
+    backend: weakref.ref[MemoryBackend]
+    #: Set when the backend is gone: whether it held data at that point.
+    held: bool = False
+
+    def ended(self, held: bool) -> None:
+        self.held = held  # from a garbage collection: takes no lock
+
+    def lost(self) -> bool:
+        """Whether a store opened now, on a backend of its own, misses data."""
+        backend = self.backend()  # still alive when only its closed store is held
+        return self.held if backend is None else backend.holds_data(ignoring=_BOOKKEEPING)
+
+
+#: Namespaces that hold only a backend's own leases and journals, never a user's data.
+_BOOKKEEPING = (_lease.JOURNAL,)
+
+#: One entry for each root that has a memory backend, or had one that ended with data.
+_MEMORY_ROOTS: list[_MemoryRoot] = []
+_MEMORY_ROOTS_LOCK = threading.Lock()
+
+
+def _warn_if_memory_ended(store: StorageFacade) -> None:
+    """Log one warning when *store* starts empty on a root whose memory store held data.
+
+    A memory location's content ends with the last store open on its root
+    (:func:`_memory_backend`). The next store to open the root would otherwise find
+    nothing there without a word (athenaeum#4288).
+    """
+    lost: list[str] = []
+    with _MEMORY_ROOTS_LOCK:
+        for location, text in store._view_roots:
+            backend = location.backend
+            if not isinstance(backend, MemoryBackend):
+                continue
+            earlier = [r for r in _MEMORY_ROOTS if r.name == location.name and _is_at(text, r.root)]
+            if any(r.backend() is backend for r in earlier):
+                continue  # shared with a live store: nothing ended
+            if any(r.lost() for r in earlier):
+                lost.append(location.name)
+            entry = _MemoryRoot(location.name, text, weakref.ref(backend))
+            backend.when_ended(entry.ended, ignoring=_BOOKKEEPING)
+            _MEMORY_ROOTS[:] = [
+                r
+                for r in _MEMORY_ROOTS
+                if r not in earlier and (r.held or r.backend() is not None)
+            ] + [entry]
+    if lost:
+        _log.warning(
+            "the store at %s is kept in memory and starts empty: an earlier store there "
+            "held data, which ended with it (locations: %s)",
+            os.path.abspath(store._knowledge_root),
+            ", ".join(sorted(lost)),
+        )
+
+
+def _is_at(root: str | os.PathLike[str], text: str) -> bool:
+    """Whether *root* is the directory *text* names, by identity, any spelling of it."""
+    try:
+        return _paths.names_within(root, [text])[0] == []
+    except _paths.PathRefused:
+        return False
 
 
 def _in_memory(path: str | os.PathLike[str]) -> tuple[StorageFacade, _Location, str] | None:
