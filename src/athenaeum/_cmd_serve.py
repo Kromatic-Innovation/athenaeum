@@ -800,6 +800,13 @@ def _serve(args: argparse.Namespace) -> int:
         cache_dir=cache_dir,
         records=not pinned_off,
     )
+    if transport == "http":
+        # athenaeum#4410: an update under a server that runs for days cannot reach it.
+        # Not on stdio: a client starts one server per session, and the load would
+        # cost each of them about 145 MB.
+        from athenaeum.preload import start_loading
+
+        start_loading()
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL

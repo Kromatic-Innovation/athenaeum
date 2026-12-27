@@ -43,9 +43,16 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # tool from FakeLLMClient (which never touches the network). Imported here,
 # rather than reimplemented, so there is exactly one implementation.
 # (`ci_sharding` is the CI shard partition used by the hooks below.)
+from athenaeum import preload
 from tests import ci_sharding, ledger_opens
 from tests.evals.harness import RecordingClient  # noqa: F401
 from tests.storage_wave.seam import facade_io_counts  # noqa: F401  (athenaeum#3602)
+
+# athenaeum#4410: `run`, `ingest` and `serve` load every module of the package once per
+# process. In the suite that would import modules while a test has others patched, and
+# they would keep the patched names for the rest of the session. Marked as done here;
+# tests/test_preload_4410.py runs the real thing in processes of its own.
+preload._loaded = True
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

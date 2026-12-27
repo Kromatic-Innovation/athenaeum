@@ -689,6 +689,7 @@ wb03-pii-attribution,tests/test_pii_verdicts.py
 wx-shared,tests/test_pin_parity_ci_wiring.py
 wb27-cli-ledgers,tests/test_policy_pack_edit_proposals.py
 wb07-decisions-verdicts,tests/test_precedence.py
+wb07-decisions-verdicts,tests/test_preload_4410.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
 wx-shared,tests/test_privacy_seam_inventory.py

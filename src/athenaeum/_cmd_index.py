@@ -1147,8 +1147,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         ):
             clock["started_monotonic"] = started
             run_limit.clear()  # counted from the tick's start, answers included
+        # athenaeum#4410: a compile is not reached by an update that lands during it.
+        # ``ingest`` calls it once it knows there is one; a targeted compile always is.
+        from athenaeum.preload import load_own_modules
+
+        if raw_targets is not None:
+            load_own_modules()
         result = ingest(
             **clock,
+            before_compile=load_own_modules,
             poll_due=trigger_reason == "batch-poll",
             store=store,
             incremental=incremental,
@@ -1488,6 +1495,10 @@ def _apply_answers(
     before = _answers_to_apply(target, cache_dir)
     if not _answer_pass_due(before, every_time=every_time, hold_paid=hold_paid):
         return None
+    # athenaeum#4410: this pass can take minutes, and comes before the compile.
+    from athenaeum.preload import load_own_modules
+
+    load_own_modules()
     # A pass leaves alone what an earlier one dealt with: a block while that one
     # ran out of time or this one is only for new answers, an answer file until
     # the daily retry of everything. So a limited pass always gets on.
