@@ -235,8 +235,9 @@ Use the full path to the console script if the venv that installed
 
 Every hook and the index build must see the same `ATHENAEUM_CACHE_DIR` and
 knowledge folder. The index records which wiki folder it was built from: a
-prompt is not answered from the index of another folder, and the next build
-replaces it. The
+prompt is not answered from an index that records another folder, and the next
+build replaces it. An index built by an earlier version records no folder: it
+still answers prompts until the next session start rebuilds it. The
 [Claude Code plugin](../../examples/claude-code-plugin/README.md#which-folders-the-hooks-use)
 also passes its `knowledgePath` option to every hook; a folder set there wins
 over `KNOWLEDGE_ROOT`.

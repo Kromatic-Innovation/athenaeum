@@ -1395,7 +1395,10 @@ def _index_present(cache_dir: Path) -> bool:
 
 
 def _wiki_source(wiki_res: storage.Resolved) -> str:
-    """The wiki folder an index built from *wiki_res* records (athenaeum#4389)."""
+    """The wiki folder an index built from *wiki_res* records (athenaeum#4389).
+
+    Only the folder's name is kept, to tell two stores' indexes apart; pages are still
+    read through the store. A location alone names a role, the same for every store."""
     folder = wiki_res.store.directory("wiki", location=wiki_res.location)
     return str(local.probe(folder).resolved)
 

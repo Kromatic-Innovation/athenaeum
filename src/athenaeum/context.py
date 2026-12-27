@@ -406,7 +406,10 @@ def _open_ro(cache_dir: Path) -> sqlite3.Connection:
 
 def _wiki_folder(store: StorageFacade | None) -> str | None:
     """The wiki folder this turn reads, as the index builders name it, or ``None``
-    when no store is given (athenaeum#4389)."""
+    when no store is given (athenaeum#4389).
+
+    The path is compared as a name and no page is read through it, so this asks the
+    store for its folder: no record or location object carries that name."""
     if store is None:
         return None
     named = os.environ.get("KNOWLEDGE_WIKI_PATH")
@@ -1436,7 +1439,9 @@ def build_context(
     conn: sqlite3.Connection | None = None
     schema: _Schema | None = None
 
-    # athenaeum#4389: an index built from another wiki folder answers nothing.
+    # athenaeum#4389: an index that records another wiki folder answers nothing. One
+    # from an earlier version records none and still answers, so that recall does not
+    # stop on upgrade; the next session start replaces it.
     wiki = _wiki_folder(store)
 
     if terms and index_present:

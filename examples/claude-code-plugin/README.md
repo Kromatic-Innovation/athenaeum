@@ -338,8 +338,10 @@ move any `config.env` you wrote yourself. The old index is left where it is and
 is not read; you may delete it.
 
 The index records which knowledge folder it was built from. A prompt is not
-answered from the index of another folder, and the next session start
-replaces it.
+answered from an index that records another folder, and the next session start
+replaces it. An index built by an earlier version records no folder, so it
+still answers prompts until the next session start replaces it. After you
+upgrade or change `knowledgePath`, start a new session.
 
 ## Setting up the knowledge store
 

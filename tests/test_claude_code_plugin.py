@@ -2130,6 +2130,8 @@ def test_an_index_of_another_folder_is_replaced_at_session_start(
     else:  # an earlier version's index records no folder
         with sqlite3.connect(install.cache / "wiki-index.db") as conn:
             conn.execute("DROP TABLE index_source")
+        # Its folder is unknown, so it answers until the next session start.
+        assert _OTHER_NAME in _prompt_context(install, "s2")
 
     _session_start(install)
 
