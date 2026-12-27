@@ -911,6 +911,9 @@ def write_decision_answer(
 
     Raises:
         AnswerRecordInvalid: a section 4 field does not fit. Checked first.
+        AuditVerdictRefused: *decision_type* is ``"audit"``, the item is an
+            agent-triage audit and *verdict* is neither ``confirm`` nor
+            ``overturn``.
         CoordinateAnswerRefused: *decision_type* is ``"coordinate"`` and
             *verdict* fails validation. Never raised for any other
             *decision_type*, and never after this point (nothing below
@@ -923,6 +926,8 @@ def write_decision_answer(
         evidence=evidence,
     )
     raw_dir = store.directory("raw")
+    if decision_type == "audit":
+        _refuse_triage_verdict(store, decision_id, verdict, location=location)
     if decision_type == "coordinate":
         pending_path = store.directory("wiki", location=location) / "_pending_questions.md"
         error_code, message, _plan = validate_coordinate_answer(
@@ -969,6 +974,28 @@ def write_decision_answer(
         except storage.ConflictError:
             candidate = answers_dir / f"{stem}-{counter}.md"
     raise storage.ConflictError(f"no free decision-answer file name under {answers_dir}")
+
+
+def _refuse_triage_verdict(
+    store: StorageFacade, decision_id: str, verdict: str, *, location: str | None
+) -> None:
+    """Raise, before a file is written, on a triage audit answer that is
+    neither ``confirm`` nor ``overturn`` (athenaeum#4358). The applier checks
+    again, for a file that arrived another way."""
+    from athenaeum.calibration import (
+        AUDIT_KIND,
+        TRIAGE_TIER_NAME,
+        read_calibration_ledger,
+        triage_review_word,
+    )
+
+    if any(
+        r.get("kind") == AUDIT_KIND
+        and str(r.get("id")) == decision_id
+        and r.get("tier") == TRIAGE_TIER_NAME
+        for r in read_calibration_ledger(store, location=location)
+    ):
+        triage_review_word(verdict)
 
 
 # ---------------------------------------------------------------------------
@@ -2184,7 +2211,7 @@ def _apply_audit_answer(
     location: str | None = None,
     config: dict | None = None,
 ) -> DecisionAnswerOutcome:
-    from athenaeum.calibration import recommendation_recorded
+    from athenaeum.calibration import AuditVerdictRefused, recommendation_recorded
     from athenaeum.pii_attribution import review_sampled_audit
 
     recommender = "" if _from_a_person(answer) else _decided_by(answer, "")
@@ -2213,7 +2240,10 @@ def _apply_audit_answer(
         )
     except ValueError as exc:
         msg = str(exc)
-        error_code = "already_resolved" if "already reviewed" in msg else "id_not_found"
+        if isinstance(exc, AuditVerdictRefused):
+            error_code = exc.error_code
+        else:
+            error_code = "already_resolved" if "already reviewed" in msg else "id_not_found"
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,

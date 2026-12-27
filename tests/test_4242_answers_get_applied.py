@@ -129,7 +129,7 @@ def test_the_resubmitted_note_says_who_answered(
 @pytest.mark.parametrize(
     ("answer", "body", "why"),
     [
-        ("The rockets one.", "", "stored no text"),
+        ("dismiss", "", "asks for no change"),
         ("keep_a", PASSAGES, "means nothing without it"),
     ],
 )

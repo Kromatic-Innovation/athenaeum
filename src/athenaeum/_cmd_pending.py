@@ -871,8 +871,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     annotation fallback is used instead.
 
     Issue athenaeum#1446: ``--quiet``/``-q`` suppresses the per-malformed-block
-    noise (``_parse_block``'s ``[warn] ... malformed header`` print, plus the
-    ``log.warning`` calls in ``_parse_block`` and in ``ingest_answers``'s
+    noise (``parse_block``'s ``[warn] ... malformed header`` print, plus the
+    ``log.warning`` calls in ``parse_block`` and in ``ingest_answers``'s
     rewrite pass) so a corpus with thousands of malformed blocks doesn't bury
     the summary line. Deliberately NOT routed through ``configure_logging`` —
     that helper only distinguishes INFO/DEBUG (``verbose``), has no quiet
@@ -1045,6 +1045,11 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     print(summary)
     for note in report.notes:
         print(f"Note: {note}")
+    if report.carried_over:  # athenaeum#4416
+        print(
+            f"{len(report.carried_over)} answer(s) carried over into intake without the "
+            "note they were about:" + "".join(f"\n  - {line}" for line in report.carried_over)
+        )
     # athenaeum#4242: answers closed unapplied are named, never silent.
     if report.closed:
         print(

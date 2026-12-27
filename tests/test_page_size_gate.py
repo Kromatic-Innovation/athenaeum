@@ -1198,7 +1198,7 @@ class TestArchivedOversizeBlocksStillParse:
         self, tmp_path: Path
     ) -> None:
         """A real ``_pending_questions_archive.md`` shape (issue athenaeum#1430's
-        ``_render_archive_block`` trailer), carrying one answered
+        ``render_archive_block`` trailer), carrying one answered
         ``oversize_page`` block and one answered ``oversize_split`` block
         side by side -- both parse, with ``conflict_type`` intact, and
         neither is silently dropped the way an unparseable block would be

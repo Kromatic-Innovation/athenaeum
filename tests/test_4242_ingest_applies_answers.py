@@ -156,7 +156,8 @@ def test_a_tick_with_nothing_new_reads_no_queue(
     def no_read(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("an unchanged queue was parsed")
 
-    monkeypatch.setattr(answers, "parse_pending_questions", no_read)
+    for module in (answers, answer_ingest):
+        monkeypatch.setattr(module, "parse_pending_questions", no_read)
 
     assert _ingest(root, capsys, "--if-triggered")["trigger"] != "answers"
 

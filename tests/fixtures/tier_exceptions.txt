@@ -28,7 +28,6 @@ pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-retire_pages -> librarian
 schemas -> pii
 sensitivity -> pii
 transcript_receipts -> intake

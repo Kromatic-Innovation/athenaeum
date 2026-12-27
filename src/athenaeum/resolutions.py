@@ -3200,7 +3200,7 @@ _FREETEXT_EDIT_SYSTEM = (
 
 
 # Audit H8 diff-size bound. A boundary break (or a model going off the rails) can
-# return a `new_body` that truncates or wholesale-replaces a page; `answers.py`
+# return a `new_body` that truncates or wholesale-replaces a page; `answer_ingest.py`
 # then writes it over the real source file. Reject a proposed body whose size is
 # wildly out of line with the original and fall back to annotation. Ratio bounds
 # catch runaway shrink/growth on substantial files; the absolute allowance keeps

@@ -1040,7 +1040,7 @@ def _cached_child_c_indexes(
     The ONLY seam :func:`build_attribution_context` calls — several of this
     seam's own callers construct a context once per record/batch-file
     rather than once per run, passing in an *already-built* ``entity_index``
-    specifically so that reuse is cheap (see e.g. ``answers.py``'s
+    specifically so that reuse is cheap (see e.g. ``answer_ingest.py``'s
     ``_apply_field_correction`` and ``corrections.py``'s
     ``process_batch_file``); without this memo, every one of those calls
     would re-scan the whole corpus's page bodies, turning a per-record loop

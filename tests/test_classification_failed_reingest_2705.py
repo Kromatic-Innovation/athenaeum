@@ -5,8 +5,8 @@ The athenaeum#1126 address gate raises the question against a raw note the
 librarian removes on its normal schedule. Before this fix every answer sat in
 ``held — no source ref resolved`` forever. Now the block's retained
 statement copy plus the answer are re-submitted as raw intake the next
-compile reads, a dismissal writes nothing, and an answer with nothing left to
-apply is reported as unrecoverable instead of held.
+compile reads, a dismissal writes nothing, and a one-word answer with nothing
+left to apply it to is reported as unrecoverable instead of held.
 """
 
 from __future__ import annotations
@@ -233,7 +233,9 @@ class TestHeldAnswersReapply:
         self, roots: tuple[Path, Path], caplog: pytest.LogCaptureFixture
     ) -> None:
         pending, raw = roots
-        pending.write_text("# Pending Questions\n\n" + _held_block(observation=False))
+        pending.write_text(
+            "# Pending Questions\n\n" + _held_block(observation=False, answer="yes")
+        )
         report = IngestAnswersReport()
         with caplog.at_level("WARNING", logger="athenaeum.answer_ingest"):
             assert ingest_answers(pending, _raw_store(raw), report=report) == 1
@@ -245,6 +247,34 @@ class TestHeldAnswersReapply:
         archive = (pending.parent / "_pending_questions_archive.md").read_text()
         assert "**Write-back**: unrecoverable — no retained copy" in archive
         assert any("unrecoverable" in r.getMessage() for r in caplog.records)
+
+    def test_an_answer_in_words_is_carried_over_without_the_statement(
+        self, roots: tuple[Path, Path]
+    ) -> None:
+        """athenaeum#4416: what the person said is not lost with the statement."""
+        pending, raw = roots
+        pending.write_text("# Pending Questions\n\n" + _held_block(observation=False))
+        report = IngestAnswersReport()
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
+        assert (report.unrecoverable, report.reingested) == (0, 0)
+        assert len(report.carried_over) == 1
+        (note,) = _reingest_notes(raw)
+        assert "Belongs to Dana Example." in note.read_text()
+        assert "source: user:pending-question:" in note.read_text()
+
+    def test_the_first_word_decides_even_when_more_follows(
+        self, roots: tuple[Path, Path]
+    ) -> None:
+        """As docs/guides/decisions.md says; a lost note's answer differs (athenaeum#4416)."""
+        pending, raw = roots
+        answer = "dismiss: spam\n\nHer name is Jo Doe."
+        pending.write_text(
+            "# Pending Questions\n\n" + _held_block(observation=False, answer=answer)
+        )
+        report = IngestAnswersReport()
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
+        assert (report.reingest_dismissed, report.carried_over) == (1, [])
+        assert _reingest_notes(raw) == []
 
     def test_held_without_copy_but_source_restored_is_reapplied(
         self, roots: tuple[Path, Path]
@@ -288,7 +318,7 @@ def test_cli_summary_names_reingest_counts(
         "# Pending Questions\n\n"
         + _held_block(observation=True)
         + "\n---\n\n"
-        + _held_block(observation=False).replace("2026-09-03", "2026-09-04")
+        + _held_block(observation=False, answer="yes").replace("2026-09-03", "2026-09-04")
     )
     assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
     out = capsys.readouterr().out

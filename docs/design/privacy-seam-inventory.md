@@ -341,7 +341,7 @@ is by dependency.
    wb05, wb28, wl1-wl3, wb23. After 1.
 3. **Privacy seam (3b/5): erasure taint and provenance as classifier inputs.**
    Scope: `storage/screen.py` (the refusal lives in the seam), `merge.py`,
-   `answers.py`, `decay_sweep.py`, `retire_targets.py`, `verdicts.py`,
+   `answer_ingest.py`, `decay_sweep.py`, `retire_targets.py`, `verdicts.py`,
    `pii_verdicts.py`, `off_corpus.py`. Builds the finding 4 ruling, refuse: a
    tainted or erasure-class write with off-corpus unconfigured is refused at
    all three fallbacks (`merge._route_merged_entry_write`,
