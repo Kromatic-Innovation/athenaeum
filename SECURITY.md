@@ -68,6 +68,19 @@ All four are flaws in chromadb's **HTTP server**. Athenaeum uses chromadb **embe
 
 The `chromadb` package also installs a `chroma` command that can start that server. **Do not run `chroma run` (or any chromadb server) over Athenaeum's vector index directory**; doing so exposes the index to these advisories.
 
+## orjson advisories
+
+Four advisories are open against every current `orjson` release, and none has a fixed release yet. Last checked on 2026-12-27: the newest `orjson` release is 3.13.0, which all four affect:
+
+| Advisory | Severity | CVE |
+| --- | --- | --- |
+| GHSA-x24x-6cph-g679 | critical | CVE-2026-120506 |
+| GHSA-8w9h-qcf8-jg86 | high | CVE-2026-111182 |
+| GHSA-gxwc-9pfr-x84p | high | CVE-2026-111186 |
+| GHSA-xx49-6mph-j9xm | medium | CVE-2026-111189 |
+
+`orjson` is not a dependency of Athenaeum. It arrives with `chromadb`, which only the optional `[vector]` extra installs. In chromadb 1.5.9 only the HTTP server and the HTTP clients use it, and Athenaeum uses neither (see "chromadb advisories" above). `tests/test_orjson_not_reached.py` fails if anything under `src/athenaeum` imports `orjson`, or if building, searching, refreshing or pruning the vector index calls `orjson.loads` or `orjson.dumps`.
+
 ## Out of scope
 
 - Issues in `[vector]` dependencies (report upstream to chromadb)
