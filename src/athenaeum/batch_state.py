@@ -83,7 +83,7 @@ _STORE_NAME = "pending_batches.json"
 STORE_VERSION = 1
 
 #: The two batch knobs a handle can belong to, mirroring
-#: :func:`athenaeum.batch.execute_batch`'s own ``knob`` argument.
+#: :func:`athenaeum.batch_transport.execute_batch`'s own ``knob`` argument.
 KNOBS = ("classify", "write")
 
 #: Phase a handle is in. ``submitted`` is the only phase this foundation

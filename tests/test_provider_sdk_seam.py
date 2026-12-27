@@ -30,7 +30,7 @@ except ImportError:
 else:
     raise SystemExit("the library was still importable, so this proves nothing")
 
-from athenaeum import batch, provider
+from athenaeum import batch, batch_transport, provider
 
 error = RuntimeError("x")
 assert provider.is_not_found(error) is False
@@ -40,8 +40,7 @@ assert provider.is_sdk_error(error) is False
 
 gone = RuntimeError("x")
 gone.status_code = 404
-assert batch._is_not_found(gone) is True
-assert batch._is_not_found(error) is False
+assert provider.is_not_found(gone) is True
 assert batch._is_about_the_batch(ValueError("x")) is True
 assert batch._is_about_the_batch(error) is False
 print("IMPORTED")
@@ -61,7 +60,8 @@ def test_provider_and_batch_import_without_the_library() -> None:
 
 def test_importing_provider_and_batch_does_not_load_the_library() -> None:
     script = (
-        "import sys; from athenaeum import batch, provider; print('anthropic' in sys.modules)"
+        "import sys; from athenaeum import batch, batch_transport, provider; "
+        "print('anthropic' in sys.modules)"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=120

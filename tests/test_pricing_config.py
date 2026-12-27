@@ -22,7 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import preflight_model_rates, resolve_model_rates, write_default_config
+from athenaeum.config import preflight_model_rates, resolve_model_rates
+from athenaeum.init import write_default_config
 from athenaeum.models import (
     TokenUsage,
     configure_model_rates,

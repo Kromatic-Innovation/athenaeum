@@ -90,10 +90,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Removed
 
+- `athenaeum.config.restore_operator_dimension` is removed; no command, document or MCP tool reached it (athenaeum#3343). The other writers that lived in `athenaeum.config` moved, with no alias left behind: `resolve_dimensions` to `athenaeum.dimensions`, `write_dimensions_config` and `render_dimensions_yaml_block` to `athenaeum.dimension_admin`, `write_owner_config` to `athenaeum.owner_page`, `write_default_config` and `default_llm_provider_for_new_config` to `athenaeum.init`, and `write_storage_intake_roots` to `athenaeum.storage.intake_roots`.
 - Internal: the module `athenaeum.auto_memory_prune`. Its page listing, all that was left of it, moved into `athenaeum recovery-yield`, the one command that used it. No command, setting or output changes (athenaeum#3354).
 
 ### Changed
 
+- `batch.execute_batch` and the request, result and error classes it uses are now in `batch_transport`, so `athenaeum audit --batch` no longer loads the run's batch code. Import them from `batch_transport`: `batch` no longer defines them, and the four `BATCH_` polling and size limits are gone from it. None is exported from the package root (athenaeum#3327).
 - An answer to a question whose note is gone is no longer dropped when it says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`". Its text goes into intake as a new note, once, with whoever answered as its source, and `athenaeum ingest-answers` counts and names these answers. An answer that asks for nothing (`dismiss`, or `dismiss: <why>`) now creates no note even when the question stored text. See [When the note a question came from is gone](docs/guides/decisions.md#when-the-note-a-question-came-from-is-gone) (athenaeum#4416).
 
 ### Added

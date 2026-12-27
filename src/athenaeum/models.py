@@ -2278,7 +2278,7 @@ class ContradictionResult:
 # below (so any caller that never loads ``athenaeum.yaml`` — every existing
 # unit test, a library caller instantiating :class:`TokenUsage` directly —
 # sees byte-identical pricing to before athenaeum#783), and (2) the ``pricing:``
-# section :func:`athenaeum.config.write_default_config` serializes into a
+# section :func:`athenaeum.init.write_default_config` serializes into a
 # fresh install's ``athenaeum.yaml`` (via :func:`default_model_rates`) so
 # ``athenaeum init`` ships priced correctly out of the box. Editing this dict
 # is still the one update site — the yaml a maintainer sees at ``init`` time
@@ -2352,7 +2352,7 @@ def default_model_rates() -> dict[str, tuple[float, float]]:
     """Return a COPY of the code-default per-MTok rate table (issue athenaeum#783).
 
     Two callers: (1) ``athenaeum init``'s default-config generator
-    (:func:`athenaeum.config.write_default_config`) serializes this into a
+    (:func:`athenaeum.init.write_default_config`) serializes this into a
     fresh ``athenaeum.yaml``'s ``pricing:`` section, so a new install is
     priced correctly out of the box from the SAME literal a maintainer edits
     when a vendor price changes — never a hand-copied second list; (2)

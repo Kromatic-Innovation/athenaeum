@@ -33,8 +33,8 @@ from athenaeum.config import (
     resolve_retire,
     resolve_reversible_verdict_auto_apply_enabled,
     resolve_wiki_dedupe_min_body_chars,
-    write_default_config,
 )
+from athenaeum.init import write_default_config
 from athenaeum.storage import load_config
 
 
@@ -779,7 +779,7 @@ class TestResolveOwner:
         assert owner["aliases"] == ["user_x", "7"]
 
     def test_template_documents_owner(self) -> None:
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "owner:" in _DEFAULT_CONFIG_CONTENT
         assert "google_contact" in _DEFAULT_CONFIG_CONTENT
@@ -1108,7 +1108,7 @@ class TestDefaultsDoNotShadowCodeDefaults:
         assert _get_model(cfg) == DEFAULT_RESOLVE_MODEL
 
     def test_template_advertises_187_cap(self) -> None:
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "resolve_max_per_run: 250" in _DEFAULT_CONFIG_CONTENT
         assert "resolve_max_per_run: 50" not in _DEFAULT_CONFIG_CONTENT
@@ -1119,7 +1119,7 @@ class TestDefaultsDoNotShadowCodeDefaults:
         ``models.resolve`` (seeded above, in the live models block) is the
         only key _get_model reads now.
         """
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "resolve_model:" not in _DEFAULT_CONFIG_CONTENT
         assert "# resolve:\n#   model: claude-opus-5" not in _DEFAULT_CONFIG_CONTENT
@@ -1421,14 +1421,14 @@ class TestResolveAuditOnTouchFreshnessHours:
 
 
 # ---------------------------------------------------------------------------
-# write_dimensions_config / restore_operator_dimension
+# write_dimensions_config
 # (issue athenaeum#2016)
 # ---------------------------------------------------------------------------
 
 
 class TestWriteDimensionsConfig:
     def test_appends_when_no_live_block(self, tmp_path: Path) -> None:
-        from athenaeum.config import write_dimensions_config
+        from athenaeum.dimension_admin import write_dimensions_config
 
         (tmp_path / "athenaeum.yaml").write_text(
             "auto_recall: true\n# dimensions:\n#   - name: engagement\nowner:\n  uid: abc\n",
@@ -1455,7 +1455,7 @@ class TestWriteDimensionsConfig:
         assert cfg["dimensions"][0]["name"] == "jurisdiction"
 
     def test_replaces_a_live_block_in_place(self, tmp_path: Path) -> None:
-        from athenaeum.config import write_dimensions_config
+        from athenaeum.dimension_admin import write_dimensions_config
 
         (tmp_path / "athenaeum.yaml").write_text(
             "auto_recall: true\n"
@@ -1502,7 +1502,7 @@ class TestWriteDimensionsConfig:
         """Regression: the line-span scan must not swallow a comment
         paragraph sitting between the dimensions: block and the next
         top-level key — it is not part of the block."""
-        from athenaeum.config import write_dimensions_config
+        from athenaeum.dimension_admin import write_dimensions_config
 
         (tmp_path / "athenaeum.yaml").write_text(
             "auto_recall: true\n"
@@ -1540,7 +1540,7 @@ class TestWriteDimensionsConfig:
         assert "owner:\n  uid: abc" in text
 
     def test_validates_before_writing(self, tmp_path: Path) -> None:
-        from athenaeum.config import write_dimensions_config
+        from athenaeum.dimension_admin import write_dimensions_config
         from athenaeum.dimensions import DimensionRegistryError
 
         (tmp_path / "athenaeum.yaml").write_text("auto_recall: true\n", encoding="utf-8")
@@ -1548,49 +1548,3 @@ class TestWriteDimensionsConfig:
             write_dimensions_config(tmp_path, [{"name": "scope", "kind": "hierarchy"}])
         # Nothing was written.
         assert "dimensions:" not in (tmp_path / "athenaeum.yaml").read_text(encoding="utf-8")
-
-
-class TestRestoreOperatorDimension:
-    def _seeded_root(self, tmp_path: Path, *, state: str = "enforced") -> tuple[Path, Path]:
-        knowledge_root = tmp_path
-        wiki_root = knowledge_root / "wiki"
-        wiki_root.mkdir()
-        (knowledge_root / "athenaeum.yaml").write_text(
-            "dimensions:\n"
-            "- name: engagement\n"
-            "  kind: identity\n"
-            "  null_means: unknown\n"
-            "  separates: true\n"
-            "  applies_to: {}\n"
-            f"  state: {state}\n"
-            "  origin: operator\n",
-            encoding="utf-8",
-        )
-        return knowledge_root, wiki_root
-
-    def test_restore_writes_backfill_back_and_never_resurrects_coordinates(
-        self, tmp_path: Path
-    ) -> None:
-        """AC: un-retiring restores the dimension at backfill, never
-        resurrects nulled coordinates — verified through the real
-        athenaeum.yaml round trip, not just the pure transition."""
-        from athenaeum.config import restore_operator_dimension
-
-        knowledge_root, wiki_root = self._seeded_root(tmp_path, state="retired")
-        page = wiki_root / "a.md"
-        page.write_text("---\nengagement: null\n---\nbody\n", encoding="utf-8")
-
-        result = restore_operator_dimension(knowledge_root, "engagement")
-        assert result["state"] == "backfill"
-        assert load_config(knowledge_root)["dimensions"][0]["state"] == "backfill"
-        # The page's coordinate is still null — restoring the registry entry
-        # never resurrects it.
-        assert "engagement: null" in page.read_text(encoding="utf-8")
-
-    def test_restore_refuses_an_unknown_dimension(self, tmp_path: Path) -> None:
-        from athenaeum.config import restore_operator_dimension
-        from athenaeum.dimensions import DimensionRegistryError
-
-        knowledge_root, _wiki_root = self._seeded_root(tmp_path)
-        with pytest.raises(DimensionRegistryError):
-            restore_operator_dimension(knowledge_root, "nonexistent")
