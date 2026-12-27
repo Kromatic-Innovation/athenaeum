@@ -7123,7 +7123,8 @@ def vault_page_path(
     """
     knowledge_path = store.directory()
     for vault, root in vault_page_roots(config, knowledge_path).items():
-        path = (find_record or resolve_contact_record_for_uid)(root, uid)
+        with internal_listing():  # whether a file there carries the uid, not a value
+            path = (find_record or resolve_contact_record_for_uid)(root, uid)
         if path is None:
             continue
         try:

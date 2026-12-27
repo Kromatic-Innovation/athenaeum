@@ -101,7 +101,7 @@ from athenaeum.erasure import (
     LocalFileKeySource,
     erasure_content_hash,
 )
-from athenaeum.request_context import AccessDenied, internal_listing
+from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local, remove_file, scan_checks
 
 log = logging.getLogger(__name__)
@@ -674,16 +674,16 @@ def load_with_stats(
 def record_for_uid(contacts_root: Path, uid: str, *, cache_dir: Path) -> Path | None:
     """:func:`athenaeum.pii.resolve_contact_record_for_uid`, parsing only what changed.
 
-    Reads through the persisted uid index, which asks for no erasure key, as the same
-    owner's listing. The file it names is read and its uid compared; when none it names
-    carries the uid, the location is scanned. The look-up is one scan in the ledgers
-    (athenaeum#4295).
+    Reads through the persisted uid index, which asks for no erasure key, as the caller:
+    :func:`athenaeum.pii.vault_page_path` runs it as a listing. The file it names is read
+    and its uid compared; when none it names carries the uid, the location is scanned.
+    The look-up is one scan in the ledgers (athenaeum#4295).
     """
     wanted = pii._normalize_frontmatter_uid(uid)
     if not wanted:
         return None
     once: dict[Any, Any] = {}
-    with internal_listing(), scan_checks(once):
+    with scan_checks(once):
         index, _ = load_with_stats(
             contacts_root, cache_dir, uid_only=True, ask_key=False, once=once
         )
