@@ -121,6 +121,7 @@ HOST_ENV_ALLOWLIST: dict[str, str] = {
     "XDG_CONFIG_HOME": "XDG Base Directory spec variable owned by the OS/desktop",
     "XDG_DATA_HOME": "XDG Base Directory spec variable owned by the OS/desktop",
     "CLAUDE_CONFIG_DIR": "set by Claude Code to relocate its own config directory",
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR": "read by Claude Code to relocate its plugin directory",
     "CLAUDE_CODE_SESSION_ID": "set by Claude Code for the running session",
     "CLAUDE_PROJECT_DIR": "set by Claude Code for hooks it launches",
     "ANTHROPIC_MODEL": "Anthropic/Claude Code model selector, read to label the active model",

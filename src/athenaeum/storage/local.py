@@ -718,6 +718,16 @@ register_kind("hook_degradation", private=True, relpath="hook_degradation.jsonl"
 register_kind(
     "witness_hook_errors", private=True, relpath="witness_hook_errors.jsonl", apis=("ledger",)
 )
+#: The closed set of ``step`` values in a ``witness_hook_errors`` line (athenaeum#4357):
+#: the part of the witness hook that failed. The writer and the readout both check it.
+WITNESS_HOOK_STEPS: tuple[str, ...] = (
+    "load-config",
+    "import",
+    "record-turn",
+    "periodic-anchor",
+    "session-close",
+    "session-anchor",
+)
 _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("pending_batches", "pending_batches.json"),
     ("decision_notify_state", "decision-notify-state.json"),

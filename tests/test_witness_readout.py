@@ -960,6 +960,47 @@ class TestWitnessSide:
         hook = [i for i in summary.incidents if i.incident_class == INCIDENT_HOOK_ERROR]
         assert [(i.reason, i.count) for i in hook] == [("OSError", 2), ("RuntimeError", 1)]
 
+    def test_hook_errors_group_by_class_errno_and_step_with_first_and_last(
+        self, world: dict[str, Any]
+    ) -> None:
+        world["cache"].mkdir(parents=True, exist_ok=True)
+        full = {"error": "OSError", "errno": "ENOSPC", "step": "record-turn"}
+        lines = [
+            {"ts": f"{MONTH}-12T00:00:00+00:00", **full},
+            {"ts": f"{MONTH}-10T00:00:00+00:00", **full},
+            {"ts": f"{MONTH}-11T00:00:00+00:00", **full, "errno": "EMFILE"},
+            {"ts": f"{MONTH}-09T00:00:00+00:00", "error": "OSError"},
+            {
+                "ts": "/srv/example/ts",
+                "error": "OSError",
+                "errno": "/srv/example/errno",
+                "step": ["/srv/example/step"],
+            },
+        ]
+        (world["cache"] / witness_readout.HOOK_ERROR_FILENAME).write_text(
+            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+        )
+
+        summary = build_readout(
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
+        )
+
+        assert [
+            (g.error, g.errno, g.step, g.count, g.first[8:10], g.last[8:10])
+            for g in summary.hook_error_groups
+        ] == [
+            ("OSError", "EMFILE", "record-turn", 1, "11", "11"),
+            ("OSError", "ENOSPC", "record-turn", 2, "10", "12"),
+            ("OSError", "unknown", "unknown", 2, "09", "09"),
+        ]
+        # Grouping is detail only: still one incident for the one class.
+        assert summary.hook_error_counts == {"OSError": 5}
+        assert [(i.reason, i.count) for i in summary.incidents] == [("OSError", 5)]
+        assert len(summary.to_dict()["hook_error_groups"]) == 3
+        text = witness_readout.render_text(summary)
+        assert f"OSError errno=ENOSPC step=record-turn: 2 (first {MONTH}-10T" in text
+        assert "/srv/example" not in text + json.dumps(summary.to_dict())
+
     def test_hook_error_file_absent_is_not_an_incident(self, world: dict[str, Any]) -> None:
         summary = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]

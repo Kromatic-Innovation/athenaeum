@@ -1177,6 +1177,8 @@ OUT_OF_SCOPE = {
     "config.json": "model directory file, not athenaeum state",
     "maya_config.json": "model directory file, not athenaeum state",
     "settings.json": "Claude Code settings read by doctor",
+    "settings.local.json": "Claude Code local project settings read by doctor",
+    "installed_plugins.json": "Claude Code's record of installed plugins, read by doctor",
     "settings-snippet.json": "shipped example named in a doctor fix hint; never read or written",
     # conformance-suite fixture names
     "ledger.jsonl": "conformance fixture",

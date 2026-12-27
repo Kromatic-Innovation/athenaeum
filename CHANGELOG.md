@@ -88,8 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
-- CI: the paid jobs in the Evals workflow sign in to the Anthropic API with workload identity federation, falling back to the stored key when that is not configured.
+- A `witness_hook_errors.jsonl` line now also holds the `step` of the witness hook that failed and, for an `OSError`, the symbolic `errno` name; `athenaeum receipts attest-readout` lists hook errors grouped by class, errno and step with first and last times (`hook_error_groups` in `--json`), and older lines read as `unknown`. What counts as an incident is unchanged (athenaeum#4357).
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
+
+### Added
+
+- The Claude Code plugin has a `/athenaeum:compile` command. It compiles waiting notes, reports pages created and updated and notes left, and says what to do when Claude is not logged in. No hook compiles; the plugin README says how notes become pages, how to compile on a schedule or at session end, and how to remove the `uv` downloads. `athenaeum doctor` recognises a plugin install: its `mcp` and `hooks` checks pass without advising a second registration, and warn when the plugin's server or hooks are also registered by hand (athenaeum#4374).
 
 ### Fixed
 
