@@ -1165,16 +1165,20 @@ class _PluginOnly:
             "session_id": session,
             "prompt": f"When does the {_PAGE_NAME} meet?",
         }
+        env = {
+            "PATH": str(self.bin),
+            "HOME": str(self.home),
+            "CLAUDE_PLUGIN_ROOT": str(self.plugin),
+            "ATHENAEUM_CACHE_DIR": str(self.default_cache),
+            "ATHENAEUM_DISABLED": "",
+            **self.env,
+        }
+        if "ATHENAEUM_CACHE_DIR" not in self.env:
+            del env["ATHENAEUM_CACHE_DIR"]  # the case under test; HOME is a test folder
         return subprocess.run(
             ["sh", "-c", command],
             input=json.dumps(payload),
-            env={
-                "PATH": str(self.bin),
-                "HOME": str(self.home),
-                "CLAUDE_PLUGIN_ROOT": str(self.plugin),
-                "ATHENAEUM_DISABLED": "",
-                **self.env,
-            },
+            env=env,
             cwd=self.cwd,
             capture_output=True,
             text=True,
