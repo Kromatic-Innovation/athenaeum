@@ -162,6 +162,8 @@ from athenaeum.corrections_settings import (  # noqa: F401
     resolve_dimension_proposals_enabled,
     resolve_rule_proposals_enabled,
     resolve_rule_proposals_exemplar_count,
+    resolve_rule_proposals_max_usd,
+    resolve_rule_proposals_max_usd_since,
     resolve_rule_proposals_threshold,
     resolve_rule_proposals_window_days,
     resolve_shape_rules_dispositions_retention_days,

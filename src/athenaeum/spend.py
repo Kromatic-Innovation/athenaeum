@@ -1210,8 +1210,14 @@ def read_ledger(
     *,
     since: datetime | None = None,
     until: datetime | None = None,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Read ledger records, tolerating a torn/partial trailing line.
+
+    With ``strict`` nothing is tolerated: a file that cannot be read, or a line
+    (or, under a bound, a ``ts``) that cannot be parsed, raises. For a caller
+    that must not mistake unread spend for no spend. An absent ledger is still
+    ``[]``.
 
     Malformed lines (a crash mid-write, or hand-editing) are skipped, not
     fatal. Optional ``since`` / ``until`` bounds filter by ``ts`` (inclusive
@@ -1222,8 +1228,12 @@ def read_ledger(
     try:
         raw_text = local.ledger("spend_ledger", override=ledger_path).read_all()
     except (OSError, local.LocalRefusal):
+        if strict:
+            raise
         return []
     if "\ufffd" in raw_text:
+        if strict:
+            raise ValueError(f"spend ledger {ledger_path} holds undecodable bytes")
         # Same tolerance as a torn line: keep what decodes, drop what cannot
         # be read, warn once. A ledger problem must never crash the ceiling
         # check that reads it (issue athenaeum#3372: that check now runs on
@@ -1237,12 +1247,18 @@ def read_ledger(
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
+            if strict:
+                raise
             continue  # torn trailing write or hand-edit; skip
         if not isinstance(record, dict):
+            if strict:
+                raise ValueError(f"spend ledger {ledger_path} holds a non-record line")
             continue
         if since is not None or until is not None:
             ts = _parse_ts(record.get("ts"))
             if ts is None:
+                if strict:
+                    raise ValueError(f"spend ledger {ledger_path} holds a record with no ts")
                 continue
             if since is not None and ts < since:
                 continue
@@ -1250,6 +1266,48 @@ def read_ledger(
                 continue
         records.append(record)
     return records
+
+
+def recorded_knob_spend_usd(
+    knob: str,
+    *,
+    config: dict[str, Any] | None = None,
+    since: datetime | None = None,
+) -> float:
+    """API dollars the ledger records for one model knob, never under-counted.
+
+    Each API row's ``tokens_by_knob`` bucket is priced at the current rates. A
+    row does not say which of its models served a knob, so the dearest one whose
+    token counts could cover the bucket is used. Subscription rows cost nothing.
+
+    Raises when the figure cannot be trusted: the ledger is off, unreadable or
+    not writable (later spend would be lost), or a row cannot be priced.
+    """
+    from athenaeum.config import resolve_spend_ledger_enabled
+    from athenaeum.models import cost_for_token_bucket, model_has_price
+
+    if not resolve_spend_ledger_enabled(config):
+        raise ValueError("the spend ledger is turned off")
+    # The librarian appends at the environment/default path; ``spend.ledger_path``
+    # may name another file, so both are read.
+    written = resolve_ledger_path()
+    total = 0.0
+    for path in {written, resolve_ledger_path(config)}:
+        for record in read_ledger(path, since=since, strict=True):
+            bucket = (record.get("tokens_by_knob") or {}).get(knob)
+            if bucket is None or resolve_billing_bucket(record) == "subscription":
+                continue
+            models = [
+                model
+                for model, used in (record.get("tokens_by_model") or {}).items()
+                if used["input"] >= bucket["input"] and used["output"] >= bucket["output"]
+            ]
+            if not models or not all(model_has_price(m) for m in models):
+                raise ValueError(f"the spend record of {record.get('ts')} cannot be priced")
+            total += max(cost_for_token_bucket(m, bucket) for m in models)
+    if not local.ledger("spend_ledger", override=written).ensure_writable():
+        raise ValueError(f"spend ledger {written} is not writable")
+    return total
 
 
 def _blank_bucket() -> dict[str, Any]:

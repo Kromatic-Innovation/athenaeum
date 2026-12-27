@@ -94,6 +94,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Added
 
 - The Claude Code plugin has a `/athenaeum:compile` command. It compiles waiting notes, reports pages created and updated and notes left, and says what to do when Claude is not logged in. No hook compiles; the plugin README says how notes become pages, how to compile on a schedule or at session end, and how to remove the `uv` downloads. `athenaeum doctor` recognises a plugin install: its `mcp` and `hooks` checks pass without advising a second registration, and warn when the plugin's server or hooks are also registered by hand (athenaeum#4374).
+- `librarian.rule_proposals.max_usd` (`ATHENAEUM_RULE_PROPOSALS_MAX_USD`, optionally counted from `max_usd_since`) gives rule proposals a dollar ceiling of their own, on top of the run and day limits: no drafting call is made when recorded spend plus an upper estimate of the call would pass it, or when spend cannot be read (athenaeum#4352).
 
 ### Fixed
 
