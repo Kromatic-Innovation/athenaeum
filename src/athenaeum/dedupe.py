@@ -1306,7 +1306,10 @@ def _merge_meta(
     # owner-signal test is the same one the athenaeum#263 auto-bind path uses, so
     # "is this the owner" has exactly one definition in this module.
     owner_addresses: set[str] = set()
-    if owner and owner_signal(canonical, owner) is None:
+    # By uid and name only: who wrote a page, or a handle in its aliases, does not make
+    # it the owner's (athenaeum#4427).
+    identity = {k: canonical.get(k) for k in ("uid", "name")}
+    if owner and owner_signal(identity, owner) is None:
         from athenaeum.config import owner_addresses as _resolve_owner_addresses
 
         owner_addresses = _resolve_owner_addresses(owner)
@@ -1426,7 +1429,7 @@ _CODE = re.compile(
 _FOOTNOTE_LABEL = re.compile(r"\[\^([^\]\s]+)\]")
 
 
-def _own_footnotes(body: str, uid: str, taken: Iterable[str]) -> str:
+def _own_footnotes(body: str, uid: str) -> str:
     """*body* with its footnote labels made its own by *uid* (``[^1]`` -> ``[^<uid>-1]``).
 
     Two pages both use ``[^1]``, and on one page the first definition wins, so every
@@ -1435,7 +1438,7 @@ def _own_footnotes(body: str, uid: str, taken: Iterable[str]) -> str:
 
     Where *body* defines one label more than once, as a page merged earlier does, each
     reference belongs to the next definition below it, else to the last. A label with no
-    definition is renamed only when it is in *taken*, where it would find a wrong one.
+    definition is renamed too, or it could find a wrong one.
     """
     code = [m.span() for m in _CODE.finditer(body)]
     found = [
@@ -1449,14 +1452,11 @@ def _own_footnotes(body: str, uid: str, taken: Iterable[str]) -> str:
         if body[: m.start()].endswith("\n") or m.start() == 0:
             if body.startswith(":", m.end()):
                 defined[m[1]].append(m.start())
-    foreign = set(taken)
     out: list[str] = []
     last = 0
     for m in found:
         label = m[1]
         places = defined.get(label, [])
-        if not places and label not in foreign:
-            continue
         number = next(
             (n for n, place in enumerate(places) if place >= m.start()), len(places) - 1
         )
@@ -1475,8 +1475,7 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
         return absorbed_body
     if absorbed_stripped in canonical_stripped:
         return canonical_body
-    taken = _FOOTNOTE_LABEL.findall(canonical_stripped)
-    absorbed_stripped = _own_footnotes(absorbed_stripped, absorbed_uid, taken)
+    absorbed_stripped = _own_footnotes(absorbed_stripped, absorbed_uid)
     if absorbed_stripped in canonical_stripped:
         return canonical_body  # an interrupted run already appended it
     return (
@@ -1792,6 +1791,8 @@ def rewrite_references(
         except (OSError, UnicodeDecodeError):
             continue
         for _attempt in range(_REWRITE_ATTEMPTS):
+            if absorbed_uid not in text and not (absorbed_stem and absorbed_stem in text):
+                break
             new_text = _relink(
                 text, (absorbed_uid, absorbed_stem), (canonical_uid, canonical_path.stem)
             )
@@ -1985,6 +1986,7 @@ def merge_duplicate_persons(
             except (OSError, ConflictError) as exc:
                 report.errors.append(f"rewrite_references {pair.absorbed_uid}: {exc}")
 
+    gone: list[tuple[DuplicatePair, Path, Path]] = []
     for pair in pair_list:
         cpath = Path(pair.canonical_path)
         apath = Path(pair.absorbed_path)
@@ -1997,22 +1999,7 @@ def merge_duplicate_persons(
             continue
         if not local.probe(apath).exists:
             report.already_merged += 1
-            # A run can stop between the page merge and what follows it. Both steps
-            # find nothing to do when they were done.
-            try:
-                merged_meta = parse_frontmatter(_read_page(cpath)[1])[0] or {}
-            except (local.LocalRefusal, AccessDenied, BackendKeyError):
-                raise
-            except (OSError, UnicodeDecodeError) as exc:
-                report.errors.append(f"{pair.absorbed_uid}: {exc}")
-                continue
-            uids = {str(u) for u in listed(merged_meta.get("merged_from"))}
-            if str(merged_meta.get("uid") or "") == pair.canonical_uid and (
-                pair.absorbed_uid in uids
-            ):
-                finish(pair, cpath, apath)
-            else:
-                report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+            gone.append((pair, cpath, apath))
             continue
         pair_dropped: dict[str, int] = {}
         pair_not_kept: dict[str, int] = {}
@@ -2067,6 +2054,25 @@ def merge_duplicate_persons(
                     report.owner_addresses_dropped.get(key, 0) + count
                 )
             finish(pair, cpath, apath)
+    # A run can stop between the page merge and what follows it. Both steps find nothing
+    # to do when they were done. After the loop, because of three pages the third may
+    # take in the first by way of the second, merged later in the same report.
+    for pair, cpath, apath in gone:
+        if not local.probe(cpath).exists:
+            continue
+        try:
+            merged_meta = parse_frontmatter(_read_page(cpath)[1])[0] or {}
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            report.errors.append(f"{pair.absorbed_uid}: {exc}")
+            continue
+        if str(merged_meta.get("uid") or "") == pair.canonical_uid and pair.absorbed_uid in {
+            str(u) for u in listed(merged_meta.get("merged_from"))
+        }:
+            finish(pair, cpath, apath)
+        else:
+            report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
     return report
 
 

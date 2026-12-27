@@ -474,7 +474,7 @@ class TestFootnotes:
         ]  # fmt: skip
 
     def test_a_marker_without_a_source_does_not_find_a_wrong_one(self, root: Path) -> None:
-        body = self._bodies(root, "Oslo.[^1]\n\n[^1]: oslo", "Rome.[^1] Set `[^1]`.")
+        body = self._bodies(root, "Oslo.[^1]\n\n[^1]: oslo", "Rome.[^1] Bonn.[^9] Set `[^1]`.")
         with pytest.raises(KeyError):
             self._source(body, "Rome")
         assert "Set `[^1]`." in body  # code is no footnote
@@ -525,6 +525,14 @@ class TestInterruptedRun:
         again = _apply(root, [pair], contacts_root=contacts)
         assert (again.contact_records_folded, again.references_rewritten) == (0, 0)
 
+    def test_three_pages_of_one_person_leave_nothing_unfinished(self, root: Path) -> None:
+        for n, uid in enumerate((ONE, TWO, "cccc3333")):
+            name = ("Ada Stone", "Ada B Stone", "Ada Stone PhD")[n]
+            _page(root, uid, name, google_contact="people/c1", warm_score=n + 1)
+        report = _apply(root, _find(root))
+        assert (report.merged, report.already_merged) == (2, 1)
+        assert (report.stale, report.errors) == ([], [])
+
     def test_a_page_gone_without_a_merge_is_said(self, root: Path) -> None:
         _a, b, pair = self._pages(root)
         note = root / "wiki" / "note.md"
@@ -554,13 +562,15 @@ class TestInterruptedRun:
         real = wiki_dir._Pages.delete
 
         def delete(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
-            if name == b.name:
+            if name == b.name and now not in b.read_text("utf-8"):
                 assert a.read_bytes() != before
                 b.write_text(b.read_text("utf-8").replace(was, now, 1), "utf-8")
             return real(self, name, *args, **kwargs)
 
         monkeypatch.setattr(wiki_dir._Pages, "delete", delete)
-        assert _apply(root, [pair]).merged == 0
+        report = _apply(root, [pair])
+        assert report.merged == 0
+        assert not any("kept changing" in e for e in report.errors)  # refused, not worn out
         assert a.read_bytes() == before
         assert b.exists()
 
@@ -776,6 +786,19 @@ class TestMergeKeeps:
         assert set(report.owner_addresses_dropped) == {
             "email", "primary_email", "alt_emails", "handles", "contacts", "note"
         }  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "extra", [{"authored_by": "Ann Owner"}, {"aliases": ["owner@example.com"]}]
+    )
+    def test_a_page_the_owner_wrote_is_guarded_too(self, extra: dict) -> None:
+        owner = {"uid": "eeee5555", "aliases": ["Ann Owner", "owner@example.com"]}
+        out = _merge_meta(
+            {"uid": ONE, "name": "Ada Stone", **extra},
+            {"uid": TWO, "name": "Ada Stone", "emails": ["owner@example.com"]},
+            TWO,
+            owner=owner,
+        )
+        assert out["emails"] == []
 
     def test_links_to_the_absorbed_page_reach_the_merged_page(self, root: Path) -> None:
         for stem in (f"{TWO}-ada", "ada-b-stone"):  # with and without the uid in the name
