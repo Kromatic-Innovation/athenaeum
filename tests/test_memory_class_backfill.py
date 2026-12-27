@@ -595,12 +595,11 @@ class TestCli:
         assert path.read_text(encoding="utf-8") == original
 
     def test_apply_with_invalid_storage_config_fails_before_any_classifier_call(
-        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """``--apply`` opens the store before the report (athenaeum#3919), so an invalid
         storage configuration stops the run before the classifier is asked anything."""
         from athenaeum import provider
-        from athenaeum.config import StorageConfigError
 
         path = _residual_page(wiki, "m.md", 0)
         original = path.read_text(encoding="utf-8")
@@ -610,17 +609,17 @@ class TestCli:
         client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "fact"}]))
         monkeypatch.setattr(provider, "build_llm_client", lambda *a, **k: client)
 
-        with pytest.raises(StorageConfigError):
-            main(
-                [
-                    "memory-class",
-                    "backfill",
-                    "--path",
-                    str(wiki.parent),
-                    "--classifier",
-                    "--apply",
-                ]
-            )
+        assert main(
+            [
+                "memory-class",
+                "backfill",
+                "--path",
+                str(wiki.parent),
+                "--classifier",
+                "--apply",
+            ]
+        ) == 1
+        assert "the storage settings cannot be used" in capsys.readouterr().err
 
         assert client.calls == []
         assert path.read_text(encoding="utf-8") == original
@@ -629,8 +628,7 @@ class TestCli:
         self, wiki: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A report-only run opens the store like a writing one (athenaeum#4109): an
-        invalid storage configuration raises, and nothing is written."""
-        from athenaeum.storage import StorageConfigError
+        invalid storage configuration stops it, and nothing is written."""
 
         path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
         original = path.read_text(encoding="utf-8")
@@ -638,8 +636,8 @@ class TestCli:
             "storage:\n  history: bogus-value\n", encoding="utf-8"
         )
 
-        with pytest.raises(StorageConfigError):
-            main(["memory-class", "backfill", "--path", str(wiki.parent), "--json"])
+        assert main(["memory-class", "backfill", "--path", str(wiki.parent), "--json"]) == 1
+        assert "the storage settings cannot be used" in capsys.readouterr().err
 
         assert path.read_text(encoding="utf-8") == original
 

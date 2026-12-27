@@ -91,7 +91,7 @@ from athenaeum.storage import (
     Repository,
     WorkingTreeNotCleanError,
     available_adapters,
-    open_store,
+    open_history_store,
     repository,
     surface_visibility,
 )
@@ -1789,7 +1789,7 @@ def plan_repo_syncs(
     whose ``decision.integrate`` is true and reports ``decision.local_ignored``.
     """
     root_path = store.directory()
-    opened = open_store(config, root_path)
+    opened = open_history_store(config, root_path)
     adapters = available_adapters(config)
     # The same remote and branch the fast-forward sync uses (review on PR
     # athenaeum#2983): ``librarian.push_remote`` for every repository, and

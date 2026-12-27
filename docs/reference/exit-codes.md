@@ -385,6 +385,16 @@ its absence here. What follows is every DISTINCT, non-generic code a
 shared, so a wrapper branching on a non-`0`/`1` code (or on a command-
 specific `1`) has somewhere to look.
 
+### `1` when the `storage:` settings cannot be used
+
+A command that needs the store, `athenaeum run` included, stops when the `storage:`
+settings in `athenaeum.yaml` are ones it cannot use: an unknown `storage.backend`, for
+example, or a `storage.adapters` entry without `backing_store`. It prints one `error:`
+line to stderr with the reason and a pointer to `athenaeum doctor`, and exits `1`
+(athenaeum#4340). No later run succeeds until the settings are fixed. A command that
+reports these settings itself keeps its own code: `athenaeum doctor` fails its
+`knowledge_store` check, for example.
+
 ### `2` as a usage error (dispatcher convention)
 
 A command whose own CLI surface has an optional (not `required=True`)

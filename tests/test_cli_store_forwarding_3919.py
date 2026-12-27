@@ -177,10 +177,13 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_refused(
     ],
 )
 def test_an_invalid_storage_configuration_stops_the_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
 ) -> None:
     """A read-only command opens its store like a writing one (athenaeum#4109): a storage
-    configuration that will not open raises before any reader runs."""
+    configuration that will not open stops the command before any reader runs."""
     from athenaeum.storage import StorageConfigError
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -193,13 +196,12 @@ def test_an_invalid_storage_configuration_stops_the_read(
     root = _root(tmp_path)
     if command == "dedupe persons --find":
         seen = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
-        with pytest.raises(StorageConfigError):
-            _persons(root, root / "wiki", ["--find"])
+        assert _persons(root, root / "wiki", ["--find"]) == 1
     else:
         argv, readers = _READERS[command]
         seen = _record(monkeypatch, readers)
-        with pytest.raises(StorageConfigError):
-            main([*argv, "--path", str(root)])
+        assert main([*argv, "--path", str(root)]) == 1
+    assert "the storage settings cannot be used" in capsys.readouterr().err
     assert seen == []
 
 
@@ -282,10 +284,10 @@ def test_recall_output_matches_the_mcp_recall_search(
 
 
 def test_recall_on_an_invalid_storage_configuration_fails_loudly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``recall`` opens its store like a writing command (athenaeum#4109): a storage
-    configuration that will not open raises before any reader runs."""
+    configuration that will not open stops the command before any reader runs."""
     from athenaeum.storage import StorageConfigError
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -295,8 +297,8 @@ def test_recall_on_an_invalid_storage_configuration_fails_loudly(
     root = _root(tmp_path)
     seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
     argv = ["recall", "compilers", "--backend", "keyword", "--path", str(root)]
-    with pytest.raises(StorageConfigError):
-        main([*argv, "--cache-dir", str(tmp_path / "c")])
+    assert main([*argv, "--cache-dir", str(tmp_path / "c")]) == 1
+    assert "the storage settings cannot be used" in capsys.readouterr().err
     assert seen == []
 
 

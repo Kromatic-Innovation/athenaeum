@@ -206,7 +206,7 @@ from athenaeum.storage import (
     UndoError,
     dir_view,
     local,
-    open_store,
+    open_history_store,
     read_file,
     read_undo,
     repository,
@@ -1332,7 +1332,7 @@ def write_undo(
     )
     _append_record(target_ledger, _build_ledger_record(computed))
 
-    snapshot_sha = open_store(config, knowledge_root).snapshot(
+    snapshot_sha = open_history_store(config, knowledge_root).snapshot(
         f"page-recompile undo {computed.uid} ({computed.plan_id})"
     )
 

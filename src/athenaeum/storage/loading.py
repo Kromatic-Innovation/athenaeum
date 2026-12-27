@@ -22,9 +22,12 @@ load_config``), which imports nothing at module scope.
 from __future__ import annotations
 
 import copy
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from athenaeum.config import (
     check_extra_intake_roots,
@@ -42,7 +45,7 @@ from athenaeum.models import (
 )
 from athenaeum.pass_memo import once
 from athenaeum.storage import paths
-from athenaeum.storage.wiki_dir import scan_checks
+from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
 
 __all__ = [
     "PageLocator",
@@ -59,6 +62,8 @@ def load_config(
     """Load athenaeum config from *knowledge_root*/athenaeum.yaml.
 
     Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
+    A *knowledge_root* with no such file that a live store keeps in memory has the
+    configuration that store was opened with (athenaeum#3221).
     Returns defaults merged with any values found in the file. Raises
     :class:`~athenaeum.config.StorageConfigError` for a configured absolute
     ``recall.extra_intake_roots`` entry that is missing or is not a directory
@@ -77,6 +82,13 @@ def load_config(
             text = config_path.read_text(encoding="utf-8")
         except OSError:
             pass  # fall back to defaults
+    else:
+        # athenaeum#3221: the root of a store kept in memory holds no file; its
+        # configuration is the one the live store was opened with.
+        facade = sys.modules.get("athenaeum.storage.facade")
+        opened_with = None if facade is None else facade._memory_config(knowledge_root)
+        if opened_with is not None:
+            text = yaml.safe_dump(opened_with, sort_keys=False)
 
     # One answer pass reads the same file many times over.
     config = copy.deepcopy(
@@ -204,7 +216,12 @@ class PageLocator:
 
     def iter_pages(self) -> "Iterator[tuple[str, Path]]":
         """Yield ``(key, path)`` for every candidate page: wiki first, then each surface."""
-        for fpath in sorted(self.wiki_root.glob("*.md")):
+        if in_memory(self.wiki_root):
+            names = dir_view(self.wiki_root).files.list(recursive=False, pattern="*.md")
+            candidates = [self.wiki_root / meta.key.name for meta in names]
+        else:
+            candidates = sorted(self.wiki_root.glob("*.md"))
+        for fpath in candidates:
             # ``_`` names are engine files; ``.`` names (an AppleDouble ``._x.md``, an
             # editor lock) are in no namespace of the store and are never pages.
             if fpath.name.startswith(("_", ".")):
@@ -220,9 +237,14 @@ class PageLocator:
         applies (:func:`underscore_segment_excluded`).
         """
         for prefix, root in self.surfaces:
-            if not root.is_dir():
+            if in_memory(root):
+                names = dir_view(root).files.list(pattern="*.md")
+                candidates = [root / meta.key.name for meta in names]
+            elif root.is_dir():
+                candidates = sorted(root.rglob("*.md"))
+            else:
                 continue
-            for fpath in sorted(root.rglob("*.md")):
+            for fpath in candidates:
                 rel = fpath.relative_to(root)
                 if fpath.name.startswith("_") or any(p.startswith(".") for p in rel.parts):
                     continue

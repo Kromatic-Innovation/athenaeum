@@ -87,6 +87,7 @@ from athenaeum.models import (
     parse_access,
     parse_deprecated,
     parse_frontmatter,
+    refuse_folder_as_store,
     resolve_page_type,
     underscore_segment_excluded,
     valid_until_expired,
@@ -97,8 +98,8 @@ from athenaeum.recall_overflow import name_key
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
-    FilesystemStore,
     IndexedRoot,
+    ScanStore,
     Store,
     StoreKey,
     as_indexed_surface,
@@ -819,7 +820,7 @@ def _named_only(
 
 
 def _scan_surface(
-    store: FilesystemStore,
+    store: ScanStore,
     surface: str,
     *,
     keep: Callable[[str], bool],
@@ -956,7 +957,7 @@ def _scan_indexed_records(
         surface = f"extra{i}"
         roots[surface] = spec.root
         indexed_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
-    store = open_store(None, wiki_dir, extra_surfaces=roots)
+    store = ScanStore(wiki_dir, roots)
 
     def _path_in_surface(key: StoreKey) -> Path:
         return roots[key.surface] / key.key
@@ -2120,7 +2121,7 @@ class FTS5Backend:
             indexed_surfaces.append(
                 (surface, spec.prefix, bool(getattr(spec, "intake", False)))
             )
-        store = open_store(None, wiki_dir, extra_surfaces=roots)
+        store = ScanStore(wiki_dir, roots)
         # The operator's corpus scoping (athenaeum#348) applies here even
         # though enumeration's own build passes no globs: a page scoped out
         # of the index must never be listed through this side door.
@@ -4426,6 +4427,7 @@ def build_fts5_index(
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
     """
+    refuse_folder_as_store("build_fts5_index", store)
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
@@ -4481,6 +4483,7 @@ def build_vector_index(
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
     """
+    refuse_folder_as_store("build_vector_index", store)
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
