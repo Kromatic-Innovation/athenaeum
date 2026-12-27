@@ -86,6 +86,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+**Upgrading from 0.37.0**
+
+1. If you pin or constrain dependencies of the `mcp` extra, allow
+   `mcp>=2.2.0` and `fastmcp>=4.1.0`; for the `dev` or `bench` extra, allow
+   `pytest>=9.0.3`. An install held below these floors no longer resolves
+   (see `### Security`).
+
 ### Changed
 
 - The nightly run now archives a merge question when fewer than two of its
@@ -125,6 +132,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Security
 
+- The `mcp` extra needs `mcp>=2.2.0` (was `>=2.0`) and `fastmcp>=4.1.0` (was `>=4.0.0`), and the `dev` and `bench` extras need `pytest>=9.0.3` (was `>=8.0`). `mcp` 2.0.0 to 2.1.1 have five published advisories (GHSA-84m7-p3x7-pcfv, GHSA-w4fh-qvv9-3v23, GHSA-qx49-fqc8-xw99, GHSA-5h93-6whr-6q8j, GHSA-rwrf-2pqf-9j8j), and `pytest` before 9.0.3 has PYSEC-2026-1845. `fastmcp` 4.0.x turned off the idle-session cleanup that fixes the first one; from these floors on, `athenaeum serve --transport http` closes a session after 30 minutes without a request, and the client starts a new one (athenaeum#4405).
 - Docs: `SECURITY.md` lists four `orjson` advisories that have no fixed release and says why athenaeum does not reach that code; a test keeps the statement true (athenaeum#4350).
 
 ## [0.37.0] - 2026-12-26
