@@ -800,6 +800,10 @@ def _serve(args: argparse.Namespace) -> int:
         cache_dir=cache_dir,
         records=not pinned_off,
     )
+    # athenaeum#4410: an update under a server that runs for days cannot reach it.
+    from athenaeum.preload import start_loading
+
+    start_loading()
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL

@@ -18369,6 +18369,7 @@ def ingest(
     dry_run: bool = False,
     raw_targets: Sequence[str] | None = None,
     poll_due: bool = False,
+    before_compile: Callable[[], object] | None = None,
     **run_kwargs: Any,
 ) -> IngestResult:
     """Compile new/changed raw intake into the wiki on demand (issue athenaeum#349).
@@ -18398,6 +18399,9 @@ def ingest(
 
     ``poll_due`` (athenaeum#4192) says a due batch is the only reason to run:
     :func:`run` then only collects the pending batches.
+
+    ``before_compile`` (athenaeum#4410) is called once :func:`run` is about to be:
+    never by a no-op or a dry run, nor by a targeted compile, whose caller knows.
 
     Issue athenaeum#895: the stamp advances PER FILE. A clean run records a content
     hash for exactly the raw files it drained from the intake queue (compiled or
@@ -18627,6 +18631,8 @@ def ingest(
     # uncompiled — files beyond the max_files window, or budget/deadline
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
+    if before_compile is not None:
+        before_compile()
     exit_code = run(
         store,
         wiki_location=wiki_location,
