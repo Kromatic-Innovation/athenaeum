@@ -908,6 +908,12 @@ def test_launcher_compile_runs_the_pinned_release_and_reports(
     assert "Kill switch" not in result.stdout
 
 
+def test_launcher_compile_says_when_every_note_is_on_hold(tmp_path: Path) -> None:
+    held = "INFO athenaeum.librarian [run:1] Nothing compiled: 2 raw file(s) found, all on hold."
+    result, _calls, _home = _compile(tmp_path, str(tmp_path), run_output=held + "\n")
+    assert held in result.stdout
+
+
 def test_launcher_compile_passes_on_a_failure_and_its_reason(tmp_path: Path) -> None:
     reason = "ERROR athenaeum.librarian: claude CLI is not logged in. Run `claude`"
     result, calls, _home = _compile(

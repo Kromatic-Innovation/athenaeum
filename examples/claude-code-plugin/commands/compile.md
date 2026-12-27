@@ -17,14 +17,16 @@ second one.
 Then tell the user, in plain words, using only what the command printed:
 
 - How many pages were created and updated (the `Done` line). `No raw files to
-  process` means there were no new notes.
+  process` means there were no new notes. `Nothing compiled` means every waiting
+  note is on hold after it failed before; say when they are tried again.
 - How many notes are left (`Raw files pending`). Notes that are left stay
   saved. They are tried again on the next compile.
 - Anything that went wrong (`ERROR`, `error:`, `WARNING` or `why:` lines).
   `DEGRADED` means some notes were left; the reason is in the brackets.
 - The path of the full log.
 
-If the output says Claude is not logged in (`claude CLI is not logged in`):
+If the output says Claude is not logged in (`claude CLI is not logged in`),
+or that its login or key was refused:
 nothing was compiled and nothing was lost. Ask the user to run `claude` in a
 terminal, type `/login`, and then run `/athenaeum:compile` again. An
 `ANTHROPIC_API_KEY` also works if `athenaeum.yaml` in the knowledge folder has

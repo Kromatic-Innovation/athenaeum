@@ -319,7 +319,7 @@ if [ "${1:-}" = "compile" ]; then
   _shown=0
   while IFS= read -r _line; do
     case "$_line" in
-      *'] Done'* | *'No raw files to process'* | *' ERROR '* | *'error:'* | 'WARNING: '* | '{"command"'*)
+      *'] Done'* | *'No raw files to process'* | *'Nothing compiled:'* | *' ERROR '* | *'error:'* | 'WARNING: '* | '{"command"'*)
         echo "${_line:0:500}"
         _shown=$((_shown + 1))
         [ "$_shown" -ge 15 ] && break
