@@ -966,6 +966,12 @@ carry an advisory (the scan has one such row and each thing returned has its
 own), and under `own_reads: rows` and `audit_reads: true`, which keep rows where
 there would be counts.
 
+A look-up by uid goes through a persisted index and reads only the files that
+changed since the last one (athenaeum#4295). It still lists the location, so the
+`list` row and any refusal are the same, and a page or record it finds is read again
+and has its `read` row. When nothing changed and no file carries the uid, no file is
+read, so there is no `read` row for the scan.
+
 A served read or handle look-up asks the caller's `read` right on the location that
 holds contact records before it looks anything up (`docs/guides/remote.md`,
 "Identifier look-ups follow the contact-details right"), so that question has a row

@@ -6896,6 +6896,7 @@ def read_entity(
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     contacts_withheld: bool = False,
+    find_vault_record: "RecordFinder | None" = None,
 ) -> EntityRead | None:
     """Read one entity's wiki page, with excluded data gated by *include_excluded*.
 
@@ -6982,6 +6983,8 @@ def read_entity(
             filename fast path, then the persisted cache — instead of a full
             :class:`~athenaeum.models.EntityIndex` scan. ``None`` (the
             default, and every pre-athenaeum#2181 caller) keeps the full scan.
+        find_vault_record: How a whole page held in a vault is found; see
+            :func:`vault_page_path`.
 
     Returns:
         An :class:`EntityRead`, or ``None`` when *uid* resolves to no wiki
@@ -7074,7 +7077,7 @@ def read_entity(
         config=config,
     )
     if read is None:
-        return _vault_page_read(uid, store, include_excluded, config)
+        return _vault_page_read(uid, store, include_excluded, config, find_vault_record)
     if contacts_withheld:
         return replace(
             read,
@@ -7097,10 +7100,16 @@ def read_entity(
     return read
 
 
+#: ``(location, uid) -> the first record with that uid``: how a whole vault page is found.
+RecordFinder = Callable[[Path, str], "Path | None"]
+
+
 def vault_page_path(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
+    *,
+    find_record: RecordFinder | None = None,
 ) -> Path | None:
     """The file of the whole vault page with *uid*, else ``None`` (athenaeum#3174).
 
@@ -7108,11 +7117,14 @@ def vault_page_path(
     accepts a file only when its own ``type:`` is routed to THAT vault. Keyed
     on the page's type, never on a surface class: a type's surface class can
     differ from the type itself (``person`` is on ``pii``), and the rule names
-    the type. With no such rule nothing is scanned.
+    the type. With no such rule nothing is scanned. *find_record* finds
+    the file in one vault; by default every file there is parsed. A caller with a cache
+    dir passes :func:`athenaeum.contact_index_cache.record_for_uid` (athenaeum#4295).
     """
     knowledge_path = store.directory()
     for vault, root in vault_page_roots(config, knowledge_path).items():
-        path = resolve_contact_record_for_uid(root, uid)
+        with internal_listing():  # whether a file there carries the uid, not a value
+            path = (find_record or resolve_contact_record_for_uid)(root, uid)
         if path is None:
             continue
         try:
@@ -7134,13 +7146,15 @@ def vault_page_holder(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
+    *,
+    find_record: RecordFinder | None = None,
 ) -> VaultPageHolder | None:
     """Whether a whole vault page with *uid* exists, and which vault holds it (athenaeum#3664).
 
     The answer a served read needs to ask the vault's grant before it opens the page,
     without the caller naming the page's file. ``None`` when no vault holds the uid.
     """
-    page = vault_page_path(store, config, uid)
+    page = vault_page_path(store, config, uid, find_record=find_record)
     if page is None:
         return None
     return VaultPageHolder(storage.vault_of_page(store, config, page))
@@ -7151,6 +7165,7 @@ def _vault_page_read(
     store: storage.StorageFacade,
     include_excluded: bool,
     config: dict[str, Any] | None,
+    find_record: RecordFinder | None = None,
 ) -> EntityRead | None:
     """The read of a whole page held in a vault (athenaeum#3174).
 
@@ -7160,7 +7175,7 @@ def _vault_page_read(
     returned; without it the result says the page exists and is withheld, and
     carries no field value, no body and not the page's file name.
     """
-    page_path = vault_page_path(store, config, uid)
+    page_path = vault_page_path(store, config, uid, find_record=find_record)
     if page_path is None:
         return None
     if not include_excluded:
