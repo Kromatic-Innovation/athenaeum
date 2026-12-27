@@ -65,8 +65,10 @@ section was revised after its cut so that its summary names
 `athenaeum keys` and `athenaeum access log` among the added commands
 (athenaeum#4061); the 0.37.0 section was revised after its cut so that its
 summary names all eight exports whose signatures changed and says which
-`storage:` settings stop a command (athenaeum#4337). Earlier release sections
-are kept as cut.
+`storage:` settings stop a command (athenaeum#4337); the 0.38.0 section was
+revised after its cut so that step 1 of its Upgrading block names the `mcp`
+extra and says how to check the installed `mcp` and `fastmcp` versions
+(athenaeum#4428). Earlier release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -126,7 +128,14 @@ It also ships one eval-harness change, which does not change behaviour.
 
 **Upgrading from 0.37.0**
 
-1. `pip install -U athenaeum` (or `uv tool upgrade athenaeum`), then
+1. Upgrade with the extras you installed. For an install made with the `mcp`
+   extra, run `pip install -U 'athenaeum[mcp]'`: without the extra, pip leaves
+   an older `mcp` and `fastmcp` in place, with the advisories in
+   `### Security` still open. Check with `pip show mcp fastmcp`: `mcp` must be
+   2.2.0 or newer and `fastmcp` 4.1.0 or newer. With no extra, run
+   `pip install -U athenaeum`. If you installed with `uv tool`, run
+   `uv tool upgrade athenaeum`, which keeps your extras; check with
+   `uv pip list --python "$(uv tool dir)/athenaeum/bin/python"`. Then run
    `athenaeum doctor`. Its new `wiki_folder` check fails if your `wiki/` is a
    link: make it a real folder inside the knowledge root.
 2. If you pin or constrain dependencies of the `mcp` extra, allow
