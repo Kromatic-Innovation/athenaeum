@@ -9,6 +9,7 @@ real API call.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -16,6 +17,8 @@ import pytest
 import yaml
 
 from athenaeum.decisions import list_pending_decisions, proposed_rule_to_decision
+from athenaeum.models import TokenUsage
+from athenaeum.provider import ClaudeCliClient
 from athenaeum.rule_proposals import (
     APPROVE_KIND,
     PROPOSAL_KIND,
@@ -37,8 +40,9 @@ from athenaeum.rules import (
     record_key_fingerprint,
     run_shape_rule_phase,
 )
+from athenaeum.spend import record_spend
 from athenaeum.storage.wiki_dir import _Files
-from tests.conftest import FakeLLMClient
+from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 _NOW = datetime(2026, 8, 21, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -1011,3 +1015,206 @@ class TestSurfaceRootAsTheWikiSide:
         assert (surface / "_shape_rule_dispositions.jsonl").read_text() == ""
         assert (tmp_path / "wiki" / "_shape_rule_dispositions.jsonl").read_text() != ""
         assert list_pending_rule_proposals(res.store, location=res.location) == []
+
+
+# ---------------------------------------------------------------------------
+# The feature's own spending ceiling (athenaeum#4352)
+# ---------------------------------------------------------------------------
+
+_MODEL = "claude-opus-4-8"  # $5 in / $25 out per MTok
+
+
+def _ceiling_config(max_usd: object, **extra: object) -> dict:
+    return {
+        "librarian": {
+            "rule_proposals": {
+                **_SMALL_CONFIG["librarian"]["rule_proposals"],
+                "max_usd": max_usd,
+                **extra,
+            }
+        }
+    }
+
+
+def _book_spend(usd: float, *, provider: str = "api", ts: datetime = _NOW) -> None:
+    """Record *usd* of ``rule_proposals`` spend as output tokens on the ledger."""
+    usage = TokenUsage()
+    usage.add(0, int(usd / 25 * 1_000_000), model=_MODEL, knob="rule_proposals")
+    assert record_spend(usage, run_type="librarian", provider=provider, ts=ts)
+
+
+def _run(tmp_path: Path, config: dict, *, client=None, **kwargs):
+    client = client or _fake_client()
+    summary = run_rule_proposal_detection(
+        store=_store(tmp_path), config=config, client=client, now=_NOW, **kwargs
+    )
+    return summary, client
+
+
+def _assert_blocked(tmp_path: Path, summary: dict, client, code: str) -> None:
+    assert client.calls == []
+    assert summary["skipped_spend_limit"] >= 1
+    assert summary["spend_limit"] == code
+    # Left for later: nothing on the proposals ledger suppresses the shape.
+    assert read_rule_proposals_ledger(_store(tmp_path)) == []
+
+
+class TestSpendingCeiling:
+    @pytest.fixture(autouse=True)
+    def _shape(self, tmp_path: Path) -> None:
+        _seed_deferred_rows(tmp_path, source="s", count=3)
+
+    def test_below_the_ceiling_calls(self, tmp_path: Path) -> None:
+        _book_spend(1.0)
+        summary, client = _run(tmp_path, _ceiling_config(5))
+        assert len(client.calls) == 1
+        assert summary["proposed"] == 1
+        assert summary["skipped_spend_limit"] == 0
+
+    def test_a_call_that_would_pass_it_is_not_made(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _seed_deferred_rows(tmp_path, source="t", count=3)
+        _book_spend(2.9)  # under $3, but one call's estimate does not fit
+        summary, client = _run(tmp_path, _ceiling_config(3))
+        _assert_blocked(tmp_path, summary, client, "over-limit")
+        assert summary["skipped_spend_limit"] == 2
+        assert caplog.text.count("left for a later run") == 1
+        later, later_client = _run(tmp_path, _ceiling_config(10))
+        assert len(later_client.calls) == 2 and later["proposed"] == 2
+
+    def test_already_past_it(self, tmp_path: Path) -> None:
+        _book_spend(4.0)
+        summary, client = _run(tmp_path, _ceiling_config(3))
+        _assert_blocked(tmp_path, summary, client, "over-limit")
+        assert "$4.00 spent" in summary["spend_limit_reason"]
+
+    def test_unset_means_no_ceiling(self, tmp_path: Path) -> None:
+        _book_spend(1000.0)
+        summary, client = _run(tmp_path, _SMALL_CONFIG)
+        assert len(client.calls) == 1 and summary["skipped_spend_limit"] == 0
+
+    @pytest.mark.parametrize(
+        "content",
+        ["not json\n", "[1]\n", None],
+        ids=["torn-line", "non-record", "a-directory"],
+    )
+    def test_unreadable_spend_counts_as_over(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None
+    ) -> None:
+        ledger = tmp_path / "ledger.jsonl"
+        if content is None:
+            ledger.mkdir()
+        else:
+            ledger.write_text(content, encoding="utf-8")
+        monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(ledger))
+        summary, client = _run(tmp_path, _ceiling_config(100))
+        _assert_blocked(tmp_path, summary, client, "spend-unreadable")
+        assert "cannot be read" in summary["spend_limit_reason"]
+
+    def test_ledger_turned_off_counts_as_unreadable(self, tmp_path: Path) -> None:
+        config = {**_ceiling_config(100), "spend": {"ledger_enabled": False}}
+        summary, client = _run(tmp_path, config)
+        _assert_blocked(tmp_path, summary, client, "spend-unreadable")
+
+    def test_a_record_that_cannot_be_priced_counts_as_unreadable(self, tmp_path: Path) -> None:
+        usage = TokenUsage()
+        usage.add(10, 10, model="some-unlisted-model", knob="rule_proposals")
+        record_spend(usage, run_type="librarian", provider="api")
+        summary, client = _run(tmp_path, _ceiling_config(100))
+        _assert_blocked(tmp_path, summary, client, "spend-unreadable")
+
+    def test_spend_earlier_in_this_run_counts(self, tmp_path: Path) -> None:
+        usage = TokenUsage()  # not on the ledger until the run ends
+        usage.add(0, 160_000, model=_MODEL, knob="rule_proposals")  # $4
+        summary, client = _run(tmp_path, _ceiling_config(3), usage=usage)
+        _assert_blocked(tmp_path, summary, client, "over-limit")
+
+    @pytest.mark.parametrize("track_usage", [True, False])
+    def test_the_first_call_counts_against_the_second(
+        self, tmp_path: Path, track_usage: bool
+    ) -> None:
+        _seed_deferred_rows(tmp_path, source="t", count=3)
+        # The first call costs $2.50; the second's estimate then does not fit $3.
+        response = make_llm_response(
+            json.dumps(_draft_payload()), make_llm_usage(output_tokens=100_000)
+        )
+        summary, client = _run(
+            tmp_path,
+            _ceiling_config(3),
+            client=FakeLLMClient(response=response),
+            usage=TokenUsage() if track_usage else None,
+        )
+        assert len(client.calls) == 1
+        assert summary["proposed"] == 1 and summary["skipped_spend_limit"] == 1
+
+    def test_since_date_leaves_earlier_spend_out(self, tmp_path: Path) -> None:
+        _book_spend(4.0, ts=_NOW - timedelta(days=10))
+        summary, client = _run(tmp_path, _ceiling_config(3, max_usd_since="2026-08-20"))
+        assert len(client.calls) == 1
+        assert summary["skipped_spend_limit"] == 0
+
+    def test_a_bad_since_date_counts_all_spend(self, tmp_path: Path) -> None:
+        _book_spend(4.0, ts=_NOW - timedelta(days=10))
+        summary, client = _run(tmp_path, _ceiling_config(3, max_usd_since="soon"))
+        _assert_blocked(tmp_path, summary, client, "over-limit")
+
+    def test_estimate_counts_every_retry(self, tmp_path: Path) -> None:
+        single, _ = _run(tmp_path, _ceiling_config(0))
+        retrying = _fake_client()
+        retrying.max_retries = 3
+        four, _ = _run(tmp_path, _ceiling_config(0), client=retrying)
+
+        def _estimate(summary: dict) -> float:
+            return float(summary["spend_limit_reason"].split("up to $")[1].split()[0])
+
+        # 5 with_retry attempts x the whole 4096-token output budget at least.
+        assert _estimate(single) >= 5 * 4096 * 25 / 1_000_000
+        assert _estimate(four) == pytest.approx(4 * _estimate(single), abs=0.03)
+
+    @pytest.mark.parametrize("bad", ["3 USD", -1, True, float("inf")])
+    def test_a_malformed_ceiling_refuses(self, tmp_path: Path, bad: object) -> None:
+        summary, client = _run(tmp_path, _ceiling_config(bad))
+        _assert_blocked(tmp_path, summary, client, "bad-setting")
+
+    def test_env_wins_and_a_malformed_env_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ATHENAEUM_RULE_PROPOSALS_MAX_USD", "lots")
+        summary, client = _run(tmp_path, _ceiling_config(100))
+        _assert_blocked(tmp_path, summary, client, "bad-setting")
+        monkeypatch.setenv("ATHENAEUM_RULE_PROPOSALS_MAX_USD", "none")
+        assert len(_run(tmp_path, _ceiling_config(0))[1].calls) == 1
+
+    def test_unpriced_model_makes_no_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ATHENAEUM_RULE_PROPOSALS_MODEL", "some-unlisted-model")
+        summary, client = _run(tmp_path, _ceiling_config(100))
+        _assert_blocked(tmp_path, summary, client, "unpriced-model")
+
+    def test_subscription_bills_no_dollars(self, tmp_path: Path) -> None:
+        _book_spend(400.0, provider="claude-cli")
+        summary, client = _run(tmp_path, _ceiling_config(3))  # its rows cost $0
+        assert len(client.calls) == 1 and summary["skipped_spend_limit"] == 0
+
+    def test_the_subscription_client_is_not_limited(self, tmp_path: Path) -> None:
+        client = ClaudeCliClient()
+        client.messages = fake = _fake_client()
+        summary, _ = _run(tmp_path, _ceiling_config(0), client=client)
+        assert len(fake.calls) == 1 and summary["skipped_spend_limit"] == 0
+
+    def test_ledger_path_from_yaml_is_read_too(
+        self,
+        tmp_path: Path,
+        tmp_path_factory: pytest.TempPathFactory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        other = tmp_path_factory.mktemp("elsewhere") / "other.jsonl"  # outside the store
+        _book_spend(4.0)
+        booked = Path(os.environ["ATHENAEUM_SPEND_LEDGER"])
+        booked.rename(other)
+        monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER")
+        config = {**_ceiling_config(3), "spend": {"ledger_path": str(other)}}
+        summary, client = _run(tmp_path, config)
+        _assert_blocked(tmp_path, summary, client, "over-limit")

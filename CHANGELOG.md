@@ -92,6 +92,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `librarian.rule_proposals.max_usd` (`ATHENAEUM_RULE_PROPOSALS_MAX_USD`, optionally counted from `max_usd_since`) gives rule proposals a dollar ceiling of their own, on top of the run and day limits: no drafting call is made when recorded spend plus an upper estimate of the call would pass it, or when spend cannot be read (athenaeum#4352).
 - A selected trust policy is now asked `compare` when a field correction changes a value or removes one from a list: `trust_policy.mode: shadow` asks and ignores the answer, and `mode: active`, now accepted, lets the answer decide, sending a person anything the policy calls incomparable or fails on where athenaeum would have applied it. The built-in policy, the default, behaves as before. See [Trust policy](docs/extending/trust-policy.md) (athenaeum#4177).
 
 ### Fixed

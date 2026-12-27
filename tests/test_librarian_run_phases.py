@@ -1513,6 +1513,32 @@ class TestRunRuleProposalPhase:
         decisions = list_pending_decisions(open_test_store.for_directory(ctx.wiki_root).store)
         assert any(d["type"] == "proposed-rule" for d in decisions)
 
+    @pytest.mark.parametrize(("max_usd", "retries"), [(None, 3), (0, 0)])
+    def test_spend_ceiling_reaches_the_run_summary(
+        self, tmp_path: Path, max_usd: int | None, retries: int
+    ) -> None:
+        """athenaeum#4352: a blocked call is said once in the run summary, and a
+        ceiling turns the SDK's own retries off."""
+        config = _rule_proposals_config(enabled=True)
+        config["librarian"]["rule_proposals"]["max_usd"] = max_usd
+        ctx = _rule_proposal_ctx(tmp_path, count=3, config=config)
+        fake = _fake_client()
+        with patch("athenaeum.librarian.build_llm_client", return_value=fake) as build:
+            _run_rule_proposal_phase(ctx)
+        assert build.call_args.kwargs["max_retries"] == retries
+        entries = [e for e in ctx.run_profile if e[0] == "rule-proposals"]
+        if max_usd is None:
+            assert entries == [] and len(fake.calls) == 1
+        else:
+            assert fake.calls == []
+            assert entries == [
+                (
+                    "rule-proposals",
+                    0.0,
+                    {"reason": "spend-limit", "spend_limit": "over-limit", "deferred": 1},
+                )
+            ]
+
     def test_skipped_when_threshold_not_met_even_with_gate_on(
         self, tmp_path: Path, open_test_store: Any
     ) -> None:

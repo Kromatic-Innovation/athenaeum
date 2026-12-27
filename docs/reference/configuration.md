@@ -3666,6 +3666,54 @@ and fall through to the next source.
  AC2's "K exemplars" -- how many readable raw records
 of a detected shape are embedded in the one drafting call.
 
+### `resolve_rule_proposals_max_usd`
+
+- **YAML path:** `librarian.rule_proposals.max_usd`
+- **Environment variable:** `ATHENAEUM_RULE_PROPOSALS_MAX_USD`
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.rule_proposals.max_usd`` (default: unset, no ceiling of its own).
+
+A dollar ceiling on what rule proposals have spent. Before each drafting
+call the recorded ``rule_proposals`` spend, plus this run's own, plus an
+upper estimate of the call, is compared with it; when the sum passes the
+ceiling no call is made and the shape waits for a later run. The counted
+spend is every ``rule_proposals`` record in the spend ledger, or those from
+``librarian.rule_proposals.max_usd_since`` on. It is priced from the
+recorded tokens at the current rates. ``spend.max_usd_per_run`` and
+``spend.max_usd_per_day`` still apply on top.
+
+No call is made when the ledger cannot be read or written (or is turned
+off), or the model has no price. The estimate counts the full prompt, the
+whole ``max_tokens`` budget and every retry, so it is far above a normal
+call's cost: a ceiling below one estimate allows no call at all. Like the
+other dollar limits it bounds metered API dollars only; the ``claude-cli``
+subscription provider bills none, so it is not limited by this.
+
+Env ``ATHENAEUM_RULE_PROPOSALS_MAX_USD`` > yaml. ``none`` or ``null`` (or a
+yaml ``null``) means no ceiling, and ``0`` allows no call. Any other value
+that is not a finite number of zero or more (`RULE_PROPOSALS_MAX_USD_UNUSABLE`)
+also allows no call, so a typo never removes the ceiling.
+
+### `resolve_rule_proposals_max_usd_since`
+
+- **YAML path:** `librarian.rule_proposals.max_usd_since`
+- **Environment variable:** `ATHENAEUM_RULE_PROPOSALS_MAX_USD_SINCE`
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.rule_proposals.max_usd_since`` (default: unset).
+
+The ISO date or date-time (UTC when it names no zone) from which spend
+counts against ``librarian.rule_proposals.max_usd``. Unset counts all
+recorded ``rule_proposals`` spend, which is everything since the feature was
+first switched on. Env ``ATHENAEUM_RULE_PROPOSALS_MAX_USD_SINCE`` > yaml.
+A value that is not a date logs a warning and counts all recorded spend, the
+stricter reading.
+
 ### `resolve_rule_proposals_threshold`
 
 - **YAML path:** `librarian.rule_proposals.threshold`

@@ -91,8 +91,8 @@ resolving action that writes elsewhere): one ledger,
 Layering: L4 domain/pipeline module, a peer of :mod:`athenaeum.quarantine`
 and :mod:`athenaeum.calibration`. Imports :mod:`athenaeum.rules` (L3, for
 :class:`~athenaeum.rules.ShapeRule` / `load_rules` / the disposition-ledger
-path/reader) and :mod:`athenaeum.provider`/`_retry`/`prompt_safety`/`config`
-(L3 leaves). :mod:`athenaeum.decisions` imports this module for its mapper
+path/reader) and :mod:`athenaeum.provider`/`_retry`/`prompt_safety`/`config`/
+`spend` (L3). :mod:`athenaeum.decisions` imports this module for its mapper
 -- this module never imports `decisions` back, so no cycle.
 """
 
@@ -112,20 +112,33 @@ import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum import storage
-from athenaeum._retry import with_retry
+from athenaeum._retry import DEFAULT_MAX_ATTEMPTS, with_retry
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_model,
     resolve_rule_proposals_exemplar_count,
+    resolve_rule_proposals_max_usd,
+    resolve_rule_proposals_max_usd_since,
     resolve_rule_proposals_threshold,
     resolve_rule_proposals_window_days,
 )
 from athenaeum.ledger_records import kind_ids as _kind_ids
 from athenaeum.ledger_records import resolved_ids as _resolved_ids
-from athenaeum.models import TokenUsage, parse_frontmatter
+from athenaeum.models import (
+    TokenUsage,
+    cost_for_token_bucket,
+    model_has_price,
+    parse_frontmatter,
+)
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import (
+    ClaudeCliClient,
+    resolve_max_tokens,
+    resolve_thinking,
+    response_text,
+)
 from athenaeum.rules import SHAPE_RULE_DISPOSITIONS_FILENAME, ShapeRule
+from athenaeum.spend import recorded_knob_spend_usd, tokens_by_knob
 from athenaeum.storage import local
 from athenaeum.tiers import _record_usage
 
@@ -745,6 +758,74 @@ def _draft_rule_proposal(
 
 
 # ---------------------------------------------------------------------------
+# The feature's own spending ceiling (athenaeum#4352)
+# ---------------------------------------------------------------------------
+
+#: Tokens allowed for message framing on top of the prompt's own bytes.
+_FRAMING_TOKENS = 1000
+
+
+def _call_upper_estimate_usd(params: dict[str, Any], client: Any) -> float:
+    """The most one drafting call can cost, retries included.
+
+    A token is at least one byte, so the prompt's byte count bounds its input
+    tokens; they are priced at the cache-write rate, the dearest input rate.
+    Output is the whole ``max_tokens`` budget. Both are multiplied by every
+    request ``with_retry`` and the SDK client can make.
+    """
+    texts = [params["system"], *(m["content"] for m in params["messages"])]
+    bucket = {
+        "cache_creation_input_tokens": _FRAMING_TOKENS
+        + sum(len(t.encode("utf-8")) for t in texts),
+        "output": params["max_tokens"],
+    }
+    attempts = DEFAULT_MAX_ATTEMPTS * (1 + getattr(client, "max_retries", 0))
+    return cost_for_token_bucket(params["model"], bucket) * attempts
+
+
+def _spend_limit_block(
+    *,
+    client: Any,
+    params: dict[str, Any],
+    usage: TokenUsage,
+    config: dict[str, Any] | None,
+) -> tuple[str, str] | None:
+    """``(code, reason)`` when ``max_usd`` forbids this call, else ``None``.
+
+    *usage* holds this run's spend, which reaches the ledger only when the run
+    ends.
+    """
+    limit = resolve_rule_proposals_max_usd(config)
+    if limit is None:
+        return None
+    if limit < 0:
+        return "bad-setting", "librarian.rule_proposals.max_usd is not a usable amount"
+    if isinstance(client, ClaudeCliClient):
+        return None  # the subscription bills no dollars
+    model = params["model"]
+    if not model_has_price(model):
+        return "unpriced-model", f"no price for {model}, so the call cannot be estimated"
+    try:
+        spent = recorded_knob_spend_usd(
+            "rule_proposals",
+            config=config,
+            since=resolve_rule_proposals_max_usd_since(config),
+        )
+    except Exception as exc:  # noqa: BLE001 - unread spend counts as over the ceiling
+        return "spend-unreadable", f"recorded spend cannot be read ({exc})"
+    this_run = tokens_by_knob(usage).get("rule_proposals")
+    if this_run is not None:
+        spent += cost_for_token_bucket(model, this_run)
+    estimate = _call_upper_estimate_usd(params, client)
+    if spent + estimate > limit:
+        return "over-limit", (
+            f"${spent:.2f} spent plus up to ${estimate:.2f} for the next call "
+            f"passes librarian.rule_proposals.max_usd (${limit:.2f})"
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Phase entry point
 # ---------------------------------------------------------------------------
 
@@ -786,6 +867,11 @@ def run_rule_proposal_detection(
     raw exemplars are read from *store*'s ``raw`` folder. A run whose raw
     directory lives in another store or at another location of one names it
     with *raw_store* / *raw_location* (``raw_store`` defaults to *store*).
+
+    ``librarian.rule_proposals.max_usd`` is checked before each call. A shape
+    it blocks gets no ledger record, so a later run sees it again;
+    ``skipped_spend_limit`` counts them, and ``spend_limit`` /
+    ``spend_limit_reason`` say why the first was blocked.
     """
     summary: dict[str, Any] = {
         "shapes_seen": 0,
@@ -797,7 +883,10 @@ def run_rule_proposal_detection(
         "skipped_draft_invalid": 0,
         "skipped_no_client": 0,
         "skipped_deadline": 0,
+        "skipped_spend_limit": 0,
     }
+    # The ceiling needs this run's own spend even when the caller tracks none.
+    usage = usage if usage is not None else TokenUsage()
     exemplar_store = raw_store if raw_store is not None else store
 
     threshold = resolve_rule_proposals_threshold(config)
@@ -867,6 +956,23 @@ def run_rule_proposal_detection(
             continue
 
         tier3_outputs = _tier3_outputs_for_exemplars(store, [ref for ref, _ in exemplars])
+        blocked = _spend_limit_block(
+            client=client,
+            params=build_rule_proposal_request_params(
+                source=source,
+                key_fingerprint=key_fingerprint,
+                exemplars=exemplars,
+                tier3_outputs=tier3_outputs,
+                config=config,
+            ),
+            usage=usage,
+            config=config,
+        )
+        if blocked is not None:
+            summary["skipped_spend_limit"] += 1
+            summary.setdefault("spend_limit", blocked[0])
+            summary.setdefault("spend_limit_reason", blocked[1])
+            continue
         name = _derive_rule_name(source, item_id)
         draft = _draft_rule_proposal(
             client=client,
@@ -917,6 +1023,12 @@ def run_rule_proposal_detection(
         pending_ids.add(item_id)
         summary["proposed"] += 1
 
+    if summary["skipped_spend_limit"]:
+        log.warning(
+            "rule-proposals: %d shape(s) left for a later run: %s",
+            summary["skipped_spend_limit"],
+            summary["spend_limit_reason"],
+        )
     return summary
 
 

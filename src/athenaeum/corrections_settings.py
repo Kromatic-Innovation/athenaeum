@@ -18,11 +18,16 @@ never imports :mod:`athenaeum.config`.
 
 from __future__ import annotations
 
+import logging
+import math
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from athenaeum.config_core import _env_number, _resolve_positive_int_knob
 from athenaeum.env_flags import env_bool
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Field corrections (issue athenaeum#797, docs/design/field-corrections.md §10.3)
@@ -487,6 +492,97 @@ def resolve_rule_proposals_exemplar_count(config: dict[str, Any] | None) -> int:
         "exemplar_count",
         5,
     )
+
+
+#: What :func:`resolve_rule_proposals_max_usd` returns for a value that is set
+#: but unusable. It is below zero, so it can never be read as "no ceiling".
+RULE_PROPOSALS_MAX_USD_UNUSABLE = -1.0
+
+
+def _rule_proposals_value(
+    config: dict[str, Any] | None, section: str, subsection: str, key: str
+) -> Any:
+    """The raw yaml value of ``<section>.<subsection>.<key>``, or ``None``.
+
+    The path is passed whole so the generic resolver-parity test can read it at
+    each call site, as with :func:`_resolve_corrections_int`.
+    """
+    node: Any = config
+    for part in (section, subsection, key):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def resolve_rule_proposals_max_usd(config: dict[str, Any] | None) -> float | None:
+    """``librarian.rule_proposals.max_usd`` (default: unset, no ceiling of its own).
+
+    A dollar ceiling on what rule proposals have spent. Before each drafting
+    call the recorded ``rule_proposals`` spend, plus this run's own, plus an
+    upper estimate of the call, is compared with it; when the sum passes the
+    ceiling no call is made and the shape waits for a later run. The counted
+    spend is every ``rule_proposals`` record in the spend ledger, or those from
+    ``librarian.rule_proposals.max_usd_since`` on. It is priced from the
+    recorded tokens at the current rates. ``spend.max_usd_per_run`` and
+    ``spend.max_usd_per_day`` still apply on top.
+
+    No call is made when the ledger cannot be read or written (or is turned
+    off), or the model has no price. The estimate counts the full prompt, the
+    whole ``max_tokens`` budget and every retry, so it is far above a normal
+    call's cost: a ceiling below one estimate allows no call at all. Like the
+    other dollar limits it bounds metered API dollars only; the ``claude-cli``
+    subscription provider bills none, so it is not limited by this.
+
+    Env ``ATHENAEUM_RULE_PROPOSALS_MAX_USD`` > yaml. ``none`` or ``null`` (or a
+    yaml ``null``) means no ceiling, and ``0`` allows no call. Any other value
+    that is not a finite number of zero or more (:data:`RULE_PROPOSALS_MAX_USD_UNUSABLE`)
+    also allows no call, so a typo never removes the ceiling.
+    """
+    raw: Any = os.environ.get("ATHENAEUM_RULE_PROPOSALS_MAX_USD")
+    if raw is None or not raw.strip():
+        raw = _rule_proposals_value(config, "librarian", "rule_proposals", "max_usd")
+    if raw is None or (isinstance(raw, str) and raw.strip().lower() in ("none", "null")):
+        return None
+    if not isinstance(raw, bool):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            pass
+        else:
+            if math.isfinite(value) and value >= 0:
+                return value
+    return RULE_PROPOSALS_MAX_USD_UNUSABLE
+
+
+def resolve_rule_proposals_max_usd_since(
+    config: dict[str, Any] | None,
+) -> datetime | None:
+    """``librarian.rule_proposals.max_usd_since`` (default: unset).
+
+    The ISO date or date-time (UTC when it names no zone) from which spend
+    counts against ``librarian.rule_proposals.max_usd``. Unset counts all
+    recorded ``rule_proposals`` spend, which is everything since the feature was
+    first switched on. Env ``ATHENAEUM_RULE_PROPOSALS_MAX_USD_SINCE`` > yaml.
+    A value that is not a date logs a warning and counts all recorded spend, the
+    stricter reading.
+    """
+    raw: Any = os.environ.get("ATHENAEUM_RULE_PROPOSALS_MAX_USD_SINCE")
+    if raw is None or not raw.strip():
+        raw = _rule_proposals_value(config, "librarian", "rule_proposals", "max_usd_since")
+    if raw is None:
+        return None
+    try:
+        # ``str`` also covers the date objects yaml builds from a bare date.
+        value = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except ValueError:
+        log.warning(
+            "librarian.rule_proposals.max_usd_since=%r is not an ISO date; "
+            "counting all recorded rule_proposals spend",
+            raw,
+        )
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def resolve_rule_proposals_enabled(config: dict[str, Any] | None) -> bool:
