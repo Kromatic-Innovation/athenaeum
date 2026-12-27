@@ -192,8 +192,9 @@ run the first command on its branch.
 
 If you add a dependency to the core, `dev` or `vector` list in `pyproject.toml`,
 add its pin, and a pin for anything new it brings in, to `requirements-ci.txt`
-first. The `locked-install` job in `ci.yml` installs the file on every pull
-request and names a package that is missing. A package listed in
+first. On every pull request, two required jobs in `ci.yml` install the files
+and name a package that is missing: `locked-install` for the eval jobs, and
+`locked-release-build` for the release build, which it also runs. A package listed in
 `requirements-ci.txt` that the eval jobs do not need belongs in the script's
 `NOT_NEEDED` set.
 

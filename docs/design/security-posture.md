@@ -731,7 +731,7 @@ file that lists the package it is bumping, and refreshes the hashes. The stale
 copies in athenaeum#1922 and athenaeum#2284 were in a `.lock` file, which it does
 not read. `tests/test_hashed_requirements_parity.py` fails if the copies ever
 differ. A bump that brings in a package no file lists fails the required
-`locked-install` job, and needs a new pin by hand. How to rebuild the files:
+`locked-install` or `locked-release-build` job, and needs a new pin by hand. How to rebuild the files:
 [CONTRIBUTING.md](../../CONTRIBUTING.md#hash-locked-installs).
 
 ### 3.2 Major version bumps + cap bumps

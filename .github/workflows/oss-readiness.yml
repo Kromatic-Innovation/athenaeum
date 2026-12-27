@@ -103,9 +103,10 @@ jobs:
         with:
           python-version: "3.13"
 
-      # The same install and build commands as release.yml's `build` job, so a
-      # broken requirements-release.txt fails here and not on a release tag
-      # (athenaeum#4404).
+      # The same install and build commands as release.yml's `build` job
+      # (athenaeum#4404), so the checks below see what a release would upload.
+      # This workflow is not a required check: what stops a broken
+      # requirements-release.txt from merging is ci.yml's `locked-release-build`.
       - name: Install build tooling
         run: |
           python -m pip install --require-hashes --only-binary :all: -r requirements-release.txt

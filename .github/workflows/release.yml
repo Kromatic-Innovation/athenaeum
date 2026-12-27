@@ -35,8 +35,8 @@ jobs:
       # athenaeum#4404: this job builds what `publish` uploads and may request an
       # identity token, so its packages are hash-locked, the build backend
       # included (`--no-isolation` below uses the one installed here).
-      # oss-readiness.yml's `pypi-hygiene` job runs the same two commands on
-      # every pull request.
+      # ci.yml's `locked-release-build` job runs the same two commands on every
+      # pull request, and `CI Required` needs it.
       - name: Install build tooling
         run: |
           python -m pip install --require-hashes --only-binary :all: -r requirements-release.txt

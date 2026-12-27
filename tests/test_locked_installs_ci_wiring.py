@@ -8,25 +8,33 @@ command that is neither
 
 - `pip install --require-hashes --only-binary :all:` (without `--only-binary`,
   a source archive's build downloads its own requirements unchecked), nor
-- `pip install --no-deps --no-build-isolation <local path>` (athenaeum itself).
+- `pip install --no-deps --no-build-isolation <folder in the checkout>`
+  (athenaeum itself), with no other option than `-e` and `-q`.
 
-It understands `pip`, `pip3`, `python -m pip`, `uv pip`, options before
+It understands `pip`, `pip3`, `python -m pip`, `python -mpip`, `uv pip`, options before
 `install`, backslash continuations, several commands on one line, commands
 inside quotes (`bash -c "..."`), repository scripts named in a `run:` step and
 the scripts those name, local composite actions, and local reusable workflows.
 `python -m build` without `--no-isolation` counts, because it downloads the
-build backend. `uv sync`, `uv run`, `uvx`, `pipx`, `poetry` and similar always
-count: allow one here, on purpose, if a job ever needs it.
+build backend. `uv sync`, `uv run`, `uvx`, `pipx`, `poetry`, `pip-sync`, `hatch`,
+`tox`, `nox`, `make install` and similar always count: allow one here, on
+purpose, if a job ever needs it.
 
 OUT OF REACH, because this reads text and runs nothing:
 
 - a command name built at run time (`$PIP install x`, `eval "$cmd"`);
-- a script reached through a variable (`"$DIR/setup.sh"`), a Python script that
-  assembles its command from variables, a downloaded script
+- a script reached through a variable (`"$DIR/setup.sh"`), after `cd`, or
+  through a `defaults:` working directory (a step's own `working-directory:` is
+  followed), a script with no `.sh`, `.bash` or `.py` ending, a Python script
+  that assembles its command from variables, a downloaded script
   (`curl ... | sh`), or an install made by a Python module the job imports or
   runs with `python -m` or `pytest`;
 - what an action from another repository does (those are pinned to a commit,
   which the last test here checks);
+- a `make` target, other than one named `install`, that installs;
+- pip settings outside the command (`PIP_NO_BINARY`, `pip.conf`);
+- a command that follows, on the same line, a `#` inside a quoted string that
+  began on an earlier line;
 - installers for other languages (`npm`, `apt-get`);
 - `${{ github.token }}`: only the `secrets` context and `id-token` select a job.
 
@@ -57,12 +65,20 @@ RELEASE_INSTALL = [
     "python -m pip install --require-hashes --only-binary :all: -r requirements-release.txt"
 ]
 
-_PIP = re.compile(r"(?:^|[\s/=])pip[\d.]*(?:\s+\S+)*?\s+(?:install|download|wheel|sync)(?=\s|$)")
-_BUILD = re.compile(r"(?:-m\s+build|(?:^|[\s/])pyproject-build)(?=\s|$)")
+# A command name: first, after a space or a folder, or as `python -m NAME`,
+# which Python also accepts as `-mNAME`.
+_NAME = r"(?:^|[\s/=]|\s-\w*m)"
+_PIP = re.compile(_NAME + r"pip[\d.]*(?:\s+\S+)*?\s+(?:install|download|wheel|sync)(?=\s|$)")
+_BUILD = re.compile(r"(?:\s-\w*m\s*build|(?:^|[\s/])pyproject-build)(?=\s|$)")
 _OTHER = re.compile(
-    r"(?:^|[\s/])(?:uvx|pipx|easy_install|poetry|pdm|pipenv|conda|mamba"
+    _NAME + r"(?:uvx|pipx|pip-sync|pip-compile|easy_install|poetry|pdm|pipenv|conda|mamba"
+    r"|hatch|tox|nox|make(?:\s+\S+)*?\s+install"
     r"|uv(?:\s+-\S+)*\s+(?:sync|run|tool|add|build|x))(?=\s|$)"
 )
+# A quoted string (kept) or a comment (dropped), whichever starts first.
+_QUOTED_OR_COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*')|(?:^|(?<=\s))#.*""")
+_CHECKOUT_FOLDER = re.compile(r"\.(?:/[\w./-]*)?(?:\[[\w,-]*\])?")
+_LOCAL_OPTIONS = {"--no-deps", "--no-build-isolation", "-e", "--editable", "-q", "--quiet"}
 _SCRIPT = re.compile(r"[\w./-]*[\w-]\.(?:sh|bash|py)(?![\w.])")
 
 
@@ -70,7 +86,7 @@ def _commands(script: str) -> Iterator[str]:
     """Each simple command, without comments, quotes or list punctuation."""
     script = re.sub(r"\\\r?\n", " ", script)
     for line in script.splitlines():
-        line = re.sub(r"(?:^|\s)#.*", "", line)
+        line = _QUOTED_OR_COMMENT.sub(lambda m: m[1] or "", line)
         # Dropping quotes, and commas between list items, also turns a Python
         # argument list, `["pip", "install", "x"]`, into the command it runs.
         line = re.sub(r"\s,|,\s", " ", re.sub(r"[\"']", " ", line))
@@ -90,11 +106,16 @@ def _is_locked(command: str) -> bool:
     # Only what follows `install` counts as an option of it.
     args = command[pip.end() :].split()
     if "--require-hashes" in args:
-        return "--only-binary :all:" in command or "--only-binary=:all:" in args
-    if not {"--no-deps", "--no-build-isolation"} <= set(args):
+        # A later `--no-binary` or second `--only-binary` would undo the first.
+        only = re.findall(r"--only-binary[ =](\S+)", " ".join(args))
+        return only == [":all:"] and not any(arg.startswith("--no-binary") for arg in args)
+    options = {arg for arg in args if arg.startswith("-")}
+    if not {"--no-deps", "--no-build-isolation"} <= options <= _LOCAL_OPTIONS:
         return False
     targets = [arg for arg in args if not arg.startswith("-")]
-    return bool(targets) and all(t.startswith((".", "/")) for t in targets)
+    return bool(targets) and all(
+        _CHECKOUT_FOLDER.fullmatch(t) and not t.endswith((".whl", ".zip", ".gz")) for t in targets
+    )
 
 
 _RUNNERS = {"run", "Popen", "call", "check_call", "check_output", "system", "popen"}
@@ -119,20 +140,21 @@ def _python_commands(source: str) -> str:
     return "\n".join(lines)
 
 
-def _unlocked_in_script(script: str, seen: set[Path]) -> list[str]:
+def _unlocked_in_script(script: str, seen: set[Path], folder: str = ".") -> list[str]:
     found: list[str] = []
     for command in _commands(script):
         if not _is_locked(command):
             found.append(command)
         for name in _SCRIPT.findall(command):
-            path = (REPO_ROOT / name.lstrip("/")).resolve()
-            if path in seen or not path.is_file() or not path.is_relative_to(REPO_ROOT):
+            places = [REPO_ROOT / folder / name, REPO_ROOT / name.lstrip("/")]
+            path = next((p.resolve() for p in places if p.is_file()), REPO_ROOT)
+            if path in seen or path == REPO_ROOT or not path.is_relative_to(REPO_ROOT.resolve()):
                 continue
             seen.add(path)
             text = path.read_text(encoding="utf-8")
             if path.suffix == ".py":
                 text = _python_commands(text)
-            inner = _unlocked_in_script(text, seen)
+            inner = _unlocked_in_script(text, seen, folder)
             found += [f"{name}: {command}" for command in inner]
     return found
 
@@ -158,9 +180,17 @@ def _unlocked_in_job(job: dict[str, Any], seen: set[Path] | None = None) -> list
     seen = set() if seen is None else seen
     found = _unlocked_in_uses(job.get("uses", ""), seen)
     for step in job.get("steps", []):
-        found += _unlocked_in_script(step.get("run", ""), seen)
+        found += _unlocked_in_script(step.get("run", ""), seen, step.get("working-directory", "."))
         found += _unlocked_in_uses(step.get("uses", ""), seen)
     return found
+
+
+def _strings(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict | list):
+        for item in node.values() if isinstance(node, dict) else node:
+            yield from _strings(item)
 
 
 def can_sign_in(workflow: dict[str, Any], job: dict[str, Any]) -> bool:
@@ -170,8 +200,10 @@ def can_sign_in(workflow: dict[str, Any], job: dict[str, Any]) -> bool:
         return True
     if isinstance(permissions, dict) and permissions.get("id-token") == "write":
         return True
-    text = yaml.safe_dump([job, workflow.get("env")], width=10**6)
-    return "secrets" in job or re.search(r"\$\{\{[^}]*\bsecrets\b", text) is not None
+    # Context names are not case-sensitive, and an expression may contain `}`.
+    # Reading on to the end of the string can only select a job too many.
+    pattern = re.compile(r"\$\{\{.*\bsecrets\b", re.IGNORECASE | re.DOTALL)
+    return "secrets" in job or any(map(pattern.search, _strings([job, workflow.get("env")])))
 
 
 def find_unlocked_installs(workflow: dict[str, Any]) -> dict[str, list[str]]:
@@ -227,26 +259,54 @@ def test_every_evals_job_and_the_required_ci_job_run_the_same_locked_install() -
         assert job["runs-on"] == "ubuntu-latest", name
 
 
-def test_ci_required_and_the_attestation_gate_on_the_locked_install() -> None:
+LOCKED_JOBS = {
+    "locked-install": "LOCKED_INSTALL_RESULT",
+    "locked-release-build": "LOCKED_RELEASE_BUILD_RESULT",
+}
+
+
+@pytest.mark.parametrize(("name", "variable"), LOCKED_JOBS.items())
+def test_ci_required_and_the_attestation_gate_on_the_locked_jobs(name: str, variable: str) -> None:
     jobs = _load("ci.yml")["jobs"]
-    assert "locked-install" in jobs["ci-required"]["needs"]
+    assert name in jobs["ci-required"]["needs"]
     (step,) = jobs["ci-required"]["steps"]
-    assert step["env"]["LOCKED_INSTALL_RESULT"] == "${{ needs.locked-install.result }}"
+    assert step["env"][variable] == f"${{{{ needs.{name}.result }}}}"
     pairs = next(ln for ln in step["run"].splitlines() if ln.strip().startswith("for pair in"))
-    assert '"locked-install:$LOCKED_INSTALL_RESULT"' in pairs
-    assert "locked-install" in jobs["publish_attestation"]["needs"]
-    assert "needs.locked-install.result == 'success'" in jobs["publish_attestation"]["if"]
+    assert f'"{name}:${variable}"' in pairs
+    assert name in jobs["publish_attestation"]["needs"]
+    assert f"needs.{name}.result == 'success'" in jobs["publish_attestation"]["if"]
+
+
+@pytest.mark.parametrize("name", LOCKED_JOBS)
+def test_the_locked_jobs_always_run_and_can_fail(name: str) -> None:
+    # `CI Required` accepts `skipped`, so any other condition would let a broken
+    # file merge. The one allowed skip is a tree that already passed CI.
+    job = _load("ci.yml")["jobs"][name]
+    assert job["needs"] == ["check_duplicate"]
+    assert job["if"] == "needs.check_duplicate.outputs.skip != 'true'"
+    for part in [job, *job["steps"]]:
+        assert "continue-on-error" not in part
+    assert not [step for step in job["steps"] if "if" in step]
 
 
 def test_pull_requests_run_the_release_build_commands() -> None:
     # The release job runs on a tag only, too late to learn the file is broken.
     release = _load("release.yml")["jobs"]["build"]
+    required = _load("ci.yml")["jobs"]["locked-release-build"]
     hygiene = _load("oss-readiness.yml")["jobs"]["pypi-hygiene"]
-    assert _step(release, "Install build tooling") == RELEASE_INSTALL
-    assert _step(hygiene, "Install build tooling") == RELEASE_INSTALL
     build = ["python -m build --no-isolation"]
-    assert _step(release, "Build distributions") == build
-    assert _step(hygiene, "Build sdist + wheel") == build
+    for job, build_step in [
+        (release, "Build distributions"),
+        (required, "Build distributions"),
+        (hygiene, "Build sdist + wheel"),
+    ]:
+        assert _step(job, "Install build tooling") == RELEASE_INSTALL
+        assert _step(job, build_step) == build
+        (python,) = [s for s in job["steps"] if "setup-python" in s.get("uses", "")]
+        assert python["with"]["python-version"] == "3.13"
+    # A fresh runner with nothing else installed: another package set could
+    # supply what requirements-release.txt is missing.
+    assert [s["run"].split()[2] for s in required["steps"] if "run" in s] == ["pip", "build"]
 
 
 # --- counter-examples: each must be reported when added to the `eval` job ----
@@ -287,11 +347,27 @@ def _eval_job_with(step: dict[str, Any]) -> dict[str, list[str]]:
         "uvx ruff",
         "pipx install ruff",
         "python -m build",
+        "python -mpip install pyyaml",
+        "python -Impip install pyyaml",
+        "python -mbuild",
+        "pip-sync requirements-ci.txt",
+        "hatch run test",
+        "tox -e py313",
+        "python -m nox",
+        "make -C tools install",
+        'echo "step #1" && pip install pyyaml',
+        "echo 'step #1'; pip install pyyaml",
         # Flags that look right but are not enough, or belong to something else.
         "pip install pyyaml  # --require-hashes --only-binary :all:",
         "pip install pyyaml && echo --no-deps --no-build-isolation .",
         "pip install --no-deps --no-build-isolation pyyaml",
         "pip install --no-deps -e .",
+        "pip install --no-deps --no-build-isolation -r ./requirements-ci.txt",
+        "pip install --no-deps --no-build-isolation -r./requirements-ci.txt",
+        "pip install --no-deps --no-build-isolation /tmp/pyyaml-6.0-py3-none-any.whl",
+        "pip install --no-deps --no-build-isolation ./pyyaml-6.0-py3-none-any.whl",
+        "pip install --require-hashes --only-binary :all: --no-binary :all: -r r.txt",
+        "pip install --require-hashes --only-binary=:all: --only-binary=:none: -r r.txt",
         "pip install --require-hashes -r requirements-evals.txt",
         "import subprocess\nsubprocess.run(['pip', 'install', 'pyyaml'])",
         'subprocess.run([sys.executable, "-m", "pip", "install", "pyyaml"])',
@@ -309,6 +385,8 @@ def test_an_unlocked_install_added_to_the_eval_job_is_reported(run: str) -> None
         "pip install --require-hashes \\\n  --only-binary=:all: \\\n  -r requirements-evals.txt",
         "python -m build --no-isolation",
         "# pip install pyyaml",
+        "echo ready  # don't pip install pyyaml",
+        'pip install --no-deps --no-build-isolation -q -e ".[dev,vector]"',
         "pip check",
         "pip freeze",
         "pytest tests/ -m embedding",
@@ -345,6 +423,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         {"run": "bash scripts/inner.sh"},
         {"run": "./scripts/outer.sh --fast"},
         {"run": "python scripts/setup.py"},
+        {"run": "./inner.sh", "working-directory": "scripts"},
+        {"run": "./outer.sh", "working-directory": "./scripts"},
         {"uses": "./.github/actions/setup"},
     ],
 )
@@ -373,6 +453,11 @@ _INSTALL = [{"run": "pip install pyyaml"}]
         ({"env": {"K": "${{ secrets.K }}"}}, {}, True),
         ({}, {"env": {"K": "${{ secrets['K'] }}"}}, True),
         ({}, {"env": {"K": "${{ toJSON(secrets) }}"}}, True),
+        ({}, {"env": {"K": "${{ format('{0}', secrets.K) }}"}}, True),
+        ({}, {"env": {"K": "${{ format('{{{0}}}', secrets.K) }}"}}, True),
+        ({}, {"env": {"K": "${{ SECRETS.K }}"}}, True),
+        ({}, {"env": {"K": "${{\n  secrets.K\n}}"}}, True),
+        ({}, {"env": {"K": "no secrets here"}}, False),
         ({}, {"secrets": "inherit"}, True),
         # A job's own permissions replace the workflow's.
         ({"permissions": {"id-token": "write"}}, {"permissions": {"contents": "read"}}, False),

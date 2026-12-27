@@ -243,6 +243,7 @@ _GREEN = {
     "STORAGE_PATHS_MACOS_RESULT": "skipped",
     "WITNESS_UPGRADE_RESULT": "success",
     "LOCKED_INSTALL_RESULT": "success",
+    "LOCKED_RELEASE_BUILD_RESULT": "success",
 }
 
 
