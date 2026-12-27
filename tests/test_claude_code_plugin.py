@@ -998,7 +998,7 @@ def test_real_uv_ignores_the_current_folder(tmp_path: Path, project: str) -> Non
 # ---------------------------------------------------------------------------
 
 _HOOK_TOOLS = (
-    "awk", "basename", "bash", "cat", "chmod", "cut", "date", "env", "find", "grep",
+    "awk", "basename", "bash", "cat", "chmod", "cksum", "cut", "date", "env", "find", "grep",
     "head", "kill", "ls", "mkdir", "mktemp", "mv", "nohup", "rm", "sed", "sh", "sleep",
     "sort", "stat", "tail", "tr", "xargs",
 )
@@ -1055,7 +1055,7 @@ class _PluginOnly:
         version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
         _script(
             self.bin / "uv",
-            f'echo "$1 $2 $3 $4 $5" >> "{self.log}"\n'
+            f'printf "%s " "$@" | tr "\\n" " " | cut -c1-600 >> "{self.log}"\n'
             'while [ "$#" -gt 0 ] && [ "$1" != "--with" ]; do shift; done\n'
             f'[ "$2" = "athenaeum[mcp]=={version}" ] || exit 9\n'
             "shift 2\n"
@@ -1107,6 +1107,9 @@ class _PluginOnly:
 
     def calls(self) -> list[str]:
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def ran_init(self) -> bool:
+        return any(" athenaeum init " in call for call in self.calls())
 
 
 def _broken_commands(install: _PluginOnly) -> list[tuple[str, int, str]]:
@@ -1209,7 +1212,7 @@ def test_a_release_gone_from_uv_cache_is_prepared_again(tmp_path: Path) -> None:
 def test_the_launcher_knows_the_marker_athenaeum_writes(tmp_path: Path) -> None:
     script = _LAUNCHER.read_text(encoding="utf-8")
     start = script.index("STORE_MARKER='")
-    end = script.index("\n\n", start)
+    end = script.index("\n\n#:", start)
     printed = subprocess.run(
         [shutil.which("bash"), "-c", script[start:end] + '\nprintf "%s\\n" "$STORE_MARKER"'],
         capture_output=True,
@@ -1223,19 +1226,29 @@ def test_the_launcher_knows_the_marker_athenaeum_writes(tmp_path: Path) -> None:
 _NOTE = "20261227T044723Z-e8c7475e.md"
 
 
-def _half_made(root: Path, *, marker: bool, note: bool) -> None:
-    """What 0.37.0 left behind: by the decision-queue hook (no marker), or by
-    the server and a `remember` (marker and note)."""
+#: The marker after a failed `athenaeum run`: 0.37.0 records the intake roots in
+#: it before it looks for an API key. Copied from such a run.
+_MARKER_AFTER_RUN = STORE_MARKER_CONFIG + "\nstorage:\n  intake_roots: []\n"
+
+#: What 0.37.0 leaves half made, by how it got there.
+_HALF_MADE = ("hook-first", "server-first", "failed-compile")
+
+
+def _half_made(root: Path, how: str) -> None:
+    """The decision-queue hook alone; or the server and a `remember` after it; or
+    those followed by a compile that failed."""
     (root / "wiki").mkdir(parents=True)
     (root / "wiki" / "_decisions_queue.jsonl").touch()
-    # A compile that failed on the half-made store leaves the lock and journal.
-    (root / ".athenaeum" / "journal").mkdir(parents=True)
-    (root / ".athenaeum.lock").touch()
-    if marker:
-        (root / "athenaeum.yaml").write_text(STORE_MARKER_CONFIG, encoding="utf-8")
-    if note:
-        (root / "raw" / "claude-session").mkdir(parents=True)
-        (root / "raw" / "claude-session" / _NOTE).write_text("A note.\n", encoding="utf-8")
+    if how == "hook-first":
+        return
+    (root / "athenaeum.yaml").write_text(STORE_MARKER_CONFIG, encoding="utf-8")
+    (root / "raw" / "claude-session").mkdir(parents=True)
+    (root / "raw" / "claude-session" / _NOTE).write_text("A note.\n", encoding="utf-8")
+    if how == "failed-compile":
+        (root / "athenaeum.yaml").write_text(_MARKER_AFTER_RUN, encoding="utf-8")
+        (root / ".athenaeum" / "journal" / "lease").mkdir(parents=True)
+        (root / ".athenaeum" / "journal" / "lease" / "run").touch()
+        (root / ".athenaeum.lock").touch()
 
 
 def _start_server(install: _PluginOnly) -> None:
@@ -1265,21 +1278,7 @@ def _store_install(tmp_path: Path, name: str) -> _PluginOnly:
     return install
 
 
-@pytest.mark.parametrize(
-    ("marker", "note"), [(False, False), (True, True)], ids=["hook-first", "server-first"]
-)
-def test_a_half_made_store_is_completed_and_keeps_its_notes(
-    tmp_path: Path, marker: bool, note: bool
-) -> None:
-    fresh = _store_install(tmp_path, "fresh")
-    _start_server(fresh)
-    late = _store_install(tmp_path, "late")
-    store = late.home / "knowledge"
-    _half_made(store, marker=marker, note=note)
-
-    _start_server(late)
-
-    reference = fresh.home / "knowledge"
+def _assert_completed(store: Path, reference: Path, *, note: bool) -> None:
     assert _layout(store) == _layout(reference)
     config = (store / "athenaeum.yaml").read_text(encoding="utf-8")
     assert config == (reference / "athenaeum.yaml").read_text(encoding="utf-8")
@@ -1287,9 +1286,72 @@ def test_a_half_made_store_is_completed_and_keeps_its_notes(
     assert (store / ".git").is_dir()
     if note:
         assert (store / "raw" / "claude-session" / _NOTE).read_text() == "A note.\n"
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_a_half_made_store_is_completed_and_keeps_its_notes(tmp_path: Path, how: str) -> None:
+    fresh = _store_install(tmp_path, "fresh")
+    _start_server(fresh)
+    late = _store_install(tmp_path, "late")
+    store = late.home / "knowledge"
+    _half_made(store, how)
+
+    _start_server(late)
+
+    assert late.ran_init()
+    _assert_completed(store, fresh.home / "knowledge", note=how != "hook-first")
     before = _tree(store)
     _start_server(late)
     assert _tree(store) == before, "init ran again on a store that is set up"
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_the_init_command_completes_a_half_made_store(tmp_path: Path, how: str) -> None:
+    """The command the session-start notice prints, on a store it was printed
+    for: half made, with a file of the user's beside it."""
+    fresh = _store_install(tmp_path, "fresh")
+    _start_server(fresh)
+    late = _store_install(tmp_path, "late")
+    store = late.home / "knowledge"
+    _half_made(store, how)
+    (store / "diary.md").write_text("mine\n", encoding="utf-8")
+
+    result = late.run(
+        f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" init --path "{store}"', "init"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (store / "diary.md").unlink()
+    _assert_completed(store, fresh.home / "knowledge", note=how != "hook-first")
+
+
+def test_the_marker_is_only_put_back_in_the_exact_case(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    edited = _MARKER_AFTER_RUN + "search_backend: fts5\n"
+    _make(store, {"athenaeum.yaml": edited})
+    _start_server(install)
+    assert (store / "athenaeum.yaml").read_text(encoding="utf-8") == edited
+
+
+def test_a_file_that_appears_while_the_release_is_prepared_is_not_committed(
+    tmp_path: Path,
+) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    store.mkdir(parents=True)
+    release = tmp_path / "x" / "release"
+    python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+    _script(
+        release / "athenaeum",
+        f'[ "$1" = serve ] && exit 0\n'
+        f'[ "$1" = --version ] && {{ echo mine > "{store}/diary.md"; exit 0; }}\n'
+        f'{python} -m athenaeum "$@"\n',
+    )
+
+    _start_server(install)
+
+    assert sorted(p.name for p in store.iterdir()) == ["diary.md"]
 
 
 _NOT_OURS = {
@@ -1355,7 +1417,7 @@ def test_a_folder_set_up_otherwise_is_never_changed(tmp_path: Path, case: str) -
     _start_server(install)
 
     assert _tree(store) == before
-    assert not any("init" in c for c in install.calls())
+    assert not install.ran_init()
 
 
 #: Folders the hooks may open: they carry what `init` writes.
@@ -1378,7 +1440,7 @@ def test_hooks_then_server_leave_a_folder_that_is_not_a_store(tmp_path: Path, ca
     message = json.loads(
         next(line for line in printed.splitlines() if "not set up" in line)
     )["systemMessage"]
-    assert f'"{install.plugin}/hooks/launcher.sh" init --path "{store}"' in message
+    assert f"'{install.plugin}/hooks/launcher.sh' init --path '{store}'" in message
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
@@ -1400,12 +1462,75 @@ def test_a_folder_that_cannot_be_listed_is_left_alone(tmp_path: Path, closed: st
     assert _tree(store) == before
 
 
-@pytest.mark.parametrize("marker", [False, True], ids=["hook-first", "server-first"])
-def test_hooks_say_nothing_about_a_store_the_server_will_set_up(
-    tmp_path: Path, marker: bool
-) -> None:
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can enter any folder")
+@pytest.mark.parametrize("closed", ["", "wiki", "raw"])
+def test_a_folder_that_cannot_be_entered_is_left_alone(tmp_path: Path, closed: str) -> None:
+    """Mode 400: GNU `ls` lists the names and every file test fails, so the
+    folder looks empty. The `ls` here does what GNU's does."""
     install = _store_install(tmp_path, "x")
-    _half_made(install.home / "knowledge", marker=marker, note=marker)
+    (tmp_path / "x" / "bin" / "ls").unlink()
+    _script(tmp_path / "x" / "bin" / "ls", "exit 0\n")
+    store = install.home / "knowledge"
+    _half_made(store, "server-first")
+    if not closed:
+        shutil.rmtree(store)
+        _make(store, {"diary.md": "private\n"})
+    before = _tree(store)
+    (store / closed).chmod(0o400)
+    try:
+        _start_server(install)
+    finally:
+        (store / closed).chmod(0o700)
+    assert not install.ran_init()
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize("name", ['a "b" $HOME `id` c', "it's $(exit 3)"])
+def test_the_printed_command_survives_any_folder_name(tmp_path: Path, name: str) -> None:
+    install = _store_install(tmp_path, "x")
+    store = tmp_path / name
+    _make(store, {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+    result = install.run(f"KNOWLEDGE_ROOT={shlex.quote(str(store))} {command}", "SessionStart")
+    message = json.loads(result.stdout)["systemMessage"]
+    printed = message.split("run: ", 1)[1].rsplit(" (this adds", 1)[0]
+    assert shlex.split(printed) == [
+        f"{install.plugin}/hooks/launcher.sh",
+        "init",
+        "--path",
+        str(store),
+    ]
+    echoed = subprocess.run(
+        ["sh", "-c", f"printf '%s\\n' {printed}"], capture_output=True, text=True, check=True
+    )
+    assert echoed.stdout.splitlines()[-1] == str(store)
+
+
+def test_the_notice_is_shown_once_a_day_for_a_folder(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _make(store, {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+
+    def notice(session: str, extra: str = "") -> str:
+        return install.run(extra + command, "SessionStart", session=session).stdout
+
+    assert "not set up" in notice("a")
+    assert notice("b") == ""
+    other = tmp_path / "other"
+    _make(other, {"diary.md": "mine\n"})
+    assert "not set up" in notice("c", f"KNOWLEDGE_ROOT='{other}' ")
+    (mark_dir,) = [install.cache / "claude-code-plugin" / "not-set-up"]
+    yesterday = time.time() - 25 * 3600
+    for mark in mark_dir.iterdir():
+        os.utime(mark, (yesterday, yesterday))
+    assert "not set up" in notice("d")
+
+
+@pytest.mark.parametrize("how", _HALF_MADE)
+def test_hooks_say_nothing_about_a_store_the_server_will_set_up(tmp_path: Path, how: str) -> None:
+    install = _store_install(tmp_path, "x")
+    _half_made(install.home / "knowledge", how)
     before = _tree(install.home / "knowledge")
     assert "not set up" not in _run_hooks(install)
     assert _tree(install.home / "knowledge") == before

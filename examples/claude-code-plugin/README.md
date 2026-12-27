@@ -188,7 +188,8 @@ first install that means the index is built at the next session start. They also
 open only a folder that is set up as a store (a `wiki/_schema/`, or a
 configuration other than the marker), because opening one writes into it. For a
 folder that the server will not set up either, the session-start notice says so
-and names the `launcher.sh init --path` command that does.
+and names the `launcher.sh init --path` command that does, at most once a day for
+the same folder.
 
 A hook that fails never blocks the session or the prompt. You see one message
 per hook per session (at most hourly if Claude Code sends no session id), naming a log under
@@ -202,7 +203,8 @@ The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
 At each server start the launcher runs `athenaeum init` if the store was never
 set up (athenaeum#4373). `init` makes a git repository and commits what is
 there, so it runs only when the folder is missing or empty, or holds nothing but
-what athenaeum makes before `init`: the marker configuration or
+what athenaeum makes before `init`: the marker configuration (also with the empty
+`storage: intake_roots: []` that a failed compile adds to it) or
 `wiki/_decisions_queue.jsonl`, the lock and journal, and notes under
 `raw/<source>/` with athenaeum's own file names. A folder with anything else, or
 one that cannot be listed, is left alone; `hooks/launcher.sh init --path

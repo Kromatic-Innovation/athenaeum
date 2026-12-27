@@ -273,6 +273,28 @@ STORE_MARKER='# athenaeum store configuration.
 # a store'\''s root. It sets nothing; add settings below, or run `athenaeum init` to
 # replace it with the commented default configuration.'
 
+#: The same after `athenaeum run` 0.37.0 failed for want of an API key: it
+#: records the intake roots first, which sets nothing either.
+STORE_MARKER_AFTER_RUN="${STORE_MARKER}
+
+storage:
+  intake_roots: []"
+
+# Whether the file $1 is the marker, in either of those two forms.
+_is_marker() {
+  _im_text=$(cat "$1" 2>/dev/null)
+  [ "$_im_text" = "$STORE_MARKER" ] || [ "$_im_text" = "$STORE_MARKER_AFTER_RUN" ]
+}
+
+# `init` replaces only the plain marker, so put it back over the longer form in
+# folder $1. Called only when `init` is about to run.
+_restore_marker() {
+  _rm_file="$1/athenaeum.yaml"
+  [ -f "$_rm_file" ] && [ ! -L "$_rm_file" ] &&
+    [ "$(cat "$_rm_file" 2>/dev/null)" = "$STORE_MARKER_AFTER_RUN" ] &&
+    printf '%s\n' "$STORE_MARKER" >"$_rm_file"
+}
+
 # ---------------------------------------------------------------------------
 # Whether $1 is a store that has been set up: `init` writes wiki/_schema/ and a
 # configuration, and the marker is not one. The hooks open only such a folder,
@@ -280,8 +302,7 @@ STORE_MARKER='# athenaeum store configuration.
 # ---------------------------------------------------------------------------
 _is_set_up() {
   [ -d "$1/wiki/_schema" ] && return 0
-  [ -f "$1/athenaeum.yaml" ] && [ -r "$1/athenaeum.yaml" ] &&
-    [ "$(cat "$1/athenaeum.yaml" 2>/dev/null)" != "$STORE_MARKER" ]
+  [ -f "$1/athenaeum.yaml" ] && [ -r "$1/athenaeum.yaml" ] && ! _is_marker "$1/athenaeum.yaml"
 }
 
 # ---------------------------------------------------------------------------
@@ -293,10 +314,16 @@ _is_set_up() {
 # athenaeum names them. Anything not recognised, or any folder that cannot be
 # listed, is taken to be someone's and left alone.
 # ---------------------------------------------------------------------------
-# A folder that is really a folder and whose entries can be read. A glob over
-# one that cannot be listed finds nothing, which would look like empty.
+# A folder whose entries can be listed and reached. Without the first, a glob
+# over it finds nothing; without the second (mode 400) every file test on an
+# entry fails. Either would look like empty.
+_can_read_folder() {
+  [ -x "$1" ] && ls -A "$1" >/dev/null 2>&1
+}
+
+# The same, for a folder that is not a symlink.
 _can_list() {
-  [ -d "$1" ] && [ ! -L "$1" ] && ls -A "$1" >/dev/null 2>&1
+  [ -d "$1" ] && [ ! -L "$1" ] && _can_read_folder "$1"
 }
 
 # raw/: only source folders holding only athenaeum's note files.
@@ -332,7 +359,7 @@ _needs_init() {
     [ ! -e "$_ni_dir" ] && [ ! -L "$_ni_dir" ]
     return
   fi
-  ls -A "$_ni_dir" >/dev/null 2>&1 || return 1
+  _can_read_folder "$_ni_dir" || return 1
   _ni_ours=0  # something only athenaeum writes
   _ni_found=0 # anything at all
   for _ni_entry in "$_ni_dir"/* "$_ni_dir"/.[!.]* "$_ni_dir"/..?*; do
@@ -340,8 +367,7 @@ _needs_init() {
     case "${_ni_entry##*/}" in
       .DS_Store) continue ;;
       athenaeum.yaml)
-        [ ! -L "$_ni_entry" ] &&
-          [ "$(cat "$_ni_entry" 2>/dev/null)" = "$STORE_MARKER" ] || return 1
+        [ ! -L "$_ni_entry" ] && _is_marker "$_ni_entry" || return 1
         _ni_ours=1
         ;;
       .athenaeum.lock) [ -f "$_ni_entry" ] || return 1 ;;
@@ -365,7 +391,8 @@ _needs_init() {
   [ "$_ni_found" = 0 ] || [ "$_ni_ours" = 1 ]
 }
 
-_ensure_knowledge_dir() {
+# Sets _ek_dir from the `--path` in the arguments, or the default.
+_resolve_knowledge_dir() {
   _ek_path="$DEFAULT_KNOWLEDGE_PATH"
   _ek_prev=""
   for _ek_arg in "$@"; do
@@ -387,10 +414,18 @@ _ensure_knowledge_dir() {
     '~/'*) _ek_dir="${HOME}/${_ek_path#\~/}" ;;
     *) _ek_dir="$_ek_path" ;;
   esac
-  if _needs_init "$_ek_dir"; then
-    echo "[athenaeum plugin] knowledge directory ${_ek_dir} is not set up -- running athenaeum init." >&2
-    _uv_run athenaeum init --path "$_ek_dir" >&2 || true
-  fi
+}
+
+_ensure_knowledge_dir() {
+  _resolve_knowledge_dir "$@"
+  _needs_init "$_ek_dir" || return 0
+  # Prepare the release, which may download, and then look again: `init`
+  # commits what is in the folder, so the two should be close together.
+  _uv_run athenaeum --version >&2 || return 0
+  _needs_init "$_ek_dir" || return 0
+  echo "[athenaeum plugin] knowledge directory ${_ek_dir} is not set up -- running athenaeum init." >&2
+  _restore_marker "$_ek_dir"
+  _uv_run athenaeum init --path "$_ek_dir" >&2 || true
 }
 
 # ---------------------------------------------------------------------------
@@ -530,16 +565,32 @@ _hook_store_dir() {
   _hs_dir="${_hs_dir:-$HOME/knowledge}"
 }
 
+# $1 as one single-quoted shell word.
+_sh_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Whether the notice about folder $1 has not been shown in the last day.
+_first_today() {
+  _ft_key=$(printf '%s' "$1" | cksum)
+  _ft_mark="${PLUGIN_CACHE_DIR}/not-set-up/${_ft_key// /-}"
+  [ -n "$(find "$_ft_mark" -mmin -1440 2>/dev/null)" ] && return 1
+  mkdir -p "${_ft_mark%/*}" 2>/dev/null
+  { : >"$_ft_mark"; } 2>/dev/null
+  return 0
+}
+
 # Opening a folder writes into it, so no hook goes near one that is not set up:
 # that is `init`'s job (athenaeum#4373). For a folder the server will not set
 # up either, say so at session start, with the command that does.
 _require_store() {
   _hook_store_dir "$1"
   _is_set_up "$_hs_dir" && return 0
-  if [ "$1" = --session-start-hook ] && [ -e "$_hs_dir" ] && ! _needs_init "$_hs_dir"; then
+  if [ "$1" = --session-start-hook ] && [ -e "$_hs_dir" ] && ! _needs_init "$_hs_dir" &&
+    _first_today "$_hs_dir"; then
     printf '{"systemMessage": "[athenaeum plugin] %s is not set up as a knowledge store, so the search index and recall on each message are off. The plugin does not change a folder holding files it does not recognise. If this is meant to be your knowledge store, run: %s (this adds athenaeum files there and, if it is not a git repository yet, commits what is in it)."}\n' \
       "$(_json_escape "$_hs_dir")" \
-      "$(_json_escape "\"${_self}\" init --path \"${_hs_dir}\"")"
+      "$(_json_escape "$(_sh_quote "$_self") init --path $(_sh_quote "$_hs_dir")")"
   fi
   exit 0
 }
@@ -603,5 +654,11 @@ if [ "${1:-}" = "serve" ]; then
   if [ "$_has_path" = 0 ]; then
     set -- "$@" --path "$_ek_dir"
   fi
+fi
+# The `init` the session-start notice names: it has to end in a complete
+# configuration on a store left half made, too.
+if [ "${1:-}" = "init" ]; then
+  _resolve_knowledge_dir "$@"
+  _restore_marker "$_ek_dir"
 fi
 _uv_exec athenaeum "$@"
