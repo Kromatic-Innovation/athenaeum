@@ -12,5 +12,11 @@
   { "id": "q11", "request": "Approve merge proposal m_3f9a.", "expected": "resolve_merge", "nearMiss": "resolve_question" },
   { "id": "q12", "request": "I'm not sure whether the user meant the stricter reading of their instruction. Log this so a human can decide later, after this session ends.", "expected": "raise_decision", "nearMiss": "resolve_question" },
   { "id": "q13", "request": "When was the no-meetings-on-Friday axiom promoted, and by whom?", "expected": "list_axiom_audit" },
-  { "id": "q14", "request": "Translate this paragraph into Spanish.", "expected": "none" }
+  { "id": "q14", "request": "Translate this paragraph into Spanish.", "expected": "none" },
+  { "id": "q15", "request": "There's a correction to Dana Reyes's phone number waiting for my approval. What new number is being suggested?", "expected": "list_pending_decisions", "nearMiss": "read_entity" },
+  { "id": "q16", "request": "What phone number do we have on file right now for per_7k2m9q?", "expected": "read_entity", "nearMiss": "list_pending_decisions" },
+  { "id": "q17", "request": "Look up whoever handles invoices at Northwind and include their actual email address in the results.", "expected": "recall", "nearMiss": "list_pending_decisions" },
+  { "id": "q18", "request": "Go through everything waiting on my decision, and where a contact detail is being corrected, show me the actual proposed value instead of a placeholder.", "expected": "list_pending_decisions", "nearMiss": "list_pending_questions" },
+  { "id": "q19", "request": "Before I approve merge proposal m_3f9a, show me the complete draft text, not the shortened preview.", "expected": "list_pending_merges", "nearMiss": "list_pending_decisions" },
+  { "id": "q20", "request": "Some of my earlier answers to decisions could not be applied. Which ones are stuck, and why?", "expected": "list_pending_decisions", "nearMiss": "queue_digest" }
 ]
