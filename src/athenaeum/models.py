@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import re
 import secrets
 import warnings
@@ -3810,6 +3811,20 @@ class AmbiguousPageUidError(ValueError):
         )
 
 
+def refuse_folder_as_store(function: str, store: object) -> None:
+    """Raise ``TypeError`` when *store* is a folder (``str`` or path), not an open store.
+
+    Here rather than in the storage package so :class:`EntityIndex` can call it too:
+    this module may not import that package (athenaeum#4339).
+    """
+    if isinstance(store, (str, os.PathLike)):
+        raise TypeError(
+            f"{function}() takes an open StorageFacade, not {type(store).__name__} "
+            f"{store!r}: open the knowledge root with athenaeum.storage.facade_for and "
+            "pass the store (athenaeum#3919)"
+        )
+
+
 class EntityIndexLocator(Protocol):
     """What :class:`EntityIndex` needs from a page locator.
 
@@ -3862,6 +3877,7 @@ class EntityIndex:
         *,
         location: str | None = None,
     ) -> None:
+        refuse_folder_as_store("EntityIndex", store)
         if not all(
             callable(getattr(locator, name, None))
             for name in ("iter_pages", "surface_of", "check_uid_unique")
