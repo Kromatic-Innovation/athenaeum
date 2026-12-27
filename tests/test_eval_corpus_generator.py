@@ -1874,8 +1874,8 @@ def test_long_tier_tag_is_outside_the_recall_snippet() -> None:
     the actual claim ("read_entity was required"), not merely a proxy for
     it. No model call.
     """
-    from athenaeum.mcp_server import tokenize_keyword_query
     from athenaeum.recall_service import _snippet
+    from athenaeum.search import tokenize_keyword_query
 
     pages_by_uid = {page.uid: page for page in load_core_pages()}
     long_probes = [probe for probe in load_probes() if probe.tier == "long"]
