@@ -29,6 +29,11 @@
 #      release through `launcher.sh -c`), and `--shell-hook <script>` (a
 #      script that needs no athenaeum).
 #
+#   3. ../commands/compile.md (the `/athenaeum:compile` slash command):
+#      `launcher.sh compile --path <dir>` -- runs `athenaeum run` from the
+#      same pinned release, then prints a short report (athenaeum#4374). No
+#      hook calls it.
+#
 # Deliberately POSIX-ish bash with (almost) no external-command dependency
 # on its two tested paths (see tests/test_claude_code_plugin.py):
 #   - the "uv missing" branch (AC3) returns before touching the filesystem
@@ -644,6 +649,54 @@ case "${1:-}" in
     _run_hook knowledge-index "$2"
     ;;
 esac
+
+# ---------------------------------------------------------------------------
+# `/athenaeum:compile` (athenaeum#4374): compile pending notes into wiki pages,
+# then report. The full output of `run` is long, so it goes to a log file and
+# only the result lines are printed. `--max-runtime` stops the run cleanly
+# (exit 75) before the 10-minute limit of the tool call that started this.
+# `--wait` is short so a second compile says so instead of hanging.
+# Like the hooks, it opens only a folder that is set up as a store: `init` has
+# run above if it may, and otherwise the command says what to run.
+# ---------------------------------------------------------------------------
+if [ "${1:-}" = "compile" ]; then
+  _ensure_knowledge_dir "$@"
+  if ! _is_set_up "$_ek_dir"; then
+    echo "athenaeum compile: exit code 1, knowledge folder ${_ek_dir}"
+    echo "error: this folder is not set up as a knowledge store, so nothing was compiled and nothing in it was changed."
+    echo "If it is meant to be your knowledge store, run this yourself (it adds athenaeum files there and, if it is not a git repository yet, commits what is in it):"
+    echo "  $(_sh_quote "$_self") init --path $(_sh_quote "$_ek_dir")"
+    exit 1
+  fi
+  mkdir -p "$PLUGIN_CACHE_DIR" 2>/dev/null || true
+  _log="${PLUGIN_CACHE_DIR}/compile.log"
+  _uv_run athenaeum run \
+    --path "$_ek_dir" --max-runtime 480 --wait 30 >"$_log" 2>&1
+  _rc=$?
+  echo "athenaeum compile: exit code ${_rc}, knowledge folder ${_ek_dir}"
+  _shown=0
+  while IFS= read -r _line; do
+    case "$_line" in
+      *'] Done'* | *'No raw files to process'* | *'Nothing compiled:'* | *' ERROR '* | *'error:'* | 'WARNING: '* | '{"command"'*)
+        echo "${_line:0:500}"
+        _shown=$((_shown + 1))
+        [ "$_shown" -ge 15 ] && break
+        ;;
+    esac
+  done <"$_log"
+  # Nothing recognised: show the end of the log rather than nothing.
+  if [ "$_shown" = 0 ]; then
+    tail -n 15 "$_log"
+  fi
+  _uv_run athenaeum status --path "$_ek_dir" 2>/dev/null |
+    while IFS= read -r _line; do
+      case "$_line" in
+        'Raw files pending:'* | 'Wiki entities:'* | 'Last compile:'* | '  why:'*) echo "$_line" ;;
+      esac
+    done
+  echo "Full log: ${_log}"
+  exit "$_rc"
+fi
 
 # ---------------------------------------------------------------------------
 # Passthrough mode (.mcp.json's command): run the pinned release for real.

@@ -1739,3 +1739,141 @@ def test_a_starting_folder_that_is_gone_is_not_an_error(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "unbound" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4374: `/athenaeum:compile`, a compile a plugin user can type. No
+# hook compiles.
+# ---------------------------------------------------------------------------
+
+_COMPILE_COMMAND = _PLUGIN_DIR / "commands" / "compile.md"
+
+
+def test_compile_command_runs_the_launcher_with_the_configured_path() -> None:
+    text = _COMPILE_COMMAND.read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    frontmatter = text.split("---\n")[1]
+    assert "description:" in frontmatter
+    # Claude must not start a compile (it uses the model) on its own.
+    assert "disable-model-invocation: true" in frontmatter
+    lines = [line for line in text.splitlines() if "launcher.sh" in line]
+    assert lines == [
+        '"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh" compile '
+        "--path '${user_config.knowledgePath}'"
+    ]
+    assert (_PLUGIN_DIR / "hooks" / "launcher.sh").is_file()
+    assert "not logged in" in text and "/login" in text
+
+
+def test_no_hook_compiles() -> None:
+    hooks = json.loads(_HOOKS_JSON.read_text(encoding="utf-8"))
+    for command in _iter_hook_commands(hooks):
+        words = command.replace('"', " ").split()
+        assert not {"compile", "run", "session-end", "ingest", "drain"} & set(words), command
+
+
+def _compile(
+    tmp_path: Path, path_arg: str, *, run_output: str, run_rc: int = 0
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    bin_dir, log = _stubbed_path_dir(tmp_path)
+    for tool in ("cat", "ls", "mkdir", "tail"):
+        if not (bin_dir / tool).exists():
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+    (tmp_path / "run-output").write_text(run_output, encoding="utf-8")
+    (bin_dir / "uv").write_text(
+        "#!/bin/sh\n"
+        f'echo "uv $*" >> "{log}"\n'
+        'case " $* " in\n'
+        # `init` sets the folder up, as the real one does.
+        '  *" athenaeum init --path "*) for a in "$@"; do last="$a"; done; '
+        'mkdir -p "$last/wiki/_schema" ;;\n'
+        f'  *" athenaeum run "*) cat "{tmp_path / "run-output"}" >&2; exit {run_rc} ;;\n'
+        '  *" athenaeum status "*) echo "Raw files pending:    2"; echo "Kill switch: on" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    (home / "knowledge" / "wiki" / "_schema").mkdir(parents=True)
+    result = _run_launcher(
+        "compile",
+        "--path",
+        path_arg,
+        tmp_path=tmp_path,
+        path_dir=bin_dir,
+        cache_dir=tmp_path / "cache",
+        extra_env={"HOME": str(home)},
+    )
+    return result, log.read_text(encoding="utf-8").splitlines(), home
+
+
+@pytest.mark.parametrize("path_arg", ["", "${user_config.knowledgePath}", "~/knowledge"])
+def test_launcher_compile_runs_the_pinned_release_and_reports(
+    tmp_path: Path, path_arg: str
+) -> None:
+    result, calls, home = _compile(
+        tmp_path,
+        path_arg,
+        run_output=(
+            "INFO athenaeum: heartbeat noise\n"
+            "INFO athenaeum.librarian [run:1] Done: 3 created, 1 updated, 0 escalated\n"
+        ),
+    )
+    assert result.returncode == 0, result.stderr
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    assert calls[0].startswith(
+        f"uv run --no-project --directory / --python 3.13 --with athenaeum[mcp]=={version} sh -c "
+    ), calls[0]
+    assert calls[0].endswith(
+        f" athenaeum run --path {home}/knowledge --max-runtime 480 --wait 30"
+    ), calls[0]
+    assert "Done: 3 created, 1 updated" in result.stdout
+    assert "Raw files pending:    2" in result.stdout
+    assert "heartbeat noise" not in result.stdout
+    assert "Kill switch" not in result.stdout
+
+
+def test_launcher_compile_says_when_every_note_is_on_hold(tmp_path: Path) -> None:
+    held = "INFO athenaeum.librarian [run:1] Nothing compiled: 2 raw file(s) found, all on hold."
+    store = tmp_path / "kb"
+    (store / "wiki" / "_schema").mkdir(parents=True)
+    result, _calls, _home = _compile(tmp_path, str(store), run_output=held + "\n")
+    assert held in result.stdout
+
+
+def test_launcher_compile_passes_on_a_failure_and_its_reason(tmp_path: Path) -> None:
+    reason = "ERROR athenaeum.librarian: claude CLI is not logged in. Run `claude`"
+    result, calls, _home = _compile(
+        tmp_path, str(tmp_path / "kb"), run_output=reason + "\n", run_rc=1
+    )
+    assert result.returncode == 1
+    assert "claude CLI is not logged in" in result.stdout
+    assert "exit code 1" in result.stdout
+    # A configured folder that is missing is created first, then compiled.
+    init = next(i for i, c in enumerate(calls) if " athenaeum init --path " in c)
+    run = next(i for i, c in enumerate(calls) if f"athenaeum run --path {tmp_path / 'kb'} " in c)
+    assert init < run
+
+
+def test_compile_leaves_a_folder_that_is_not_a_store_and_says_what_to_run(
+    tmp_path: Path,
+) -> None:
+    install = _store_install(tmp_path, "x")
+    store = tmp_path / "it's mine"
+    _make(store, {"diary.md": "private\n"})
+    before = _tree(store)
+
+    result = install.run(
+        f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" compile --path {shlex.quote(str(store))}',
+        "compile",
+    )
+
+    assert result.returncode == 1
+    assert _tree(store) == before
+    assert "not set up" in result.stdout
+    assert shlex.split(result.stdout.splitlines()[-1]) == [
+        f"{install.plugin}/hooks/launcher.sh",
+        "init",
+        "--path",
+        str(store),
+    ]
+    assert not any(" athenaeum run " in call for call in install.calls())

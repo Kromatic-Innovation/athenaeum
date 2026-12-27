@@ -18,6 +18,12 @@ install is:
 /plugin install athenaeum@athenaeum-claude-plugin
 ```
 
+You need two programs on your machine:
+
+- `uv`, which runs athenaeum.
+- `git`. Claude Code uses it to add the marketplace, and athenaeum uses it to
+  keep the history of your knowledge folder.
+
 Claude Code plugin marketplaces install from a *repository*, not from a
 subdirectory of a larger repo, which is why the thin repo exists. This
 directory remains the place the plugin is developed and tested; the thin repo
@@ -28,6 +34,118 @@ no login or network: every JSON file parses, every hook command resolves to a
 real script, the version pin matches the release, and the launcher's two
 documented failure/pending paths behave as described below. The clean-machine
 acceptance test is part of athenaeum#2308.
+
+## How notes become pages
+
+1. **You save a note.** Claude calls `remember`. The note is a small file under
+   `raw/` in your knowledge folder (`~/knowledge` unless you set another).
+2. **The note is not lost while it waits.** `recall` can return it, marked
+   `[uncompiled]`.
+3. **A compile turns notes into pages.** It reads the waiting notes, asks a
+   model to sort their facts, writes pages under `wiki/`, saves them in git and
+   updates the search index.
+
+**A compile happens only when you ask for it.** No hook of this plugin
+compiles. Type:
+
+```text
+/athenaeum:compile
+```
+
+Claude runs the compile and tells you how many pages it wrote, how many notes
+are left and what went wrong. If Claude Code is not logged in for command-line
+use, run `claude` in a terminal, type `/login`, and compile again. No note is
+lost. If your knowledge folder is not set up as a store, the compile changes
+nothing and names the command that sets it up (see "Setting up the knowledge
+store").
+
+**What one compile uses.**
+
+- On a new knowledge folder with no `ANTHROPIC_API_KEY` set, the compile uses
+  your Claude Code login (`llm.provider: claude-cli`), so it counts against
+  your plan's usage limits. In earlier tests one note took about 2 to 3 model
+  calls and 17 to 50 seconds.
+- With `llm.provider: api` in `athenaeum.yaml`, it is billed to your API key.
+  By default it stops at $10 per compile and $20 per day.
+- One compile takes at most 50 new notes and 800 model calls.
+  `/athenaeum:compile` also stops after 8 minutes. Run it again for the rest.
+- It also uses your computer's processor and disk for the search index. The
+  first compile may download athenaeum and a small search model.
+
+### Compile without typing
+
+This is **off** unless you set it up. It needs athenaeum installed as its own
+command, because a hook or a timer cannot use the plugin's copy. Install the
+same version the plugin uses (`version` in `.claude-plugin/plugin.json`):
+
+```bash
+uv tool install --python 3.13 'athenaeum==<version>'
+```
+
+Update it when you update the plugin. Then choose one of these.
+
+**Once a day.** athenaeum writes the timer for your system:
+
+```bash
+athenaeum schedule install --path ~/knowledge
+athenaeum schedule remove    # turns it off again
+```
+
+**At the end of each session.** Add this to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "athenaeum-claude-lifecycle session-end 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+It starts the compile in the background. If Claude Code cannot find the
+command, write its full path (`uv tool dir --bin` shows the folder). For a
+knowledge folder other than `~/knowledge`, set `KNOWLEDGE_ROOT` to it.
+
+Add only this `SessionEnd` entry. The plugin already runs the other athenaeum
+hooks, and adding them by hand would run them twice. `athenaeum doctor`
+recognises the plugin and warns about such a double set.
+
+## Removing the plugin
+
+```text
+/plugin uninstall athenaeum@athenaeum-claude-plugin
+/plugin marketplace remove athenaeum-claude-plugin
+```
+
+Also undo anything you set up above: `athenaeum schedule remove`, the
+`SessionEnd` entry, and `uv tool uninstall athenaeum`.
+
+Uninstalling the plugin leaves `uv`'s downloads on your disk (about 535 MB in
+our test). `uv` shares them with every other project that uses it, so remove
+them only if that is all right:
+
+```bash
+uv cache clean              # ALL of uv's download cache, for every project;
+                            # other projects download again when next run
+uv python list --only-installed --managed-python
+uv python uninstall 3.13    # only if uv installed it for this plugin and
+                            # nothing else needs it
+```
+
+athenaeum also keeps a search index and logs in `~/.cache/athenaeum` (and any
+`config.env` you wrote there). The search model is in `~/.cache/chroma`, which
+other programs may share. Your knowledge folder is your data. Keep it unless
+you want to delete your notes and pages.
 
 ## Keeping the thin repo in sync
 
@@ -65,8 +183,10 @@ done
 cp examples/claude-code/<script>.sh "$THIN/hooks/"   # for each one that differs
 ```
 
-Also copy over any change to `hooks/launcher.sh`, `.mcp.json` and
-`.claude-plugin/plugin.json`, apart from the thin-repo-only edits above. In
+Also copy over any change to `hooks/launcher.sh`, `commands/`, `.mcp.json` and
+`.claude-plugin/plugin.json`, apart from the thin-repo-only edits above. Copy
+the user text here (the `git` and `uv` needs, "How notes become pages" and
+"Removing the plugin") into the thin repo's README, which is what users read. In
 the thin repo, bump `version` in both `plugin.json` and `marketplace.json`,
 and update the "Vendored from athenaeum commit" line in its README. The thin
 repo's `CI Required` workflow checks JSON validity, script syntax and hook
@@ -192,7 +312,8 @@ and names the `launcher.sh init --path` command that does, at most once a day fo
 the same folder.
 
 A hook that fails never blocks the session or the prompt. You see one message
-per hook per session (at most hourly if Claude Code sends no session id), naming a log under
+per hook per session (at most hourly if Claude Code sends no session id),
+naming a log under
 `~/.cache/athenaeum/claude-code-plugin/` (athenaeum#4371).
 
 The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
@@ -200,8 +321,8 @@ The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
 
 ## Setting up the knowledge store
 
-At each server start the launcher runs `athenaeum init` if the store was never
-set up (athenaeum#4373). `init` makes a git repository and commits what is
+At each server start, and before a compile, the launcher runs `athenaeum init`
+if the store was never set up (athenaeum#4373). `init` makes a git repository and commits what is
 there, so it runs only when the folder is missing or empty, or holds nothing but
 what athenaeum makes before `init`: the marker configuration (also with the empty
 `storage: intake_roots: []` that a failed compile adds to it) or

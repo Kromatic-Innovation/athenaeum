@@ -115,8 +115,9 @@ default off), read after :func:`_load_config_env` — the same precedence as
 own (AC2 forbids ``ast.BinOp`` in this module wholesale, and this call is no
 exception): any exception the witness path raises — including an
 ``athenaeum_witness`` that is not installed — is caught here and appended
-as ``{ts, error: <ExceptionClassName>}`` to
-``<cache_dir>/witness_hook_errors.jsonl`` by :func:`_log_witness_error`
+as ``{ts, error: <ExceptionClassName>, step}``, plus ``errno`` for an
+``OSError``, to ``<cache_dir>/witness_hook_errors.jsonl`` by
+:func:`_log_witness_error`
 (an import failure at most once per UTC day, issue athenaeum#3308, since it
 would otherwise repeat on every prompt), with no text and no stderr, so a
 witness failure can NEVER surface as session noise or change this
@@ -245,6 +246,7 @@ arrays generally, per the sources cited above.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -531,11 +533,14 @@ def _import_error_logged_today(cache_dir: Path, today: str) -> bool:
     return False
 
 
-def _log_witness_error(cache_dir: Path, exc: BaseException) -> None:
-    """Append one ``{ts, error: <ExceptionClassName>}`` line to
+def _log_witness_error(cache_dir: Path, exc: BaseException, step: str) -> None:
+    """Append one ``{ts, error: <ExceptionClassName>, step}`` line to
     ``<cache_dir>/witness_hook_errors.jsonl`` (issue athenaeum#2149's silent
-    no-op guard). Never raises itself — logging a witness failure must
-    never become a second failure that reaches this adapter's own
+    no-op guard). *step* is one of :data:`athenaeum.storage.local.WITNESS_HOOK_STEPS`
+    (anything else is written as ``unknown``). An ``OSError`` line also holds
+    ``errno``, the symbolic name (``unknown`` when there is none). The exception
+    message is never written (athenaeum#4357). Never raises itself — logging
+    a witness failure must never become a second failure that reaches this adapter's own
     ``except Exception`` and gets swallowed with no trace at all.
 
     An :class:`ImportError` (``athenaeum-witness`` not installed) is logged
@@ -543,7 +548,15 @@ def _log_witness_error(cache_dir: Path, exc: BaseException) -> None:
     ``import_error: true``: it would otherwise add a line on every prompt."""
     try:
         now = datetime.now(timezone.utc)
-        entry: dict[str, Any] = {"ts": now.isoformat(), "error": type(exc).__name__}
+        entry: dict[str, Any] = {
+            "ts": now.isoformat(),
+            "error": type(exc).__name__,
+            "step": step if step in local.WITNESS_HOOK_STEPS else "unknown",
+        }
+        if isinstance(exc, OSError):
+            number = exc.errno
+            name = errno.errorcode.get(number) if isinstance(number, int) else None
+            entry["errno"] = name or "unknown"
         if isinstance(exc, ImportError):
             if _import_error_logged_today(cache_dir, now.date().isoformat()):
                 return
@@ -674,13 +687,16 @@ def _witness_turn(cache_dir: Path, raw: str) -> None:
     """
     if not _witness_ledger_enabled():
         return
+    step = "import"
     try:
         import athenaeum_witness
 
+        step = "record-turn"
         athenaeum_witness.record_turn(raw, os.environ)
+        step = "periodic-anchor"
         _check_and_spawn_periodic_anchor()
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block a prompt
-        _log_witness_error(cache_dir, exc)
+        _log_witness_error(cache_dir, exc, step)
 
 
 def witness_session_end(cache_dir: Path) -> None:
@@ -709,15 +725,18 @@ def witness_session_end(cache_dir: Path) -> None:
     reachable from a Grok or Cursor ``SessionEnd`` hook."""
     if _foreign_host_env_marker_present():
         return
+    step = "load-config"
     try:
         _load_config_env(cache_dir)
         if not _witness_ledger_enabled():
             return
+        step = "import"
         import athenaeum_witness
 
+        step = "session-close"
         athenaeum_witness.close_session(os.environ)
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block SessionEnd
-        _log_witness_error(cache_dir, exc)
+        _log_witness_error(cache_dir, exc, step)
 
 
 def witness_session_end_anchor(cache_dir: Path) -> None:
@@ -750,16 +769,19 @@ def witness_session_end_anchor(cache_dir: Path) -> None:
     """
     if _foreign_host_env_marker_present():
         return
+    step = "load-config"
     try:
         _load_config_env(cache_dir)
         if not _witness_ledger_enabled():
             return
+        step = "import"
         from athenaeum.witness_anchor import run_session_end_anchor
         from athenaeum.witness_attestation import resolve_default_witness_dir
 
+        step = "session-anchor"
         run_session_end_anchor(resolve_default_witness_dir())
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block SessionEnd
-        _log_witness_error(cache_dir, exc)
+        _log_witness_error(cache_dir, exc, step)
 
 
 class _HookTimeoutExceeded(BaseException):
