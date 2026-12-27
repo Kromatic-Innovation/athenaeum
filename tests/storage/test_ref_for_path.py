@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``ref_for_path``: a lexical map from a path to a Ref (athenaeum#3237)."""
+"""``ref_for_path``: a lexical map from a path to a Ref (athenaeum#3237), and
+``owns_path``, which asks whether there is one."""
 
 from __future__ import annotations
 
@@ -8,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
+from athenaeum.storage.backend import BackendKeyError
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, Ref
 from tests.storage.facade_support import _store_locations, as_owner, facade  # noqa: F401
 
@@ -84,3 +87,56 @@ def test_it_never_touches_the_filesystem(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(Path, "stat", boom)
     ref = store.ref_for_path(os.fspath(tmp_path / "knowledge" / "wiki" / "not-there.md"))
     assert ref.name == "not-there.md"
+
+
+# -- owns_path: the same question, answered with a bool (athenaeum#4342) ------------------
+
+
+def test_owns_path_is_true_inside_the_store(store, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    root = tmp_path / "knowledge"
+    assert storage.owns_path(store, root / "wiki" / "a.md") is True  # it need not exist
+    assert storage.owns_path(store, os.fspath(root / "raw" / "in" / "x.txt")) is True
+    assert storage.owns_path(store, root / "excluded" / "p.md") is True
+
+
+def test_owns_path_is_false_outside_the_store(store, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    root = tmp_path / "knowledge"
+    assert storage.owns_path(store, tmp_path / "outside" / "a.md") is False
+    # a sibling whose name only starts like the root, and a path that climbs out of it
+    assert storage.owns_path(store, tmp_path / "knowledge-2" / "wiki" / "a.md") is False
+    assert storage.owns_path(store, os.fspath(root) + "/wiki/../../a.md") is False
+    # the root itself, a relative path, and a file in no namespace
+    assert storage.owns_path(store, root) is False
+    assert storage.owns_path(store, "wiki/a.md") is False
+    assert storage.owns_path(store, root / "wiki" / "_notes.txt") is False
+
+
+@pytest.mark.parametrize("through", ["file", "folder"])
+def test_owns_path_goes_by_the_text_of_a_link_that_leads_outside(
+    store,  # type: ignore[no-untyped-def]
+    tmp_path: Path,
+    through: str,
+) -> None:
+    """The link's own path is the store's by its text, so the answer is ``True``.
+    What it leads to stays out of reach: the store refuses to read or write it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.md"
+    secret.write_bytes(b"not the store's")
+    wiki = tmp_path / "knowledge" / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    if through == "file":
+        path = wiki / "link.md"
+        path.symlink_to(secret)
+    else:
+        (wiki / "link").symlink_to(outside, target_is_directory=True)
+        path = wiki / "link" / "secret.md"
+
+    assert storage.owns_path(store, path) is True
+    assert storage.owns_path(store, secret) is False
+    ref = store.ref_for_path(path)
+    with pytest.raises(BackendKeyError, match="outside the location"):
+        store.read(ref)
+    with pytest.raises(BackendKeyError, match="outside the location"):
+        store.put(ref, b"new", expect=storage.ANY)
+    assert secret.read_bytes() == b"not the store's"
