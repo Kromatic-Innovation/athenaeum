@@ -145,6 +145,10 @@ _GAP = (
     "a resolver defined outside config.py, so the generated reference omits "
     "the key; known gap, to be moved into config.py"
 )
+_DOCUMENTED = (
+    "a resolver that lives beside the policy type it builds (athenaeum#3343); "
+    "scripts/gen_config_reference.py scans its module, so the key is documented"
+)
 _UNRESOLVED = (
     "the key has no resolver anywhere and is not in the generated reference; "
     "known gap, needs a resolver in config.py"
@@ -174,6 +178,7 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     ("decision_provider.py", "resolve_decision_provider", "llm.decision_providers"): _OWN_BLOCK,
     ("decision_provider.py", "resolve_decision_provider", "provider"): _OWN_BLOCK,
     ("decision_provider.py", "resolve_decision_provider", "redact_outbound"): _OWN_BLOCK,
+    ("dimensions.py", "resolve_dimensions", "dimensions"): _DOCUMENTED,
     ("doctor.py", "_witness_ledger_on", "librarian.witness_ledger_enabled"): _BYPASS,
     ("drain.py", "resolve_drain_runtime", "librarian.max_runtime"): _GAP,
     ("generic_headings.py", "_config_str_list", "librarian"): _SECTION,
