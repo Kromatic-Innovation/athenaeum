@@ -22,7 +22,7 @@ server does not start in some Python project folders, and a user who installs
 | Criterion | From | Result |
 |---|---|---|
 | Install with only Claude Code and `uv`; the server starts with no hand-edited file | athenaeum#2308 | **Pass** when `uv` is there first, outside the project folders in finding 2 |
-| Tell Claude a fact, compile it, get it back | athenaeum#2319, #2308 | **Not completed: needs a login** |
+| Tell Claude a fact, compile it, get it back | athenaeum#2319, athenaeum#2308 | **Not completed: needs a login** |
 | Counter-example: checked in a new session, confirmed to come through the shipped path | athenaeum#2319 | **Not completed: needs a login.** The two-process server check below does not meet it |
 | The steps are written down so someone else can repeat them | athenaeum#2319 | **Partial.** They are below, but the plugin README names no compile step (finding 4) |
 | The build is not inside a hook timeout; the first session says it is preparing | athenaeum#2308 | **Pass** |
