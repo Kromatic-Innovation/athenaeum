@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import warnings
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1341,7 +1343,8 @@ class TestWitnessLedgerWiring:
         records = [json.loads(line) for line in errors.read_text().splitlines() if line.strip()]
         assert len(records) == 1
         assert records[0]["error"] == "UnicodeDecodeError"
-        assert set(records[0]) == {"ts", "error"}  # never any text
+        assert set(records[0]) == {"ts", "error", "step"}  # never any text
+        assert records[0]["step"] == "load-config"
 
     def test_simulated_import_error_writes_exactly_one_error_line_stdout_unchanged(
         self,
@@ -1375,7 +1378,8 @@ class TestWitnessLedgerWiring:
         lines = [ln for ln in error_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert len(lines) == 1
         record = json.loads(lines[0])
-        assert set(record.keys()) == {"ts", "error", "import_error"}
+        assert set(record.keys()) == {"ts", "error", "step", "import_error"}
+        assert record["step"] == "import"
         # CPython raises the concrete `ModuleNotFoundError` subclass for a
         # `None`-in-sys.modules import failure, not the bare `ImportError`
         # base class -- `_log_witness_error` records the exact class name.
@@ -2549,3 +2553,110 @@ class TestNoDeprecationWarningFromAthenaeumWitness:
 
         assert local["status"] == "complete"
         assert ots["status"] == "failed"
+
+
+class TestHookErrorLineNamesStepAndErrno:
+    """athenaeum#4357: a line says which step failed and, for an OSError, the
+    symbolic errno -- and never anything from the exception message."""
+
+    @pytest.mark.parametrize(
+        ("fail_at", "step"),
+        [("record_turn", "record-turn"), ("anchor", "periodic-anchor")],
+    )
+    def test_turn_step_is_the_one_that_failed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+        fail_at: str,
+        step: str,
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+
+        def boom(*args: object) -> None:
+            raise OSError(errno.ENOSPC, "disk full")
+
+        fake = SimpleNamespace(record_turn=boom if fail_at == "record_turn" else lambda *a: None)
+        monkeypatch.setitem(sys.modules, "athenaeum_witness", fake)
+        monkeypatch.setattr(adapter, "_check_and_spawn_periodic_anchor", boom)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+
+        adapter._witness_turn(tmp_path, "{}")
+
+        (record,) = _error_records(tmp_path)
+        assert (record["error"], record["errno"], record["step"]) == ("OSError", "ENOSPC", step)
+
+    def test_session_close_and_session_anchor_steps(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+        from athenaeum import witness_anchor, witness_attestation
+
+        def boom(*args: object) -> None:
+            raise OSError(errno.EMFILE, "too many")
+
+        monkeypatch.setitem(sys.modules, "athenaeum_witness", SimpleNamespace(close_session=boom))
+        monkeypatch.setattr(witness_anchor, "run_session_end_anchor", boom)
+        monkeypatch.setattr(witness_attestation, "resolve_default_witness_dir", lambda: tmp_path)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+
+        adapter.witness_session_end(tmp_path)
+        adapter.witness_session_end_anchor(tmp_path)
+
+        assert [(r["step"], r["errno"]) for r in _error_records(tmp_path)] == [
+            ("session-close", "EMFILE"),
+            ("session-anchor", "EMFILE"),
+        ]
+
+    def test_line_holds_nothing_from_the_exception_message(
+        self, tmp_path: Path, imported_adapter: tuple[object, object]
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+        secrets = (
+            "private message words",
+            "/srv/example/knowledge/wiki/page.md",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "please email jordan@example.com about the merger",
+        )
+        message = " | ".join(secrets)
+
+        for exc in (
+            RuntimeError(message),
+            OSError(errno.ENOENT, message, secrets[1]),
+            OSError(message),
+            OSError(message, message),
+        ):
+            adapter._log_witness_error(tmp_path, exc, "record-turn")
+
+        raw = (tmp_path / "witness_hook_errors.jsonl").read_text(encoding="utf-8")
+        assert len(raw.splitlines()) == 4
+        for secret in secrets:
+            assert secret not in raw
+
+    @pytest.mark.parametrize(
+        "exc",
+        [OSError("no number"), OSError(999999, "unknown number"), OSError("text", "text")],
+    )
+    def test_errno_without_a_name_is_still_logged(
+        self, tmp_path: Path, imported_adapter: tuple[object, object], exc: OSError
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+
+        adapter._log_witness_error(tmp_path, exc, "record-turn")
+
+        (record,) = _error_records(tmp_path)
+        assert record["errno"] == "unknown"
+
+    def test_unlisted_step_is_written_as_unknown(
+        self, tmp_path: Path, imported_adapter: tuple[object, object]
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+
+        adapter._log_witness_error(tmp_path, RuntimeError("x"), "/srv/example/secret")
+
+        (record,) = _error_records(tmp_path)
+        assert record["step"] == "unknown"
+        assert "errno" not in record
