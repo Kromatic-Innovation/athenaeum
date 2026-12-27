@@ -193,6 +193,7 @@ declared_relationships 0 foundation
 dedupe 6 routines
 delta 6 routines
 deploy_check 7 orchestration
+dimension_admin 6 routines
 dimension_proposals 6 routines
 dimensions 2 policy
 do_not_email_divergence 7 orchestration

@@ -17,7 +17,6 @@
 #   pending removal               dead code; its tests need rewriting, removal is queued
 
 # --- an open issue mentions the name ---
-restore_operator_dimension, open issue athenaeum#3343
 retire_batch, open issue athenaeum#3582
 
 # --- kept for planned federation work ---

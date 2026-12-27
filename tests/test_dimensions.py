@@ -10,9 +10,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import (
-    resolve_dimensions,
-)
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
     KERNEL_DIMENSIONS,
@@ -40,6 +37,7 @@ from athenaeum.dimensions import (
     cross_corpus_compare,
     dimension_applies,
     maybe_flip_to_enforced,
+    resolve_dimensions,
     restore_dimension,
     retire_dimension_coordinate,
     scope_relation,
