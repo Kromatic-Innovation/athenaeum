@@ -1773,7 +1773,7 @@ def validate_core(pages: list[Page], probes: list[Probe]) -> list[str]:
     # (b) place its `Internal reference tag:` line past that offset, so a
     # correct answer is only reachable by `read_entity`, never by `recall`
     # alone. Imported locally, matching this module's existing pattern of
-    # local ``athenaeum.mcp_server`` imports confined to the call site that
+    # local ``athenaeum.recall_service`` imports confined to the call site that
     # needs them, rather than adding a module-level dependency to a fixture
     # generator that otherwise has none.
     from athenaeum.recall_service import _snippet as _mcp_snippet
