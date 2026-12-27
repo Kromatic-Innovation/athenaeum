@@ -166,6 +166,40 @@ optional import is exempt when it is guarded by `try: ... except ImportError`;
 a *lazy* import inside a function body is not (athenaeum#542 settled that —
 deferring the crash does not declare the dependency).
 
+### Hash-locked installs
+
+A workflow job that reads a secret, or that may request an identity token
+(`id-token: write`), installs only packages whose exact files are known in
+advance (athenaeum#4404). Two generated files list them, each with a version
+and the sha256 of every file PyPI has for it:
+
+- `requirements-evals.txt`, for the jobs in `evals.yml`;
+- `requirements-release.txt`, for the release build.
+
+Their versions come from `requirements-ci.txt`, or from `pyproject.toml` for a
+package it pins with `==`. After changing a version in either place, rebuild
+both files and commit them with the change:
+
+```bash
+python scripts/lock_hashed_requirements.py          # needs network, no packages
+python scripts/lock_hashed_requirements.py --check  # offline: do the versions agree?
+```
+
+The result is the same on any machine. Dependabot's version bumps should not
+need this step, because it edits every requirements file that lists the package,
+hashes included. If its pull request is red on `tests/test_hashed_requirements_parity.py`,
+run the first command on its branch.
+
+If you add a dependency to the core, `dev` or `vector` list in `pyproject.toml`,
+add its pin, and a pin for anything new it brings in, to `requirements-ci.txt`
+first. The `locked-install` job in `ci.yml` installs the file on every pull
+request and names a package that is missing. A package listed in
+`requirements-ci.txt` that the eval jobs do not need belongs in the script's
+`NOT_NEEDED` set.
+
+`tests/test_locked_installs_ci_wiring.py` fails when a job that can sign in
+gains any other install command. Its docstring lists what it cannot see.
+
 ## Git hooks: public-safe-lint at the push boundary
 
 Cloning does not install hooks by itself, which is why step 3 above is a

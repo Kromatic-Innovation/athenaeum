@@ -98,6 +98,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The triage ledger records each row's item kind, answer class and researcher version, keeps a researcher's decline so the same unchanged item is not researched again, asks again when the item, a page it rests on or the version changes, and lists pages and reads the ledger a fixed number of times per pass (athenaeum#4353).
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
 - Docs: the `resolve_merge`, `review_audit_item` and `resolve_question` descriptions say the answer is applied at once by default (question answers still reach pages on the next `athenaeum ingest-answers` run); `resolve_merge` lists every accepted decision and how to undo a fold; `review_audit_item` says what confirms and what overturns; `remember` and `recall` say when a note is findable and what `include_sensitive` reads. No behaviour change (athenaeum#4368).
+- Eval harness: the eval workflow and the release build now install only packages pinned by version and sha256 hash, so two eval runs of one commit use the same versions. Eval runs move from the newest releases to the versions CI tests. What `pip install athenaeum` resolves is unchanged (athenaeum#4404).
 
 ### Added
 
