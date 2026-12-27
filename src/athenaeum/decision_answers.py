@@ -2992,7 +2992,7 @@ def _apply_dimension_proposal_answer(
     - ``approve`` — register the drafted dimension AS DRAFTED, at
       ``state: backfill``, ``origin: proposed:<decision_id>``, written into
       the operator's ``athenaeum.yaml`` ``dimensions:`` list via
-      :func:`athenaeum.config.write_dimensions_config`.
+      :func:`athenaeum.dimension_admin.write_dimensions_config`.
     - ``rename`` — same, under ``answer.name`` (the human-edited name)
       instead of the drafter's own name. ``answer.name`` is REQUIRED here;
       ``decision_framing.validate_answer`` already refuses a schema-invalid
@@ -3023,7 +3023,7 @@ def _apply_dimension_proposal_answer(
     wiki_dir = store.directory("wiki", location=location)
     knowledge_dir = wiki_dir.parent
     from athenaeum.clock import now_iso
-    from athenaeum.config import write_dimensions_config
+    from athenaeum.dimension_admin import write_dimensions_config
     from athenaeum.dimension_proposals import (
         APPROVE_KIND,
         DIMENSION_PROPOSALS_LEDGER_VERSION,
@@ -3497,7 +3497,7 @@ def validate_coordinate_answer(
     (:func:`athenaeum.verdict_effects.parse_coordinate_batch_members`),
     page-id membership in its own pair, each page resolving to a file
     under the wiki (:func:`_find_page_path_by_id`), and each named
-    dimension being registered (:func:`athenaeum.config.resolve_dimensions`).
+    dimension being registered (:func:`athenaeum.dimensions.resolve_dimensions`).
     *names* is the shared wiki listing :func:`_find_page_path_by_id` takes.
     Reads *pending_path*/the wiki/*config*; never writes anything — a
     pure function of its arguments, exactly like the two lower-level
@@ -3520,8 +3520,8 @@ def validate_coordinate_answer(
       answered pair — :func:`_apply_coordinate_answer` writes from.
     """
     from athenaeum.answers import parse_pending_questions
-    from athenaeum.config import resolve_dimensions
     from athenaeum.decision_framing import validate_coordinate_payload
+    from athenaeum.dimensions import resolve_dimensions
     from athenaeum.verdict_effects import parse_coordinate_batch_members
 
     wiki_dir = store.directory("wiki", location=location)
@@ -3723,8 +3723,7 @@ def _apply_coordinate_answer(
         page_from_path,
         record_comparison,
     )
-    from athenaeum.config import resolve_dimensions
-    from athenaeum.dimensions import Relation
+    from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.pending_merges import _write_coordinate
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
     from athenaeum.verdicts import mark_pairs_stale

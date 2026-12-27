@@ -23,8 +23,8 @@ from athenaeum.config import (
     resolve_spend_max_usd_per_run,
     spend_usd_per_day_limit,
     spend_usd_per_run_limit,
-    write_default_config,
 )
+from athenaeum.init import write_default_config
 from athenaeum.models import TokenUsage
 from athenaeum.status import format_status, status
 from athenaeum.storage import load_config

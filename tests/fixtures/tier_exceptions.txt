@@ -23,7 +23,6 @@ answers -> pii_attribution
 answers -> resolutions
 audit -> batch
 bounce_contract -> pii
-config -> dimensions
 fingerprint -> search
 identity_resolution -> corrections
 outbound_pii -> pii

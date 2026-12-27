@@ -261,7 +261,6 @@ from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
-    resolve_dimensions,
 )
 from athenaeum.decision_answers import (
     DISMISS_VERDICT,
@@ -298,7 +297,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.decision_presentations import load_presentations, save_presentations
 from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
-from athenaeum.dimensions import coordinate_value
+from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.entity_rename import resolve_rename_target
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import parse_frontmatter

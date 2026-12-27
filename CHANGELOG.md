@@ -93,6 +93,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
    `pytest>=9.0.3`. An install held below these floors no longer resolves
    (see `### Security`).
 
+### Removed
+
+- `athenaeum.config.restore_operator_dimension` is removed; no command, document or MCP tool reached it (athenaeum#3343). The other writers that lived in `athenaeum.config` moved, with no alias left behind: `resolve_dimensions` to `athenaeum.dimensions`, `write_dimensions_config` and `render_dimensions_yaml_block` to `athenaeum.dimension_admin`, `write_owner_config` to `athenaeum.owner_page`, `write_default_config` and `default_llm_provider_for_new_config` to `athenaeum.init`, and `write_storage_intake_roots` to `athenaeum.storage.intake_roots`.
+
 ### Changed
 
 - The nightly run now archives a merge question when fewer than two of its

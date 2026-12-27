@@ -221,7 +221,6 @@ PINNED: dict[str, tuple[str, ...]] = {
         "resolve_owner",
         "resolve_owner_asserter",
         "resolve_owner_bridge_memory_types",
-        "write_owner_config",
     ),
     "page_settings": (
         "DEFAULT_OVERSIZE_HARD_CEILING_CHARS",
@@ -460,7 +459,6 @@ PINNED: dict[str, tuple[str, ...]] = {
         "resolve_storage_intake_roots",
         "resolve_storage_mapping",
         "resolve_storage_routes",
-        "write_storage_intake_roots",
     ),
     # Imported from the module itself, never through ``config`` (athenaeum#4176).
     "trust_policy_settings": (),
