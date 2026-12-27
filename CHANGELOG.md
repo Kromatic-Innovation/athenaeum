@@ -86,12 +86,66 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-27
+
+**Summary.** 0.38.0 has two themes. You can install a trust policy: a small
+Python package that answers how two sources compare when a field correction
+meets an existing value (athenaeum#4176, athenaeum#4177). And the Claude Code
+plugin works when it is the only thing you installed: recall on each prompt,
+the index it needs, and a command that compiles your notes (athenaeum#4371,
+athenaeum#4372, athenaeum#4373, athenaeum#4374). It is a MINOR release because
+it adds a public interface (`athenaeum.trust_policy`), a plugin command
+(`/athenaeum:compile`) and settings (`trust_policy` and
+`librarian.rule_proposals.max_usd`), and removes one setting.
+
+For most users:
+
+- The trust policy changes nothing for a deployment that does not add a
+  `trust_policy` section: athenaeum's own rules decide, as before. With a
+  section, the default mode, `shadow`, asks the policy and ignores its answer;
+  only `mode: active` lets it decide. This version asks a policy one question,
+  `compare`. The other two in the interface are not asked yet.
+- Breaking for installs: the `mcp` extra needs `mcp>=2.2.0` and
+  `fastmcp>=4.1.0`, and the `dev` and `bench` extras need `pytest>=9.0.3`
+  (step 2). No command or flag is removed, and nothing in
+  `athenaeum.__all__` changes.
+- Behaviour changes: `athenaeum serve --transport http` closes a session after
+  30 minutes without a request; the nightly run archives a merge question whose
+  pages are gone; `athenaeum doctor` fails when `wiki/` is a link, which `run`
+  already refused; and a compile with no Claude login or key no longer puts
+  notes on hold.
+- Security: this release is security-relevant for anyone who runs
+  `athenaeum serve`. The new `mcp` floor leaves out versions with five
+  published advisories. See `### Security`.
+
+It also ships one eval-harness change, which does not change behaviour.
+
 **Upgrading from 0.37.0**
 
-1. If you pin or constrain dependencies of the `mcp` extra, allow
+1. `pip install -U athenaeum` (or `uv tool upgrade athenaeum`), then
+   `athenaeum doctor`. Its new `wiki_folder` check fails if your `wiki/` is a
+   link: make it a real folder inside the knowledge root.
+2. If you pin or constrain dependencies of the `mcp` extra, allow
    `mcp>=2.2.0` and `fastmcp>=4.1.0`; for the `dev` or `bench` extra, allow
    `pytest>=9.0.3`. An install held below these floors no longer resolves
    (see `### Security`).
+3. If you run `athenaeum serve --transport http`, expect a client that made no
+   request for 30 minutes to start a new session.
+4. If your `athenaeum.yaml` sets
+   `librarian.auto_apply_proposals.disagreement_trigger`, delete it. It has no
+   effect and prints a notice.
+5. If you use the Claude Code plugin, update it, and if you also registered
+   the server or the hooks by hand, remove one of the two; `athenaeum doctor`
+   warns when both are there.
+6. If you copied `examples/claude-code/session-start-recall.sh` or
+   `rebuild-index.sh` and set `ATHENAEUM_CACHE_DIR`, copy them again: the old
+   copies ignore it.
+7. There is nothing to do for notes that an earlier version put on hold because
+   Claude was not logged in: the next run after you log in compiles them.
+
+### Removed
+
+- `librarian.auto_apply_proposals.disagreement_trigger`. Nothing reads it; a config that still sets it gets a notice. `### Fixed` says what replaces it (athenaeum#4376).
 
 ### Changed
 
@@ -3277,7 +3331,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.34.0...v0.35.0
