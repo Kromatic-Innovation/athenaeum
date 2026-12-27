@@ -44,10 +44,10 @@ access.writers,_authorize,1
 access.writers,peer_answer_honoured,1
 access.writers,registry_members,1
 access.writers,store_root_for,1
-answers,_answers_dir_of,1
-answers,_apply_field_correction,1
-answers,_apply_reingest_answer,1
-answers,ingest_answers,3
+answer_ingest,_answers_dir_of,1
+answer_ingest,_apply_field_correction,1
+answer_ingest,_apply_reingest_answer,1
+answer_ingest,ingest_answers,3
 audit,discover_wiki_pages,1
 audit,identity_key,1
 authority,find_duplicates_in_wiki,1

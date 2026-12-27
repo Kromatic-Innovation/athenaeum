@@ -309,13 +309,13 @@ def test_strip_draft_bodies_handles_nested_fences_and_leaves_an_unclosed_fence_w
 
 
 def test_pending_question_archive_blocks_carry_no_draft_field() -> None:
-    # Checked against the writer (answers._render_archive_block): the block is the
+    # Checked against the writer (answers.render_archive_block): the block is the
     # question as asked plus the answer; a question has no `**Draft**:` field.
     import inspect
 
     from athenaeum import answers
 
-    assert "**Draft**" not in inspect.getsource(answers._render_archive_block)
+    assert "**Draft**" not in inspect.getsource(answers.render_archive_block)
 
 
 # -- AC3: the migration -----------------------------------------------------------------------

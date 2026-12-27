@@ -8,9 +8,10 @@ from typing import Any
 
 import pytest
 
+from athenaeum import answer_ingest
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.answers import (
     PendingQuestion,
-    ingest_answers,
     list_unanswered,
     parse_pending_questions,
     resolve_by_id,
@@ -342,7 +343,7 @@ class TestParsePendingQuestions:
         self, pending_path: Path
     ) -> None:
         # Regression for athenaeum#527 (audit M11): the athenaeum#394 fence fix lived only in
-        # pending_merges, so answers._split_blocks split naively on bare
+        # pending_merges, so answers.split_question_blocks split naively on bare
         # ``---`` / ``## ``. A human whose answer contains a fenced block that
         # itself holds a ``---`` divider and a ``## `` heading had the block
         # split and the tail past the fence SILENTLY DROPPED — taking the
@@ -999,12 +1000,11 @@ class TestWritebackHold:
         )
         pending_path.write_text(waived_text)
 
-        import athenaeum.answers as answers_mod
 
         def _must_not_be_called(*_args: object, **_kwargs: object) -> int:
             raise AssertionError("_writeback_source must not be called for a waived block")
 
-        monkeypatch.setattr(answers_mod, "_writeback_source", _must_not_be_called)
+        monkeypatch.setattr(answer_ingest, "_writeback_source", _must_not_be_called)
 
         second = ingest_answers(pending_path, _raw_store(raw_root))
         assert second == 1
@@ -1047,14 +1047,13 @@ class TestWritebackHold:
         fails) — it is HELD, exactly like an ordinary detector-raised block
         whose source never resolves, and its ratified apply never calls
         ``_writeback_source`` (asserted by patching it)."""
-        import athenaeum.answers as answers_mod
 
         def _must_not_be_called(*_args: object, **_kwargs: object) -> int:
             raise AssertionError(
                 "_writeback_source must not be called for a field-correction block"
             )
 
-        monkeypatch.setattr(answers_mod, "_writeback_source", _must_not_be_called)
+        monkeypatch.setattr(answer_ingest, "_writeback_source", _must_not_be_called)
 
         block = (
             '## [2026-06-01] Entity: "Correction Co" (from raw/corrections/batch.jsonl)\n'
@@ -1084,14 +1083,13 @@ class TestWritebackHold:
         self, pending_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """AC6, schema-amendment sibling of the field-correction case above."""
-        import athenaeum.answers as answers_mod
 
         def _must_not_be_called(*_args: object, **_kwargs: object) -> int:
             raise AssertionError(
                 "_writeback_source must not be called for a schema-amendment block"
             )
 
-        monkeypatch.setattr(answers_mod, "_writeback_source", _must_not_be_called)
+        monkeypatch.setattr(answer_ingest, "_writeback_source", _must_not_be_called)
 
         block = (
             '## [2026-06-01] Entity: "Schema Co" (from raw/corrections/batch2.jsonl)\n'
@@ -1157,7 +1155,7 @@ class TestWritebackHold:
         """AC8: the ``**Write-back**:`` stamp line must never reach the
         answer body ``_writeback_source`` builds (so it can't masquerade as
         part of the verdict or as free text for the proposer)."""
-        from athenaeum.answers import _answer_body
+        from athenaeum.answers import answer_body
 
         pq = PendingQuestion(
             id="q1",
@@ -1177,7 +1175,7 @@ class TestWritebackHold:
             ],
             raw_block="unused",
         )
-        body = _answer_body(pq)
+        body = answer_body(pq)
         assert "Write-back" not in body
         assert "correct_a" in body
         assert "Series A is right." in body
@@ -1194,7 +1192,7 @@ class TestWritebackHold:
         fails and it now HOLDS (moved off the ``archived_no_writeback``
         path, which is ``schema-amendment``-only now — see the sibling
         schema-amendment test for that stamp)."""
-        from athenaeum.answers import IngestAnswersReport
+        from athenaeum.answer_ingest import IngestAnswersReport
 
         held_block = _block(
             entity="Held Co",
@@ -1853,13 +1851,12 @@ class TestFieldCorrectionApply:
         raw_root: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import athenaeum.answers as answers_mod
         import athenaeum.resolutions as resolutions_mod
 
         def _must_not_be_called(*_args: object, **_kwargs: object) -> int:
             raise AssertionError("must not be called for a field-correction block")
 
-        monkeypatch.setattr(answers_mod, "_writeback_source", _must_not_be_called)
+        monkeypatch.setattr(answer_ingest, "_writeback_source", _must_not_be_called)
         monkeypatch.setattr(
             resolutions_mod, "propose_freetext_source_edits", _must_not_be_called
         )
@@ -2231,7 +2228,7 @@ class TestIngestAnswersUsageAccounting:
             cache_creation_input_tokens=10,
             cache_read_input_tokens=5,
         )
-        caplog.set_level(logging.INFO, logger="athenaeum.answers")
+        caplog.set_level(logging.INFO, logger="athenaeum.answer_ingest")
 
         count = ingest_answers(pending_path, _raw_store(raw_root), client=client)
         assert count == 1
@@ -2262,7 +2259,7 @@ class TestIngestAnswersUsageAccounting:
         # also guarantees no API call.
         block = _source_block(source=src_rel, answer="archive\nNo longer relevant.")
         pending_path.write_text("# Pending Questions\n\n" + block)
-        caplog.set_level(logging.INFO, logger="athenaeum.answers")
+        caplog.set_level(logging.INFO, logger="athenaeum.answer_ingest")
 
         count = ingest_answers(pending_path, _raw_store(raw_root), client=None)
         assert count == 1
@@ -2504,13 +2501,13 @@ def test_resolve_by_id_success_returns_structured_fields(pending_path: Path) -> 
 
 
 def _race_once(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mutate) -> list[int]:
-    """Make the first ``module._write_text`` to *target* lose a race.
+    """Make the first ``module.write_text`` to *target* lose a race.
 
     *mutate* runs just before that write, standing in for a concurrent writer, so
     the version the caller read is stale and the write conflicts. Returns a list
     that counts the writes to *target* (the second one is the re-planned write).
     """
-    real = module._write_text  # type: ignore[attr-defined]
+    real = module.write_text  # type: ignore[attr-defined]
     calls: list[int] = []
 
     def racing(path: Path, text: str, **kwargs: object) -> str:
@@ -2520,7 +2517,7 @@ def _race_once(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mu
                 mutate()
         return real(path, text, **kwargs)
 
-    monkeypatch.setattr(module, "_write_text", racing)
+    monkeypatch.setattr(module, "write_text", racing)
     return calls
 
 
@@ -2559,7 +2556,7 @@ class TestStorageConflicts:
         def always_conflicts(path: Path, text: str, **kwargs: object) -> str:
             raise storage.ConflictError("always")
 
-        monkeypatch.setattr(answers_mod, "_write_text", always_conflicts)
+        monkeypatch.setattr(answers_mod, "write_text", always_conflicts)
         with pytest.raises(storage.ConflictError):
             answers_mod.raise_pending_question(pending_path, "Q?", "ctx")
 
@@ -2608,7 +2605,6 @@ class TestStorageConflicts:
     def test_ingest_replans_the_primary_rewrite_and_keeps_a_block_raised_meanwhile(
         self, pending_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         pending_path.write_text(
             "# Pending Questions\n\n"
@@ -2622,7 +2618,7 @@ class TestStorageConflicts:
                 pending_path.read_text() + "\n---\n\n" + _block(entity="Raced In")
             )
 
-        calls = _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
+        calls = _race_once(monkeypatch, answer_ingest, pending_path, concurrent_writer)
         assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
         assert len(calls) == 2
@@ -2634,7 +2630,6 @@ class TestStorageConflicts:
     def test_ingest_replans_the_archive_append(
         self, pending_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         archive = pending_path.parent / "_pending_questions_archive.md"
         archive.write_text("# Answered Questions\n\nolder entry\n")
@@ -2645,7 +2640,7 @@ class TestStorageConflicts:
         def concurrent_writer() -> None:
             archive.write_text("# Answered Questions\n\nraced-in entry\n\nolder entry\n")
 
-        calls = _race_once(monkeypatch, answers_mod, archive, concurrent_writer)
+        calls = _race_once(monkeypatch, answer_ingest, archive, concurrent_writer)
         assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
         assert len(calls) == 2
@@ -2655,11 +2650,10 @@ class TestStorageConflicts:
     def test_answer_note_name_collision_takes_the_next_counter(
         self, tmp_path: Path, store: Any
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         answers_dir = tmp_path / "raw" / "answers"
-        first = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "one")
-        second = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "two")
+        first = answer_ingest._write_new_answer_note(store, "20260101T000000Z", "acme", "one")
+        second = answer_ingest._write_new_answer_note(store, "20260101T000000Z", "acme", "two")
         assert (first, second) == (
             "20260101T000000Z-acme.md",
             "20260101T000000Z-acme-1.md",
@@ -2689,7 +2683,7 @@ class TestStorageConflicts:
             observation="The retained statement.",
         )
         real_dir_view = storage.dir_view
-        winner = raw_root / answers_mod._REINGEST_DIR / "20260102T000000Z-abcdef01.md"
+        winner = raw_root / answer_ingest._REINGEST_DIR / "20260102T000000Z-abcdef01.md"
 
         class RacingFiles:
             """Lets another run create the note between our listing and our put."""
@@ -2718,11 +2712,11 @@ class TestStorageConflicts:
             "dir_view",
             lambda root, **kw: (
                 RacingView(real_dir_view(root, **kw))
-                if Path(root) == raw_root / answers_mod._REINGEST_DIR
+                if Path(root) == raw_root / answer_ingest._REINGEST_DIR
                 else real_dir_view(root, **kw)
             ),
         )
-        outcome, detail = answers_mod._apply_reingest_answer(
+        outcome, detail = answer_ingest._apply_reingest_answer(
             pq,
             _raw_store(raw_root),
             [raw_root],
@@ -2737,7 +2731,6 @@ class TestStorageConflicts:
     def test_source_annotation_replans_against_the_changed_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         member = tmp_path / "raw" / "auto-memory" / "scope" / "feedback_a.md"
         member.parent.mkdir(parents=True)
@@ -2760,8 +2753,8 @@ class TestStorageConflicts:
                 "---\ntype: feedback\n---\nBody one.\nAdded meanwhile.\n", encoding="utf-8"
             )
 
-        calls = _race_once(monkeypatch, answers_mod, member, concurrent_writer)
-        edited = answers_mod._writeback_source(pq, [tmp_path / "raw"])
+        calls = _race_once(monkeypatch, answer_ingest, member, concurrent_writer)
+        edited = answer_ingest._writeback_source(pq, [tmp_path / "raw"])
 
         assert edited == 1
         assert len(calls) == 2
@@ -2790,7 +2783,6 @@ class TestFreetextWritebackConflicts:
     def test_compiled_page_edit_is_reproposed_against_the_changed_page(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         page = tmp_path / "page.md"
         page.write_text("---\nname: Page\n---\nBody.\n", encoding="utf-8")
@@ -2812,8 +2804,8 @@ class TestFreetextWritebackConflicts:
         def concurrent_writer() -> None:
             page.write_text("---\nname: Page\n---\nBody.\nAdded meanwhile.\n", encoding="utf-8")
 
-        calls = _race_once(monkeypatch, answers_mod, page, concurrent_writer)
-        edited = answers_mod._writeback_compiled_page(
+        calls = _race_once(monkeypatch, answer_ingest, page, concurrent_writer)
+        edited = answer_ingest._writeback_compiled_page(
             pq, page, "Use the newer one.", client=object(), config=None, usage=None  # type: ignore[arg-type]
         )
 
@@ -2827,7 +2819,6 @@ class TestFreetextWritebackConflicts:
     def test_source_edit_is_reproposed_against_the_changed_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
 
         member = tmp_path / "raw" / "auto-memory" / "scope" / "feedback_a.md"
         member.parent.mkdir(parents=True)
@@ -2851,8 +2842,8 @@ class TestFreetextWritebackConflicts:
                 "---\ntype: feedback\n---\nBody one.\nAdded meanwhile.\n", encoding="utf-8"
             )
 
-        calls = _race_once(monkeypatch, answers_mod, member, concurrent_writer)
-        edited = answers_mod._writeback_source(pq, [tmp_path / "raw"], client=object())  # type: ignore[arg-type]
+        calls = _race_once(monkeypatch, answer_ingest, member, concurrent_writer)
+        edited = answer_ingest._writeback_source(pq, [tmp_path / "raw"], client=object())  # type: ignore[arg-type]
 
         assert edited == 1
         assert len(calls) == 2
@@ -2914,7 +2905,6 @@ class TestFieldCorrectionOneSide:
         """Run a ratify far enough to see the wiki and knowledge root it was given."""
         import types
 
-        import athenaeum.answers as answers_mod
         import athenaeum.corrections as corrections_mod
         import athenaeum.storage as storage_mod
 
@@ -2955,7 +2945,7 @@ class TestFieldCorrectionOneSide:
         pq = TestFieldCorrectionOneSide._pq()
         pq.answer_lines = ["ratify"]
         with pytest.raises(_Stop):
-            answers_mod._apply_field_correction(pq, store, config=None)
+            answer_ingest._apply_field_correction(pq, store, config=None)
         return seen["wiki"], seen["root"]
 
     def test_a_live_stores_wiki_names_its_knowledge_root(

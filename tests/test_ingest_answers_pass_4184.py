@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_pending, answers, corrections, pii_attribution, storage
-from athenaeum.answers import IngestAnswersReport, ingest_answers
+from athenaeum import _cmd_pending, answer_ingest, corrections, pii_attribution, storage
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.cli import main
 from athenaeum.corrections import compute_correction_id, render_correction_id_marker
 from athenaeum.librarian import _run_correction_phase
@@ -397,7 +397,7 @@ def test_a_write_back_that_fails_part_way_drops_the_shared_index(
         )
         return 0
 
-    monkeypatch.setattr(answers, "_writeback_source", writeback)
+    monkeypatch.setattr(answer_ingest, "_writeback_source", writeback)
 
     ingest_answers(pending, facade_for(root, CONFIG), config=CONFIG)
 

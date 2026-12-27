@@ -499,9 +499,9 @@ def test_pre_phase_work_is_timed_and_reported_apart_from_the_deadline(
 
 
 def test_bare_stderr_warnings_carry_a_timestamp(capsys: pytest.CaptureFixture[str]) -> None:
-    from athenaeum.answers import _parse_block
+    from athenaeum.answers import parse_block
 
-    _parse_block("## [2024-01-01] Entity: unrecoverable-4159 (from x)\nnothing here")
+    parse_block("## [2024-01-01] Entity: unrecoverable-4159 (from x)\nnothing here")
 
     lines = [x for x in capsys.readouterr().err.splitlines() if "[warn]" in x]
     assert lines and all(x[:4].isdigit() and x[10] == "T" for x in lines)

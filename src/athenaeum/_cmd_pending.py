@@ -38,8 +38,9 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
+    from athenaeum.answer_ingest import IngestAnswersReport
     from athenaeum.answer_targets import Places
-    from athenaeum.answers import IngestAnswersReport, PendingQuestion
+    from athenaeum.answers import PendingQuestion
     from athenaeum.decision_answers import ApplyReport
     from athenaeum.storage import RunLock
 
@@ -224,14 +225,14 @@ def _resolve_fold_question(
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
-    Wired into :func:`athenaeum.answers.ingest_answers` as its
+    Wired into :func:`athenaeum.answer_ingest.ingest_answers` as its
     ``fold_applier`` callback — a `duplicate`-verdict fold question (raised
     by :func:`athenaeum.verdict_effects._apply_duplicate` with
     ``raw_ref=f"comparator:{pair_key}"``, a ref that never resolves to a
     file) is handed to the normal merge machinery
     (:func:`athenaeum.pending_merges.write_pending_merge` +
     :func:`athenaeum.pending_merges.resolve_merge`) instead of
-    :func:`athenaeum.answers._writeback_source`, which could never apply it
+    :func:`athenaeum.answer_ingest._writeback_source`, which could never apply it
     — issue athenaeum#1804's exact failure mode for this one block shape.
 
     Lives here, in this L5 CLI module, rather than in ``athenaeum.answers``
@@ -279,7 +280,8 @@ def _resolve_fold_question(
     Never raises — every failure path is converted to one of the four
     outcomes above.
     """
-    from athenaeum.answers import _answer_body, _parse_correction_answer
+    from athenaeum.answer_ingest import parse_correction_answer
+    from athenaeum.answers import answer_body
     from athenaeum.comparator_answers import moot_reason
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
@@ -390,9 +392,9 @@ def _resolve_fold_question(
         )
         if settled:
             return settled
-        if why := moot_reason(_answer_body(pq)):
+        if why := moot_reason(answer_body(pq)):
             return "closed", f"answered moot: {why}"
-        answer_token = _parse_correction_answer(pq)
+        answer_token = parse_correction_answer(pq)
         if answer_token is None:
             return "reword", (
                 'answer is not a recognized approve/reject token; answer "approve" or "reject"'
@@ -758,12 +760,9 @@ def run_answer_pass(
     *hold_paid* an answer that needs a model call is left as well, and *clients*
     must be ones that cannot make one.
     """
+    from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
     from athenaeum.answer_targets import Places
-    from athenaeum.answers import (
-        IngestAnswersReport,
-        ingest_answers,
-        parsing_each_block_once,
-    )
+    from athenaeum.answers import parsing_each_block_once
     from athenaeum.clock import now_iso
     from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
     from athenaeum.decision_answers import (
@@ -800,10 +799,14 @@ def run_answer_pass(
                 settled=settled,
             )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
-        answers_logger = logging.getLogger("athenaeum.answers")
-        prior_level = answers_logger.level
+        # Reading a block and carrying it out log from one module each.
+        answers_loggers = [
+            logging.getLogger(name) for name in ("athenaeum.answers", "athenaeum.answer_ingest")
+        ]
+        prior_levels = [logger.level for logger in answers_loggers]
         if quiet:
-            answers_logger.setLevel(logging.ERROR)
+            for logger in answers_loggers:
+                logger.setLevel(logging.ERROR)
         report = IngestAnswersReport()  # athenaeum#1804
         progress.blocks = lambda: (report.blocks_done, report.blocks_total)
         progress.phase("answered questions")
@@ -836,14 +839,15 @@ def run_answer_pass(
             )
         finally:
             if quiet:
-                answers_logger.setLevel(prior_level)
+                for logger, prior_level in zip(answers_loggers, prior_levels, strict=True):
+                    logger.setLevel(prior_level)
     return decision_report, count, report
 
 
 def cmd_ingest_answers(args: argparse.Namespace) -> int:
     """Ingest answered blocks from `_pending_questions.md` as raw intake.
 
-    See :func:`athenaeum.answers.ingest_answers` for the semantics.
+    See :func:`athenaeum.answer_ingest.ingest_answers` for the semantics.
 
     Issue athenaeum#908: BEFORE the legacy question-answer pass, this now also
     applies every pending decision-answer file under ``raw/answers/`` — the
@@ -875,10 +879,10 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     level, and calling it here would also change the unflagged path's output
     format. Instead: the bare ``print`` calls are gated at the call site
     (threaded through as ``quiet=quiet``), and the ``log.warning`` records are
-    suppressed by temporarily raising the ``athenaeum.answers`` logger to
-    ``ERROR`` for the duration of the ``ingest_answers`` call, restored in a
-    ``finally`` so this process-level side effect never leaks past this
-    function.
+    suppressed by temporarily raising the ``athenaeum.answers`` and
+    ``athenaeum.answer_ingest`` loggers to ``ERROR`` for the duration of the
+    ``ingest_answers`` call, restored in a ``finally`` so this process-level
+    side effect never leaks past this function.
     """
     from athenaeum.logconf import configure_logging
     from athenaeum.provider import ProviderConfigError

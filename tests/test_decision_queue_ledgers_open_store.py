@@ -40,6 +40,7 @@ from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_o
 
 #: The modules of the group's write sites.
 _GROUP = (
+    "answer_ingest.py",
     "answers.py",
     "decision_budget.py",
     "decision_presentations.py",
@@ -117,7 +118,7 @@ def _sites(writes: UnboundWrites) -> set[tuple[str, str] | None]:
 
 def _raise_confirmation(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
     argv = ["decisions", "raise-confirmation", "--path", str(root), *_RAISE_ARGV]
-    return argv, {("answers.py", "_write_text")}
+    return argv, {("answers.py", "write_text")}
 
 
 def _migrate(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
@@ -161,7 +162,7 @@ def _decisions_answer(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
         "--answer", json.dumps({"verdict": "Series B."}), "--json",
     ]  # fmt: skip
     rows = {
-        ("answers.py", "_write_text"),
+        ("answers.py", "write_text"),
         ("decision_budget.py", "record_decision_answered"),
     }
     return argv, rows
@@ -188,7 +189,7 @@ def _ingest_answers(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
     (root / "raw" / "wiki" / "x.md").write_text("Acme notes.\n", encoding="utf-8")
     text = pending.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1)
     pending.write_text(text + "\ncorrect_a Boston is right.\n", encoding="utf-8")
-    rows = {("answers.py", "_write_text"), ("fingerprint.py", "record_resolution")}
+    rows = {("answers.py", "write_text"), ("fingerprint.py", "record_resolution")}
     return ["ingest-answers", "--path", str(root)], rows
 
 
@@ -435,7 +436,7 @@ def test_mcp_negative_control_reaches_the_rows_unbound(
         _call_tool(server, "list_pending_decisions")
     sites = _sites(writes)
     for row in (
-        ("answers.py", "_write_text"),
+        ("answers.py", "write_text"),
         ("decision_budget.py", "record_decision_answered"),
         ("decisions.py", "migrate_legacy_queues"),
     ):

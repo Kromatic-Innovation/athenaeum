@@ -874,7 +874,7 @@ def write_decision_answer(
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
-    mirrors :func:`athenaeum.answers.ingest_answers`'s collision handling.
+    mirrors :func:`athenaeum.answer_ingest.ingest_answers`'s collision handling.
     Returns the path written.
 
     ``origin_decision_type`` (issue athenaeum#1996): see
@@ -1324,7 +1324,7 @@ def _decision_is_open(
     block's checkbox in place, so right after
     :func:`apply_decision_answers` alone, :func:`preflight_question` still
     reports ``already_answered`` for it — but the FULL ``ingest-answers``
-    tick runs :func:`athenaeum.answers.ingest_answers` immediately after,
+    tick runs :func:`athenaeum.answer_ingest.ingest_answers` immediately after,
     which (when the block's source resolves — the common case for a real
     question; a coordinate item's synthetic ``coordinate-batch:`` source
     never resolves, so it is NEVER archived this way and stays

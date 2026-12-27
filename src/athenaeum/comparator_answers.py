@@ -12,7 +12,7 @@ ledger so the pair is not raised again while both pages are unchanged:
   supersession uses;
 - "A" / "B" to a direction question writes ``refines:`` on that side.
 
-:func:`athenaeum.answers.ingest_answers` is handed
+:func:`athenaeum.answer_ingest.ingest_answers` is handed
 :func:`apply_comparator_answer` by its caller: this module imports the effect
 layer, which ``answers`` must not.
 """
@@ -30,7 +30,7 @@ from typing import Any, Protocol
 import yaml
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
+from athenaeum.answers import PendingQuestion, answer_body, parse_pending_questions
 from athenaeum.comparator import (
     AGENT_RULING_VERSION,
     COEXIST_SEPARATOR,
@@ -692,7 +692,7 @@ def _apply(
         return "held", f"malformed pair reference {pq.source!r}"
     sides = _find_sides(pending_path, ids, pages)
     missing = [s.page_id for s in sides if s.path is None]
-    body = _answer_body(pq)
+    body = answer_body(pq)
     reading = read_answer(pq.source, pq.description, body)
     if tag := _AGENT_TAG_RE.search(body):
         pq = replace(pq, answered_by_agent=pq.answered_by_agent or tag.group("agent").strip())

@@ -16,12 +16,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum.answers import (
-    IngestAnswersReport,
-    ingest_answers,
-    parse_pending_questions,
-    resolve_by_id,
-)
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
+from athenaeum.answers import parse_pending_questions, resolve_by_id
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.tiers import tier4_escalate
@@ -239,7 +235,7 @@ class TestHeldAnswersReapply:
         pending, raw = roots
         pending.write_text("# Pending Questions\n\n" + _held_block(observation=False))
         report = IngestAnswersReport()
-        with caplog.at_level("WARNING", logger="athenaeum.answers"):
+        with caplog.at_level("WARNING", logger="athenaeum.answer_ingest"):
             assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.unrecoverable == 1
         assert report.held == 0
@@ -301,9 +297,9 @@ def test_cli_summary_names_reingest_counts(
 
 
 def test_first_answer_token_handles_leading_colon() -> None:
-    from athenaeum.answers import _first_answer_token
+    from athenaeum.answers import first_answer_token
 
-    assert _first_answer_token(":thumbsup: yes") is None
-    assert _first_answer_token("\n  Dismiss: spam") == "dismiss"
-    assert _first_answer_token("Ratify.") == "ratify"
-    assert _first_answer_token("") is None
+    assert first_answer_token(":thumbsup: yes") is None
+    assert first_answer_token("\n  Dismiss: spam") == "dismiss"
+    assert first_answer_token("Ratify.") == "ratify"
+    assert first_answer_token("") is None

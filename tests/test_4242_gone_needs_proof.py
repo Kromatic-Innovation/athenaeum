@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from athenaeum import answers, storage
+from athenaeum import answer_ingest, storage
+from athenaeum.answer_ingest import IngestAnswersReport
 from athenaeum.answer_targets import Places
-from athenaeum.answers import IngestAnswersReport, parse_pending_questions
+from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main
 from tests.test_4242_answers_get_applied import (
     PASSAGES,
@@ -219,7 +220,7 @@ def test_a_closed_answer_settles_nothing(tmp_path: Path, monkeypatch: pytest.Mon
     _pending(wiki, [block])
     recorded: list[str] = []
     monkeypatch.setattr(
-        answers, "record_resolution", lambda *a, **k: recorded.append(k["fingerprint"])
+        answer_ingest, "record_resolution", lambda *a, **k: recorded.append(k["fingerprint"])
     )
 
     _first, second = _two_passes(root, monkeypatch)

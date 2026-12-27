@@ -688,7 +688,7 @@ def test_a_hand_edited_merge_checkbox_is_the_operators_and_needs_approve(
 
 
 def test_a_hand_edited_question_checkbox_needs_the_operators_approve(kb: Path) -> None:
-    from athenaeum.answers import ingest_answers
+    from athenaeum.answer_ingest import ingest_answers
 
     pending = kb / "wiki" / "_pending_questions.md"
     _queue(kb)
@@ -930,7 +930,7 @@ def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path, st
 
 
 def test_a_config_that_fails_to_load_applies_nothing(kb: Path, store: Any) -> None:
-    from athenaeum.answers import ingest_answers
+    from athenaeum.answer_ingest import ingest_answers
     from athenaeum.pending_merges import ingest_resolved_merges
 
     merges = _checked_merge_sidecar(kb)

@@ -25,7 +25,7 @@ from unittest import mock
 
 import pytest
 
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.fingerprint import claim_pair_fingerprint, load_resolved_records, record_resolution
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate

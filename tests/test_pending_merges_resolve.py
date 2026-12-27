@@ -488,7 +488,7 @@ def test_split_blocks_recovers_from_unclosed_fence_before_next_block(
 def test_ingest_resolved_merges_archives_and_is_idempotent(tmp_path: Path) -> None:
     """Issue athenaeum#299: resolved blocks move to the archive on first run; a
     second run with no new resolutions is a no-op (mirrors
-    ``answers.ingest_answers``'s idempotency contract).
+    ``answer_ingest.ingest_answers``'s idempotency contract).
     """
     from athenaeum.pending_merges import ingest_resolved_merges
 

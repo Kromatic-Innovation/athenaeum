@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import answers, queue_tombstones, storage, tiers
+from athenaeum import answer_ingest, answers, queue_tombstones, storage, tiers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.answers import (
-    ingest_answers,
     is_quoted_heading,
     join_question_blocks,
     parse_pending_questions,
@@ -105,7 +105,7 @@ def _sweep_site(pending: Path) -> None:
 
 def _conflict_site(pending: Path) -> None:
     zeta = parse_pending_questions(pending)[1].raw_block
-    answers._rewrite_primary_after_conflict(pending, {zeta}, {})
+    answer_ingest._rewrite_primary_after_conflict(pending, {zeta}, {})
 
 
 def _ingest_site(pending: Path) -> None:
