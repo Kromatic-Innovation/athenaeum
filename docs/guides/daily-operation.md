@@ -249,20 +249,31 @@ compared with the same field only.
 
 Each pair has a `confidence`:
 
-- `HIGH`: `--apply` merges it. The names agree: two full words in common, or one
-  and a matching initial, or the same letters with other spacing. Accents,
-  titles, suffixes and word order do not count.
-- `REVIEW`: the pages share an id but the names only partly agree, or one page
-  fits two people. Change the pair's `approved: false` to `approved: true` to
-  merge it.
+- `HIGH`: `--apply` merges it. Every word of one name is accounted for by the
+  other, by the same word or by an initial: `Ada Stone` and `Ada B. Stone`.
+  Accents, titles and word order do not count.
+- `REVIEW`: `--apply` leaves it until you change its `approved: false` to
+  `approved: true`. The names agree only in part (`Ada Garcia Lopez` and
+  `Juan Garcia Lopez`), one page fits two people, or the pages share a name but
+  have different ids.
 - `WRONG_ID`: the pages share an id and no word of their names. One of them
   probably carries another person's id. `--apply` never merges it. Remove the
   wrong id from its page.
 
-`--apply` compares the names again on the pages as they are, so a report from an
-earlier version is safe to use. The merged page keeps the narrower `access`, the
-other page's name as an alias, and every differing value under
-`merged_from_values`. The rules are in
+`--apply` deletes the absorbed page, so commit or snapshot the store first. It
+checks each pair on the pages as they are and leaves out one whose pages changed
+since the report: another page in the file, or an id or name they no longer
+share. That holds for a report from an earlier version too, but such a report
+lacks the pairs `--find` has learned to see, so make a new one. If a run is
+stopped, apply the same report again: it finishes the contact records and links
+of the pages already merged. Then repeat `--find` and `--apply` until no `HIGH`
+pair is left, because merging three pages can take two rounds.
+
+The merged page keeps the narrower `access` and the other page's name as an
+alias. A field whose value differs keeps the surviving page's value;
+`merged_from_differing` names the field and the file that had the other value,
+which is in the store's history. A differing current job is also written in the
+text. The rules are in
 [conflict resolution](../design/conflict-resolution.md#7-dedupepy_perform_merge-and-_merge_meta).
 
 ## I want to find and merge duplicate wiki pages

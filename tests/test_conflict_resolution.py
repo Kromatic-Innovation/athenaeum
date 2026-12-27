@@ -782,6 +782,7 @@ class TestDedupePerformMerge:
                 "apollo_id": "apollo-456",  # canonical wins (truthy)
                 "current_title": "Director",  # canonical wins (truthy)
                 "twitter_url": "https://twitter.com/alice",
+                "linkedin_url": "https://www.linkedin.com/in/alice/",
                 "source": "wiki:absorbed",
                 "field_sources": {
                     "twitter_url": "manual:2024-06-01",
@@ -872,7 +873,7 @@ class TestDedupePerformMerge:
         pair = DuplicatePair(
             canonical_uid="canon01",
             absorbed_uid="absorb1",
-            match_signal="apollo_id",
+            match_signal="linkedin_url",
             canonical_path=str(cpath),
             absorbed_path=str(apath),
         )

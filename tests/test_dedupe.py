@@ -1395,7 +1395,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada L",
+            name="Ada Lovelace",
             emails=["tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1418,7 +1418,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
         apath = _write_person(
             wiki_root,
             uid="c0ffee02",
-            name="Ada L",
+            name="Ada Lovelace",
             emails=["tristan@example.com", "user_tristan@example.com"],
         )
         report = merge_duplicate_persons(
@@ -1432,7 +1432,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
             wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["tristan@example.com"]
         )
         before = cpath.read_text(encoding="utf-8")
         report = merge_duplicate_persons(
@@ -1446,7 +1446,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
             wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["b@ex.example"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["b@ex.example"]
         )
         report = merge_duplicate_persons(
             [self._pair(cpath, apath)], apply=True, owner=OWNER
@@ -1459,7 +1459,7 @@ class TestOwnerAddressGuardOnTheMergeRun:
             wiki_root, uid="c0ffee01", name="Ada Lovelace", emails=["a@ex.example"]
         )
         apath = _write_person(
-            wiki_root, uid="c0ffee02", name="Ada L", emails=["tristan@example.com"]
+            wiki_root, uid="c0ffee02", name="Ada Lovelace", emails=["tristan@example.com"]
         )
         report = merge_duplicate_persons([self._pair(cpath, apath)], apply=True)
         assert report.owner_addresses_dropped == {}
@@ -1502,7 +1502,7 @@ class TestDedupeApplyCliWiresTheOwner:
             wiki, uid="c0ffee01", name="Ada Lovelace", emails=["ada@lovelace.example"]
         )
         apath = _write_person(
-            wiki, uid="c0ffee02", name="Ada L", emails=["owner@example.com"]
+            wiki, uid="c0ffee02", name="Ada Lovelace", emails=["owner@example.com"]
         )
         pairs_path = tmp_path / "pairs.yaml"
         pairs_path.write_text(

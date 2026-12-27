@@ -180,8 +180,9 @@ _SOCIAL_KEYS = {
 _LIST_UNION_KEYS = {"emails", "alt_emails", "former_emails", "phones", "tags", "aliases"}
 
 # Frontmatter fields that carry an owner's *process-context* authorship
-# (issue athenaeum#263): a person fragment minted from a commit author or a
-# ruling/confirmation footnote. When one of these resolves to a configured
+# (issue athenaeum#263): a person fragment minted from a commit author. Who
+# confirmed or ruled on a page (``confirmed_by``, ``ruling_by``) says nothing about
+# whom it is about, so neither counts (athenaeum#4427). When one of these resolves to a configured
 # owner alias, the fragment auto-binds to the canonical owner instead of
 # persisting standalone. A fragment whose author is NOT an owner alias is
 # left untouched (false-positive guard).
@@ -190,8 +191,6 @@ _OWNER_PROCESS_FIELDS = (
     "git_author_email",
     "commit_author",
     "authored_by",
-    "confirmed_by",
-    "ruling_by",
 )
 
 
@@ -267,6 +266,11 @@ class MergeReport:
     #: only partly agree and nobody approved them, and of pairs whose names share
     #: no word (athenaeum#4427).
     needs_review: list[str] = field(default_factory=list)
+    #: Pairs whose pages changed since the report: another uid in the file, or the id
+    #: or name that paired them is no longer shared.
+    stale: list[str] = field(default_factory=list)
+    #: How often each field differed and was left in the absorbed page's history.
+    fields_not_kept: dict[str, int] = field(default_factory=dict)
     possible_wrong_ids: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     dry_run: bool = False
@@ -275,11 +279,17 @@ class MergeReport:
 # --- Name / URL normalization ---
 
 
+def _is_mark(c: str) -> bool:
+    """A combining mark that is part of a word, not an emoji variation selector."""
+    return unicodedata.category(c)[0] == "M" and not "\ufe00" <= c <= "\ufe0f"
+
+
 def _normalize_name(name: str) -> str:
-    s = name.lower().strip()
+    s = unicodedata.normalize("NFC", name).lower().strip()
     s = re.sub(r"\([^)]*\)", " ", s)
     s = re.sub(r"\b(dr|mr|mrs|ms|prof|hon|sir)\.(\S)", r"\1. \2", s)
-    s = re.sub(r"[^\w\s.\-']", " ", s, flags=re.UNICODE)
+    # The vowel signs of many scripts are marks, not letters; a name differs by them.
+    s = "".join(c if c in ".-'" or c.isalnum() or c in "_" or _is_mark(c) else " " for c in s)
     tokens = [
         t.strip(".")
         for t in s.split()
@@ -314,6 +324,9 @@ _NAME_PARTICLES = {
     "dos", "du", "el", "ibn", "la", "las", "le", "los", "ten", "ter", "van", "von",
     "y", "zu",
 }  # fmt: skip
+_GENERATIONS = {"jr", "sr", "ii", "iii", "iv"}
+#: A page named for two people at once.
+_TWO_NAMES = re.compile(r"[&+/]|\b(?:and|und)\b", re.IGNORECASE)
 _PH_D = re.compile(r"\bph\.?\s+d\b\.?", re.IGNORECASE)
 _APOSTROPHES = re.compile(r"['’‘ʼ`´]")
 
@@ -327,10 +340,9 @@ def _name_words(name: str) -> list[str]:
     text = _PH_D.sub(" ", text)
     kept: list[str] = []
     for c in text:
-        category = unicodedata.category(c)
-        if category[0] in "LNM" or c == ".":
+        if c.isalnum() or c == "." or _is_mark(c):
             kept.append(c)
-        elif category != "Cf":
+        elif unicodedata.category(c) != "Cf":
             kept.append(" ")
     words: list[str] = []
     for token in "".join(kept).split():
@@ -352,12 +364,28 @@ def _is_initial(word: str) -> bool:
     return len(word) == 1 and word.upper() != word.lower()
 
 
-def _initial_matches(a: list[str], b: list[str]) -> bool:
-    return any(
-        _is_initial(x) and not _is_initial(y) and y.startswith(x)
-        for one, other in ((a, b), (b, a))
-        for x in one
-        for y in other
+def _match_initials(initials: list[str], words: list[str]) -> int:
+    """Pair each initial with a word it starts, removing both; return how many."""
+    matched = 0
+    for initial in [w for w in initials if _is_initial(w)]:
+        word = next((w for w in words if not _is_initial(w) and w[0] == initial), None)
+        if word is not None:
+            initials.remove(initial)
+            words.remove(word)
+            matched += 1
+    return matched
+
+
+def _conflicting_extras(a: str, b: str) -> bool:
+    """Jr against Sr, one bracketed note against another, or one name against two."""
+    generations = [
+        {t.strip(".,") for t in re.split(r"[\s,]+", n.casefold())} & _GENERATIONS for n in (a, b)
+    ]
+    notes = [" ".join(re.findall(r"\(([^)]*)\)", n)).casefold().split() for n in (a, b)]
+    two = [bool(_TWO_NAMES.search(re.sub(r"\([^)]*\)", " ", n))) for n in (a, b)]
+    return (
+        any(all(pair) and pair[0] != pair[1] for pair in (generations, notes))
+        or two[0] != two[1]
     )
 
 
@@ -376,17 +404,21 @@ def compare_person_names(a: str, b: str) -> str:
 
     Returns the confidence such a pair gets:
 
-    - ``"HIGH"``: the names share two full words, or one full word plus a matching
-      initial, or are the same letters joined differently. Titles, suffixes, accents,
-      punctuation, emoji and word order do not count, and neither do the joining
-      words of a surname ("de la").
+    - ``"HIGH"``: every word of one name is accounted for by the other, by an equal
+      word or by an initial and a word not otherwise used, and that is two full words,
+      or one and an initial. Or they are the same letters joined differently. Titles,
+      accents, punctuation, emoji and word order do not count. The joining words of a
+      surname ("de la") must match too, but are not one of the two.
     - ``"WRONG_ID"``: they have no word in common.
-    - ``"REVIEW"``: anything between, and a name that cannot be compared: an email
-      address, one with no letters, or one made of initials that all fit the other.
+    - ``"REVIEW"``: anything between. That is a word left over on both sides ("Maria
+      Garcia Lopez", "Juan Garcia Lopez"), initials or Jr/Sr that conflict, and a name
+      that cannot be compared: an email address, one with no letters, or one made of
+      initials that all fit the other.
     """
+    conflict = _conflicting_extras(a, b)
     normalized = _normalize_name(a)
     if normalized and normalized == _normalize_name(b):
-        return CONFIDENCE_HIGH
+        return CONFIDENCE_REVIEW if conflict else CONFIDENCE_HIGH
     words_a, words_b = _name_words(a), _name_words(b)
     if not words_a or not words_b or "@" in a or "@" in b:
         return CONFIDENCE_REVIEW
@@ -394,14 +426,17 @@ def compare_person_names(a: str, b: str) -> str:
     rest_a = list((Counter(words_a) - shared).elements())
     rest_b = list((Counter(words_b) - shared).elements())
     if _same_letters_joined(rest_a, rest_b) or _same_letters_joined(words_a, words_b):
-        return CONFIDENCE_HIGH
+        return CONFIDENCE_REVIEW if conflict else CONFIDENCE_HIGH
     shared_words = [w for w in shared.elements() if not _is_initial(w)]
     telling = [w for w in shared_words if w not in _NAME_PARTICLES]
-    shared_initial = len(shared_words) < sum(shared.values())
-    if len(telling) >= 2 or (
-        telling and (shared_initial or _initial_matches(rest_a, rest_b))
-    ):
-        return CONFIDENCE_HIGH
+    from_a, from_b = _match_initials(rest_a, rest_b), _match_initials(rest_b, rest_a)
+    # An initial may shorten a word of the other name. It says too little when its own
+    # name also has a word nothing accounts for: "Mary J. Smith" is not "John Smith".
+    accounted = (not rest_a and not from_b) or (not rest_b and not from_a)
+    initial_count = from_a + from_b + sum(shared.values()) - len(shared_words)
+    if not conflict and (accounted or not (rest_a or rest_b)):
+        if len(telling) >= 2 or (telling and initial_count):
+            return CONFIDENCE_HIGH
     if shared_words:
         return CONFIDENCE_REVIEW
     for initials, words in ((words_a, words_b), (words_b, words_a)):
@@ -469,7 +504,7 @@ def owner_signal(meta: dict[str, Any], owner: dict[str, Any] | None) -> str | No
     a CONFIDENT signal — a configured uid / google_contact match, a name or
     handle that matches a configured alias (the ``user_*`` namespace always
     counts as an owner alias), or an owner-authored process-context field
-    (commit authorship / ruling-confirmation footnote) whose author resolves
+    (commit authorship) whose author resolves
     to an owner alias. A random new person matches none of these and returns
     ``None``, so it is never absorbed into the owner. Inert (``None``) when no
     owner is configured.
@@ -645,7 +680,8 @@ def find_duplicate_persons(
     :func:`compare_person_names` gives its two names. When one page's name fits
     two others that do not fit each other ("Ada S" beside "Ada Stone" and "Ada
     Swift"), merging both would make one person of two, so both pairs are
-    REVIEW.
+    REVIEW; the names an earlier merge left as aliases count too. Pages paired by name
+    alone are REVIEW when their ids conflict.
 
     ``google_contact_keys``: resolve it via
     :func:`athenaeum.config.resolve_google_contact_keys`.
@@ -686,7 +722,6 @@ def find_duplicate_persons(
                 if (
                     str(k).startswith(f"{_GOOGLE_CONTACT_KEY}_")
                     and k not in google_keys
-                    and k != _MERGED_GOOGLE_IDS_KEY
                     and not is_empty(v)
                 ):
                     unlisted_google_keys[k] = unlisted_google_keys.get(k, 0) + 1
@@ -719,10 +754,8 @@ def find_duplicate_persons(
             canonical_uid=canonical["uid"],
             absorbed_uid=absorbed["uid"],
             match_signal=signal,
-            confidence=(
-                CONFIDENCE_HIGH
-                if _is_owner_binding(signal)
-                else compare_person_names(a["name"], b["name"])
+            confidence=_rate_pair(
+                signal, canonical["meta"], absorbed["meta"], owner, identifier_key, google_keys
             ),
             canonical_path=str(canonical["path"]),
             absorbed_path=str(absorbed["path"]),
@@ -788,28 +821,98 @@ def find_duplicate_persons(
             for j in range(i + 1, len(group)):
                 record(group[i], group[j], "name_exact")
 
-    _review_bridging_pairs(list(seen.values()))
+    _review_bridging_pairs(
+        list(seen.values()), {p["uid"]: _known_names(p["meta"]) for p in persons}
+    )
     # Stable: within one confidence the order is the order found.
     return sorted(seen.values(), key=lambda pair: _CONFIDENCE_ORDER[pair.confidence])
 
 
 def _is_owner_binding(signal: str) -> bool:
-    """An owner signal that is not just an id: the page's own name need not match."""
-    return signal.startswith("owner_") and signal != "owner_google_contact"
+    return signal.startswith("owner_")
 
 
-def _review_bridging_pairs(pairs: list[DuplicatePair]) -> None:
-    """Lower to REVIEW the HIGH pairs that would join two names that do not agree."""
-    neighbours: dict[str, list[tuple[str, DuplicatePair]]] = defaultdict(list)
+def _known_names(meta: dict[str, Any]) -> list[str]:
+    """The page's name, and the aliases that are other forms of it.
+
+    A merge keeps the absorbed name as an alias, so "Ada S" that took in "Ada Stone"
+    still says so. An alias that does not agree with the name (a handle, a former
+    surname) is no form of it and is left out.
+    """
+    name = str(meta.get("name") or "")
+    aliases = [str(a) for a in listed(meta.get("aliases"))]
+    return [name, *(a for a in aliases if compare_person_names(name, a) == CONFIDENCE_HIGH)]
+
+
+def _all_agree(names_a: Iterable[str], names_b: Iterable[str]) -> bool:
+    others = list(names_b)
+    return all(compare_person_names(a, b) == CONFIDENCE_HIGH for a in names_a for b in others)
+
+
+def _ids_conflict(
+    a: dict[str, Any], b: dict[str, Any], identifier_key: str | None, google_keys: Iterable[str]
+) -> bool:
+    """Whether both pages fill the same identifier with different values."""
+    links = [_canonical_linkedin(str(m.get("linkedin_url") or "")) for m in (a, b)]
+    if all(links) and links[0] != links[1]:
+        return True
+    for key in (identifier_key, *google_keys):
+        ids = [str(m.get(key) or "").strip() if key else "" for m in (a, b)]
+        if all(ids) and ids[0] != ids[1]:
+            return True
+    return False
+
+
+def _rate_pair(
+    signal: str,
+    canonical: dict[str, Any],
+    absorbed: dict[str, Any],
+    owner: dict[str, Any] | None,
+    identifier_key: str | None,
+    google_keys: Iterable[str],
+) -> str:
+    """The confidence of a pair found by *signal*, from the two pages' frontmatter."""
+    names = [str(m.get("name") or "") for m in (canonical, absorbed)]
+    rating = compare_person_names(*names)
+    if _is_owner_binding(signal):
+        if owner and owner_signal({"name": names[1]}, owner):
+            return CONFIDENCE_HIGH  # named as the owner
+        if signal != "owner_google_contact" and rating == CONFIDENCE_WRONG_ID:
+            # A page an owner's commit made need not be named like the owner; that
+            # is no wrong id, and no proof either.
+            return CONFIDENCE_REVIEW
+        return rating
+    if rating == CONFIDENCE_HIGH and (
+        not _all_agree(_known_names(canonical), _known_names(absorbed))
+        or (
+            signal == "name_exact"
+            and _ids_conflict(canonical, absorbed, identifier_key, google_keys)
+        )
+    ):
+        return CONFIDENCE_REVIEW
+    return rating
+
+
+def _review_bridging_pairs(pairs: list[DuplicatePair], known: dict[str, list[str]]) -> None:
+    """Lower to REVIEW the HIGH pairs that would join two names that do not agree.
+
+    *known* maps a uid to :func:`_known_names`; a page that is gone counts by the name
+    the report recorded.
+    """
+    neighbours: dict[str, list[tuple[list[str], DuplicatePair]]] = defaultdict(list)
     for pair in pairs:
         if pair.confidence == CONFIDENCE_HIGH and not _is_owner_binding(pair.match_signal):
-            neighbours[pair.canonical_uid].append((pair.absorbed_name, pair))
-            neighbours[pair.absorbed_uid].append((pair.canonical_name, pair))
+            for uid, other, name in (
+                (pair.canonical_uid, pair.absorbed_uid, pair.absorbed_name),
+                (pair.absorbed_uid, pair.canonical_uid, pair.canonical_name),
+            ):
+                names = known.get(other) or ([name] if name else [])
+                neighbours[uid].append((names, pair))
     bridging: list[DuplicatePair] = []
     for group in neighbours.values():
-        for i, (name_a, pair_a) in enumerate(group):
-            for name_b, pair_b in group[i + 1 :]:
-                if compare_person_names(name_a, name_b) != CONFIDENCE_HIGH:
+        for i, (names_a, pair_a) in enumerate(group):
+            for names_b, pair_b in group[i + 1 :]:
+                if not _all_agree(names_a, names_b):
                     bridging += [pair_a, pair_b]
     for pair in bridging:
         pair.confidence = CONFIDENCE_REVIEW
@@ -817,14 +920,12 @@ def _review_bridging_pairs(pairs: list[DuplicatePair]) -> None:
 
 # --- Merge primitives (provenance-aware) ---
 
-#: ``{absorbed_uid: {field: value}}``: what the absorbed page said where the merged page
-#: says something else (athenaeum#4427). The absorbed file is deleted, so this is the only
-#: copy left outside history.
-_MERGED_VALUES_KEY = "merged_from_values"
-#: The same for ``google_contact*`` fields, under a name with their prefix: that prefix is
-#: what hides these ids from a reader without sensitive access.
-_MERGED_GOOGLE_IDS_KEY = "google_contact_merged_from"
-_MERGE_MAP_KEYS = ("merged_from_sources", _MERGED_VALUES_KEY, _MERGED_GOOGLE_IDS_KEY)
+#: ``{absorbed_uid: {page: <file name>, fields: [...]}}``: the absorbed page's fields whose
+#: values the merged page does not hold (athenaeum#4427). Names only. A field is kept
+#: private by its NAME (the read gate, ``storage.routes``), which a copy under another key
+#: would escape; the values stay in the absorbed page's own history.
+_DIFFERING_KEY = "merged_from_differing"
+_MERGE_MAP_KEYS = ("merged_from_sources", _DIFFERING_KEY)
 #: Job fields that belong together: one page's title is not a title at the other's company.
 _JOB_PAIRS = (
     ("current_title", "current_company"),
@@ -896,18 +997,46 @@ def _same_text(a: Any, b: Any) -> bool:
     return " ".join(str(a).casefold().split()) == " ".join(str(b).casefold().split())
 
 
+def _as_map(value: Any) -> dict[str, Any]:
+    """*value* as a mapping; a hand-edited one of another shape is kept under a key."""
+    if isinstance(value, dict):
+        return dict(value)
+    return {} if is_empty(value) else {"unreadable": value}
+
+
+def _without_addresses(value: Any, addresses: Iterable[str]) -> tuple[Any, int]:
+    """*value* without the entries that hold one of *addresses*, and how many went."""
+    if isinstance(value, list | dict):
+        entries = list(value.items() if isinstance(value, dict) else enumerate(value))
+        kept, gone = [], 0
+        for key, item in entries:
+            clean, n = _without_addresses(item, addresses)
+            gone += n
+            if not n or not is_empty(clean):
+                kept.append((key, clean))
+        return (dict(kept) if isinstance(value, dict) else [v for _, v in kept]), gone
+    if isinstance(value, str) and any(a in value.lower() for a in addresses):
+        return None, 1
+    return value, 0
+
+
 def _carry_remaining_fields(
     out: dict[str, Any],
     canonical: dict[str, Any],
     absorbed: dict[str, Any],
     absorbed_uid: str,
     not_adopted: set[str],
+    *,
+    absorbed_page: str = "",
+    owner_addresses: Iterable[str] = (),
+    dropped: dict[str, int] | None = None,
 ) -> None:
-    """Keep every absorbed value the rules above have not (athenaeum#4427).
+    """Carry the absorbed fields the rules above have not settled (athenaeum#4427).
 
     A field only the absorbed page fills moves to the merged page, and two lists are
     joined. A differing value, and a field in *not_adopted* or one that speaks for the
-    absorbed page only, goes under :data:`_MERGED_VALUES_KEY`.
+    absorbed page only, is named under :data:`_DIFFERING_KEY`. *owner_addresses* are
+    never carried; what goes is counted into *dropped*.
     """
     settled = (
         {"uid", "name", "type", "source", "field_sources", "merged_from", *_MERGE_MAP_KEYS}
@@ -919,21 +1048,26 @@ def _carry_remaining_fields(
         | _MAX_KEYS_DATE
     )
     not_adopted = not_adopted | CANONICAL_ONLY_KEYS | NEVER_ADOPTED_KEYS | FOLD_WIDENED_KEYS
-    values: dict[str, Any] = {}
-    google_ids: dict[str, Any] = {}
+    differing: list[str] = []
     for k, v in absorbed.items():
         held = out.get(k)
         if k in settled or is_empty(v) or value_key(held) == value_key(v):
             continue
-        google = str(k).startswith(_GOOGLE_CONTACT_KEY)
-        if not google and k not in not_adopted:
+        if owner_addresses:
+            v, gone = _without_addresses(v, owner_addresses)
+            if gone:
+                _add_counts(dropped, {k: gone})
+            if is_empty(v):
+                continue
+        # An unlisted Google field is not carried: nothing here knows whose account it is.
+        if not str(k).startswith(_GOOGLE_CONTACT_KEY) and k not in not_adopted:
             if is_empty(held):
                 out[k] = v
                 continue
             if isinstance(held, list) and isinstance(v, list):
                 out[k] = _union_list(held, v)
                 continue
-        (google_ids if google else values)[k] = v
+        differing.append(str(k))
     if isinstance(out.get("related"), list):
         # A relation between the two pages would now point at the page itself.
         both = {str(canonical.get("uid") or ""), absorbed_uid}
@@ -942,14 +1076,10 @@ def _carry_remaining_fields(
             for e in out["related"]
             if str(e.get("uid") if isinstance(e, dict) else e) not in both
         ]
-    sources = absorbed.get("field_sources")
-    if isinstance(sources, dict):
-        kept_sources = {k: sources[k] for k in values if k in sources}
-        if kept_sources:
-            values["field_sources"] = kept_sources
-    for key, kept in ((_MERGED_VALUES_KEY, values), (_MERGED_GOOGLE_IDS_KEY, google_ids)):
-        if kept:
-            out[key] = {**(out.get(key) or {}), absorbed_uid: kept}
+    if differing:
+        entry: dict[str, Any] = {"page": absorbed_page} if absorbed_page else {}
+        entry["fields"] = sorted(differing)
+        out[_DIFFERING_KEY] = {**_as_map(out.get(_DIFFERING_KEY)), absorbed_uid: entry}
 
 
 def _other_job(merged: dict[str, Any], absorbed: dict[str, Any]) -> str:
@@ -1124,6 +1254,7 @@ def _merge_meta(
     owner: dict[str, Any] | None = None,
     dropped: dict[str, int] | None = None,
     record_do_not_email: bool = False,
+    absorbed_page: str = "",
 ) -> dict[str, Any]:
     """Merge *absorbed*'s frontmatter into *canonical*'s.
 
@@ -1151,12 +1282,13 @@ def _merge_meta(
     ``dropped`` is an optional accumulator; when supplied, dropped entries are
     counted into it per key (never the address value itself).
 
-    Nothing the absorbed page says is dropped (athenaeum#4427): see
-    :func:`_merge_visibility` and :func:`_carry_remaining_fields`. Exceptions are
-    bookkeeping, timestamps and the owner's addresses. ``record_do_not_email`` says the
-    absorbed person's contact record carries a do-not-email mark; a mark on either side
-    marks the merged page. Raises :class:`MergeRefused` for ``access`` values it cannot
-    compare.
+    A field the absorbed page alone fills is carried, and one whose value differs is
+    named in the merged page (athenaeum#4427): see :func:`_merge_visibility` and
+    :func:`_carry_remaining_fields`. Bookkeeping and timestamps are neither. The owner
+    guard covers every field carried here except ``aliases`` and ``tags``.
+    ``record_do_not_email`` says the absorbed person's contact record carries a
+    do-not-email mark; a mark on either side marks the merged page. Raises
+    :class:`MergeRefused` for ``access`` values it cannot compare.
     """
     out = dict(canonical)
     _merge_visibility(out, canonical, absorbed)
@@ -1254,19 +1386,28 @@ def _merge_meta(
         _union_list(out.get("merged_from"), absorbed.get("merged_from")), [absorbed_uid]
     )
     for k in _MERGE_MAP_KEYS:
-        if isinstance(absorbed.get(k), dict):
-            out[k] = {**absorbed[k], **(out.get(k) or {})}
+        if not is_empty(absorbed.get(k)):
+            out[k] = {**_as_map(absorbed[k]), **_as_map(out.get(k))}
 
     # Wiki-level source: canonical wins; absorbed source archived.
     absorbed_source = absorbed.get("source")
     if absorbed_source is not None:
-        mfs = dict(out.get("merged_from_sources") or {})
+        mfs = _as_map(out.get("merged_from_sources"))
         mfs[absorbed_uid] = absorbed_source
         out["merged_from_sources"] = mfs
 
     not_adopted = {k for job in _JOB_PAIRS for k in job}
     not_adopted |= set(_DEFAULT_STRONG_IDENTIFIER_KEYS) - set(strong_identifier_keys)
-    _carry_remaining_fields(out, canonical, absorbed, absorbed_uid, not_adopted)
+    _carry_remaining_fields(
+        out,
+        canonical,
+        absorbed,
+        absorbed_uid,
+        not_adopted,
+        absorbed_page=absorbed_page,
+        owner_addresses=owner_addresses,
+        dropped=dropped,
+    )
 
     # Per-claim field_sources merge
     new_fs = _merge_field_sources(canonical, absorbed, out)
@@ -1278,6 +1419,53 @@ def _merge_meta(
     return out
 
 
+#: Fenced blocks and inline code: ``[^a-z]`` in there is no footnote.
+_CODE = re.compile(
+    r"^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[^\n]*$|`+[^`\n]+`+", re.MULTILINE | re.DOTALL
+)
+_FOOTNOTE_LABEL = re.compile(r"\[\^([^\]\s]+)\]")
+
+
+def _own_footnotes(body: str, uid: str, taken: Iterable[str]) -> str:
+    """*body* with its footnote labels made its own by *uid* (``[^1]`` -> ``[^<uid>-1]``).
+
+    Two pages both use ``[^1]``, and on one page the first definition wins, so every
+    claim of the second page would cite the first page's source. The new labels follow
+    from *uid* alone: merging the same body again gives the same text.
+
+    Where *body* defines one label more than once, as a page merged earlier does, each
+    reference belongs to the next definition below it, else to the last. A label with no
+    definition is renamed only when it is in *taken*, where it would find a wrong one.
+    """
+    code = [m.span() for m in _CODE.finditer(body)]
+    found = [
+        m
+        for m in _FOOTNOTE_LABEL.finditer(body)
+        if not any(start <= m.start() < end for start, end in code)
+    ]
+    defined: dict[str, list[int]] = defaultdict(list)
+    for m in found:
+        # As footnote_markers.FOOTNOTE_DEF_RE: a definition starts its line.
+        if body[: m.start()].endswith("\n") or m.start() == 0:
+            if body.startswith(":", m.end()):
+                defined[m[1]].append(m.start())
+    foreign = set(taken)
+    out: list[str] = []
+    last = 0
+    for m in found:
+        label = m[1]
+        places = defined.get(label, [])
+        if not places and label not in foreign:
+            continue
+        number = next(
+            (n for n, place in enumerate(places) if place >= m.start()), len(places) - 1
+        )
+        suffix = f"-{number + 1}" if number > 0 else ""
+        out += [body[last : m.start(1)], f"{uid}-{label}{suffix}"]
+        last = m.end(1)
+    return "".join(out) + body[last:]
+
+
 def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> str:
     absorbed_stripped = (absorbed_body or "").strip()
     if not absorbed_stripped:
@@ -1287,6 +1475,10 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
         return absorbed_body
     if absorbed_stripped in canonical_stripped:
         return canonical_body
+    taken = _FOOTNOTE_LABEL.findall(canonical_stripped)
+    absorbed_stripped = _own_footnotes(absorbed_stripped, absorbed_uid, taken)
+    if absorbed_stripped in canonical_stripped:
+        return canonical_body  # an interrupted run already appended it
     return (
         canonical_body.rstrip()
         + "\n\n"
@@ -1296,58 +1488,107 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
     )
 
 
-def _recheck_names(pairs: list[DuplicatePair], wiki_path: Path | None) -> list[DuplicatePair]:
-    """Copies of *pairs* as the finder would rate them on the pages' present names.
+def _relink(text: str, old: tuple[str, str], new: tuple[str, str]) -> str:
+    """*text* with links to the page *old*, a ``(uid, file stem)``, pointing at *new*."""
+    for was, now in zip(old, new, strict=True):
+        if was:
+            pattern = rf"(\[\[){re.escape(was)}(?=[\]|#])"
+            text = re.sub(pattern, r"\g<1>" + now.replace("\\", r"\\"), text)
+    if old[1]:
+        pattern = rf"(\]\(){re.escape(old[1])}(?=\.md[)#])"
+        text = re.sub(pattern, r"\g<1>" + new[1].replace("\\", r"\\"), text)
+    return text
+
+
+def _recheck_pairs(
+    pairs: list[DuplicatePair],
+    wiki_path: Path | None,
+    owner: dict[str, Any] | None,
+    identifier_key: str | None,
+    google_keys: Iterable[str],
+) -> list[DuplicatePair]:
+    """Copies of *pairs* as the finder would rate them on the pages as they are.
 
     A report can predate the name check, or name one page in two pairs whose other
     names do not agree (:func:`_review_bridging_pairs`). The rating is only lowered.
     """
     checked: list[DuplicatePair] = []
+    known: dict[str, list[str]] = {}
     for pair in pairs:
-        names: list[str] = []
-        for recorded in (pair.canonical_path, pair.absorbed_path):
+        metas: list[dict[str, Any]] = []
+        for uid, recorded in (
+            (pair.canonical_uid, pair.canonical_path),
+            (pair.absorbed_uid, pair.absorbed_path),
+        ):
             path = Path(recorded)
             if not path.is_absolute() and wiki_path is not None:
                 path = wiki_path / path
             try:
                 if local.probe(path).exists:
-                    meta = parse_frontmatter(_read_page(path)[1])[0]
-                    names.append(str((meta or {}).get("name") or ""))
+                    meta = parse_frontmatter(_read_page(path)[1])[0] or {}
+                    metas.append(meta)
+                    known[uid] = _known_names(meta)
             except (local.LocalRefusal, AccessDenied, BackendKeyError):
                 raise
             except (OSError, UnicodeDecodeError):
                 pass  # the merge itself reports this pair
-        if len(names) == 2:
-            pair = replace(pair, canonical_name=names[0], absorbed_name=names[1])
-            if pair.confidence.strip().upper() == CONFIDENCE_HIGH and not _is_owner_binding(
-                pair.match_signal
-            ):
-                pair.confidence = compare_person_names(*names)
+        pair = replace(pair)
+        if len(metas) == 2 and pair.confidence.strip().upper() == CONFIDENCE_HIGH:
+            pair.confidence = _rate_pair(
+                pair.match_signal, metas[0], metas[1], owner, identifier_key, google_keys
+            )
         checked.append(pair)
-    # A pair merged by an earlier run still counts here, by the names the report
-    # recorded; an old report recorded none.
-    _review_bridging_pairs([p for p in checked if p.canonical_name and p.absorbed_name])
+    _review_bridging_pairs(checked, known)
     return checked
 
 
+def _still_a_pair(
+    pair: DuplicatePair,
+    canonical: dict[str, Any],
+    absorbed: dict[str, Any],
+    owner: dict[str, Any] | None,
+) -> bool:
+    """Whether the two pages are still the ones reported, and still share what paired them."""
+    uids = (str(canonical.get("uid") or ""), str(absorbed.get("uid") or ""))
+    if uids != (pair.canonical_uid, pair.absorbed_uid) or uids[0] == uids[1]:
+        return False
+    signal = pair.match_signal
+    if _is_owner_binding(signal):
+        return not owner or (
+            uids[0] == str(owner.get("uid") or "") and owner_signal(absorbed, owner) is not None
+        )
+    if signal == "name_exact":
+        shared = [_normalize_name(str(m.get("name") or "")) for m in (canonical, absorbed)]
+    elif signal == "linkedin_url":
+        shared = [_canonical_linkedin(str(m.get(signal) or "")) for m in (canonical, absorbed)]
+    else:
+        shared = [str(m.get(signal) or "").strip() for m in (canonical, absorbed)]
+    return bool(shared[0]) and shared[0] == shared[1]
+
+
 def _held_back(
-    pair: DuplicatePair, canonical: dict[str, Any], absorbed: dict[str, Any]
+    pair: DuplicatePair,
+    canonical: dict[str, Any],
+    absorbed: dict[str, Any],
+    owner: dict[str, Any] | None,
+    identifier_key: str | None,
+    google_keys: Iterable[str],
 ) -> str | None:
     """Why an apply must leave *pair* alone (a ``SKIP_*`` outcome), or ``None``.
 
-    The report's confidence and the pages' present names must both allow the merge.
+    The report's confidence and the pages as they are must both allow the merge.
     """
     if is_tombstone(canonical) or is_tombstone(absorbed):
         return "SKIP_TOMBSTONE"
+    if not _still_a_pair(pair, canonical, absorbed, owner):
+        return "SKIP_STALE"
     reported = pair.confidence.strip().upper()
-    names = (
-        CONFIDENCE_HIGH
-        if _is_owner_binding(pair.match_signal)
-        else compare_person_names(str(canonical.get("name") or ""), str(absorbed.get("name") or ""))
+    present = _rate_pair(
+        pair.match_signal, canonical, absorbed, owner, identifier_key, google_keys
     )
-    if CONFIDENCE_WRONG_ID in (reported, names):
+    if CONFIDENCE_WRONG_ID in (reported, present):
         return "SKIP_WRONG_ID"
-    if (reported != CONFIDENCE_HIGH or names != CONFIDENCE_HIGH) and pair.approved is not True:
+    if (reported != CONFIDENCE_HIGH or present != CONFIDENCE_HIGH) and pair.approved is not True:
         return "SKIP_REVIEW"
     return None
 
@@ -1370,6 +1611,7 @@ def _perform_merge(
     *,
     location: str | None = None,
     pair: DuplicatePair | None = None,
+    not_kept: dict[str, int] | None = None,
     record_do_not_email: bool = False,
 ) -> str:
     wiki_path = None if store is None else store.directory("wiki", location=location)
@@ -1406,7 +1648,14 @@ def _perform_merge(
         if pair is not None:
             # Checked on the pages as they are now, so a report written before
             # athenaeum#4427, or edited since, cannot merge two unrelated people.
-            held_back = _held_back(pair, cmeta, ameta)
+            held_back = _held_back(
+                pair,
+                cmeta,
+                ameta,
+                owner,
+                next(iter(strong_identifier_keys), None),
+                (_GOOGLE_CONTACT_KEY, *google_contact_keys),
+            )
             if held_back is not None:
                 take_back()
                 return f"{held_back}:{absorbed_uid}->{canonical_uid}"
@@ -1423,21 +1672,27 @@ def _perform_merge(
                 owner=owner,
                 dropped=plan_dropped,
                 record_do_not_email=record_do_not_email,
+                absorbed_page=absorbed_path.name,
             )
         except MergeRefused:
             take_back()
             raise
-        new_body = _merge_body(cbody, abody, absorbed_uid)
+        # The survivor's own links to the absorbed page would name no page.
+        old, new = (absorbed_uid, absorbed_path.stem), (canonical_uid, canonical_path.stem)
+        new_body = _merge_body(_relink(cbody, old, new), _relink(abody, old, new), absorbed_uid)
         other_job = _other_job(new_meta, ameta)
-        if other_job:
+        if other_job and other_job not in new_body.split(f"## Merged from {absorbed_uid}")[-1]:
             heading = f"## Merged from {absorbed_uid}"
             if heading not in new_body:
                 new_body = f"{new_body.rstrip()}\n\n{heading}"
             new_body = f"{new_body.rstrip()}\n\n{other_job}\n"
         new_text = render_frontmatter(new_meta) + "\n" + new_body
+        differing = (new_meta.get(_DIFFERING_KEY) or {}).get(absorbed_uid) or {}
+        plan_not_kept = dict.fromkeys(differing.get("fields") or [], 1)
 
         if dry_run:
             _add_counts(dropped, plan_dropped)
+            _add_counts(not_kept, plan_not_kept)
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
         if (
@@ -1473,6 +1728,7 @@ def _perform_merge(
             # carry the old absorbed body a second time) and the absorbed page as it is.
             continue
         _add_counts(dropped, plan_dropped)
+        _add_counts(not_kept, plan_not_kept)
         return merged_outcome
     take_back()
     raise ConflictError(
@@ -1496,8 +1752,9 @@ def rewrite_references(
     ``[[uid]]`` body links, frontmatter list entries, and prose mentions
     alike). *absorbed_stem*, the absorbed page's file name without ``.md``, is replaced
     by the canonical page's first: a link by file name (``[[<uid>-<slug>]]``) would
-    otherwise keep the old slug and name no page. Idempotent: when no sibling still
-    mentions ``absorbed_uid``, returns 0.
+    otherwise keep the old slug and name no page. A stem without the uid is replaced as
+    a link target only (``[[<slug>]]``, ``(<slug>.md)``), never in prose. Idempotent:
+    when no sibling still points at the absorbed page, returns 0.
 
     Skips:
 
@@ -1535,9 +1792,9 @@ def rewrite_references(
         except (OSError, UnicodeDecodeError):
             continue
         for _attempt in range(_REWRITE_ATTEMPTS):
-            if absorbed_uid not in text:
-                break
-            new_text = text
+            new_text = _relink(
+                text, (absorbed_uid, absorbed_stem), (canonical_uid, canonical_path.stem)
+            )
             if stem_re is not None:
                 new_text = stem_re.sub(lambda _: canonical_path.stem, new_text)
             new_text = new_text.replace(absorbed_uid, canonical_uid)
@@ -1576,13 +1833,16 @@ def merge_duplicate_persons(
     """Merge a list of duplicate pairs.
 
     Idempotent: pairs whose absorbed file is already gone are counted
-    under ``already_merged`` and skipped. Defaults to dry-run; pass
+    under ``already_merged``; when the canonical page records the merge, the contact
+    record and the links to the absorbed page are finished if an earlier run was
+    stopped before them. Defaults to dry-run; pass
     ``apply=True`` to write changes. A pair whose pages keep changing under the merge
     (``ConflictError`` after five re-plans) lands in ``report.errors`` and the run goes on;
     a storage refusal propagates.
 
-    A pair is merged only when its report confidence and the two pages' names, compared
-    again here, are both HIGH, or a person set ``approved`` on a pair to review
+    A pair is merged only when both files still hold the reported pages and still share
+    what paired them (else ``report.stale``), and when its report confidence and its
+    rating on the pages as they are, are both HIGH, or a person set ``approved`` on a pair to review
     (athenaeum#4427). The others are listed in ``report.needs_review`` and
     ``report.possible_wrong_ids``; a possible wrong id is never merged, approved or not.
 
@@ -1686,7 +1946,45 @@ def merge_duplicate_persons(
                     ],
                 )
 
-    pair_list = _recheck_names(pair_list, wiki_path)
+    pair_list = _recheck_pairs(
+        pair_list, wiki_path, owner, next(iter(si_keys), None), (_GOOGLE_CONTACT_KEY, *gc_keys)
+    )
+
+    def finish(pair: DuplicatePair, cpath: Path, apath: Path) -> None:
+        """What follows the page merge: the contact record, then links to the old page."""
+        if contact_index is not None and contacts_root is not None:
+            from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+            fold = fold_absorbed_contact_records(
+                Path(contacts_root),
+                [(pair.absorbed_uid, pair.canonical_uid)],
+                index=contact_index,
+                dry_run=not apply,
+                attribution_context=attribution_context,
+            )
+            report.contact_records_folded += fold.records_folded
+            report.contact_values_added += fold.values_added_total
+            report.errors.extend(f"{pair.absorbed_uid}: {e}" for e in fold.errors)
+        # Sweep cross-uid references so siblings repoint at canonical.
+        # Use the directory the canonical lives in as the wiki dir
+        # (matches the existing absolute-path-first contract on
+        # DuplicatePair).
+        sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_path
+        if sweep_dir is not None:
+            try:
+                report.references_rewritten += rewrite_references(
+                    absorbed_uid=pair.absorbed_uid,
+                    canonical_uid=pair.canonical_uid,
+                    canonical_path=cpath,
+                    wiki_view=dir_view(sweep_dir),
+                    dry_run=not apply,
+                    absorbed_stem=apath.stem,
+                )
+            except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                raise
+            except (OSError, ConflictError) as exc:
+                report.errors.append(f"rewrite_references {pair.absorbed_uid}: {exc}")
+
     for pair in pair_list:
         cpath = Path(pair.canonical_path)
         apath = Path(pair.absorbed_path)
@@ -1699,8 +1997,25 @@ def merge_duplicate_persons(
             continue
         if not local.probe(apath).exists:
             report.already_merged += 1
+            # A run can stop between the page merge and what follows it. Both steps
+            # find nothing to do when they were done.
+            try:
+                merged_meta = parse_frontmatter(_read_page(cpath)[1])[0] or {}
+            except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                raise
+            except (OSError, UnicodeDecodeError) as exc:
+                report.errors.append(f"{pair.absorbed_uid}: {exc}")
+                continue
+            uids = {str(u) for u in listed(merged_meta.get("merged_from"))}
+            if str(merged_meta.get("uid") or "") == pair.canonical_uid and (
+                pair.absorbed_uid in uids
+            ):
+                finish(pair, cpath, apath)
+            else:
+                report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
             continue
         pair_dropped: dict[str, int] = {}
+        pair_not_kept: dict[str, int] = {}
         # Issue athenaeum#2621: never merge into or out of a page on a read-only mount.
         _ro_root = wiki_path.parent if wiki_path is not None else cpath.parent.parent
         _ro_refusal = refuse_read_only_write(
@@ -1721,6 +2036,7 @@ def merge_duplicate_persons(
                 store=store,
                 location=location,
                 pair=pair,
+                not_kept=pair_not_kept,
                 record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
@@ -1735,6 +2051,8 @@ def merge_duplicate_persons(
             )
         elif outcome.startswith("SKIP_TOMBSTONE"):
             report.errors.append(f"{pair.absorbed_uid}: one of the pages is folded or retired")
+        elif outcome.startswith("SKIP_STALE"):
+            report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
         elif outcome.startswith("SKIP_WRONG_ID"):
             report.possible_wrong_ids.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
         elif outcome.startswith("SKIP_REVIEW"):
@@ -1743,44 +2061,12 @@ def merge_duplicate_persons(
             report.skipped_parse += 1
         elif outcome.startswith("MERGED") or outcome.startswith("WOULD_MERGE"):
             report.merged += 1
-            if contact_index is not None and contacts_root is not None:
-                from athenaeum.contact_record_fold import fold_absorbed_contact_records
-
-                fold = fold_absorbed_contact_records(
-                    Path(contacts_root),
-                    [(pair.absorbed_uid, pair.canonical_uid)],
-                    index=contact_index,
-                    dry_run=not apply,
-                    attribution_context=attribution_context,
-                )
-                report.contact_records_folded += fold.records_folded
-                report.contact_values_added += fold.values_added_total
-                report.errors.extend(f"{pair.absorbed_uid}: {e}" for e in fold.errors)
+            _add_counts(report.fields_not_kept, pair_not_kept)
             for key, count in pair_dropped.items():
                 report.owner_addresses_dropped[key] = (
                     report.owner_addresses_dropped.get(key, 0) + count
                 )
-            # Sweep cross-uid references so siblings repoint at canonical.
-            # Use the directory the canonical lives in as the wiki dir
-            # (matches the existing absolute-path-first contract on
-            # DuplicatePair).
-            sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_path
-            if sweep_dir is not None:
-                try:
-                    report.references_rewritten += rewrite_references(
-                        absorbed_uid=pair.absorbed_uid,
-                        canonical_uid=pair.canonical_uid,
-                        canonical_path=cpath,
-                        wiki_view=dir_view(sweep_dir),
-                        dry_run=not apply,
-                        absorbed_stem=apath.stem,
-                    )
-                except (local.LocalRefusal, AccessDenied, BackendKeyError):
-                    raise
-                except (OSError, ConflictError) as exc:
-                    report.errors.append(
-                        f"rewrite_references {pair.absorbed_uid}: {exc}"
-                    )
+            finish(pair, cpath, apath)
     return report
 
 
@@ -1789,8 +2075,8 @@ def merge_duplicate_persons(
 
 _REPORT_HEADER = """\
 # HIGH: `dedupe persons --apply` merges the pair.
-# REVIEW: the pages share an id but the names only partly agree. To merge the pair,
-#   change its `approved: false` to `approved: true`.
+# REVIEW: the pages share an id but the names only partly agree, or share a name but
+#   not their ids. To merge the pair, change its `approved: false` to `approved: true`.
 # WRONG_ID: the pages share an id and no word of their names. One of them probably
 #   carries another person's id. --apply never merges it; remove the wrong id.
 """

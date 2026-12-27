@@ -281,7 +281,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             sys.stdout.write(report)
         # On stderr: stdout is the report.
         for confidence, meaning in (
-            ("REVIEW", "pair(s) share an id but the names only partly agree: a person decides"),
+            ("REVIEW", "pair(s) agree only partly by name or by id: a person decides"),
             ("WRONG_ID", "pair(s) share an id but no word of the names: a possible wrong id"),
         ):
             count = sum(p.confidence == confidence for p in pairs)
@@ -366,11 +366,22 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     for label, held in (
         ("needs_review", merge_report.needs_review),
         ("possible_wrong_id", merge_report.possible_wrong_ids),
+        ("changed_since_report", merge_report.stale),
     ):
         if held:
             print(f"{label}={len(held)}")
         for pair_text in held:
             print(f"  not merged ({label}): {pair_text}", file=sys.stderr)
+    if merge_report.fields_not_kept:
+        # Names and counts: a value can be private.
+        fields = ", ".join(f"{k}={n}" for k, n in sorted(merge_report.fields_not_kept.items()))
+        print(f"fields that differed, left in the merged pages' history: {fields}")
+    if merge_report.missing_canonical:
+        print(
+            "note: a surviving page of the report is gone, as when it was merged into a "
+            "third page; run --find again and apply the new report",
+            file=sys.stderr,
+        )
     for err in merge_report.errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     return 0 if not merge_report.errors else 1
