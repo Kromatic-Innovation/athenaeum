@@ -55,7 +55,10 @@ run appears in either rendering.
 5. the unsigned-line count (``WitnessLine.sig is None``) and the anchor
    coverage, both from the witness index;
 6. the ``witness_hook_errors.jsonl`` count broken down by error class, each
-   class one incident. The file is written by
+   class one incident, plus the same lines grouped by class, ``errno`` and
+   ``step`` with each group's first and last time (athenaeum#4357). A field a
+   line lacks, or whose value is not a known errno name or step, reads
+   ``unknown``. The file is written by
    :func:`athenaeum.claude_code_adapter._log_witness_error`, so the cache
    dir is resolved through the same :func:`athenaeum.config.
    resolve_cache_dir` that module uses rather than by a second path
@@ -147,12 +150,16 @@ librarian call the SAME summary rather than each computing its own.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import errno
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import transcript_receipts, witness_attestation
+from athenaeum.clock import parse_ts_utc
 from athenaeum.config import resolve_cache_dir
 from athenaeum.storage import local
 
@@ -171,6 +178,7 @@ __all__ = [
     "INCIDENT_PROVENANCE_MISS",
     "INCIDENT_SESSION_CLOSE_DEFICIT",
     "INCIDENT_STRENGTH_MISMATCH",
+    "HookErrorGroup",
     "Incident",
     "ReadoutSummary",
     "build_readout",
@@ -307,6 +315,18 @@ def _in_window(month: str, since: str | None) -> bool:
 
 
 @dataclass(frozen=True)
+class HookErrorGroup:
+    """Hook error lines sharing a class, errno name and step (athenaeum#4357)."""
+
+    error: str
+    errno: str
+    step: str
+    count: int
+    first: str
+    last: str
+
+
+@dataclass(frozen=True)
 class Incident:
     """One incident, in one of the :data:`INCIDENT_CLASSES`.
 
@@ -356,6 +376,7 @@ class ReadoutSummary:
     anchored_lines: int = 0
     anchored_through: dict[str, int] = field(default_factory=dict)
     hook_error_counts: dict[str, int] = field(default_factory=dict)
+    hook_error_groups: tuple[HookErrorGroup, ...] = ()
     session_close_deficits: dict[str, int] = field(default_factory=dict)
     session_close_turns: int = 0
     session_close_turns_witnessed: int = 0
@@ -408,6 +429,7 @@ class ReadoutSummary:
             "anchor_coverage": self.anchor_coverage,
             "anchored_through": dict(self.anchored_through),
             "hook_error_counts": dict(self.hook_error_counts),
+            "hook_error_groups": [asdict(group) for group in self.hook_error_groups],
             "session_close_deficit": self.session_close_deficit,
             "session_close_deficits": dict(self.session_close_deficits),
             # The close lines' own cumulative snapshot, latest-wins per
@@ -622,17 +644,43 @@ def _witness_side(
     )
 
 
-def _hook_error_counts(cache_dir: Path, since: str | None) -> dict[str, int]:
-    """``{exception class name: count}`` from ``witness_hook_errors.jsonl``."""
-    counts: dict[str, int] = {}
+def _hook_error_groups(cache_dir: Path, since: str | None) -> tuple[HookErrorGroup, ...]:
+    """``witness_hook_errors.jsonl`` grouped by class, errno name and step.
+
+    Only a known errno name or step is carried through; anything else in those
+    fields reads ``unknown``, and times are re-rendered from a parsed value.
+    """
+    times: dict[tuple[str, str, str], list[datetime]] = {}
+    counts: Counter[tuple[str, str, str]] = Counter()
+    errno_names = tuple(errno.errorcode.values())
     for record in _read_hook_errors(cache_dir):
         ts = record.get("ts")
         if not _in_window(str(ts)[:7] if isinstance(ts, str) else "", since):
             continue
         name = record.get("error")
-        key = name if isinstance(name, str) and name else "unknown"
-        counts[key] = counts.get(key, 0) + 1
-    return counts
+        number = record.get("errno")
+        step = record.get("step")
+        key = (
+            name if isinstance(name, str) and name else "unknown",
+            number if number in errno_names else "unknown",
+            step if step in local.WITNESS_HOOK_STEPS else "unknown",
+        )
+        counts[key] += 1
+        seen = times.setdefault(key, [])
+        parsed = parse_ts_utc(ts)
+        if parsed is not None:
+            seen.append(parsed)
+    return tuple(
+        HookErrorGroup(
+            error=key[0],
+            errno=key[1],
+            step=key[2],
+            count=counts[key],
+            first=min(times[key]).isoformat() if times[key] else "unknown",
+            last=max(times[key]).isoformat() if times[key] else "unknown",
+        )
+        for key in sorted(counts)
+    )
 
 
 def build_readout(
@@ -687,7 +735,10 @@ def build_readout(
         if witness_available
         else (0, 0, 0, {}, {}, 0, 0)
     )
-    hook_errors = _hook_error_counts(resolved_cache, since)
+    hook_groups = _hook_error_groups(resolved_cache, since)
+    hook_errors: Counter[str] = Counter()
+    for group in hook_groups:
+        hook_errors[group.error] += group.count
 
     for error_class in sorted(hook_errors):
         incidents.append(
@@ -717,7 +768,8 @@ def build_readout(
         witness_lines_total=total,
         anchored_lines=anchored,
         anchored_through=anchored_through,
-        hook_error_counts=hook_errors,
+        hook_error_counts=dict(hook_errors),
+        hook_error_groups=hook_groups,
         session_close_deficits=deficits,
         session_close_turns=close_turns,
         session_close_turns_witnessed=close_witnessed,
@@ -755,8 +807,11 @@ def render_text(summary: ReadoutSummary) -> str:
     for lid in sorted(summary.anchored_through):
         lines.append(f"    {lid} anchored through seq {summary.anchored_through[lid]}")
     lines.append(f"  hook errors:      {sum(summary.hook_error_counts.values())}")
-    for error_class in sorted(summary.hook_error_counts):
-        lines.append(f"    {error_class}: {summary.hook_error_counts[error_class]}")
+    for group in summary.hook_error_groups:
+        lines.append(
+            f"    {group.error} errno={group.errno} step={group.step}: {group.count}"
+            f" (first {group.first}, last {group.last})"
+        )
     lines.append(
         f"  session-close:    {summary.session_close_turns} turn(s), "
         f"{summary.session_close_turns_witnessed} witnessed (cumulative snapshot)"
