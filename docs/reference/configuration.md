@@ -6719,10 +6719,9 @@ through a rule without being moved.
 
 Resolve ``trust_policy.mode``: what athenaeum does with a policy's answers.
 
-``shadow``, the default, is the only value this version accepts for a named
-policy: athenaeum's own rules decide. ``active``, and any value that is not
-known, raise ``ValueError``. This version does not ask a policy yet, so it
-refuses ``active`` instead of ignoring it.
+``shadow``, the default: the policy is asked and athenaeum's own rules
+decide. ``active``: the policy's answers decide. Any other value raises
+``ValueError``.
 
 The key is not read when the provider is ``builtin``.
 

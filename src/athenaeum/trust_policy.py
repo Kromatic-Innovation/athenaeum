@@ -8,9 +8,9 @@ A trust policy is a small object that answers questions about sources.
 athenaeum's own rules are the built-in policy. A deployment can install another
 one as a Python package and select it by name (athenaeum#4175).
 
-**No question is asked yet** (:data:`ASKED_QUESTIONS` is empty): this module
-fixes the shapes and loads a policy, and no run calls one. athenaeum#4177 adds
-the first call.
+athenaeum asks one question so far (:data:`ASKED_QUESTIONS`): ``compare``, from
+the corrections applier, through :class:`TrustPolicyRun`, which holds the time
+limit and counts the failures (athenaeum#4177).
 
 Every method of :class:`TrustPolicy` is optional. A missing method, a ``None``
 answer, an empty mapping or an empty sequence all mean "no opinion", and
@@ -28,14 +28,19 @@ The contract for policy authors is ``docs/extending/trust-policy.md``;
 
 from __future__ import annotations
 
+import contextvars
+import copy
 import importlib.metadata
+import logging
+import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from athenaeum.trust_graph import COMPARISON_RELATIONS
 from athenaeum.trust_policy_settings import (
     BUILTIN_TRUST_POLICY,
+    DEFAULT_TRUST_POLICY_MODE,
     configured_trust_policy_mode,
     resolve_trust_policy_mode,
     resolve_trust_policy_options,
@@ -44,16 +49,20 @@ from athenaeum.trust_policy_settings import (
 
 __all__ = [
     "ASKED_QUESTIONS",
+    "COMPARE_TIME_LIMIT_SECONDS",
     "COMPARISON_RELATIONS",
     "ENTRY_POINT_GROUP",
     "INTERFACE_VERSION",
     "MAX_LABEL_CHARS",
+    "MAX_LATE_CALLS",
     "MAX_NOTES_PER_PAGE",
     "MAX_REASON_CHARS",
     "MAX_VALUE_CHARS",
     "POLICY_METHODS",
     "SUPPORTED_INTERFACE_VERSIONS",
     "AnswererQuestion",
+    "CompareReply",
+    "InvalidTrustPolicyAnswer",
     "LoadedTrustPolicy",
     "Note",
     "RecallHit",
@@ -62,9 +71,13 @@ __all__ = [
     "SourceQuestion",
     "TrustPolicy",
     "TrustPolicyLoadError",
+    "TrustPolicyRun",
     "implemented_methods",
     "load_trust_policy",
+    "load_trust_policy_run",
 ]
+
+log = logging.getLogger(__name__)
 
 #: The version of the shapes below. A new optional method, or a new question
 #: field with a default, keeps the number. Any other change raises it.
@@ -80,7 +93,13 @@ ENTRY_POINT_GROUP = "athenaeum.trust_policies"
 POLICY_METHODS: tuple[str, ...] = ("compare", "recall_notes", "suggest_answerers")
 
 #: The methods this version of athenaeum calls.
-ASKED_QUESTIONS: tuple[str, ...] = ()
+ASKED_QUESTIONS: tuple[str, ...] = ("compare",)
+
+#: How long athenaeum waits for one ``compare`` call.
+COMPARE_TIME_LIMIT_SECONDS = 2.0
+
+#: After this many late calls, a run stops asking.
+MAX_LATE_CALLS = 3
 
 #: Limits on what a policy answers. Each text is one line.
 MAX_REASON_CHARS = 200
@@ -268,7 +287,9 @@ def load_trust_policy(config: Mapping[str, Any] | None) -> LoadedTrustPolicy | N
     try:
         accepted_mode = resolve_trust_policy_mode(config)
     except ValueError as exc:
-        raise refuse(str(exc), "set trust_policy.mode to shadow in athenaeum.yaml") from exc
+        raise refuse(
+            str(exc), "set trust_policy.mode to shadow or active in athenaeum.yaml"
+        ) from exc
     try:
         options = resolve_trust_policy_options(config)
     except ValueError as exc:
@@ -334,3 +355,109 @@ def load_trust_policy(config: Mapping[str, Any] | None) -> LoadedTrustPolicy | N
         interface_version=version,
         methods=methods,
     )
+
+
+class InvalidTrustPolicyAnswer(Exception):
+    """``compare`` returned something that is not a :class:`SourceAnswer`."""
+
+
+@dataclass(frozen=True)
+class CompareReply:
+    """What one ``compare`` question came back with."""
+
+    #: ``None`` for "no opinion", and for a failed call.
+    answer: SourceAnswer | None = None
+    #: The type of the error for a failed call, else ``None``.
+    failed: str | None = None
+
+
+def _checked_answer(answer: Any) -> SourceAnswer | None:
+    """*answer* as a :class:`SourceAnswer` with a one-line reason, or ``None``."""
+    if answer is None:
+        return None
+    relation = getattr(answer, "relation", None)
+    reason = getattr(answer, "reason", None)
+    if not isinstance(relation, str) or relation not in COMPARISON_RELATIONS:
+        raise InvalidTrustPolicyAnswer
+    if not isinstance(reason, str):
+        raise InvalidTrustPolicyAnswer
+    return SourceAnswer(relation, " ".join(reason.split())[:MAX_REASON_CHARS])
+
+
+class TrustPolicyRun:
+    """One run's use of a loaded policy: the time limit and the counts.
+
+    Each call runs on a daemon thread, so a late one cannot keep the process
+    alive. Python cannot stop it: athenaeum stops waiting and drops its answer.
+    """
+
+    def __init__(self, loaded: LoadedTrustPolicy) -> None:
+        self.mode = loaded.mode
+        #: ``asked``: calls started. ``failed``: questions that got no usable
+        #: answer, including those not sent because of a late call. ``late``:
+        #: calls that went over the limit.
+        self.counts = {"asked": 0, "failed": 0, "late": 0}
+        self._loaded = loaded
+        self._time_limit = COMPARE_TIME_LIMIT_SECONDS
+        self._late_call: threading.Thread | None = None
+
+    def _failure(self, error: str) -> CompareReply:
+        self.counts["failed"] += 1
+        return CompareReply(failed=error)
+
+    def compare(self, q: SourceQuestion) -> CompareReply:
+        """Ask ``compare``. Never raises for anything the policy does."""
+        if "compare" not in self._loaded.methods:
+            return CompareReply()
+        if self.counts["late"] >= MAX_LATE_CALLS or (
+            self._late_call is not None and self._late_call.is_alive()
+        ):
+            return self._failure(TimeoutError.__name__)
+        # Copies, so that nothing the policy does (even late) reaches athenaeum.
+        q = replace(q, incoming=copy.deepcopy(q.incoming), existing=copy.deepcopy(q.existing))
+        replies: list[CompareReply] = []
+
+        def call() -> None:
+            try:
+                replies.append(CompareReply(_checked_answer(self._loaded.policy.compare(q))))
+            except BaseException as exc:  # noqa: BLE001 — every failure is a reply
+                replies.append(CompareReply(failed=type(exc).__name__))
+
+        # The copied context keeps the ambient caller (request_context).
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(call,), daemon=True)
+        self.counts["asked"] += 1
+        worker.start()
+        worker.join(self._time_limit)
+        if worker.is_alive():
+            self._late_call = worker
+            self.counts["late"] += 1
+            log.warning(
+                "trust policy %r: compare took longer than %s seconds",
+                self._loaded.name,
+                self._time_limit,
+            )
+            if self.counts["late"] == MAX_LATE_CALLS:
+                log.warning("trust policy %r: not asked again in this run", self._loaded.name)
+            return self._failure(TimeoutError.__name__)
+        reply = replies[0]
+        if reply.failed is not None:
+            log.warning("trust policy %r: compare failed: %s", self._loaded.name, reply.failed)
+            return self._failure(reply.failed)
+        return reply
+
+
+def load_trust_policy_run(config: Mapping[str, Any] | None) -> TrustPolicyRun | None:
+    """The policy for one run, or ``None`` for athenaeum's own rules.
+
+    A policy that cannot be loaded under ``mode: shadow`` (or no ``mode``) logs
+    one warning and gives ``None``. Every other refusal raises
+    :class:`TrustPolicyLoadError`.
+    """
+    try:
+        loaded = load_trust_policy(config)
+    except TrustPolicyLoadError as exc:
+        if exc.mode != DEFAULT_TRUST_POLICY_MODE:
+            raise
+        log.warning("trust policy not loaded, so athenaeum's own rules apply: %s", exc)
+        return None
+    return None if loaded is None else TrustPolicyRun(loaded)

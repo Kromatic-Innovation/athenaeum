@@ -5148,8 +5148,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
 
 
 class TestTrustPolicyModeIsReadBeforeAnyWrite:
-    """athenaeum#4176: no policy is asked yet, so `trust_policy.mode: active`
-    stops the phase before it writes; `builtin` and `shadow` change nothing."""
+    """athenaeum#4176, athenaeum#4177: an `active` policy that cannot be loaded stops
+    the phase before it writes; `builtin`, and a `shadow` policy that cannot be
+    loaded, change nothing."""
 
     def _run(self, root: Path, section: Any, content_reader, open_test_store: Any) -> Any:
         page = _write_page(
@@ -5207,12 +5208,12 @@ class TestTrustPolicyModeIsReadBeforeAnyWrite:
     ) -> None:
         section = {"provider": "acme", "mode": "active"}
         _, raised, before, after, _ = self._run(tmp_path, section, content_reader, open_test_store)
-        assert "trust_policy.mode 'active'" in str(raised)
+        assert "trust_policy.provider names 'acme'" in str(raised)
         # No page, no ledger line, no registry: the same files, byte for byte.
         assert after == before
 
     @pytest.mark.parametrize("section", [{"provider": "builtin"}, {"provider": "acme"}])
-    def test_builtin_and_shadow_change_nothing_and_load_nothing(
+    def test_builtin_and_unloadable_shadow_change_nothing(
         self,
         tmp_path: Path,
         content_reader,
@@ -5222,11 +5223,11 @@ class TestTrustPolicyModeIsReadBeforeAnyWrite:
     ) -> None:
         import athenaeum.trust_policy as trust_policy
 
-        def _unexpected(*args: Any, **kwargs: Any) -> Any:
-            raise AssertionError("no trust policy is loaded by a run")
+        def _installed() -> list[Any]:
+            assert section["provider"] != "builtin", "builtin looks nothing up"
+            return []
 
-        monkeypatch.setattr(trust_policy, "_entry_points", _unexpected)
-        monkeypatch.setattr(trust_policy, "load_trust_policy", _unexpected)
+        monkeypatch.setattr(trust_policy, "_entry_points", _installed)
         plain = self._run(tmp_path / "plain", None, content_reader, open_test_store)
         named = self._run(tmp_path / "named", section, content_reader, open_test_store)
         assert plain[1] is None and named[1] is None

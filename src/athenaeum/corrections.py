@@ -23,7 +23,8 @@ issue athenaeum#1419 — see :func:`write_correction_handoff`; undeclared in
 ``tests/fixtures/layer_declarations.py`` same as every other importer of it),
 :mod:`athenaeum.trust_graph` (module-scope, issue athenaeum#2331/TG3 — the
 pure `compare_sources` override layer; L1, so this stays a forward-only
-edge), and (function-local, per call site — see
+edge), :mod:`athenaeum.trust_policy` (the policy interface, athenaeum#4177),
+and (function-local, per call site — see
 :func:`_resolve_email_handle` and the §7.1 sensitivity-routing helpers)
 :mod:`athenaeum.pii`. Must never import
 :mod:`athenaeum.intake`,
@@ -195,7 +196,11 @@ from athenaeum.trust_graph import (
     SourceTrustEdge,
     compare_sources,
 )
-from athenaeum.trust_policy_settings import resolve_trust_policy_mode
+from athenaeum.trust_policy import (
+    SourceQuestion,
+    TrustPolicyRun,
+    load_trust_policy_run,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1651,6 +1656,20 @@ def _is_monotone_clear(value: Any, op: str) -> bool:
 _RANK_1_SOURCE_TYPES: frozenset[str] = frozenset({"user", "witnessed"})
 
 
+def _rule_meets_a_person(existing_source: Any, incoming_is_rule_compiled: bool) -> bool:
+    """The F5 guard: a rule-compiled correction of a value a person stated."""
+    if not incoming_is_rule_compiled:
+        return False
+    try:
+        existing_ref = parse_source(existing_source)
+    except ValueError:
+        # Same defensive handling as `precedence.source_rank` for a
+        # malformed source -- this guard must never be the first thing
+        # in this module to raise on bad input it did not create.
+        return False
+    return existing_ref is not None and existing_ref.type in _RANK_1_SOURCE_TYPES
+
+
 def _trust_edge_verdict(
     *,
     incoming_source: Any,
@@ -1686,7 +1705,7 @@ def _trust_edge_verdict(
     `rules.py` emit paths (the general compile path, `rules.py:924`, and
     the preserved-log path, `rules.py:~2462`) share the one
     `build_correction_record` function that stamps ``rule_origin``, so this
-    one guard covers both. The guard forces ``trust_edges=()`` for this
+    one guard covers both. The guard skips the edges for this
     call only — the ordinary rank comparison below already defers/escalates
     correctly on its own, because `rules.MACHINE_TIER_SOURCE_TYPES`
     (`script`/`api`) is capped well below rank 1.
@@ -1694,22 +1713,10 @@ def _trust_edge_verdict(
     if trust_domain is None or not trust_edges:
         return None
 
-    effective_edges = trust_edges
-    if incoming_is_rule_compiled:
-        try:
-            existing_ref = parse_source(existing_source)
-        except ValueError:
-            # Same defensive handling as `precedence.source_rank` for a
-            # malformed source -- this guard must never be the first thing
-            # in this module to raise on bad input it did not create.
-            existing_ref = None
-        if existing_ref is not None and existing_ref.type in _RANK_1_SOURCE_TYPES:
-            effective_edges = ()
-
-    if not effective_edges:
+    if _rule_meets_a_person(existing_source, incoming_is_rule_compiled):
         return None
 
-    result = compare_sources(incoming_source, existing_source, trust_domain, edges=effective_edges)
+    result = compare_sources(incoming_source, existing_source, trust_domain, edges=trust_edges)
     if not result.reason.startswith("edge["):
         # No edge actually fired for this pair/domain -- `compare_sources`
         # fell back to `source_rank` internally. Let the caller's own
@@ -1860,6 +1867,25 @@ def decide_verdict(
     if incoming_rank > existing_rank:
         return "defer", f"incoming rank {incoming_rank} outranked by existing rank {existing_rank}"
 
+    return _break_equal_rank(
+        observed_at=observed_at,
+        existing_updated=existing_updated,
+        incumbent_attributed=incumbent_attributed,
+        existing_source=existing_source,
+        incoming_source=incoming_source,
+    )
+
+
+def _break_equal_rank(
+    *,
+    observed_at: str | None,
+    existing_updated: Any,
+    incumbent_attributed: bool,
+    existing_source: Any,
+    incoming_source: Any,
+) -> tuple[str, str]:
+    """§6.2's date tie-break, for :func:`decide_verdict` and for a trust
+    policy that answers ``equal`` (athenaeum#4177)."""
     # Equal rank, differing value: break on observed_at (§6.2's own
     # tie-break). No per-value observed_at is persisted (§4's per-value
     # shape is {value, source} only), so the page's own `updated:` stamp is
@@ -1883,6 +1909,32 @@ def decide_verdict(
         # _same_writer and the module docstring's decisions list.
         return "apply", "equal rank, same day, same writer superseding its own value"
     return "escalate", "equal rank, indistinguishable dates"
+
+
+def _policy_verdict(
+    trust_run: TrustPolicyRun,
+    question: SourceQuestion,
+    *,
+    engine: tuple[str, str],
+    on_equal: Callable[[], str],
+) -> tuple[str, str]:
+    """Ask the trust policy about one comparison (athenaeum#4177). *engine* is
+    athenaeum's own ``(verdict, reason)``, which stands in shadow mode and for
+    "no opinion". *on_equal* is this place's verdict for two equal sources."""
+    reply = trust_run.compare(question)
+    if trust_run.mode != "active":
+        return engine
+    if reply.failed is not None:
+        # No comparison to go on: a person is asked before anything is applied.
+        if engine[0] == "apply":
+            return "escalate", f"trust policy failed: {reply.failed}"
+        return engine
+    if reply.answer is None:
+        return engine
+    verdict = {OUTRANKS: "apply", OUTRANKED: "defer", INCOMPARABLE: "escalate"}.get(
+        reply.answer.relation
+    )
+    return verdict or on_equal(), f"trust policy: {reply.answer.reason}"
 
 
 # ---------------------------------------------------------------------------
@@ -2127,6 +2179,7 @@ def process_correction_record(
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
     surface_indexes: "SurfaceRecordIndexes | None" = None,
+    trust_run: TrustPolicyRun | None = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity (the tier-0 applier);
     see :func:`_process_correction_record` for the full contract. Never raises for a
@@ -2134,7 +2187,7 @@ def process_correction_record(
     read: a page that changed is read again and the record re-decided (5 attempts), and
     a page that never settles ends ``raised-tier`` (the §8 hand-off), never overwritten.
     A caller applying many records passes one *surface_indexes* for all of them
-    (athenaeum#3995)."""
+    (athenaeum#3995), and the run's *trust_run* when a trust policy is selected."""
     return _process_correction_record(
         raw_record,
         envelope,
@@ -2148,6 +2201,7 @@ def process_correction_record(
         attribution_context=attribution_context,
         replans=_REPLAN_ATTEMPTS,
         surface_indexes=surface_indexes,
+        trust_run=trust_run,
     )
 
 
@@ -2238,6 +2292,8 @@ def _process_correction_record(
     replans: int,
     batch_touches: "dict[Path, list[Any]] | None" = None,
     surface_indexes: SurfaceRecordIndexes | None = None,
+    trust_run: TrustPolicyRun | None = None,
+    reference: str | None = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
     applier. Never raises for a non-conformant record; every failure mode
@@ -2550,6 +2606,8 @@ def _process_correction_record(
             replans=replans - 1,
             batch_touches=batch_touches,
             surface_indexes=surface_indexes,
+            trust_run=trust_run,
+            reference=reference,
         )
 
     if resolution.kind == "existing":
@@ -2803,6 +2861,32 @@ def _process_correction_record(
     else:
         read_meta = existing_meta
 
+    def _asked(
+        engine: tuple[str, str], existing_source: Any, on_equal: Callable[[], str]
+    ) -> tuple[str, str]:
+        """athenaeum's decision after the trust policy, when one is to be asked."""
+        if (
+            trust_run is None
+            # A person has ruled on this correction.
+            or ratified_source is not None
+            or _rule_meets_a_person(existing_source, incoming_is_rule_compiled)
+        ):
+            return engine
+        page_type = existing_meta.get("type")
+        question = SourceQuestion(
+            incoming=stored_source,
+            existing=existing_source,
+            entity_type=page_type if isinstance(page_type, str) else None,
+            field=write_field,
+            evidence_kind=trust_domain["evidence_kind"],
+            operation=op,
+            page_uid=str(existing_meta.get("uid", "") or entity_path.stem),
+            reference=reference,
+            engine_outcome=engine[0],
+            dry_run=dry_run,
+        )
+        return _policy_verdict(trust_run, question, engine=engine, on_equal=on_equal)
+
     if shape == "scalar":
         existing_value = read_meta.get(write_field)
         existing_source = _existing_scalar_source(read_meta, write_field)
@@ -2867,22 +2951,37 @@ def _process_correction_record(
             incumbent_attributed = (
                 isinstance(existing_fs, dict) and write_field in existing_fs
             )
+            existing_updated = _tiebreak_updated(
+                batch_touches, entity_path, existing_meta.get("updated")
+            )
             verdict, reason = decide_verdict(
                 existing_source=existing_source,
-                incoming_source=_effective_incoming_source(source, envelope, config),
+                incoming_source=stored_source,
                 existing_value=existing_value,
                 incoming_value=value,
                 observed_at=observed_at,
                 monotone=monotone,
                 op=op,
-                existing_updated=_tiebreak_updated(
-                    batch_touches, entity_path, existing_meta.get("updated")
-                ),
+                existing_updated=existing_updated,
                 incumbent_attributed=incumbent_attributed,
                 trust_domain=trust_domain,
                 trust_edges=trust_edges,
                 incoming_is_rule_compiled=incoming_is_rule_compiled,
             )
+            # A one-way flag and an unchanged value (a YAML date against its
+            # text is one) compare no sources.
+            if not monotone and _normalize_for_key(existing_value) != _normalize_for_key(value):
+                verdict, reason = _asked(
+                    (verdict, reason),
+                    existing_source,
+                    lambda: _break_equal_rank(
+                        observed_at=observed_at,
+                        existing_updated=existing_updated,
+                        incumbent_attributed=incumbent_attributed,
+                        existing_source=existing_source,
+                        incoming_source=stored_source,
+                    )[0],
+                )
     elif op == "add":
         existing_list = read_meta.get(write_field)
         already_present = isinstance(existing_list, list) and any(
@@ -2985,6 +3084,8 @@ def _process_correction_record(
                         "defer",
                         f"incoming rank {incoming_rank} outranked by existing rank {existing_rank}",
                     )
+                # Two sources of equal rank remove, as above.
+                verdict, reason = _asked((verdict, reason), existing_source, lambda: "apply")
 
     if verdict == "attribution-non-personal":
         # Issue athenaeum#2210: a D1-narrow value never gets filed, whether
@@ -3346,6 +3447,7 @@ def process_batch_file(
     dry_run_pages: DryRunPageOverlay | None = None,
     attribution_context: "AttributionContext | None" = None,
     surface_indexes: SurfaceRecordIndexes | None = None,
+    trust_run: TrustPolicyRun | None = None,
 ) -> BatchOutcome:
     """Process every correction record in one batch file.
 
@@ -3378,6 +3480,8 @@ def process_batch_file(
     here when omitted, so every record in the file shares one scan of each
     excluded surface; :func:`run_correction_phase` shares one across the run.
 
+    ``trust_run`` is the run's trust policy (athenaeum#4177); ``None`` asks none.
+
     ``attribution_context`` is never built under ``dry_run`` (even when the caller passed ``None``):
     building it mints the per-deployment HMAC key file on first use, and
     calling the seam at all appends a log row as its own side effect
@@ -3409,6 +3513,7 @@ def process_batch_file(
     # athenaeum#3621: per-batch (never shared across batches) record of each
     # page's `updated:` before THIS batch first wrote it.
     batch_touches: dict[Path, list[Any]] = {}
+    batch_id = str(envelope.get("batch_id", ""))
     for ordinal, raw_line in enumerate(record_lines):
         n_before = len(results)
         try:
@@ -3456,6 +3561,8 @@ def process_batch_file(
                 attribution_context=attribution_context if not dry_run else None,
                 batch_touches=batch_touches,
                 surface_indexes=surface_indexes,
+                trust_run=trust_run,
+                reference=correction_ref(batch_id, ordinal) if batch_id else None,
             )
         )
         for placed in results[n_before:]:
@@ -3518,6 +3625,7 @@ def _dry_pass(
     *,
     store: StorageFacade,
     config: dict[str, Any] | None,
+    trust_run: TrustPolicyRun | None = None,
 ) -> list[BatchOutcome]:
     """Run every correction batch in *store*'s raw intake once, ``dry_run=True``,
     against a FRESH :class:`EntityIndex`/registry/overlay -- never shared
@@ -3544,6 +3652,7 @@ def _dry_pass(
                 dry_run=True,
                 registry_entities=registry_entities,
                 dry_run_pages=dry_run_pages,
+                trust_run=trust_run,
             )
         )
     return outcomes
@@ -3586,9 +3695,11 @@ def run_trust_dryrun(
 
     # athenaeum#3162: same refusal as `run_correction_phase`, before any batch is read.
     refuse_removed_sensitive_fields(config)
+    trust_run = load_trust_policy_run(config)
     baseline_outcomes = _dry_pass(
         store=store,
         config=config,
+        trust_run=trust_run,
     )
 
     candidate_config: dict[str, Any] = dict(config) if isinstance(config, dict) else {}
@@ -3598,6 +3709,7 @@ def run_trust_dryrun(
     candidate_outcomes = _dry_pass(
         store=store,
         config=candidate_config,
+        trust_run=trust_run,
     )
 
     flips: list[TrustDryRunFlip] = []
@@ -4329,6 +4441,7 @@ def retry_parked_corrections(
     deadline_check: Callable[[], bool] | None = None,
     only_ids: set[str] | None = None,
     surface_indexes: SurfaceRecordIndexes | None = None,
+    trust_run: TrustPolicyRun | None = None,
 ) -> tuple[dict[str, int], int]:
     """§8.2: re-resolve every parked record AFTER this run's ordinary batch
     loop. Returns ``(disposition_counts, newly_applied)`` for the caller to
@@ -4399,6 +4512,7 @@ def retry_parked_corrections(
             dry_run_pages=dry_run_pages,
             attribution_context=attribution_context,
             surface_indexes=surface_indexes,
+            trust_run=trust_run,
         )
         # The parked row keeps the record's ORIGINAL ordinal in its batch, so
         # the ledger line and the note refer to it as the batch pass did. A row
@@ -5159,7 +5273,8 @@ def run_correction_phase(
 
     Returns a summary dict: ``batches_processed``, ``batches_carried_over``,
     ``dispositions`` (disposition -> count, across every processed batch),
-    ``records_total``; plus ``skipped_reason`` (the removed config key's name)
+    ``records_total``; ``trust_policy`` (``asked``, ``failed``, ``late``) when a
+    named trust policy loaded; plus ``skipped_reason`` (the removed config key's name)
     only when the phase was skipped for a removed key.
     """
     # athenaeum#3162 / athenaeum#3460: a configuration still setting the removed
@@ -5221,9 +5336,9 @@ def run_correction_phase(
     # gate `process_correction_record` already applies per record.
     if resolve_source_trust_enabled(config):
         resolve_source_trust_edges(config)
-    # athenaeum#4176: no policy is asked yet, so `trust_policy.mode: active` raises
-    # here, before any write, instead of being silently ignored.
-    resolve_trust_policy_mode(config)
+    # athenaeum#4177: the trust policy is loaded once, here, for the same reason: a
+    # refusal that must stop the run stops it before any write.
+    trust_run = load_trust_policy_run(config)
 
     summary: dict[str, Any] = {
         "batches_processed": 0,
@@ -5231,6 +5346,9 @@ def run_correction_phase(
         "dispositions": {},
         "records_total": 0,
     }
+    if trust_run is not None:
+        # The live counts, so that every return below carries them.
+        summary["trust_policy"] = trust_run.counts
     knowledge = knowledge_store
     registry_entities = load_target_registry(knowledge)
     # issue athenaeum#873: shared across every batch file this run processes,
@@ -5301,6 +5419,7 @@ def run_correction_phase(
             registry_entities=registry_entities,
             dry_run_pages=dry_run_pages,
             surface_indexes=surface_indexes,
+            trust_run=trust_run,
         )
         applied_this_run += sum(
             1 for r in outcome.results if r.disposition in ("applied", "routed-elsewhere")
@@ -5416,6 +5535,7 @@ def run_correction_phase(
             deadline_check=deadline_check,
             only_ids=parked_before_run,
             surface_indexes=surface_indexes,
+            trust_run=trust_run,
         )
         applied_this_run += retry_applied
         for k, v in retry_counts.items():

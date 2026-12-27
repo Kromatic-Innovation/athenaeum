@@ -1646,7 +1646,7 @@ def test_trust_policy_that_loads_is_described(
     assert (row.status, code) == ("ok", 0)
     assert row.detail == (
         "field-stewards, mode shadow, interface version 1; implements compare, "
-        "suggest_answerers; questions this version asks: none"
+        "suggest_answerers; questions this version asks: compare"
     )
 
 
@@ -1657,10 +1657,10 @@ def test_trust_policy_that_loads_is_described(
         ("trust_policy: {provider: ''}", [], "trust_policy.provider", "trust_policy.provider"),
         ("trust_policy: {provider: field-stewards}", [], "Installed: none", "install the package"),
         (
-            "trust_policy: {provider: field-stewards, mode: active}",
+            "trust_policy: {provider: field-stewards, mode: loud}",
             [_Stewards()],
-            "does not ask a trust policy yet",
-            "set trust_policy.mode to shadow",
+            "'shadow' or 'active', not 'loud'",
+            "set trust_policy.mode to shadow or active",
         ),
         (
             "trust_policy: {provider: field-stewards, options: 3}",
