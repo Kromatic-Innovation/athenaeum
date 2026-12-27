@@ -8,10 +8,8 @@ plugin: the manifest, the MCP server registration, the hooks config, and a
 **The installable plugin lives in a separate thin repo:**
 [`Kromatic-Innovation/athenaeum-claude-plugin`](https://github.com/Kromatic-Innovation/athenaeum-claude-plugin).
 That repo holds the manifest, the hooks and the launcher, and also serves as
-the self-hosted marketplace (`.claude-plugin/marketplace.json`). It is
-**private** for now. Publishing it waits on the install bugs athenaeum#2762
-and athenaeum#2764, and the public flip is an operator step. Once public, the
-install is:
+the self-hosted marketplace (`.claude-plugin/marketplace.json`). It is public.
+To install the plugin, type these in Claude Code:
 
 ```text
 /plugin marketplace add Kromatic-Innovation/athenaeum-claude-plugin
