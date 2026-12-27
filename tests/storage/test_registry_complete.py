@@ -715,6 +715,10 @@ OUT_OF_SCOPE: dict[tuple[str, str], str] = {
     ("doctor.py", '".claude.json"'): "Claude Code's own user configuration, read by "
     "`athenaeum doctor`",
     ("doctor.py", '"settings.json"'): "Claude Code's settings, read by `athenaeum doctor`",
+    ("doctor.py", '"settings.local.json"'): "Claude Code's local project settings, read by "
+    "`athenaeum doctor`",
+    ("doctor.py", '"installed_plugins.json"'): "Claude Code's record of installed plugins, "
+    "read by `athenaeum doctor`",
     ("yesno.py", '"maya_config.json"'): "a model directory's own config file, read by "
     "the yes/no scorer for the worker's temperature",
     ("spend.py", '"replay.jsonl"'): "spend backtest scratch file in a tempfile directory",

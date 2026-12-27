@@ -402,7 +402,7 @@ from athenaeum.storage import (
     load_schema_list,
     note_discard,
     note_vault_page,
-    open_store,
+    open_history_store,
     refuse_read_only_write,
     require_writable_path,
     reset_discard_counts,
@@ -1235,7 +1235,7 @@ def _surface_sync_repos(
     read-only mounts (athenaeum#2621: pulled, never pushed)."""
     try:
         knowledge_root = _root_arg(knowledge_store, "knowledge_root")
-        store = open_store(config, knowledge_root)
+        store = open_history_store(config, knowledge_root)
         return store.push_repos() if for_push else store.sync_repos()
     except Exception as exc:  # noqa: BLE001 — recorded in the run summary below
         log.warning("surface sync: could not enumerate surface repositories: %s", exc)
@@ -1271,7 +1271,7 @@ def pull_read_only_surfaces(
     if config is None:
         config = load_config(knowledge_root)
     try:
-        repos = open_store(config, knowledge_root).read_only_pull_repos()
+        repos = open_history_store(config, knowledge_root).read_only_pull_repos()
     except Exception as exc:  # noqa: BLE001 — a discovery failure must not block the index
         log.warning("read-only surface pull: could not enumerate surfaces: %s", exc)
         return {}
@@ -8519,7 +8519,7 @@ class RunContext:
             phase,
         )
         if not self.dry_run:
-            open_store(self.config, self.knowledge_root).snapshot(
+            open_history_store(self.config, self.knowledge_root).snapshot(
                 f"librarian: partial run (deadline {self.max_runtime}s exceeded "
                 f"during {phase})",
             )
@@ -8900,7 +8900,7 @@ def _run_preconditions(ctx: RunContext) -> int | None:
         # snapshot; a store that declares ``git`` but is not versioned is
         # missing its repository and is still refused.
         try:
-            caps = open_store(ctx.config, ctx.knowledge_root).capabilities
+            caps = open_history_store(ctx.config, ctx.knowledge_root).capabilities
         except StorageConfigError as exc:
             log.error("%s", exc)
             return 1
@@ -12680,7 +12680,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 _cwiki = _wiki_res(ctx)
                 if ctx.total_created or ctx.total_updated:
                     rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
-                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                open_history_store(ctx.config, ctx.knowledge_root).snapshot(
                     f"librarian: collected {len(ctx.collected_refs)} batch file(s) "
                     f"({ctx.total_created}C {ctx.total_updated}U {ctx.total_escalated}E)"
                 )
@@ -12866,7 +12866,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             write_client = ctx.write_client
 
             if not ctx.dry_run:
-                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                open_history_store(ctx.config, ctx.knowledge_root).snapshot(
                     "librarian: pre-processing snapshot"
                 )
 
@@ -14217,7 +14217,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # not the only one missing the count.
                         f"{ctx.total_uid_bound}B)"
                     )
-                    open_store(ctx.config, ctx.knowledge_root).snapshot(msg)
+                    open_history_store(ctx.config, ctx.knowledge_root).snapshot(msg)
             finally:
                 ctx.interrupt_commit = False
 
@@ -15685,7 +15685,7 @@ def _maybe_run_nightly_anchor(ctx: "RunContext") -> None:
             report.mirrored,
         )
         if report.mirrored or report.anchored or report.imported:
-            open_store(ctx.config, ctx.knowledge_root).snapshot(
+            open_history_store(ctx.config, ctx.knowledge_root).snapshot(
                 "athenaeum: witness anchor records (issue athenaeum#2040)"
             )
     except Exception as exc:  # noqa: BLE001 — anchoring must never break a run
@@ -16010,7 +16010,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         "queue-retire: no run lock, so the retired pairs' verdicts "
                         "were not marked stale"
                     )
-                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                open_history_store(ctx.config, ctx.knowledge_root).snapshot(
                     "librarian: retire queue items for tombstoned pages"
                 )
     except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
@@ -16036,7 +16036,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # and ledger writes are committed here, before the push, whether or not
     # anything was compiled.
     if not ctx.dry_run:
-        open_store(ctx.config, ctx.knowledge_root).snapshot(
+        open_history_store(ctx.config, ctx.knowledge_root).snapshot(
             "librarian: queue and ledger writes from the phases after the compile"
         )
 
@@ -16457,7 +16457,7 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
         # athenaeum#4159: the summary is written first -- it is quick, and the
         # snapshot of a large store can outlast the grace before a hard kill.
         if ctx.interrupt_commit:
-            open_store(ctx.config, ctx.knowledge_root).snapshot(
+            open_history_store(ctx.config, ctx.knowledge_root).snapshot(
                 f"librarian: partial run (interrupted after {ctx.processed_count} "
                 f"file(s), {ctx.total_created}C {ctx.total_updated}U "
                 f"{ctx.total_escalated}E {len(ctx.failed_files)}F "

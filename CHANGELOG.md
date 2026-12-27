@@ -88,15 +88,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- A `witness_hook_errors.jsonl` line now also holds the `step` of the witness hook that failed and, for an `OSError`, the symbolic `errno` name; `athenaeum receipts attest-readout` lists hook errors grouped by class, errno and step with first and last times (`hook_error_groups` in `--json`), and older lines read as `unknown`. What counts as an incident is unchanged (athenaeum#4357).
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
 
 ### Added
 
+- The Claude Code plugin has a `/athenaeum:compile` command. It compiles waiting notes, reports pages created and updated and notes left, and says what to do when Claude is not logged in. No hook compiles; the plugin README says how notes become pages, how to compile on a schedule or at session end, and how to remove the `uv` downloads. `athenaeum doctor` recognises a plugin install: its `mcp` and `hooks` checks pass without advising a second registration, and warn when the plugin's server or hooks are also registered by hand (athenaeum#4374).
 - `librarian.rule_proposals.max_usd` (`ATHENAEUM_RULE_PROPOSALS_MAX_USD`, optionally counted from `max_usd_since`) gives rule proposals a dollar ceiling of their own, on top of the run and day limits: no drafting call is made when recorded spend plus an upper estimate of the call would pass it, or when spend cannot be read (athenaeum#4352).
 - A selected trust policy is now asked `compare` when a field correction changes a value or removes one from a list: `trust_policy.mode: shadow` asks and ignores the answer, and `mode: active`, now accepted, lets the answer decide, sending a person anything the policy calls incomparable or fails on where athenaeum would have applied it. The built-in policy, the default, behaves as before. See [Trust policy](docs/extending/trust-policy.md) (athenaeum#4177).
 
 ### Fixed
 
+- A store whose main location is in memory (`storage.backend: memory`) runs every phase. `run`, corrections and retire stopped with a storage error, `reindex` indexed no pages, and a vault in memory beside a store on disk stopped `run` too. The content lasts as long as the open store that holds it, and has no history or restore point (athenaeum#3221, athenaeum#4349).
 - `recall` with `include_sensitive` parsed every record of the sensitive location on every call. It reads through the persisted record index, so it parses the records that changed and the ones it returns. It asks for no erasure key. Its ledgers lose the one row each for reading the records when none changed (athenaeum#4295).
 - A `read_entity` of a uid that has no page parsed every wiki page on every call when the person registry is the wiki folder (the default). It no longer does, and a page whose file name starts with a dot, which that fallback found by uid, is no longer found (athenaeum#4295).
 - A folder passed where a store is expected raises `TypeError` at the call from `athenaeum.discover_raw_files`, `athenaeum.EntityIndex`, `search.build_fts5_index` and `search.build_vector_index` too, as 0.37.0 documents. They raised `AttributeError`, `EntityIndex` only when it was first used (athenaeum#4339).

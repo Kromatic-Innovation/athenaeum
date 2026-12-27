@@ -117,6 +117,7 @@ from athenaeum.storage import (
     intake_roots_in_use,
     load_config,
     local,
+    open_history_store,
     put_undo_for_path,
     repository,
     require_writable_paths,
@@ -1085,9 +1086,13 @@ def run_retire_pass(
     # commit below stay on a versioned store. It is not a gate: a store with no history
     # is retired like any other, with the shared undo copy as its restore point.
     # A facade answers capabilities per location (a method), so its history is read
-    # from the store a path caller gets here: the legacy store over the same config and
-    # root (athenaeum#3919).
-    caps = (store.legacy if isinstance(store, StorageFacade) else store).capabilities
+    # from the history store over the same config and root (athenaeum#3919). A store in
+    # memory has none.
+    caps = (
+        open_history_store(resolved_config, knowledge_path)
+        if isinstance(store, StorageFacade)
+        else store
+    ).capabilities
     use_git = caps.versioned and not caps.declares_no_history
 
     if not retiring:

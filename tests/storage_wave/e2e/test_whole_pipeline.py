@@ -28,6 +28,7 @@ def test_memory_leaves_no_trace(phase: str, tmp_path: Path) -> None:
         f"{phase}: {len(guard.disk)} disk, {len(guard.processes)} process call(s) outside "
         f"athenaeum.storage; first: {(guard.disk + guard.processes)[:3]} (raised: {error})"
     )
+    assert error is None, f"{phase}: the entry point raised: {error}"
 
 
 @pytest.mark.parametrize("phase", sorted(PHASES))

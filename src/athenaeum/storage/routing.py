@@ -85,7 +85,7 @@ from athenaeum.config import (
     resolve_storage_mapping,
     resolve_storage_routes,
 )
-from athenaeum.storage import load_config, paths
+from athenaeum.storage import load_config, local, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.storage.filestore import (
     FilesystemStore,
@@ -2094,9 +2094,29 @@ def open_store(
             "storage.backend is 'memory', which only the storage facade can open "
             "(athenaeum.storage.facade.open_store)"
         )
+    return _open_filesystem_store(
+        config,
+        knowledge_root,
+        available_adapters(config),
+        history=resolve_storage_history(config),
+        extra_surfaces=extra_surfaces,
+    )
+
+
+def _open_filesystem_store(
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    adapters: Mapping[str, StorageAdapter],
+    *,
+    history: str,
+    extra_surfaces: Mapping[str, Path] | None = None,
+    hold_raw: bool = True,
+) -> FilesystemStore:
+    """The store addressing *adapters*' locations, for :func:`open_store` and
+    :func:`open_history_store`. *hold_raw* is false when *knowledge_root* is no directory."""
     roots: dict[str, Path] = {
         name: adapter.resolve_root(knowledge_root)
-        for name, adapter in available_adapters(config).items()
+        for name, adapter in adapters.items()
     }
     if extra_surfaces:
         roots.update(extra_surfaces)
@@ -2108,12 +2128,12 @@ def open_store(
         for git_root in (knowledge_root, *roots.values()):
             set_repo_hooks_and_signing(git_root, enabled)
     non_purgeable = {
-        name for name, adapter in available_adapters(config).items() if not adapter.purgeable
+        name for name, adapter in adapters.items() if not adapter.purgeable
     }
-    read_only = {name for name, adapter in available_adapters(config).items() if adapter.read_only}
+    read_only = {name for name, adapter in adapters.items() if adapter.read_only}
     surface_history = {
         name: adapter.history
-        for name, adapter in available_adapters(config).items()
+        for name, adapter in adapters.items()
         if adapter.history is not None
     }
     spec = StoreBuildSpec(
@@ -2122,7 +2142,7 @@ def open_store(
         roots=roots,
         non_purgeable_surfaces=frozenset(non_purgeable),
         read_only_surfaces=frozenset(read_only),
-        history=resolve_storage_history(config),
+        history=history,
         surface_history=surface_history,
         write_gate=lambda surface: declared_compile_refusal(surface, config, knowledge_root),
     )
@@ -2130,12 +2150,12 @@ def open_store(
     # surface_repo, ...) that the ``Store`` protocol does not carry. A
     # registered implementation reaches them only if it provides the same
     # attributes; narrowing callers to the protocol is a separate change.
-    store = cast(FilesystemStore, _store_factory_for(available_adapters(config))(spec))
+    store = cast(FilesystemStore, _store_factory_for(adapters)(spec))
     # athenaeum#3178: with a routing or discard rule configured and
     # librarian.hold_unscreened_raw on, whole-directory commits leave unscreened
     # raw files out. Resolved by name at call time (raw_screening imports this module).
     # No config leaves a registered hold alone, as raw_screening.install_raw_hold does.
-    if config is not None:
+    if config is not None and hold_raw:
         root = Path(os.path.abspath(knowledge_root))
         view = importlib.import_module("athenaeum.storage.wiki_dir").dir_view
         hold = importlib.import_module("athenaeum.raw_screening").raw_hold_for(
@@ -2143,6 +2163,38 @@ def open_store(
         )
         importlib.import_module("athenaeum.storage.backends.git").set_raw_hold(root, hold)
     return store
+
+
+def open_history_store(
+    config: dict[str, Any] | None, knowledge_root: Path
+) -> FilesystemStore:
+    """The part of a store that can have git history, for restore points and repositories.
+
+    For a caller that asks whether the store is versioned, takes a snapshot, or lists the
+    repositories its locations live in (athenaeum#3221). A store with no location in
+    memory gets :func:`open_store`'s answer. A location in memory has no history and is in
+    no repository, so it is left out: the main store in memory declares ``history: none``
+    and is not versioned, a snapshot commits nothing for it, and any read or write of it
+    through this store raises
+    :class:`~athenaeum.storage.filestore.UnknownSurfaceError`. Content goes through the
+    storage facade.
+    """
+    memory_main = main_store_backend(config) == "memory"
+    adapters = available_adapters(config)
+    in_memory = {
+        name
+        for name, adapter in adapters.items()
+        if adapter.backend == "memory" or (memory_main and adapter.backend is None)
+    }
+    if not in_memory:
+        return open_store(config, knowledge_root)
+    return _open_filesystem_store(
+        config,
+        knowledge_root,
+        {name: adapter for name, adapter in adapters.items() if name not in in_memory},
+        history="none" if memory_main else resolve_storage_history(config),
+        hold_raw=not memory_main,
+    )
 
 
 def _store_factory_for(adapters: Mapping[str, StorageAdapter]) -> StoreFactory:
@@ -2521,7 +2573,7 @@ def gathered_surface_mounts(
             continue
         if _protected_within(root, wiki_root):  # by identity; unresolvable counts as inside
             continue
-        if root.is_dir():
+        if local.probe(root).is_dir:
             out[name] = (root, adapter.store_id)
     return out
 
@@ -2581,7 +2633,7 @@ def resolve_indexed_surfaces(
                 # walk already scans these pages flat under bare names, so
                 # listing them again would index them twice.
                 continue
-            if root.is_dir():
+            if local.probe(root).is_dir:
                 # Access S4: a declared store this install cannot read is not
                 # mounted -- not indexed, so not recalled. Nothing is deleted.
                 if _declared_unmounted(name, root, asserter, adapter.store_id):

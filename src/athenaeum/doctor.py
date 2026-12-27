@@ -306,6 +306,108 @@ def check_interpreter_version(
 
 
 # ---------------------------------------------------------------------------
+# The Claude Code plugin (athenaeum#4374): it registers the MCP server and the
+# hooks itself, so neither shows in ``.claude.json`` or ``settings.json``.
+# ---------------------------------------------------------------------------
+
+_PLUGIN_NAME = "athenaeum"
+
+
+@dataclass(frozen=True)
+class PluginInstall:
+    """What Claude Code's own files say about the athenaeum plugin here."""
+
+    #: ``athenaeum@<marketplace>`` ids that are installed and switched on.
+    enabled: tuple[str, ...] = ()
+    #: The ids that are installed and switched off.
+    disabled: tuple[str, ...] = ()
+
+
+def _read_json_object(path: Path) -> dict[str, Any]:
+    """*path* as a JSON object; empty when missing, unreadable or anything else."""
+    if not local.probe(path).is_file:
+        return {}
+    try:
+        data = json.loads(_claude_file(path).read().decode("utf-8"))
+    except (OSError, local.LocalRefusal, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _default_project_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+
+
+def _settings_paths(claude_config_dir: Path, project_dir: Path) -> list[Path]:
+    """The user, project and local settings files, lowest precedence first."""
+    candidates = [
+        claude_config_dir / "settings.json",
+        project_dir / ".claude" / "settings.json",
+        project_dir / ".claude" / "settings.local.json",
+    ]
+    return list(dict.fromkeys(candidates))
+
+
+def find_plugin_install(
+    claude_config_dir: Path, *, project_dir: Path | None = None
+) -> PluginInstall:
+    """The athenaeum plugin, from any marketplace, as Claude Code records it.
+
+    A plugin counts when ``plugins/installed_plugins.json`` records it for the
+    user or for *project_dir*, and ``enabledPlugins`` names it. Local settings
+    win over project settings, which win over user settings. A missing or
+    broken file records nothing.
+    """
+    project = local.probe(project_dir or _default_project_dir()).resolved
+    switched: dict[str, bool] = {}
+    for path in _settings_paths(claude_config_dir, project):
+        entries = _read_json_object(path).get("enabledPlugins")
+        if not isinstance(entries, dict):
+            continue
+        for plugin_id, on in entries.items():
+            if plugin_id.partition("@")[0] == _PLUGIN_NAME and isinstance(on, bool):
+                switched[plugin_id] = on
+
+    root = os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+    plugins_dir = Path(root).expanduser() if root else claude_config_dir / "plugins"
+    recorded = _read_json_object(plugins_dir / "installed_plugins.json").get("plugins")
+    if not isinstance(recorded, dict):
+        return PluginInstall()
+
+    def applies_here(entry: object) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("scope") in ("user", "managed"):
+            return True
+        where = entry.get("projectPath")
+        return isinstance(where, str) and local.probe(Path(where)).resolved == project
+
+    here = {
+        plugin_id: on
+        for plugin_id, on in switched.items()
+        if isinstance(recorded.get(plugin_id), list)
+        and any(applies_here(entry) for entry in recorded[plugin_id])
+    }
+    return PluginInstall(
+        enabled=tuple(sorted(i for i, on in here.items() if on)),
+        disabled=tuple(sorted(i for i, on in here.items() if not on)),
+    )
+
+
+def _with_disabled_plugin(result: CheckResult, plugin: PluginInstall | None) -> CheckResult:
+    """A "setup pending" *result*, saying first that a switched-off plugin is there."""
+    if plugin is None or not plugin.disabled or result.status != "warn":
+        return result
+    plugin_id = plugin.disabled[0]
+    return CheckResult(
+        name=result.name,
+        status="warn",
+        detail=f"{result.detail}; the athenaeum plugin ({plugin_id}) is installed but disabled",
+        fix=f"turn the plugin on with `claude plugin enable {plugin_id}`",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Check 3: MCP server registered.
 # ---------------------------------------------------------------------------
 
@@ -342,7 +444,33 @@ def _claude_file(path: Path) -> local.Export:
     return local.host_dir("claude_settings", root=path.parent).file(path.name)
 
 
-def check_mcp_registered(claude_config_dir: Path, *, home: Path | None = None) -> CheckResult:
+def check_mcp_registered(
+    claude_config_dir: Path,
+    *,
+    home: Path | None = None,
+    plugin: PluginInstall | None = None,
+) -> CheckResult:
+    """The ``mcp`` check: an enabled athenaeum plugin (*plugin*) provides the
+    server; a registration by hand beside it is a second server and a warning.
+    Without the plugin, :func:`_check_mcp_entry` decides.
+    """
+    result = _check_mcp_entry(claude_config_dir, home=home)
+    if plugin is None or not plugin.enabled:
+        return _with_disabled_plugin(result, plugin)
+    provided = f"provided by the athenaeum plugin ({plugin.enabled[0]})"
+    if result.status == "fail":
+        return result
+    if result.status == "ok":
+        return CheckResult(
+            name="mcp",
+            status="warn",
+            detail=f"{provided}, and also {result.detail}: two athenaeum servers run",
+            fix="remove the one added by hand: claude mcp remove --scope user athenaeum",
+        )
+    return CheckResult(name="mcp", status="ok", detail=f"athenaeum MCP server {provided}")
+
+
+def _check_mcp_entry(claude_config_dir: Path, *, home: Path | None) -> CheckResult:
     """Whether ``athenaeum`` is registered under ``.claude.json``'s
     ``mcpServers`` (issue athenaeum#2298 AC1, extended by athenaeum#2594 to
     search both locations real Claude Code versions write it to), per the
@@ -668,7 +796,77 @@ def _hook_target_exists(target: str) -> bool:
     return local.which(target, executable=True) is not None
 
 
-def check_hooks_present(claude_config_dir: Path) -> CheckResult:
+#: The events the plugin's ``hooks.json`` handles, and the commands that do the
+#: same work when also registered by hand (the hook scripts, the packaged
+#: adapter and the lifecycle subcommands of the settings snippet). A compile at
+#: session end is not one of them.
+_PLUGIN_HOOK_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PreCompact"})
+_PLUGIN_HOOK_RE = re.compile(
+    r"(session-start-recall\.sh|wiki-context-inject\.sh|user-prompt-recall\.sh"
+    r"|pre-compact-save\.sh|athenaeum-claude-hook"
+    r"|athenaeum-claude-lifecycle[\"']?\s+(index-check|sidecar|precompact))"
+)
+
+
+def check_hooks_present(
+    claude_config_dir: Path,
+    *,
+    plugin: PluginInstall | None = None,
+    project_dir: Path | None = None,
+) -> CheckResult:
+    """The ``hooks`` check. An enabled athenaeum plugin (*plugin*) provides the
+    hooks; the same hooks also registered by hand, in user, project or local
+    settings, run twice and are a warning. Without the plugin,
+    :func:`_check_hand_hooks` decides.
+    """
+    if plugin is None or not plugin.enabled:
+        return _with_disabled_plugin(_check_hand_hooks(claude_config_dir), plugin)
+    user_settings = claude_config_dir / "settings.json"
+    doubled: dict[str, list[str]] = {}
+    broken: list[str] = []
+    project = local.probe(project_dir or _default_project_dir()).resolved
+    for path in _settings_paths(claude_config_dir, project):
+        for event, command in _iter_hook_commands(_read_json_object(path)):
+            found = _PLUGIN_HOOK_RE.search(command)
+            if event in _PLUGIN_HOOK_EVENTS and found:
+                doubled.setdefault(str(path), []).append(f"{event}: {found.group(1)}")
+            elif path == user_settings and _is_athenaeum_hook(command):
+                target = _resolve_hook_target(command)
+                if target is not None and not _hook_target_exists(target):
+                    broken.append(f"{event} -> {target}")
+    provided = f"provided by the athenaeum plugin ({plugin.enabled[0]})"
+    if broken:
+        return CheckResult(
+            name="hooks",
+            status="fail",
+            detail=f"hooks are {provided}, but registered hook target(s) are not "
+            "found on disk: " + "; ".join(broken),
+            fix=f"remove or repair those entries in {user_settings}",
+        )
+    if doubled:
+        listed = "; ".join(f"{', '.join(v)} in {path}" for path, v in doubled.items())
+        return CheckResult(
+            name="hooks",
+            status="warn",
+            detail=f"hooks are {provided}, and also registered by hand, so they "
+            f"run twice: {listed}",
+            fix="remove those hook entries from the settings file(s) named above; "
+            "keep the plugin",
+        )
+    if local.probe(user_settings).is_file and not _is_json(user_settings):
+        return _check_hand_hooks(claude_config_dir)
+    return CheckResult(name="hooks", status="ok", detail=f"athenaeum hooks {provided}")
+
+
+def _is_json(path: Path) -> bool:
+    try:
+        json.loads(_claude_file(path).read().decode("utf-8"))
+    except (OSError, local.LocalRefusal, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _check_hand_hooks(claude_config_dir: Path) -> CheckResult:
     """Athenaeum hooks are registered AND every registered target actually
     exists on disk (issue athenaeum#2298 AC1/AC4).
 
@@ -1134,11 +1332,20 @@ def check_witness_package(
 
 
 def check_mcp_packages(
-    mcp_result: CheckResult, *, importable: ImportProbe | None = None
+    mcp_result: CheckResult,
+    *,
+    importable: ImportProbe | None = None,
+    plugin: PluginInstall | None = None,
 ) -> CheckResult:
     """FAIL when the MCP server is registered (the ``mcp`` check is "ok") but
     ``mcp`` or ``fastmcp`` (the ``mcp`` extra) does not import."""
     probe = importable or _importable
+    if plugin is not None and plugin.enabled:
+        return CheckResult(
+            name="mcp_packages",
+            status="skip",
+            detail="the athenaeum plugin installs these for its own server",
+        )
     if mcp_result.status != "ok":
         return CheckResult(
             name="mcp_packages", status="skip", detail="the MCP server is not registered"
@@ -2702,6 +2909,7 @@ def _checks_without_store(
     claude_config_dir: Path | None,
     home: Path | None,
     cli_parser: Callable[[], Any] | None,
+    project_dir: Path | None = None,
 ) -> list[CheckResult]:
     """What can still be checked when the knowledge store cannot be opened (athenaeum#3919).
 
@@ -2714,7 +2922,8 @@ def _checks_without_store(
     resolved_claude_dir = local.probe(
         (claude_config_dir or default_claude_config_dir()).expanduser()
     ).resolved
-    mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
+    plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
+    mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
     return [
         CheckResult(
             "knowledge_store",
@@ -2725,8 +2934,8 @@ def _checks_without_store(
         check_package_version(),
         check_interpreter_version(),
         mcp_result,
-        check_mcp_packages(mcp_result),
-        check_hooks_present(resolved_claude_dir),
+        check_mcp_packages(mcp_result, plugin=plugin),
+        check_hooks_present(resolved_claude_dir, plugin=plugin, project_dir=project_dir),
         check_index_rebuild(resolved_cache_dir),
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
@@ -2930,6 +3139,7 @@ def run_checks(
     home: Path | None = None,
     cli_parser: Callable[[], Any] | None = None,
     scan: bool = True,
+    project_dir: Path | None = None,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
@@ -2943,7 +3153,9 @@ def run_checks(
     same injection :func:`athenaeum.schedule.status` takes, defaulting to the
     real home directory; the MCP check (issue athenaeum#2594) reuses it to
     also search the home-level ``.claude.json`` real Claude Code versions
-    write the user-scope registration to.
+    write the user-scope registration to. ``project_dir`` is whose project and
+    local Claude Code settings are read for the plugin (default:
+    ``CLAUDE_PROJECT_DIR``, else the current directory).
     """
     knowledge_dir = store.directory()
     from athenaeum.config import resolve_cache_dir
@@ -2961,13 +3173,14 @@ def run_checks(
         raise
     except PermissionError:  # closed to reading for now: the page checks say so
         wiki_view = None
-    mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
+    plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
+    mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
     return [
         check_package_version(fetch=fetch),
         check_interpreter_version(),
         mcp_result,
-        check_mcp_packages(mcp_result),
-        check_hooks_present(resolved_claude_dir),
+        check_mcp_packages(mcp_result, plugin=plugin),
+        check_hooks_present(resolved_claude_dir, plugin=plugin, project_dir=project_dir),
         check_key_mode(config, resolved_cache_dir),
         check_search_index(resolved_cache_dir, config),
         check_search_backend_package(_explicit_search_backend(store)),

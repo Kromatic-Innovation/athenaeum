@@ -177,7 +177,7 @@ from athenaeum.storage import (
     local,
     location_for_class,
     note_discard,
-    open_store,
+    open_history_store,
     put_undo_for_path,
     read_file,
     remove_file,
@@ -4719,7 +4719,7 @@ def _retire_batch(
         return True
     kpath = knowledge_store.directory()
     if store is None:
-        store = open_store(config if config is not None else load_config(kpath), kpath)
+        store = open_history_store(config if config is not None else load_config(kpath), kpath)
     knowledge = knowledge_store
     try:
         _put_batch_undo_copy(knowledge, batch_path, store, config, cache_dir)

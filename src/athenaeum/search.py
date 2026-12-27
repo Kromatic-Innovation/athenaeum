@@ -98,8 +98,8 @@ from athenaeum.recall_overflow import name_key
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
-    FilesystemStore,
     IndexedRoot,
+    ScanStore,
     Store,
     StoreKey,
     as_indexed_surface,
@@ -820,7 +820,7 @@ def _named_only(
 
 
 def _scan_surface(
-    store: FilesystemStore,
+    store: ScanStore,
     surface: str,
     *,
     keep: Callable[[str], bool],
@@ -957,7 +957,7 @@ def _scan_indexed_records(
         surface = f"extra{i}"
         roots[surface] = spec.root
         indexed_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
-    store = open_store(None, wiki_dir, extra_surfaces=roots)
+    store = ScanStore(wiki_dir, roots)
 
     def _path_in_surface(key: StoreKey) -> Path:
         return roots[key.surface] / key.key
@@ -2121,7 +2121,7 @@ class FTS5Backend:
             indexed_surfaces.append(
                 (surface, spec.prefix, bool(getattr(spec, "intake", False)))
             )
-        store = open_store(None, wiki_dir, extra_surfaces=roots)
+        store = ScanStore(wiki_dir, roots)
         # The operator's corpus scoping (athenaeum#348) applies here even
         # though enumeration's own build passes no globs: a page scoped out
         # of the index must never be listed through this side door.
