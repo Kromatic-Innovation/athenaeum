@@ -1033,6 +1033,16 @@ _CLI_STDOUT_ERROR_MAX_CHARS = 300
 
 _CLI_NOT_LOGGED_IN_MARKER = "not logged in"
 
+#: What the ``claude`` CLI prints when its login or key is refused (athenaeum#4375).
+_CLI_LOGIN_REFUSED_MARKERS = (
+    "please run /login",
+    "invalid api key",
+    "failed to authenticate",
+    "authentication_error",
+    "oauth token has expired",
+    "oauth token revoked",
+)
+
 
 class ClaudeCliNotLoggedInError(RuntimeError):
     """``claude -p`` exited non-zero because no login is on file (athenaeum#2763).
@@ -1041,10 +1051,79 @@ class ClaudeCliNotLoggedInError(RuntimeError):
     log it as one line (traceback at debug only)."""
 
 
+class ClaudeCliLoginRefusedError(ClaudeCliNotLoggedInError):
+    """``claude -p`` failed because the login or key on file was refused (athenaeum#4375)."""
+
+
+def looks_login_refused(*blobs: str) -> bool:
+    """True when any blob carries a ``claude`` CLI message that its login was refused."""
+    return any(m in (b or "").lower() for b in blobs for m in _CLI_LOGIN_REFUSED_MARKERS)
+
+
+#: What the ``anthropic`` SDK raises (a ``TypeError``) when no key is configured.
+_SDK_NO_KEY_MARKER = "could not resolve authentication method"
+
+#: Class names and API error types that say no model could be asked at all.
+_MODEL_ACCESS_ERROR_NAMES = frozenset(
+    {
+        ClaudeCliNotLoggedInError.__name__,
+        ClaudeCliLoginRefusedError.__name__,
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "authentication_error",
+        "permission_error",
+    }
+)
+
+
+def names_model_access_error(error: str, detail: str = "") -> bool:
+    """Whether a recorded error name and detail say that no model could be asked
+    (athenaeum#4375): not logged in, no key, or the key was refused."""
+    if error in _MODEL_ACCESS_ERROR_NAMES:
+        return True
+    if error == "TypeError":
+        return _SDK_NO_KEY_MARKER in detail.lower()
+    return (
+        error == "RuntimeError"
+        and detail.startswith("claude CLI ")
+        and looks_login_refused(detail)
+    )
+
+
+def is_model_access_error(exc: BaseException) -> bool:
+    """Whether *exc* says that no model could be asked at all (athenaeum#4375).
+
+    True when nobody is logged in, there is no key, or the key was refused. That
+    is the same for every file, so it says nothing about the one being compiled.
+    An overload, a timeout, a lost connection or a billing error is not one. A 403
+    counts only when the API itself says the key lacks permission: a proxy or a
+    firewall may answer 403 because of what one file contains.
+    """
+    if isinstance(exc, ClaudeCliNotLoggedInError):
+        return True
+    if isinstance(exc, TypeError):
+        return names_model_access_error("TypeError", str(exc))
+    status = getattr(exc, "status_code", None)
+    if status == 401:
+        return True
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    return (
+        status == 403 and isinstance(error, dict) and error.get("type") == "permission_error"
+    )
+
+
 def looks_not_logged_in(*blobs: str) -> bool:
     """True when any blob carries the ``claude`` CLI's not-logged-in message
     (``Not logged in · Please run /login``, printed on stdout, exit 1)."""
     return any(_CLI_NOT_LOGGED_IN_MARKER in (b or "").lower() for b in blobs)
+
+
+def _login_refused_error() -> ClaudeCliLoginRefusedError:
+    return ClaudeCliLoginRefusedError(
+        "the claude CLI's login or key was refused. Run `claude`, then `/login`; or "
+        "set ANTHROPIC_API_KEY and use llm.provider: api."
+    )
 
 
 def _claude_cli_exit_error(returncode: int, stdout: str, stderr: str) -> RuntimeError:
@@ -1067,6 +1146,8 @@ def _claude_cli_exit_error(returncode: int, stdout: str, stderr: str) -> Runtime
             "claude CLI is not logged in. Run `claude`, then `/login`; or set "
             "ANTHROPIC_API_KEY and use llm.provider: api."
         )
+    if looks_login_refused(stderr, out):
+        return _login_refused_error()
     if stderr:
         text = stderr
     elif out:
@@ -1412,6 +1493,8 @@ class ClaudeCliClient:
                 raise TransientError(
                     f"claude CLI reported transient error: {detail}"
                 )
+            if looks_not_logged_in(str(detail)) or looks_login_refused(str(detail)):
+                raise _claude_cli_exit_error(0, str(detail), "")
             raise RuntimeError(f"claude CLI reported error ({subtype}): {detail}")
 
         result_text = envelope.get("result")

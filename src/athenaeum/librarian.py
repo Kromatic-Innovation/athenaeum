@@ -318,6 +318,8 @@ from athenaeum.provider import (
     ProviderConfigError,
     build_llm_client,
     capabilities_for_knob,
+    is_model_access_error,
+    names_model_access_error,
     preflight_provider,
     resolve_provider,
 )
@@ -5667,14 +5669,24 @@ def _stuck_backoff_seconds(failures: int, *, base_seconds: int) -> int:
 def _stuck_backoff_window_open(
     entry: dict[str, Any], *, base_seconds: int, now: datetime
 ) -> bool:
-    """True when a stuck-ledger *entry* is still within its exponential
-    backoff window (issue athenaeum#1185) and must NOT be retried yet.
+    """True when a stuck-ledger *entry* must NOT be retried yet (issue athenaeum#1185).
+
+    See :func:`_stuck_backoff_ends`.
+    """
+    return _stuck_backoff_ends(entry, base_seconds=base_seconds, now=now) is not None
+
+
+def _stuck_backoff_ends(
+    entry: dict[str, Any], *, base_seconds: int, now: datetime
+) -> datetime | None:
+    """When a stuck-ledger *entry*'s exponential backoff window ends (issue
+    athenaeum#1185), or ``None`` when it may be retried now.
 
     Reads ``entry["last_failed"]`` — the same ISO-8601 UTC string
     :func:`_record_stuck_failure` stamps on every failure — and compares
     against *now* plus the window :func:`_stuck_backoff_seconds` computes
     for this entry's current ``failures`` count. Fails OPEN (returns
-    ``False`` — immediately eligible) on a missing/unparseable
+    ``None`` — immediately eligible) on a missing/unparseable
     ``last_failed`` or a zero/negative window, rather than silently
     withholding a file forever on a ledger read the caller has no way to
     fix.
@@ -5687,22 +5699,27 @@ def _stuck_backoff_window_open(
             int(entry.get("failures", 0)), base_seconds=base_seconds
         )
     if window <= 0:
-        return False
+        return None
     last_failed = entry.get("last_failed")
     if not isinstance(last_failed, str) or not last_failed:
-        return False
+        return None
     try:
         last_failed_at = datetime.strptime(last_failed, "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=timezone.utc
         )
     except ValueError:
-        return False
+        return None
     elapsed = (now - last_failed_at).total_seconds()
     # athenaeum#4222: no batch wait is longer than the cap, so a longer one means
     # the clock moved backwards: due now (as BatchHandle.backing_off).
     if "waits" in entry and window - elapsed > batch_state.BACKOFF_CAP_SECONDS:
-        return False
-    return elapsed < window
+        return None
+    if elapsed >= window:
+        return None
+    try:
+        return last_failed_at + timedelta(seconds=window)
+    except OverflowError:  # doubled past the last date there is
+        return datetime.max.replace(tzinfo=timezone.utc)
 
 
 def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:
@@ -5929,6 +5946,15 @@ def _record_stuck_failure(
         if entry.get("last_error") not in (None, error):
             entry["other_error"] = entry["last_error"]
     entry["failures"] = int(entry.get("failures", 0)) + 1
+    entry.setdefault("first_failed", now_str)
+    entry.pop("no_model", None)
+    # athenaeum#4375: only an earlier version's entry may be released on load.
+    if names_model_access_error(
+        error.removeprefix(_BATCH_REQUEST_ERROR), error_detail or ""
+    ):
+        entry["counted_access_error"] = True
+    else:
+        entry.pop("counted_access_error", None)
     entry.pop("waits", None)
     entry.pop("faults", None)
     entry["last_failed"] = now_str
@@ -5961,8 +5987,8 @@ def _record_request_errors(
     a row. Only an error about the request itself counts toward setting it aside,
     and not one of a fault group (:meth:`~athenaeum.batch.BatchResults.fault_of`)
     unless every file of the group is already failing on its own request. What
-    does not count is counted in ``faults``, for a person to look at. A file that
-    compiled loses its entry.
+    does not count is counted in ``faults``, for a person to look at. A refused key
+    makes no file wait (athenaeum#4375). A file that compiled loses its entry.
     """
     from athenaeum.batch import is_about_the_request
 
@@ -5990,6 +6016,16 @@ def _record_request_errors(
         )
     }
     for ref, (raw, error_type, message, group) in errors.items():
+        if names_model_access_error(error_type, message):
+            # athenaeum#4375: nobody could be asked; not about this file.
+            stuck_ledger_mod.record_model_access_failure(
+                ledger,
+                raw,
+                error=_BATCH_REQUEST_ERROR + error_type,
+                detail=message[:500] or None,
+                at=now_iso(ctx.now),
+            )
+            continue
         previous = earlier[ref]
         about = group not in faults and is_about_the_request(error_type, message)
         crossed = _record_stuck_failure(
@@ -6784,10 +6820,11 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
                 )
                 n_stuck += 1
                 held = True
-            elif _stuck_backoff_window_open(
-                entry, base_seconds=backoff_base, now=now
-            ):
+            elif (
+                ends := _stuck_backoff_ends(entry, base_seconds=backoff_base, now=now)
+            ) is not None:
                 ctx.backoff_skipped_files.append(raw.ref)
+                ctx.held_until.append(now_iso(ends))
                 log.info(
                     "librarian-stuck-file-backoff: holding %s out of this run's "
                     "intake window — %d consecutive failure(s), still within its "
@@ -6835,6 +6872,39 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
         )
     ctx.raw_files = kept
     return (n_stuck, n_backoff, n_never_ingest)
+
+
+def _log_only_held_files(ctx: "RunContext") -> bool:
+    """Say how many files are on hold, and until when, on a run that found no other.
+
+    athenaeum#4375. ``False``, with nothing logged, when no file is held.
+    """
+    waiting = len(ctx.backoff_skipped_files)
+    stuck = len(ctx.stuck_files)
+    refused = len(ctx.never_ingest_held_out_files)
+    if not waiting + stuck + refused:
+        return False
+    parts = []
+    if waiting:
+        when = sorted(ctx.held_until)
+        until = "later"
+        if when:
+            until = f"at the first run after {when[0]}"
+            if when[-1] != when[0]:
+                until += f" (the last of them after {when[-1]})"
+        parts.append(f"{waiting} failed before and will be tried again {until}")
+    if stuck:
+        parts.append(
+            f"{stuck} failed too many times and will not be tried again until edited"
+        )
+    if refused:
+        parts.append(f"{refused} matched a never-ingest rule and will not be compiled")
+    log.info(
+        "Nothing compiled: %d raw file(s) found, all on hold. %s.",
+        waiting + stuck + refused,
+        "; ".join(parts),
+    )
+    return True
 
 
 def _clear_stale_deferred_manifest(
@@ -7681,6 +7751,8 @@ class RunContext:
     # run). Exported to ``out_run_stats["backoff_skipped_files"]``, same
     # convention as the two lists above.
     backoff_skipped_files: list[str] = field(default_factory=list)
+    #: athenaeum#4375: when each of ``backoff_skipped_files`` may be tried again.
+    held_until: list[str] = field(default_factory=list)
     # Issue athenaeum#2363 addendum: raw refs held OUT of this run's intake
     # window because they are a never-ingest match already recorded in the
     # window-holdout ledger (`_load_never_ingest_holdouts`) with a matching
@@ -12681,7 +12753,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                 _sweep_pending_batch_leases()
             _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
-            log.info("No raw files to process%s. Nothing to do.", _under)
+            if not _log_only_held_files(ctx):
+                log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
             if ctx.collected_refs and not ctx.dry_run:
                 _cwiki = _wiki_res(ctx)
@@ -13236,6 +13309,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     ).strftime("%Y-%m-%dT%H:%M:%SZ")
                                 ):
                                     ctx.backoff_skipped_files.append(raw.ref)
+                                    ctx.held_until.append(_retry_after)
                                     ctx.note_outcome(raw, "held", "quarantine-retry")
                                     log.info(
                                         "librarian-quarantine-retry: skipping %s "
@@ -13247,6 +13321,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         quarantine_max_attempts,
                                     )
                                     continue
+                        _calls_before_file = ctx.usage.api_calls
                         try:
                             _raw_chars = len(raw.content)
                         except Exception:  # noqa: BLE001 - oversize/unreadable: byte bound owns it
@@ -13728,7 +13803,25 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # named via the annotation tier3_derive_actions set on
                             # the exception; ``None`` when the failure happened
                             # outside the tier-3 action loop.
-                            if not ctx.dry_run:
+                            if ctx.dry_run:
+                                pass
+                            elif (
+                                is_model_access_error(exc)
+                                and ctx.usage.api_calls == _calls_before_file
+                            ):
+                                # athenaeum#4375: no model could be asked (not logged
+                                # in, no key, key refused), which says nothing about
+                                # this file: no hold, no failure counted. A file one
+                                # model did answer for is counted, or it would pay
+                                # for that answer again on every run.
+                                stuck_ledger_mod.record_model_access_failure(
+                                    stuck_ledger,
+                                    raw,
+                                    error=type(exc).__name__,
+                                    detail=stuck_ledger_mod.error_detail(exc),
+                                    at=now_iso(ctx.now),
+                                )
+                            else:
                                 _crossed = _record_stuck_failure(
                                     stuck_ledger,
                                     raw,
@@ -14301,6 +14394,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # code. It is a naming fix, and the `held_stuck=`/`stuck=` fields
             # beside it carry the magnitude.
             _entity_exit_reason = "all-slots-skipped"
+            if ctx.raw_files:  # held inside the loop, so not reported above
+                _log_only_held_files(ctx)
         else:
             _entity_exit_reason = "completed"
         # Issue athenaeum#1135: mirror onto ``ctx`` (not just the local var / the
