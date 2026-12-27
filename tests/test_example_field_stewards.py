@@ -95,7 +95,7 @@ def question(incoming: Any = HR, existing: Any = "api:crm", **extra: Any) -> tp.
         "evidence_kind": "unknown",
         "operation": "set",
         "page_uid": "person-a",
-        "reference": "batch-1#0",
+        "reference": correction_ref("batch-1", 0),
         "engine_outcome": "escalate",
         "dry_run": False,
     }
