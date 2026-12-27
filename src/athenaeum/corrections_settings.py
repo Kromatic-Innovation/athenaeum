@@ -673,7 +673,8 @@ def resolve_auto_apply_proposals_enabled(config: dict[str, Any] | None) -> bool:
     the attribution-threshold drafter that the nightly
     ``auto_apply_proposals`` phase runs. Needs ``librarian.signal_mining.enabled``
     on as well (signal mining stays the master switch); with either off, neither
-    drafter runs and no ledger is written. Env
+    drafter runs, and the only write is the withdrawal of pending proposals
+    drafted under an old evidence rule. Env
     ``ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.auto_apply_proposals.enabled`` >
     default ``False``.
@@ -734,41 +735,16 @@ def _resolve_nested_rate(
     return default
 
 
-def resolve_auto_apply_proposals_disagreement_trigger(config: dict[str, Any] | None) -> float:
-    """``librarian.auto_apply_proposals.disagreement_trigger`` (default 0.2).
-
-    Issue athenaeum#2018 (athenaeum#719 Plan step 6): the auto-apply-threshold
-    proposal drafter's trigger. :func:`athenaeum.calibration.calibration_summary`'s
-    per-tier ``overturned / reviewed`` rate -- the share of audited T1-reject
-    verdicts a human later overturned, i.e. judged the reject too strict --
-    must reach this rate before
-    :func:`athenaeum.auto_apply_proposals.run_auto_apply_proposal_detection`
-    drafts a proposal to widen the corresponding
-    :func:`athenaeum.resolutions.resolve_auto_apply_threshold_for` floor.
-    Clamped to ``[0.0, 1.0]`` -- this is a rate, not a count.
-    """
-    return _resolve_nested_rate(
-        config,
-        env_var="ATHENAEUM_AUTO_APPLY_PROPOSALS_DISAGREEMENT_TRIGGER",
-        section="librarian",
-        subsection="auto_apply_proposals",
-        yaml_key="disagreement_trigger",
-        default=0.2,
-    )
-
-
 def resolve_auto_apply_proposals_widen_step(config: dict[str, Any] | None) -> float:
     """``librarian.auto_apply_proposals.widen_step`` (default 0.05).
 
     Issue athenaeum#2018 (athenaeum#719 Plan step 6): how far a single
     auto-apply-threshold proposal widens (LOWERS) the resolver action's
     current :func:`athenaeum.resolutions.resolve_auto_apply_threshold_for`
-    floor when :func:`resolve_auto_apply_proposals_disagreement_trigger`'s
-    rate is crossed. Deliberately small and additive, never multiplicative:
-    a single approved proposal moves the floor one conservative step, not
-    all the way to the disagreement rate itself -- the next detection pass
-    proposes the next step if the signal persists. Clamped to ``[0.0,
-    1.0]``.
+    floor. Deliberately small and additive, never multiplicative: a single
+    approved proposal moves the floor one conservative step, and the next
+    detection pass proposes the next step if the evidence still supports it.
+    Clamped to ``[0.0, 1.0]``.
     """
     return _resolve_nested_rate(
         config,
@@ -777,6 +753,60 @@ def resolve_auto_apply_proposals_widen_step(config: dict[str, Any] | None) -> fl
         subsection="auto_apply_proposals",
         yaml_key="widen_step",
         default=0.05,
+    )
+
+
+def resolve_auto_apply_proposals_max_overturn_rate(config: dict[str, Any] | None) -> float:
+    """``librarian.auto_apply_proposals.max_overturn_rate`` (default 0.05).
+
+    The highest share of a resolver action's reviewed verdicts that may be
+    overturned for a proposal to lower that action's auto-apply floor. Env
+    ``ATHENAEUM_AUTO_APPLY_PROPOSALS_MAX_OVERTURN_RATE`` > yaml > default.
+    Clamped to ``[0.0, 1.0]``.
+    """
+    return _resolve_nested_rate(
+        config,
+        env_var="ATHENAEUM_AUTO_APPLY_PROPOSALS_MAX_OVERTURN_RATE",
+        section="librarian",
+        subsection="auto_apply_proposals",
+        yaml_key="max_overturn_rate",
+        default=0.05,
+    )
+
+
+def resolve_auto_apply_proposals_min_reviewed(config: dict[str, Any] | None) -> int:
+    """``librarian.auto_apply_proposals.min_reviewed`` (default 20).
+
+    How many of a resolver action's verdicts from the evidence period must be
+    reviewed before a proposal is drafted for it (athenaeum#4376). Env
+    ``ATHENAEUM_AUTO_APPLY_PROPOSALS_MIN_REVIEWED`` > yaml > default. A value
+    that is not a positive integer is ignored.
+    """
+    return _resolve_corrections_int(
+        config,
+        "ATHENAEUM_AUTO_APPLY_PROPOSALS_MIN_REVIEWED",
+        "librarian",
+        "auto_apply_proposals",
+        "min_reviewed",
+        20,
+    )
+
+
+def resolve_auto_apply_proposals_evidence_days(config: dict[str, Any] | None) -> int:
+    """``librarian.auto_apply_proposals.evidence_days`` (default 90).
+
+    Only a resolver action's verdicts sampled in this many past days are
+    evidence for a proposal (athenaeum#4376). Env
+    ``ATHENAEUM_AUTO_APPLY_PROPOSALS_EVIDENCE_DAYS`` > yaml > default. A value
+    that is not a positive integer is ignored.
+    """
+    return _resolve_corrections_int(
+        config,
+        "ATHENAEUM_AUTO_APPLY_PROPOSALS_EVIDENCE_DAYS",
+        "librarian",
+        "auto_apply_proposals",
+        "evidence_days",
+        90,
     )
 
 

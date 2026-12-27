@@ -28,6 +28,7 @@ Acceptance criteria under test (class -> AC):
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -1925,55 +1926,35 @@ class TestApplyProposedRule:
 # Ratchet guard 1, wired)
 # ---------------------------------------------------------------------------
 
-#: Same disagreement trigger/widen step `_seed_auto_apply_threshold_pending`
-#: below relies on -- so a proposal seeded here is guaranteed drafted.
-_RATCHET_AUTO_APPLY_CONFIG = {
-    "librarian": {
-        "audit_sample_rate_t1_rejects": 1.0,
-        "audit_sample_rate_t2_approvals": 1.0,
-        "auto_apply_proposals": {
-            "disagreement_trigger": 0.2,
-            "widen_step": 0.05,
-        },
-    }
-}
-
-
 def _seed_auto_apply_threshold_pending(store: Any) -> str:
     """Seed one pending ``auto-apply-threshold`` widen proposal; return its
-    id (same calibration-sample-then-review dance that makes
-    ``run_auto_apply_proposal_detection`` draft a real widen proposal).
+    id, drafted from one confirmed resolver-action audit row.
     """
     from athenaeum.auto_apply_proposals import (
+        RESOLVER_ACTION_TIER_NAME,
         list_pending_auto_apply_threshold_proposals,
         run_auto_apply_proposal_detection,
     )
-    from athenaeum.calibration import (
-        read_calibration_ledger,
-        record_audit_review,
-        sample_tier_decision,
-    )
+    from athenaeum.calibration import default_calibration_ledger_path, record_audit_review
+    from athenaeum.clock import now_iso
 
-    for idx in range(4):
-        human_verdict = "approve" if idx < 3 else "reject"
-        proposal_id = f"prop-{idx}"
-        sample_tier_decision(
-            store,
-            tier="T1",
-            verdict="reject",
-            proposal_id=proposal_id,
-            reason="test",
-            config=_RATCHET_AUTO_APPLY_CONFIG,
-        )
-        audit_id = next(
-            r["id"]
-            for r in read_calibration_ledger(store)
-            if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
-        )
-        record_audit_review(store, audit_id=audit_id, human_verdict=human_verdict)
+    path = default_calibration_ledger_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "kind": "audit",
+        "id": "resolver-1",
+        "created_at": now_iso(),
+        "tier": RESOLVER_ACTION_TIER_NAME,
+        "verdict": "not_a_conflict",
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    record_audit_review(store, audit_id="resolver-1", human_verdict="not_a_conflict")
 
     run_auto_apply_proposal_detection(
-        ["not_a_conflict"], store=store, config=_RATCHET_AUTO_APPLY_CONFIG
+        ["not_a_conflict"],
+        store=store,
+        config={"librarian": {"auto_apply_proposals": {"min_reviewed": 1}}},
     )
     return list_pending_auto_apply_threshold_proposals(store)[0]["id"]
 
@@ -2033,6 +2014,37 @@ class TestRatchetGuardEffortBudgetBreach:
         assert (
             list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == pending_before
         )
+
+    def test_approving_a_withdrawn_id_is_refused(
+        self, wiki_root: Path, raw_root: Path
+    ) -> None:
+        from athenaeum.auto_apply_proposals import (
+            default_auto_apply_proposals_ledger_path,
+            read_auto_apply_proposals_ledger,
+            withdraw_old_rule_proposals,
+        )
+
+        store = _wiki_store(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(store)
+        shown = _shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id)
+        path = default_auto_apply_proposals_ledger_path(store)
+        path.write_text(path.read_text().replace('"evidence_rule": 2', '"evidence_rule": 1'))
+        assert withdraw_old_rule_proposals(store) == [item_id]
+
+        write_decision_answer(
+            _raw_store(raw_root),
+            decision_id=item_id,
+            decision_type="auto-apply-threshold",
+            shown_fingerprint=shown,
+            verdict="approve",
+        )
+        report = apply_decision_answers(store)
+
+        assert report.applied == 0
+        assert [r["kind"] for r in read_auto_apply_proposals_ledger(store)] == [
+            "proposal",
+            "withdraw",
+        ]
 
     def test_approve_not_in_breach_still_applies(
         self, wiki_root: Path, raw_root: Path

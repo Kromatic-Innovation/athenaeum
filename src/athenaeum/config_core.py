@@ -229,6 +229,13 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "claim corroborates. Delete this key; who may act is decided by the "
         "`access:` policy, see docs/guides/access-migration.md"
     ),
+    "librarian.auto_apply_proposals.disagreement_trigger": (
+        "removed in athenaeum#4376; it was compared with the merge screen's "
+        "overturn rate, which says nothing about a resolver action. "
+        "`librarian.auto_apply_proposals.max_overturn_rate` (default 0.05) is "
+        "the highest overturned share of an action's own reviewed verdicts "
+        "that still allows a proposal; do not copy the old value into it"
+    ),
 }
 
 # The release that removed each key of :data:`_REMOVED_CONFIG_KEYS`. A notice
@@ -244,6 +251,7 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "serve.audience": "0.36.0",
     "librarian.writer_identity_enforced": "0.36.0",
     "librarian.authority_grant_implications": "0.36.0",
+    "librarian.auto_apply_proposals.disagreement_trigger": "0.38.0",
 }
 
 # Removed keys whose notice never expires: a stale copy of each one silently
@@ -314,6 +322,10 @@ _REMOVED_ENV_VARS: dict[str, str] = {
         "removed in athenaeum#3305; self-declared identity never confers "
         "authority now, so there is nothing left to switch on; see "
         "docs/guides/access-migration.md"
+    ),
+    "ATHENAEUM_AUTO_APPLY_PROPOSALS_DISAGREEMENT_TRIGGER": (
+        "removed in athenaeum#4376; see "
+        "`librarian.auto_apply_proposals.max_overturn_rate`"
     ),
 }
 
