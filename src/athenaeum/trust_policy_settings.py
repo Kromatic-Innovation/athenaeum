@@ -73,25 +73,18 @@ def resolve_trust_policy_provider(config: Mapping[str, Any] | None) -> str:
 def resolve_trust_policy_mode(config: Mapping[str, Any] | None) -> str:
     """Resolve ``trust_policy.mode``: what athenaeum does with a policy's answers.
 
-    ``shadow``, the default, is the only value this version accepts for a named
-    policy: athenaeum's own rules decide. ``active``, and any value that is not
-    known, raise ``ValueError``. This version does not ask a policy yet, so it
-    refuses ``active`` instead of ignoring it.
+    ``shadow``, the default: the policy is asked and athenaeum's own rules
+    decide. ``active``: the policy's answers decide. Any other value raises
+    ``ValueError``.
 
     The key is not read when the provider is ``builtin``.
     """
     if resolve_trust_policy_provider(config) == BUILTIN_TRUST_POLICY:
         return DEFAULT_TRUST_POLICY_MODE
     mode = _trust_policy_section(config).get("mode", DEFAULT_TRUST_POLICY_MODE)
-    if mode == "active":
-        raise ValueError(
-            "trust_policy.mode 'active' is not accepted: this version of athenaeum does "
-            "not ask a trust policy yet, so an active policy would decide nothing. "
-            "'mode: shadow' is accepted"
-        )
-    if mode != "shadow":
+    if mode not in ("shadow", "active"):
         raise ValueError(f"trust_policy.mode must be 'shadow' or 'active', not {mode!r}")
-    return "shadow"
+    return str(mode)
 
 
 def resolve_trust_policy_options(config: Mapping[str, Any] | None) -> dict[str, Any]:

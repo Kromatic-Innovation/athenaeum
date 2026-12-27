@@ -95,8 +95,8 @@ class TestInterface:
         assert tp.COMPARISON_RELATIONS is COMPARISON_RELATIONS
         assert all(hasattr(tp.TrustPolicy, name) for name in tp.POLICY_METHODS)
 
-    def test_no_question_is_asked_yet(self) -> None:
-        assert tp.ASKED_QUESTIONS == ()
+    def test_only_compare_is_asked(self) -> None:
+        assert tp.ASKED_QUESTIONS == ("compare",)
 
 
 class TestBuiltin:
@@ -225,7 +225,6 @@ class TestLoadRefusals:
             (_config(mode=None), "trust_policy.mode must be", None),
             (_config(mode=True), "trust_policy.mode must be", None),
             (_config(options=["x"]), "trust_policy.options", "shadow"),
-            (_config(mode="active"), "trust_policy.mode 'active'", "active"),
         ],
     )
     def test_configuration_at_fault(
@@ -277,10 +276,11 @@ class TestLoadRefusals:
 
 
 class TestMode:
-    def test_active_is_refused_wherever_it_is_read(self) -> None:
-        with pytest.raises(ValueError, match="does not ask a trust policy yet") as caught:
-            resolve_trust_policy_mode(_config(mode="active"))
-        assert "'mode: shadow' is accepted" in str(caught.value)
+    def test_active_is_accepted_and_loads(self, install: Install) -> None:
+        install(_FakeEntryPoint("acme", lambda options: _Policy()))
+        assert resolve_trust_policy_mode(_config(mode="active")) == "active"
+        loaded = tp.load_trust_policy(_config(mode="active"))
+        assert loaded is not None and loaded.mode == "active"
 
     def test_an_unknown_value_is_refused(self) -> None:
         with pytest.raises(ValueError, match="'shadow' or 'active', not 'loud'"):

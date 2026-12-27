@@ -6,9 +6,10 @@ decide? athenaeum's own rules (the source ladder, and any configured
 `librarian.source_trust_edges`) are the **built-in policy**. You can install
 another policy as a Python package and select it by name.
 
-> **This version asks no question yet.** You can write, install, select and check
-> a policy, and no decision changes. `mode: active` is refused until athenaeum
-> asks one.
+> **This version asks one question, `compare`,** when a
+> [field correction](../modules/corrections.md) meets an existing value. See
+> [When `compare` is asked](#when-compare-is-asked). `recall_notes` and
+> `suggest_answerers` are not asked yet.
 
 The examples on this page come from one policy, **field stewards**: a table that
 says which source, and which person, is responsible for a field. Finance is
@@ -169,19 +170,79 @@ trust_policy:
 
 ### Shadow and active
 
-- **`shadow`**: athenaeum's own rules decide, and the policy's answers change
-  nothing.
+- **`shadow`**: athenaeum asks and ignores the answer. athenaeum's own rules
+  decide.
 - **`active`**: the policy's answers decide.
-
-This version asks no question in either mode. It accepts `shadow` and refuses
-`active`, rather than ignoring it: a run with `mode: active` stops before the
-corrections phase writes anything.
 
 The model-based resolver, which proposes a winner when two pages contradict each
 other, still reads `librarian.source_trust_edges` from the configuration whichever
 policy is selected.
 
+## When `compare` is asked
+
+The corrections applier compares two sources in two places, and asks there:
+
+1. a correction that changes an existing value (`set`);
+2. a correction that removes a value from a list (`remove`).
+
+athenaeum reaches its own decision first (configured edges, then the source
+ladder), puts it in `engine_outcome`, and then asks. The policy is **not** asked
+when:
+
+- the provider is `builtin`, or there is no `trust_policy` section;
+- the correction changes nothing: the value is identical, already present or
+  already absent;
+- the field has no existing value, or a value is being added to a list;
+- the field is a one-way (`monotone`) flag;
+- a person has already ruled on the correction, as when an escalated one is
+  approved;
+- a rule compiled the correction and the existing value came from a person
+  (`user:` or `witnessed:`);
+- the record was refused before any comparison, for example by the field or
+  writer allowlist.
+
+## What each answer does
+
+In `active` mode:
+
+| Answer | `set` | `remove` |
+|---|---|---|
+| `outranks` | applied | applied |
+| `outranked` | deferred | deferred |
+| `incomparable` | a person is asked | a person is asked |
+| `equal` | athenaeum's date tie-break | applied |
+| `None`, or no `compare` method | athenaeum's own decision | athenaeum's own decision |
+
+The result's reason is then `trust policy: <your reason>`. A person who is asked
+finds it on the `Reason:` line in `_pending_questions.md`. The per-run escalation
+cap (`librarian.corrections.max_escalations_per_run`) applies as usual.
+
+## When a call fails
+
+A call fails when it raises, returns an invalid answer (a `relation` that is not
+one of the four, or a `reason` that is not text), or takes longer than 2 seconds.
+
+- In `active` mode, if athenaeum would have applied the correction, a person is
+  asked instead, with the reason `trust policy failed: <error type>`. A failed
+  policy gave no comparison, and sources that cannot be compared are never
+  silently decided. Otherwise athenaeum's own decision stands.
+- In `shadow` mode the failure is logged and counted, and nothing else changes.
+
+`compare` should be local work, with no network or model call. Each call runs on
+its own thread. athenaeum cannot stop a late one, so it drops the answer. While
+that call still runs, no new one starts, and each comparison counts as failed.
+After three late calls in one run, the policy is not asked again in that run.
+
+The run's correction summary counts the calls made (`asked`), the comparisons
+that got no usable answer (`failed`) and the calls that were late (`late`).
+
 ## When a policy cannot be loaded
+
+The policy is loaded once per run, before the corrections phase writes anything.
+If it cannot be loaded and `mode` is `shadow` or absent, the run logs one warning
+and uses athenaeum's own rules. Any other refusal stops the phase before any
+write: a refusal under `mode: active`, a `mode` athenaeum does not know, or a
+`trust_policy` value that is not a mapping.
 
 `athenaeum doctor` has a `trust_policy` row. For a policy that loads, it gives the
 name, the mode, the interface version, the methods the policy implements and the
@@ -190,7 +251,6 @@ factory, but asks nothing. The row fails, and says what to change, when:
 
 - `trust_policy` is not a mapping, or `provider` is not a non-empty string;
 - `mode` is neither `shadow` nor `active`, or `options` is not a mapping;
-- `mode` is `active` (in this version);
 - no installed package declares the name. The message lists the names that are
   installed;
 - the package cannot be imported, or its factory raises. The message gives the

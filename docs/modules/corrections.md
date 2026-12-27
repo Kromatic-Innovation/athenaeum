@@ -14,6 +14,10 @@ becoming a wiki writer itself.
 Corrections are batched. Each record names a target, an op, a field, a value, an
 `observed_at`, and a source.
 
+When a correction changes a value, or removes one from a list, athenaeum's rules decide
+which source wins. A deployment's [trust policy](../extending/trust-policy.md) can be asked
+about that comparison too.
+
 ## What it reads
 
 - `librarian.corrections.fields` — **the armed-attribute allowlist**. The single surface
@@ -130,5 +134,5 @@ exceeds `max_escalations_per_run` carries its batch over rather than continuing.
 - Guides — [Daily operation](../guides/daily-operation.md) · [Answering decisions](../guides/decisions.md)
 - Modules — [intake](intake.md) · [conflicts](conflicts.md) · [shape](shape.md) · [sensitivity](sensitivity.md)
 - Design — [field corrections](../design/field-corrections.md) · [conflict resolution](../design/conflict-resolution.md) · [provenance shape](../design/provenance-shape.md)
-- Extending — [adapter contract](../extending/adapter-contract.md) · [source handles](../extending/source-handles.md)
+- Extending — [adapter contract](../extending/adapter-contract.md) · [source handles](../extending/source-handles.md) · [trust policy](../extending/trust-policy.md)
 - Reference — [configuration](../reference/configuration.md)
