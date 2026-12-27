@@ -66,20 +66,23 @@ mcp = [
     # builds its `mcp.server.lowlevel.Server` with the 2.x `on_list_tools` /
     # `on_call_tool` constructor callbacks. The `mcp` pin stays DECLARED (the
     # bridge imports `mcp` directly, so it is a real first-order dependency,
-    # not merely a fastmcp transitive) but its bound is now a FLOOR of 2.0
+    # not merely a fastmcp transitive) but its bound is now a 2.x FLOOR
     # rather than athenaeum#1953's `<2.0` ceiling: the 2.x registration
     # surface does not exist on `mcp` 1.x, so a resolver that picked fastmcp
     # 3.x -- which declares `mcp<2.0` -- would break the bridge in the other
     # direction. `<3.0` matches what fastmcp-slim 4.x itself declares.
-    # The `fastmcp` FLOOR is 4.0.0, the oldest release CI exercises (the
-    # `floors` job in ci.yml). It is NOT 3.4.3 even though 3.4.3 is the first
-    # release whose `FastMCP.run_http_async` accepts `host_origin_protection`
-    # (athenaeum#2605): `fastmcp-slim` 3.4.3 declares `mcp<2.0`, which no
-    # resolver can satisfy together with the `mcp>=2.0` pin below, so 3.4.3
-    # could not be installed alongside this package's `mcp` requirement.
-    # 4.0.0 (declares `mcp>=2.0`) is the oldest release that can be. `requirements-ci.txt` pins 4.1.2.
-    "fastmcp>=4.0.0,<5.0",
-    "mcp>=2.0,<3.0",
+    # The `mcp` FLOOR is 2.2.0: 2.0.0 to 2.1.1 have five published advisories
+    # (GHSA-84m7-p3x7-pcfv, GHSA-w4fh-qvv9-3v23, GHSA-qx49-fqc8-xw99,
+    # GHSA-5h93-6whr-6q8j, GHSA-rwrf-2pqf-9j8j), fixed in 2.2.0
+    # (athenaeum#4405).
+    # The `fastmcp` FLOOR is 4.1.0. 4.0.x installs and passes with `mcp`
+    # 2.2.0, but passes the SDK "no idle timeout", which turns off the
+    # idle-session cleanup that fixes GHSA-84m7-p3x7-pcfv; 4.1.0 is the first
+    # release that keeps the SDK's default. The 3.x releases are out either
+    # way: they declare `mcp<2.0`. CI's `floors` job installs both floors;
+    # `requirements-ci.txt` pins the newer versions the full suite runs on.
+    "fastmcp>=4.1.0,<5.0",
+    "mcp>=2.2.0,<3.0",
     # athenaeum#1954: cli_tool_bridge.py validates `tools/call` arguments
     # against the served input schema itself -- `mcp` 2.x dropped the pre-2.0
     # decorator's built-in `validate_input` and offers no stdio equivalent.
@@ -163,7 +166,8 @@ keychain = [
     "keyring>=25.0,<26",
 ]
 dev = [
-    "pytest>=8.0",
+    # 9.0.3 fixes PYSEC-2026-1845 (athenaeum#4405). Same floor in `bench`.
+    "pytest>=9.0.3",
     # athenaeum#2136: BOTH of these are imported DIRECTLY by the test suite and
     # were declared nowhere, so they arrived only as transitives of whatever the
     # resolver happened to pick. `httpx` is the one that broke: four test
@@ -196,10 +200,10 @@ dev = [
     "pytest-xdist>=3.5,<4",
     "ruff==0.17.6",
     # athenaeum#1954: kept identical to the `mcp` extra above -- see that
-    # block for why `mcp` stays declared, why its bound is a 2.0 floor, and
-    # why fastmcp's floor is 4.0.0.
-    "fastmcp>=4.0.0,<5.0",
-    "mcp>=2.0,<3.0",
+    # block for why `mcp` stays declared, why its floor is 2.2.0, and why
+    # fastmcp's floor is 4.1.0.
+    "fastmcp>=4.1.0,<5.0",
+    "mcp>=2.2.0,<3.0",
     # athenaeum#2384: both already ride in as fastmcp dependencies, and both
     # are TEST-only -- `src/` imports neither. Declared because
     # `scripts/check_declared_imports.py` (correctly) refuses an import whose
@@ -249,7 +253,7 @@ bench = [
     # NOT include it so CI's default `pytest` invocation doesn't slow
     # down — the benchmark module is ignored by default via
     # `[tool.pytest.ini_options].addopts` below.
-    "pytest>=8.0",
+    "pytest>=9.0.3",
     "pytest-benchmark>=4.0,<6.0",
 ]
 
