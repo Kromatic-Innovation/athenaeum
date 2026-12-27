@@ -6,19 +6,23 @@ taken back, and a file that is not where it was is usually not gone: a volume is
 away, a folder is half synced, a page was renamed. So nothing is called gone
 until the same absence has been seen on two passes at least
 :data:`SIGHTING_HOURS` apart while every place it could be still holds nearly
-everything it held the first time. Anything that cannot be seen clearly is
-unknown, which never counts.
+everything it held the first time, and nearly the most it has ever held
+(athenaeum#4304). Anything that cannot be seen clearly is unknown, which never
+counts.
 
-The first sighting is written into the held line of the answer itself.
+The first sighting is written into the held line of the answer itself. The most
+files each place has held is kept per machine, in the cache folder; a place that
+was already half synced when it was first counted looks like a small one.
 
 Layering: L3; imports storage, models, the settings and the store boundary.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -40,8 +44,11 @@ log = logging.getLogger(__name__)
 SIGHTING_HOURS = 24
 #: A first sighting older than this comes from a wrong clock, and is taken again.
 _STALE_SIGHTING = timedelta(days=365)
-#: The share of the files a place held at the first sighting it must still hold.
+#: The share of the files a place held, at the first sighting and at its fullest,
+#: that it must still hold.
 KEPT_SHARE = 0.9
+#: A place that stays below that share of its fullest this long really shrank.
+SHRUNK_AFTER = timedelta(days=30)
 
 _SIGHTING_RE = re.compile(r"seen missing since (?P<since>\S+) \(files (?P<counts>[^)]*)\)")
 _UID_SLUG_RE = re.compile(r"^(?P<uid>[0-9a-f]{6,})-(?P<rest>.+)$")
@@ -51,6 +58,98 @@ _RAW_UID_RE = re.compile(r"^uid:[ \t]*['\"]?(?P<uid>[^'\"\s#]+)", re.MULTILINE)
 # Where the engine's own notes go: they grow, so they say nothing about loss.
 _ENGINE_FOLDERS = ("answers/", "question-answers/")
 _UNREADABLE = (storage.BackendKeyError, local.LocalRefusal, OSError, UnicodeDecodeError)
+
+
+class _FullestCounts:
+    """The most files each place has held, kept between passes (athenaeum#4304).
+
+    One record per folder: ``largest``; while the folder is short of it,
+    ``lower``, the count it is short at, and ``since``, when that began; and
+    ``settled``, when a lower count last became the largest. A record that cannot
+    be read or saved only means that less is remembered.
+    """
+
+    def __init__(self, raw: Path, cache_dir: Path | None) -> None:
+        home = str(local.probe(raw.parent).resolved)
+        key = hashlib.sha256(home.encode("utf-8")).hexdigest()[:16]
+        self._state = local.state("place_counts", key=key, cache_dir=cache_dir)
+        self._records: dict[str, dict[str, Any]] | None = None
+        self._changed = False
+
+    def _all(self) -> dict[str, dict[str, Any]]:
+        if self._records is None:
+            value: Any = None
+            try:
+                stored = self._state.get()
+                value = stored.value if stored is not None else {}
+            except (OSError, ValueError, RecursionError, local.LocalRefusal) as exc:
+                log.warning("answers: the file counts cannot be read: %s", type(exc).__name__)
+            self._records = {
+                place: record
+                for place, record in (value.items() if isinstance(value, dict) else ())
+                if isinstance(record, dict) and type(record.get("largest")) is int
+            }
+        return self._records
+
+    def largest(self, place: Path) -> int:
+        """The most files *place* has held, or ``0`` when it was never counted."""
+        record = self._all().get(str(place))
+        return record["largest"] if record else 0
+
+    def note(self, place: Path, count: int, now: str) -> None:
+        """Take in that *place* holds *count* files at *now*."""
+        old = self._all().get(str(place), {"largest": count})
+        new = {k: v for k, v in old.items() if k in ("largest", "settled")}
+        if count < KEPT_SHARE * old["largest"]:
+            lower, began = old.get("lower"), _when(str(old.get("since")))
+            age = _age(now, began)
+            # It starts again when files keep arriving, not when more are lost:
+            # a folder still filling up has not settled, one that empties and
+            # fills (raw/ does) must not be waited for without end.
+            if (
+                type(lower) is not int
+                or age is None
+                or not timedelta(0) <= age <= _STALE_SIGHTING
+                or lower < KEPT_SHARE * count
+            ):
+                new.update(lower=count, since=now)
+            elif age < SHRUNK_AFTER:
+                new.update(lower=lower, since=old["since"])
+            else:
+                new = {"largest": max(lower, count), "settled": now}
+                if count < KEPT_SHARE * new["largest"]:
+                    new.update(lower=count, since=now)
+        else:
+            new["largest"] = max(old["largest"], count)
+        self._put(place, new)
+
+    def raise_to(self, place: Path, count: int, seen: str) -> None:
+        """Take in that *place* held *count* files at *seen*, an earlier time.
+
+        Not when a lower count has become its largest since then.
+        """
+        old = self._all().get(str(place), {"largest": 0})
+        settled = _when(str(old.get("settled")))
+        age = _age(seen, settled)
+        if count > old["largest"] and (settled is None or (age is not None and age > timedelta(0))):
+            self._put(place, {**old, "largest": count})
+
+    def _put(self, place: Path, record: dict[str, Any]) -> None:
+        records = self._all()
+        if records.get(str(place)) != record:
+            records[str(place)] = record
+            self._changed = True
+
+    def save(self) -> None:
+        """Write what changed. Only a pass that holds the run lock calls this."""
+        if not self._changed:
+            return
+        try:
+            self._state.put(self._all(), expect=local.ANY)
+        except (OSError, ValueError, local.LocalRefusal) as exc:
+            log.warning("answers: the file counts cannot be saved: %s", type(exc).__name__)
+            return
+        self._changed = False
 
 
 class Places:
@@ -106,8 +205,45 @@ class Places:
         self._records: tuple[set[str], str] | None = None
         self._roots = roots
         self._files: dict[str, list[str]] = {}
+        self._unlisted: set[str] = set()
         self._counted: dict[str, list[str]] = {}
         self._pages: tuple[dict[str, set[Path]], dict[str, set[Path]], str] | None = None
+        self._fullest = _FullestCounts(raw, cache_dir)
+
+    def note_counts(self, now: str) -> None:
+        """Remember how many files each place holds (athenaeum#4304).
+
+        Every pass that may close something calls this first, whether or not
+        anything is missing: only a place once seen full can be seen half synced.
+        What was listed is dropped, so a later look sees what the pass wrote.
+        """
+        self._note(self._roots, now)
+        self._files.clear()
+        self._counted.clear()
+
+    def _note(self, names: Iterable[str], now: str) -> None:
+        """Remember how many files the places called *names* hold, if they can be listed."""
+        for name in names:
+            root = self._roots[name]
+            try:
+                count = len(self.files(name)) if _listable(root) else None
+            except (*_UNREADABLE, storage.AccessDenied) as exc:
+                log.warning("answers: %s not counted: %s", name, type(exc).__name__)
+                continue
+            if count is not None and name not in self._unlisted:
+                self._fullest.note(root, count, now)
+        self._fullest.save()
+
+    def learn_from(self, raw_block: str) -> None:
+        """Take in the counts of the first sighting written in *raw_block*.
+
+        It may be older than the kept counts, or come from another machine.
+        """
+        if seen := _sighting_in(raw_block):
+            for name, count in _counts_in(seen).items():
+                if name in self._roots:
+                    self._fullest.raise_to(self._roots[name], count, seen.group("since"))
+            self._fullest.save()
 
     def every_file(self, name: str) -> list[str]:
         """The relative paths of every file under the place called *name*."""
@@ -123,6 +259,7 @@ class Places:
                 except OSError:
                     # A folder under it cannot be listed, so nothing is missing.
                     self._away.append((name, f"part of {name}"))
+                    self._unlisted.add(name)
             self._files[name] = found
         return self._files[name]
 
@@ -154,7 +291,17 @@ class Places:
         if away := [said for place, said in self._away if place in wanted]:
             return f"{', '.join(away)} cannot be read"
         needed = "wiki" if pages else "raw"
-        return "" if self.files(needed) else f"{needed} is empty"
+        if not self.files(needed):
+            return f"{needed} is empty"
+        for name in wanted:
+            fullest = self._fullest.largest(self._roots[name])
+            if len(self.files(name)) < KEPT_SHARE * fullest:
+                return (
+                    f"{name} holds less than {KEPT_SHARE:.0%} of the {fullest} files it has "
+                    f"held, and may be half synced; after {SHRUNK_AFTER.days} days like that "
+                    "it counts as whole"
+                )
+        return ""
 
     def note_state(self, refs: list[str], roots: list[Path]) -> str:
         """``""`` when every ref is absent everywhere, else why it may not be."""
@@ -331,20 +478,20 @@ class Places:
         asked within a day of the first sighting, when nothing could close yet.
         *reason* is written into the held line, or says why it is now called gone.
         """
-        held = [line for line in raw_block.splitlines() if line.startswith("**Write-back**: held")]
-        seen = _SIGHTING_RE.search("\n".join(held))
-        since = _when(seen.group("since")) if seen else None
-        age = _when(now) - since if since is not None else None  # type: ignore[operator]
+        seen = _sighting_in(raw_block)
+        age = _age(now, _when(seen.group("since"))) if seen else None
         if age is not None and age > _STALE_SIGHTING:
             seen = age = None
         if seen and age is not None and age < timedelta(hours=SIGHTING_HOURS):
             return False, _waiting(what, seen.group("since"), seen.group("counts"))
+        self.learn_from(raw_block)
+        self._note(self._places_of(pages), now)
         if why := unclear():
             return False, f"cannot tell whether {what} is gone: {why}"
         counts = {name: len(self.files(name)) for name in self._places_of(pages)}
         if seen and age is not None:
-            first = dict(part.split("=") for part in seen.group("counts").split(","))
-            if all(counts.get(n, 0) >= KEPT_SHARE * int(c) for n, c in first.items()):
+            first = _counts_in(seen)
+            if first and all(counts.get(n, 0) >= KEPT_SHARE * c for n, c in first.items()):
                 return True, f"{what} has been missing since {seen.group('since')}"
         said = ",".join(f"{name}={count}" for name, count in counts.items())
         return False, _waiting(what, now, said)
@@ -355,6 +502,31 @@ def _waiting(what: str, since: str, counts: str) -> str:
         f"{what} is not found; seen missing since {since} (files {counts}); closed if "
         f"still missing after {SIGHTING_HOURS} hours"
     )
+
+
+def _sighting_in(raw_block: str) -> re.Match[str] | None:
+    """The first sighting written in the held line of *raw_block*."""
+    held = [line for line in raw_block.splitlines() if line.startswith("**Write-back**: held")]
+    return _SIGHTING_RE.search("\n".join(held))
+
+
+def _counts_in(seen: re.Match[str]) -> dict[str, int]:
+    """The file counts a sighting names; ``{}`` when they are not as written."""
+    counts = {}
+    for part in seen.group("counts").split(","):
+        name, _, count = part.partition("=")
+        if not (count.isascii() and count.isdigit()):
+            return {}
+        counts[name] = int(count)
+    return counts
+
+
+def _age(now: str, since: datetime | None) -> timedelta | None:
+    """How long before *now* *since* was; ``None`` when either is no time."""
+    at = _when(now)
+    if at is None or since is None or (at.tzinfo is None) != (since.tzinfo is None):
+        return None
+    return at - since
 
 
 def _when(stamp: str) -> datetime | None:

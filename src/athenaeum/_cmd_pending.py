@@ -764,6 +764,7 @@ def run_answer_pass(
         ingest_answers,
         parsing_each_block_once,
     )
+    from athenaeum.clock import now_iso
     from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
     from athenaeum.decision_answers import (
         answer_file_names,
@@ -780,6 +781,7 @@ def run_answer_pass(
     places = Places(
         store, cfg, raw=target / "raw", wiki=target / "wiki", cache_dir=cache_dir
     )
+    places.note_counts(now_iso())
     # athenaeum#4164, athenaeum#4242: the classes are read once, and each block parsed once.
     with deciding_enforced_classes_once(), parsing_each_block_once(), one_pass():
         progress.phase("decision answers")

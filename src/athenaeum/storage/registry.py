@@ -2465,6 +2465,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="place-counts",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind place_counts (athenaeum#4304): the most files each "
+        "folder of a store has held and since when it holds fewer; folder paths and "
+        "counts, no page name and no content",
+        face="local",
+        kind="place_counts",
+        anchor="cache",
+        path="place-counts-{key}.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-decision-head",
         persistence_class="operational",
         operational_scope="machine-local",
