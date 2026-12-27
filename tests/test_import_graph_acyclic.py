@@ -28,9 +28,10 @@ The three residual SCCs that athenaeum#545 left in place ({answers, contradictio
 resolutions, tiers}, {calibration, merge, pending_merges, reasoning_tiers}, and
 {drain, librarian, status}) were dissolved in issue athenaeum#640, so the full-graph SCC
 was then EMPTY. Counting constant ``import_module`` calls as edges (athenaeum#3230)
-made two real cycles visible that the earlier scan could not see: each is
-closed by an ``import_module`` call taken to keep a module-scope cycle out of
-the graph. :data:`ALLOWED_SCCS` pins those two. The baseline only shrinks: any
+made two real cycles visible that the earlier scan could not see. The one through
+``librarian`` was dissolved in athenaeum#3330; the other is closed by
+``import_module`` calls taken to keep a module-scope cycle out of the graph, and
+:data:`ALLOWED_SCCS` pins it. The baseline only shrinks: any
 SCC outside it fails, and a baseline entry that no longer matches a real SCC
 exactly fails too, so a cycle that gets smaller or goes away is written down.
 """
@@ -56,19 +57,18 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 #   * {librarian, drain, status} — build_advisory (the ETA advisor) moved
 #     drain -> drain_advisor, dropping the librarian/status -> drain back-edges.
 #
-# The two entries below are the cycles that became visible when athenaeum#3230
-# started counting constant ``import_module`` calls as edges. Both are closed by
-# such a call: ``storage`` and ``raw_screening`` resolve ``pii`` and
-# ``sensitivity_routing`` by name at call time, and ``librarian`` resolves
-# ``raise_retract`` the same way. Shrink-only: delete or narrow an entry when its
-# cycle shrinks; never add one. ``storage.routing`` is the old ``storage`` module
-# moved into the package (athenaeum#3232), so the first cycle names both nodes;
-# no import edge was added.
+# The entry below is a cycle that became visible when athenaeum#3230 started
+# counting constant ``import_module`` calls as edges. It is closed by such calls:
+# ``storage`` and ``raw_screening`` resolve ``pii`` and ``sensitivity_routing`` by
+# name at call time. A second one, {librarian, raise_retract, retire_pages}, went
+# away when ``rebuild_index`` moved to ``wiki_index`` (athenaeum#3330). Shrink-only:
+# delete or narrow an entry when its cycle shrinks; never add one.
+# ``storage.routing`` is the old ``storage`` module moved into the package
+# (athenaeum#3232), so the cycle names both nodes; no import edge was added.
 ALLOWED_SCCS: list[frozenset[str]] = [
     frozenset(
         {"pii", "raw_screening", "sensitivity_routing", "storage", "storage.routing"}
     ),
-    frozenset({"librarian", "raise_retract", "retire_pages"}),
 ]
 
 
@@ -477,9 +477,9 @@ def _multi_node_sccs(graph: dict[str, set[str]]) -> list[frozenset[str]]:
 def test_no_import_scc_outside_allowed_baseline() -> None:
     """Every cyclic SCC must fit within the pinned, documented baseline.
 
-    :data:`ALLOWED_SCCS` holds the two cycles that are closed by a constant
-    ``import_module`` call (athenaeum#3230). Any other multi-node SCC, or one of
-    those two growing, is a violation. Pre-athenaeum#545 the full graph had a
+    :data:`ALLOWED_SCCS` holds the cycle that is closed by constant ``import_module``
+    calls (athenaeum#3230). Any other multi-node SCC, or that one growing, is a
+    violation. Pre-athenaeum#545 the full graph had a
     14-node SCC spanning the named-8 hub modules plus answers/calibration/
     contradictions/drain/reasoning_tiers/resolutions; athenaeum#545 shrank it to
     three residuals and athenaeum#640 removed those.

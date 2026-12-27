@@ -65,8 +65,10 @@ section was revised after its cut so that its summary names
 `athenaeum keys` and `athenaeum access log` among the added commands
 (athenaeum#4061); the 0.37.0 section was revised after its cut so that its
 summary names all eight exports whose signatures changed and says which
-`storage:` settings stop a command (athenaeum#4337). Earlier release sections
-are kept as cut.
+`storage:` settings stop a command (athenaeum#4337); the 0.38.0 section was
+revised after its cut so that step 1 of its Upgrading block names the `mcp`
+extra and says how to check the installed `mcp` and `fastmcp` versions
+(athenaeum#4428). Earlier release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -86,15 +88,90 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Changed
+
+- An answer to a question whose note is gone is no longer dropped when it says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`". Its text goes into intake as a new note, once, with whoever answered as its source, and `athenaeum ingest-answers` counts and names these answers. An answer that asks for nothing (`dismiss`, or `dismiss: <why>`) now creates no note even when the question stored text. See [When the note a question came from is gone](docs/guides/decisions.md#when-the-note-a-question-came-from-is-gone) (athenaeum#4416).
+
+### Added
+
+- `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
+
+### Fixed
+
+- A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
+
+## [0.38.0] - 2026-12-27
+
+**Summary.** 0.38.0 has two themes. You can install a trust policy: a small
+Python package that answers how two sources compare when a field correction
+meets an existing value (athenaeum#4176, athenaeum#4177). And the Claude Code
+plugin works when it is the only thing you installed: recall on each prompt,
+the index it needs, and a command that compiles your notes (athenaeum#4371,
+athenaeum#4372, athenaeum#4373, athenaeum#4374). It is a MINOR release because
+it adds a public interface (`athenaeum.trust_policy`), a plugin command
+(`/athenaeum:compile`) and settings (`trust_policy` and
+`librarian.rule_proposals.max_usd`), and removes one setting.
+
+For most users:
+
+- The trust policy changes nothing for a deployment that does not add a
+  `trust_policy` section: athenaeum's own rules decide, as before. With a
+  section, the default mode, `shadow`, asks the policy and ignores its answer;
+  only `mode: active` lets it decide. This version asks a policy one question,
+  `compare`. The other two in the interface are not asked yet.
+- Breaking for installs: the `mcp` extra needs `mcp>=2.2.0` and
+  `fastmcp>=4.1.0`, and the `dev` and `bench` extras need `pytest>=9.0.3`
+  (step 2). No command or flag is removed. `athenaeum.__all__` is
+  unchanged; `ingest` gains an optional `before_compile` argument.
+- Behaviour changes: `athenaeum serve --transport http` closes a session after
+  30 minutes without a request; the nightly run archives a merge question whose
+  pages are gone; `athenaeum doctor` fails when `wiki/` is a link, which `run`
+  already refused; and a compile with no Claude login or key no longer puts
+  notes on hold.
+- Security: this release is security-relevant for anyone who runs
+  `athenaeum serve`. The new `mcp` floor leaves out versions with five
+  published advisories. See `### Security`.
+
+It also ships one eval-harness change, which does not change behaviour.
+
 **Upgrading from 0.37.0**
 
-1. If you pin or constrain dependencies of the `mcp` extra, allow
+1. Upgrade with the extras you installed. For an install made with the `mcp`
+   extra, run `pip install -U 'athenaeum[mcp]'`: without the extra, pip leaves
+   an older `mcp` and `fastmcp` in place, with the advisories in
+   `### Security` still open. Check with `pip show mcp fastmcp`: `mcp` must be
+   2.2.0 or newer and `fastmcp` 4.1.0 or newer. With no extra, run
+   `pip install -U athenaeum`. If you installed with `uv tool`, run
+   `uv tool upgrade athenaeum`, which keeps your extras; check with
+   `uv pip list --python "$(uv tool dir)/athenaeum/bin/python"`. Then run
+   `athenaeum doctor`. Its new `wiki_folder` check fails if your `wiki/` is a
+   link: make it a real folder inside the knowledge root.
+2. If you pin or constrain dependencies of the `mcp` extra, allow
    `mcp>=2.2.0` and `fastmcp>=4.1.0`; for the `dev` or `bench` extra, allow
    `pytest>=9.0.3`. An install held below these floors no longer resolves
    (see `### Security`).
+3. If you run `athenaeum serve --transport http`, expect a client that made no
+   request for 30 minutes to start a new session.
+4. If your `athenaeum.yaml` sets
+   `librarian.auto_apply_proposals.disagreement_trigger`, delete it. It has no
+   effect and prints a notice.
+5. If you use the Claude Code plugin, update it, and if you also registered
+   the server or the hooks by hand, remove one of the two; `athenaeum doctor`
+   warns when both are there.
+6. If you copied `examples/claude-code/session-start-recall.sh` or
+   `rebuild-index.sh` and set `ATHENAEUM_CACHE_DIR`, copy them again: the old
+   copies ignore it.
+7. There is nothing to do for notes that an earlier version put on hold because
+   Claude was not logged in: the next run after you log in compiles them.
+
+### Removed
+
+- `librarian.auto_apply_proposals.disagreement_trigger`. Nothing reads it; a config that still sets it gets a notice. `### Fixed` says what replaces it (athenaeum#4376).
 
 ### Changed
 
+- `dedupe persons` marks a pair `HIGH` only when every word of one name is accounted for by the other, by the same word or by an initial; accents, titles and word order do not count. A pair whose names agree only in part, or where one page may name a second person or an organisation, is `REVIEW`, and so is one that shares only a name when it is one word or the pages' ids, employers or addresses differ. It is merged only when you set `approved: true` in the report. A pair with a shared id and no word in common is `WRONG_ID` and `--apply` never merges it. `--apply` checks every pair again on the pages as they are and leaves out one whose pages changed since the report. A page is no longer taken for the owner's because the owner confirmed or ruled on it (athenaeum#4427).
+- `dedupe persons --apply` stops with exit 1 before it writes anything when the store has no git history, or when a page of the report is not committed as it is now, because it deletes the absorbed pages. Commit first, or pass the new `--without-history` (athenaeum#4427).
 - The nightly run now archives a merge question when fewer than two of its
   source pages exist, instead of only logging a hint; it waits until the absence
   has been seen twice, a day apart. `decisions count` and `list` stop offering
@@ -115,10 +192,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The trust-policy interface: a deployment can install a policy that answers questions about sources as a Python package (entry-point group `athenaeum.trust_policies`), select it with the new `trust_policy` section (`provider`, `mode`, `options`), check it with `TrustPolicyConformanceTests`, and see it in a new `trust_policy` row of `athenaeum doctor`. The contract is in [Trust policy](docs/extending/trust-policy.md) (athenaeum#4176).
 - A selected trust policy is now asked `compare` when a field correction changes a value or removes one from a list: `trust_policy.mode: shadow` asks and ignores the answer, and `mode: active`, now accepted, lets the answer decide, sending a person anything the policy calls incomparable or fails on where athenaeum would have applied it. The built-in policy, the default, behaves as before. See [Trust policy](docs/extending/trust-policy.md) (athenaeum#4177).
 - An example trust policy, [field stewards](examples/field-stewards/README.md): a table says which source is responsible for a field, from which date, and whom to ask. It is a separate package that installs from its folder and implements all three methods. In shadow it can log each record where its answer would have changed athenaeum's decision, and `python -m field_stewards <log file>` prints a summary (athenaeum#4178).
-- `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
 
 ### Fixed
 
+- `dedupe persons --find` compares the fields listed under `dedupe.google_contact_keys`, each with the same field on other pages; it only compared `google_contact`. It names on stderr the `google_contact_*` fields it saw that are not listed, and leaves folded and retired pages out (athenaeum#4427).
+- `dedupe persons --apply` no longer loses what only the absorbed page said. Fields it had no rule for were dropped, `do_not_email` among them; they now move to the merged page, without the owner's addresses. `merged_from_differing` names each field whose value differed and the file that had it; the value stays in the store's history. A differing current job is also written in the body, and a title is no longer joined to the other page's company. Footnotes of the two pages no longer collide, which made a claim cite the other page's source. A do-not-email mark on the absorbed contact record is put on the merged page, links by file name follow the merge, and applying a report again finishes a run that was stopped (athenaeum#4427).
 - Plugin: if the server could not start in the first sessions, as when `uv` was installed after the plugin, the knowledge store was never set up and compiles ignored your Claude login. `init` now runs for a store that was never set up, also when its folder exists, and keeps the notes in it; a folder with your own files is left alone. No hook creates the folder (athenaeum#4373).
 - Plugin: with only the plugin installed, recall on each prompt never worked and the session-start hook built no index, both without a word. The hooks now run the pinned release through `uv`, never download, and say so once per session when they fail (athenaeum#4371).
 - Plugin: `uv` no longer adopts the project of the folder Claude Code is opened in. There the server could fail to start, or `uv` could install that project's dependencies and write `.venv` and `uv.lock` into it. The folder's `uv.toml`, `[tool.uv]`, `.venv` and an activated environment are ignored too, and an athenaeum installed in your Python no longer stands in for the pinned release. Your own user-level `uv` settings and `UV_*` variables still apply (athenaeum#4372).
@@ -140,6 +218,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Security
 
+- `dedupe persons --apply` keeps the narrower `access` of the two pages, only the `audience` roles both allow, and `embedded: false`. It kept the surviving page's values, so a `personal` page merged into an `internal` one became `internal`. Pages merged by an earlier version are not corrected: check the `access` of pages that have `merged_from` (athenaeum#4427).
 - The `mcp` extra needs `mcp>=2.2.0` (was `>=2.0`) and `fastmcp>=4.1.0` (was `>=4.0.0`), and the `dev` and `bench` extras need `pytest>=9.0.3` (was `>=8.0`). `mcp` 2.0.0 to 2.1.1 have five published advisories (GHSA-84m7-p3x7-pcfv, GHSA-w4fh-qvv9-3v23, GHSA-qx49-fqc8-xw99, GHSA-5h93-6whr-6q8j, GHSA-rwrf-2pqf-9j8j), and `pytest` before 9.0.3 has PYSEC-2026-1845. `fastmcp` 4.0.x turned off the idle-session cleanup that fixes the first one; from these floors on, `athenaeum serve --transport http` closes a session after 30 minutes without a request, and the client starts a new one (athenaeum#4405).
 - Docs: `SECURITY.md` lists four `orjson` advisories that have no fixed release and says why athenaeum does not reach that code; a test keeps the statement true (athenaeum#4350).
 
@@ -3278,7 +3357,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.34.0...v0.35.0

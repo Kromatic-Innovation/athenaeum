@@ -612,7 +612,7 @@ class TestReindexGateOnStaleness:
         """Issue athenaeum#2592 (Seer review follow-up): on a chromadb-free
         install, the FIRST ``session_end`` tick degrades ``vector`` to
         ``fts5`` and writes an **fts5** manifest (the fix pinned in
-        ``TestSessionEndComposition``). ``_reindex_would_change`` used to
+        ``TestSessionEndComposition``). ``reindex_would_change`` used to
         keep resolving the manifest from the CONFIGURED backend
         (``resolve_search_backend`` → still ``"vector"``) regardless of
         what the prior reindex actually wrote -- so on every later idle
@@ -1279,7 +1279,7 @@ class TestReindexGateOnStaleness:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """``_reindex_would_change`` must construct its backend with the
+        """``reindex_would_change`` must construct its backend with the
         CONFIGURED embedding model, not the default.
 
         The construction at that call site carries an in-code comment that it
@@ -1299,6 +1299,7 @@ class TestReindexGateOnStaleness:
         """
         pytest.importorskip("chromadb")
         import athenaeum.librarian as lib
+        from athenaeum import search
         from athenaeum.search import VectorBackend
         from athenaeum.storage import load_config
 
@@ -1317,7 +1318,7 @@ class TestReindexGateOnStaleness:
         # Control: nothing is stale, so the settled preview reports zero. Any
         # non-zero below is therefore attributable to the model, not to drift.
         assert (
-            lib._reindex_would_change(
+            search.reindex_would_change(
                 facade_for(root),
                 cache_dir=cache,
                 config=load_config(root),
@@ -1339,8 +1340,8 @@ class TestReindexGateOnStaleness:
         monkeypatch.setattr(VectorBackend, "_embedding_function", _boom)
         monkeypatch.setattr(VectorBackend, "_get_chromadb", _boom)
 
-        with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            delta = lib._reindex_would_change(
+        with caplog.at_level(logging.INFO, logger="athenaeum.search"):
+            delta = search.reindex_would_change(
                 facade_for(root),
                 cache_dir=cache,
                 config=load_config(root),

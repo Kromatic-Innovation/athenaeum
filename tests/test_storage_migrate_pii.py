@@ -2084,7 +2084,7 @@ class TestNoDirectPiiDetectorImport:
 
 class TestSensitivityRegistryEquivalence:
     """AC4: the migrated detector path agrees with the pre-change
-    ``athenaeum.contact_patterns.find_inline_emails``/``find_inline_phones`` result on
+    ``athenaeum.pii.find_inline_emails``/``find_inline_phones`` result on
     this module's existing fixture shapes — proven, not merely asserted.
     """
 

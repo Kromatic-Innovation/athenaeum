@@ -2033,13 +2033,13 @@ class TestRootRouting:
         surface's wiki, never the store's default one (athenaeum#3919)."""
         from athenaeum.librarian import (
             _load_quarantine_candidates,
-            _root_arg,
             _write_quarantine_candidates,
         )
+        from athenaeum.storage import root_arg
 
         surface = store.directory("wiki", location="excluded")
         assert surface != store.directory("wiki")
-        assert _root_arg(store, "wiki_root", location="excluded") == surface
+        assert root_arg(store, "wiki_root", location="excluded") == surface
         ledger = {"raw/a.md": {"violations": 2}}
         _write_quarantine_candidates(store, ledger, location="excluded")
         assert _load_quarantine_candidates(store, location="excluded") == ledger

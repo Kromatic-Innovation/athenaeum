@@ -70,7 +70,7 @@ reported as primary for exactly this reason.)
 ## What this does and does not show
 
 - This is a parse-cost-only measurement: file read + YAML parse, the same
-  shape `EntityIndex._load` and `librarian.rebuild_index` use. It is not an
+  shape `EntityIndex._load` and `wiki_index.rebuild_index` use. It is not an
   end-to-end `athenaeum status` or compile timing.
 - The speedup is specific to the key set requested (`uid`, `name`, `type`,
   `metadata`, `aliases`) and this corpus's long-tail shape (4-10 `sources`

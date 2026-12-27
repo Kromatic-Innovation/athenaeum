@@ -6816,10 +6816,14 @@ def create_server(
         Args:
             id: The audit item id (from ``list_pending_decisions``, ``type:
                 "audit"``).
-            human_verdict: To confirm, send the item's ``payload.verdict`` (from
+            human_verdict: For an ``agent-triage`` item (``payload.tier``), send
+                ``confirm`` or ``overturn``; anything else fails with
+                ``invalid_audit_verdict``. For any other tier:
+                to confirm, send the item's ``payload.verdict`` (from
                 ``list_pending_decisions``) exactly, case included. Any other text
-                is an overturn, so send the verdict you would give. ``confirm``
-                and ``overturn`` are not keywords: they count as overturn. An
+                is an overturn, so send the verdict you would give. There
+                ``confirm`` and ``overturn`` are not keywords: they count as
+                overturn. An
                 overturn merges and unmerges nothing; in the attribution tier it
                 also tries to re-file the contact value.
             note: Optional free-text note on the review.
@@ -6884,6 +6888,7 @@ def create_server(
                 "error": "tier auditing not enabled",
             }
 
+        from athenaeum.calibration import AuditVerdictRefused
         from athenaeum.decision_answers import (
             preflight_audit,
             write_and_apply_decision_answer,
@@ -6907,23 +6912,33 @@ def create_server(
                 "decision_id": None,
             }
 
-        return _answer_tool_response(
-            write_and_apply_decision_answer(
-                _server_store,
-                location=_wiki_location,
-                apply=apply,
-                wait=wait,
-                config=load_config(_knowledge_root),
-                decision_id=id,
-                decision_type="audit",
-                verdict=human_verdict,
-                note=note,
-                **_answer_record_kwargs(
-                    shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
+        try:
+            return _answer_tool_response(
+                write_and_apply_decision_answer(
+                    _server_store,
+                    location=_wiki_location,
+                    apply=apply,
+                    wait=wait,
+                    config=load_config(_knowledge_root),
+                    decision_id=id,
+                    decision_type="audit",
+                    verdict=human_verdict,
+                    note=note,
+                    **_answer_record_kwargs(
+                        shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
+                    ),
                 ),
-            ),
-            id,
-        )
+                id,
+            )
+        except AuditVerdictRefused as exc:
+            return {
+                "ok": False,
+                "error_code": exc.error_code,
+                "message": exc.message,
+                "deferred": False,
+                "answer_file": None,
+                "decision_id": None,
+            }
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def resolve_merge(

@@ -233,6 +233,55 @@ never mutates `wiki/` — it only reports. With no embedding backend available
 it degrades to an empty report rather than failing. See the
 [CLI reference](../reference/cli.md#athenaeum-claims) for every flag.
 
+## I want to find and merge duplicate person pages
+
+```bash
+athenaeum dedupe persons --find --knowledge-root ~/knowledge --out pairs.yaml
+athenaeum dedupe persons --apply --knowledge-root ~/knowledge --from pairs.yaml
+```
+
+`--find` writes nothing to the store. It pairs pages that share a strong
+identifier, a LinkedIn URL or a Google contact id, or have the same name. If you
+keep one Google contact field per account, list the fields under
+[`dedupe.google_contact_keys`](../reference/configuration.md#dedupe); `--find`
+names any `google_contact_*` field it saw that is not listed. Each field is
+compared with the same field only.
+
+Each pair has a `confidence`:
+
+- `HIGH`: `--apply` merges it. Every word of one name is accounted for by the
+  other, by the same word or by an initial: `Ada Stone` and `Ada B. Stone`.
+  Accents, titles and word order do not count.
+- `REVIEW`: `--apply` leaves it until you change its `approved: false` to
+  `approved: true`. The names agree only in part (`Maria Garcia Lopez` and
+  `Juan Garcia Lopez`), something beside them differs (`Jr`, a number, a
+  second name after `&`, `and`, `/` or a comma), or one page fits two people. Pages that share only a name are `REVIEW` when it is one
+  word or when their ids, employers or addresses differ.
+- `WRONG_ID`: the pages share an id and no word of their names. One of them
+  probably carries another person's id. `--apply` never merges it. Remove the
+  wrong id from its page.
+
+`--apply` deletes the absorbed page. So it stops before it writes anything when
+the store has no git history, or when a page of the report is not committed as it
+is now. Commit the store and run it again. `--without-history` goes on anyway;
+then a value the merge does not keep is gone.
+
+`--apply` checks each pair on the pages as they are and leaves out one whose
+pages changed since the report: another page in the file, or an id or name they
+no longer share. That holds for a report from an earlier version too, but such a
+report lacks the pairs `--find` has learned to see, so make a new one. If a run
+is stopped, commit and apply the same report again: it finishes the contact
+records and links of the pages already merged. Then repeat `--find`, commit and
+`--apply` until no `HIGH` pair is left, because merging three pages can take two
+rounds.
+
+The merged page keeps the narrower `access` and the other page's name as an
+alias. A field whose value differs keeps the surviving page's value;
+`merged_from_differing` names the field and the file that had the other value,
+which is in the store's history. A differing current job is also written in the
+text. The rules are in
+[conflict resolution](../design/conflict-resolution.md#7-dedupepy_perform_merge-and-_merge_meta).
+
 ## I want to find and merge duplicate wiki pages
 
 `dedupe wiki-pages` clusters already-compiled concept/reference/principle

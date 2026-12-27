@@ -29,7 +29,6 @@ pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-retire_pages -> librarian
 transcript_receipts -> intake
 wiki_dedupe -> decisions
 

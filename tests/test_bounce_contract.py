@@ -399,7 +399,7 @@ class TestNoDirectPiiDetectorImport:
 
 class TestSensitivityRegistryEquivalence:
     """AC4: the migrated email-identifier count agrees with the pre-change
-    ``athenaeum.contact_patterns.find_inline_emails`` result on every fixture this module's
+    ``athenaeum.pii.find_inline_emails`` result on every fixture this module's
     existing test suite already exercises — proven, not merely asserted.
     Dedup is preserved (a repeated address counts once, matching the
     pre-change contract exactly), which is what keeps a note repeating one
