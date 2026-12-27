@@ -267,7 +267,7 @@ def add_audit_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--batch",
         action="store_true",
         help="Route audit calls through the Batch API transport "
-        "(athenaeum.batch.execute_batch) instead of one synchronous call per page.",
+        "(athenaeum.batch_transport.execute_batch) instead of one synchronous call per page.",
     )
     parser.add_argument(
         "--model",

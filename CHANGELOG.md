@@ -165,6 +165,7 @@ It also ships one eval-harness change, which does not change behaviour.
 - Docs: the `resolve_merge`, `review_audit_item` and `resolve_question` descriptions say the answer is applied at once by default (question answers still reach pages on the next `athenaeum ingest-answers` run); `resolve_merge` lists every accepted decision and how to undo a fold; `review_audit_item` says what confirms and what overturns; `remember` and `recall` say when a note is findable and what `include_sensitive` reads. No behaviour change (athenaeum#4368).
 - Docs: the README's compatibility promise now matches [What counts as stable](docs/guides/stability.md), it says recall is scoped by access grants and not by page labels, and it says an `active` trust policy can change the source ranking for field corrections; [Trust policy](docs/extending/trust-policy.md) lists two cases it left out (athenaeum#4179).
 - Eval harness: the eval workflow and the release build now install only packages pinned by version and sha256 hash, so two eval runs of one commit use the same versions. Eval runs move from the newest releases to the versions CI tests. What `pip install athenaeum` resolves is unchanged (athenaeum#4404).
+- `batch.execute_batch` and the request, result and error classes it uses are now in `batch_transport`, so `athenaeum audit --batch` no longer loads the run's batch code. Import them from `batch_transport`: `batch` no longer defines them, and the `BATCH_` limits are gone from it. None is exported from the package root (athenaeum#3327).
 
 ### Added
 

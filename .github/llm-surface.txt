@@ -54,7 +54,7 @@
 # --- machine-derived D1: every function or method that calls the Anthropic
 # SDK directly (`.messages.create` / `.messages.batches.create`) ---
 src/athenaeum/audit.py::audit_page
-src/athenaeum/batch.py::execute_batch
+src/athenaeum/batch_transport.py::execute_batch
 src/athenaeum/claim_kind.py::classify_claim_kind
 src/athenaeum/comparator.py::_order_is_no_conflict
 src/athenaeum/comparator.py::content_relation
@@ -202,6 +202,8 @@ src/athenaeum/contact_surface_lint.py::run_contact_surface_lint
 src/athenaeum/decay_bucket.py::stamp_decay_bucket
 # the orchestration decision: which tier calls are made for a file, and when a model call is skipped entirely (the R5 class the Attachment and Person-hint eval layers exercise end to end)
 src/athenaeum/librarian.py::process_one
+# the same decision for the batched run
+src/athenaeum/batch.py::process_batch_run
 # acts on tier-3 model output
 src/athenaeum/librarian.py::_apply_tier3_results
 # decides which open questions are re-asked
