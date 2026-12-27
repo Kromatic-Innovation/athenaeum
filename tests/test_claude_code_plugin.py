@@ -42,6 +42,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage.local import STORE_MARKER_CONFIG
+
 _REPO = Path(__file__).resolve().parent.parent
 _PLUGIN_DIR = _REPO / "examples" / "claude-code-plugin"
 _CLAUDE_CODE_DIR = _REPO / "examples" / "claude-code"
@@ -668,7 +670,7 @@ def test_serve_creates_a_missing_knowledge_directory_via_init(tmp_path: Path) ->
 
 def test_serve_does_not_reinit_an_existing_knowledge_directory(tmp_path: Path) -> None:
     kb = tmp_path / "kb"
-    kb.mkdir()
+    (kb / "wiki" / "_schema").mkdir(parents=True)
     result, calls, _ = _serve(tmp_path, "--path", str(kb))
     assert result.returncode == 0
     assert not any(" athenaeum init" in c for c in calls), calls
@@ -1078,7 +1080,9 @@ class _PluginOnly:
         found = _iter_hook_commands({"hooks": {event: self.config[event]}})
         return [c.removesuffix(" || true").removesuffix(" 2>/dev/null") for c in found]
 
-    def run(self, command: str, event: str, session: str = "s1") -> subprocess.CompletedProcess[str]:
+    def run(
+        self, command: str, event: str, session: str = "s1"
+    ) -> subprocess.CompletedProcess[str]:
         self.home.mkdir(exist_ok=True)
         payload = {
             "hook_event_name": event,
@@ -1193,6 +1197,136 @@ def test_a_release_gone_from_uv_cache_is_prepared_again(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "systemMessage" in result.stdout
     assert not list((install.cache / "claude-code-plugin").glob("ready-mcp-*"))
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4373: `init` runs for a store that was never set up, also when a
+# hook or the server already made the folder, and never for anything else.
+# ---------------------------------------------------------------------------
+
+
+def test_the_launcher_knows_the_marker_athenaeum_writes(tmp_path: Path) -> None:
+    script = _LAUNCHER.read_text(encoding="utf-8")
+    start = script.index("STORE_MARKER='")
+    end = script.index("\n\n", start)
+    printed = subprocess.run(
+        [shutil.which("bash"), "-c", script[start:end] + '\nprintf "%s\\n" "$STORE_MARKER"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert printed == STORE_MARKER_CONFIG
+
+
+def _half_made(root: Path, *, marker: bool, note: bool) -> None:
+    """What 0.37.0 left behind: by the decision-queue hook (no marker), or by
+    the server and a `remember` (marker and note)."""
+    (root / "wiki").mkdir(parents=True)
+    (root / "wiki" / "_decisions_queue.jsonl").touch()
+    # A compile that failed on the half-made store leaves the lock and journal.
+    (root / ".athenaeum" / "journal").mkdir(parents=True)
+    (root / ".athenaeum.lock").touch()
+    if marker:
+        (root / "athenaeum.yaml").write_text(STORE_MARKER_CONFIG, encoding="utf-8")
+    if note:
+        (root / "raw" / "claude-session").mkdir(parents=True)
+        (root / "raw" / "claude-session" / "note.md").write_text("A note.\n", encoding="utf-8")
+
+
+def _start_server(install: _PluginOnly) -> None:
+    result = install.run('"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" serve </dev/null', "serve")
+    assert result.returncode == 0, result.stderr
+
+
+def _layout(root: Path) -> list[str]:
+    """The files and folders of a store, without what varies from run to run."""
+    skip = {".git", ".athenaeum", ".athenaeum.lock", "claude-session", "note.md"}
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if not skip & set(p.relative_to(root).parts) and p.name != "_decisions_queue.jsonl"
+    )
+
+
+def _store_install(tmp_path: Path, name: str) -> _PluginOnly:
+    """A plugin-only install whose server start stops after `init`."""
+    install = _PluginOnly(tmp_path / name)
+    release = tmp_path / name / "release"
+    python = f'PYTHONPATH="{_REPO / "src"}" exec "{sys.executable}"'
+    _script(release / "athenaeum", f'[ "$1" = serve ] && exit 0\n{python} -m athenaeum "$@"\n')
+    for tool in ("git", "uname"):
+        (tmp_path / name / "bin" / tool).symlink_to(shutil.which(tool))
+    _script(tmp_path / name / "bin" / "claude", "exit 0\n")
+    return install
+
+
+@pytest.mark.parametrize(
+    ("marker", "note"), [(False, False), (True, True)], ids=["hook-first", "server-first"]
+)
+def test_a_half_made_store_is_completed_and_keeps_its_notes(
+    tmp_path: Path, marker: bool, note: bool
+) -> None:
+    fresh = _store_install(tmp_path, "fresh")
+    _start_server(fresh)
+    late = _store_install(tmp_path, "late")
+    store = late.home / "knowledge"
+    _half_made(store, marker=marker, note=note)
+
+    _start_server(late)
+
+    reference = fresh.home / "knowledge"
+    assert _layout(store) == _layout(reference)
+    config = (store / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert config == (reference / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert "\nllm:\n  provider: claude-cli\n" in config
+    assert (store / ".git").is_dir()
+    if note:
+        assert (store / "raw" / "claude-session" / "note.md").read_text() == "A note.\n"
+    before = _tree(store)
+    _start_server(late)
+    assert _tree(store) == before, "init ran again on a store that is set up"
+
+
+_NOT_OURS = {
+    "a user's files": {"diary.md": "private\n"},
+    "a user's wiki": {"wiki/home.md": "mine\n"},
+    "a user's raw data": {"raw/data.csv": "1\n"},
+    "a user's files beside the marker": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "diary.md": "private\n",
+    },
+    "pages beside the marker": {
+        "athenaeum.yaml": STORE_MARKER_CONFIG,
+        "wiki/page.md": "a page\n",
+    },
+    "own configuration": {"athenaeum.yaml": "search_backend: fts5\n", "wiki/_index.md": ""},
+    "configuration only": {"athenaeum.yaml": "storage:\n  history: none\n"},
+    "own repository": {".git/HEAD": "ref: refs/heads/main\n"},
+    "set up without history": {"wiki/_schema/types.md": "types\n"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NOT_OURS))
+def test_a_folder_set_up_otherwise_is_never_changed(tmp_path: Path, case: str) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    for name, text in _NOT_OURS[case].items():
+        (store / name).parent.mkdir(parents=True, exist_ok=True)
+        (store / name).write_text(text, encoding="utf-8")
+    before = _tree(store)
+
+    _start_server(install)
+
+    assert _tree(store) == before
+    assert not any("init" in c for c in install.calls())
+
+
+def test_no_session_start_or_prompt_hook_creates_the_knowledge_folder(tmp_path: Path) -> None:
+    install = _PluginOnly(tmp_path)
+    for event in install.config:
+        for command in install.commands(event):
+            assert install.run(command, event).returncode == 0, command
+    assert not (install.home / "knowledge").exists()
 
 
 def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:

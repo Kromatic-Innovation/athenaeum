@@ -195,6 +195,17 @@ per hook per session, naming a log under
 The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
 `knowledgePath` option, which reaches only the MCP server.
 
+## Setting up the knowledge store
+
+At each server start the launcher runs `athenaeum init` if the store was never
+set up (athenaeum#4373). A folder is set up if it has a `.git`, a
+`wiki/_schema/`, a `wiki/_index.md` or a configuration other than the marker
+athenaeum writes on opening a store. Otherwise `init` runs only when the folder
+is missing or empty, or holds nothing but what athenaeum leaves before `init`
+(that marker or `wiki/_decisions_queue.jsonl`, `raw/` notes, `_` system files
+in `wiki/`). A folder with anything else is left alone; `hooks/launcher.sh init
+--path <folder>` sets it up if you want that.
+
 ## First run while the dependency build is pending (AC4)
 
 The pinned athenaeum release is resolved through `uv run --with
@@ -212,7 +223,7 @@ background job, and returns immediately either way — the pattern
 `examples/claude-code/session-start-recall.sh` already uses for its own
 background vector-index rebuild (issue athenaeum#2204), reused here rather
 than reinvented. The MCP start itself (`launcher.sh serve ...`) installs the pinned release and
-creates a missing knowledge directory synchronously, so it never depends on
+sets up the knowledge store synchronously when it has to, so it never depends on
 this warm-up having finished: Claude Code caches a failed first MCP connect
 for about 15 minutes, and a first-session race must not turn into a dead
 server. The session is told it is still preparing (recall running
@@ -262,7 +273,7 @@ confirm the latter from the primary source. Specifically:
 **`knowledgePath` is wired through `.mcp.json`.** The server entry's args
 are `["serve", "--path", "${user_config.knowledgePath}"]`, so a configured
 value reaches `athenaeum serve --path`. The launcher reads that `--path`
-too: when the directory is missing, the first MCP start runs `athenaeum
+too: when the store is not set up, the MCP start runs `athenaeum
 init --path <dir>` (non-interactive, output sent to stderr) before `serve`,
 and an empty or unsubstituted value falls back to `~/knowledge`. The
 `${user_config.<key>}` substitution syntax follows Claude Code's plugin

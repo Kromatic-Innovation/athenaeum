@@ -234,7 +234,7 @@ _uv_run() {
 }
 
 # ---------------------------------------------------------------------------
-# MCP passthrough only: make sure the knowledge directory exists before
+# MCP passthrough only: make sure the knowledge store is set up before
 # `serve`, by calling `athenaeum init` (no layout re-implemented in shell;
 # init is non-interactive). Runs synchronously inside the MCP start so a
 # first session never depends on the SessionStart warm-up having finished --
@@ -245,6 +245,54 @@ _uv_run() {
 # Sets _ek_dir to the resolved directory; the caller then rewrites `--path`
 # in the forwarded args to that same value, so `serve` never sees an empty or
 # unsubstituted token (it would otherwise use the cwd or fail on the literal).
+#: What athenaeum writes as athenaeum.yaml when it opens a store that has none
+#: (athenaeum.storage.local.STORE_MARKER_CONFIG). It sets nothing.
+STORE_MARKER='# athenaeum store configuration.
+# Written when this store was first opened without one: it marks this directory as
+# a store'\''s root. It sets nothing; add settings below, or run `athenaeum init` to
+# replace it with the commented default configuration.'
+
+# ---------------------------------------------------------------------------
+# Whether `init` still has to run for the folder $1 (athenaeum#4373). `init`
+# writes a git repository, wiki/_schema/, wiki/_index.md and a configuration;
+# a folder with any of those is set up, whoever did it. So `init` runs only for
+# a missing or empty folder, or for one that holds nothing but what athenaeum
+# itself leaves behind before `init`: the marker configuration or the decision
+# queue file, its lock and journal, raw/ notes, and wiki/ system files (names
+# starting with `_`). Anything else in it means it is someone's, and it is left
+# alone.
+# ---------------------------------------------------------------------------
+_needs_init() {
+  _ni_dir="$1"
+  [ -d "$_ni_dir" ] || return 0
+  for _ni_sign in .git wiki/_schema wiki/_index.md; do
+    [ -e "${_ni_dir}/${_ni_sign}" ] && return 1
+  done
+  _ni_ours=0
+  _ni_other=0
+  if [ -e "${_ni_dir}/athenaeum.yaml" ]; then
+    [ "$(cat "${_ni_dir}/athenaeum.yaml" 2>/dev/null)" = "$STORE_MARKER" ] || return 1
+    _ni_ours=1
+  fi
+  [ -f "${_ni_dir}/wiki/_decisions_queue.jsonl" ] && _ni_ours=1
+  for _ni_entry in "$_ni_dir"/* "$_ni_dir"/.[!.]* "$_ni_dir"/..?*; do
+    [ -e "$_ni_entry" ] || [ -L "$_ni_entry" ] || continue
+    case "${_ni_entry##*/}" in
+      .DS_Store) ;;
+      athenaeum.yaml | .athenaeum | .athenaeum.lock | raw | wiki) _ni_other=1 ;;
+      *) return 1 ;;
+    esac
+  done
+  for _ni_entry in "$_ni_dir"/wiki/*; do
+    [ -e "$_ni_entry" ] || continue
+    case "${_ni_entry##*/}" in
+      _*) ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$_ni_other" = 0 ] || [ "$_ni_ours" = 1 ]
+}
+
 _ensure_knowledge_dir() {
   _ek_path="$DEFAULT_KNOWLEDGE_PATH"
   _ek_prev=""
@@ -267,8 +315,8 @@ _ensure_knowledge_dir() {
     '~/'*) _ek_dir="${HOME}/${_ek_path#\~/}" ;;
     *) _ek_dir="$_ek_path" ;;
   esac
-  if [ ! -d "$_ek_dir" ]; then
-    echo "[athenaeum plugin] knowledge directory ${_ek_dir} is missing -- running athenaeum init." >&2
+  if _needs_init "$_ek_dir"; then
+    echo "[athenaeum plugin] knowledge directory ${_ek_dir} is not set up -- running athenaeum init." >&2
     _uv_run athenaeum init --path "$_ek_dir" >&2 || true
   fi
 }
