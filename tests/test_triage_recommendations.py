@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from athenaeum import provider, storage, triage
+from athenaeum import entity_index_cache, provider, storage, triage
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome, page_from_text
@@ -988,3 +988,156 @@ def test_reads_do_not_grow_with_the_queue(
     assert seen[2] == seen[6]
     listed, read = seen[6][1]  # the second pass, with a ledger to read
     assert listed > 0 and read == (0 if researcher is None else 1), seen
+
+
+def _listings(monkeypatch: pytest.MonkeyPatch, root: Path, kstore: Any) -> int:
+    """Wiki listings and index scans made by one pass of the default researcher."""
+    count = [0]
+    wiki = root / "wiki"
+
+    def counting(owner: Any, is_wiki: Any) -> None:
+        real = owner.list
+
+        def listing(self: Any, *args: Any, **kwargs: Any) -> Any:
+            count[0] += bool(is_wiki(self))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(owner, "list", listing)
+
+    counting(type(kstore.pages), lambda s: s.namespace in ("pages", "wiki"))
+    view = storage.dir_view(wiki)
+    for space in (view.pages, view.files):
+        counting(type(space), lambda s: s._view._root == wiki)
+    # A by-uid look-up with no index reads every page to build one.
+    scan = entity_index_cache._scan_entity_index
+
+    def scanning(*args: Any, **kwargs: Any) -> Any:
+        count[0] += 1
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(entity_index_cache, "_scan_entity_index", scanning)
+    run_triage(kstore)
+    monkeypatch.undo()
+    return count[0]
+
+
+def _waiting_queue(root: Path, kstore: Any, n: int) -> None:
+    """*n* each of: an answered merge, coordinate item and short-name notice, a
+    dead coordinate answer, and a coordinate item the default researcher resolves."""
+    pending = root / "wiki" / "_pending_questions.md"
+    notices = "".join(
+        f'## [2026-04-20] Entity: "nick{i}" (from sessions/n{i}.md)\n'
+        f"- [ ] Which page is nick{i}?\n"
+        "**Conflict type**: short_name_escalated\n"
+        "**Description**: parked.\n\n"
+        for i in range(n)
+    )
+    pending.write_text("# Pending Questions\n\n" + notices, encoding="utf-8")
+    _queue_of(root, kstore, n)
+    for i in range(n):
+        _page(root, f"nick-page-{i}")
+        pair = []
+        for slug in (f"full-{i}", f"other-{i}"):
+            path = _page(root, slug)
+            text = path.read_text(encoding="utf-8").replace("---\n", f"---\nsubject: {slug}\n", 1)
+            path.write_text(text, encoding="utf-8")
+            pair.append(page_from_text(slug, text))
+        outcome = CompareOutcome(verdict="underdetermined", missing=["subject"])
+        queue_coordinate_batch(
+            [
+                {
+                    "pair_key": f"full-{i}+other-{i}",
+                    "request": build_coordinate_request(*pair, outcome),
+                    "conflict_type": "ambiguous",
+                }
+            ],
+            store=kstore,
+            config=None,
+        )
+    for item in list_pending_decisions(kstore):
+        payload = item["payload"]
+        if item["type"] == "merge":
+            verdict = "reject"
+        elif item["type"] == "question":
+            verdict = f"u-nick-page-{payload['source'].split('/n')[1].split('.')[0]}"
+        else:
+            [member] = payload["members"]
+            first, second = member["pair"].split("+")
+            if first.startswith("full-"):
+                continue
+            values = {first: "x", second: "y"}
+            verdict = json.dumps(
+                {"answers": [{"pair": member["pair"], "dimensions": {"subject": values}}]}
+            )
+        write_decision_answer(
+            kstore,
+            decision_id=item["id"],
+            decision_type=item["type"],
+            verdict=verdict,
+            shown_fingerprint=item["fingerprint"],
+        )
+
+
+def test_wiki_listings_do_not_grow_with_waiting_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[int, int] = {}
+    for n in (2, 6):
+        root = tmp_path / f"w{n}" / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        (root / "raw").mkdir()
+        with storage.acting_as(RequestContext.system("cli")):
+            store = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            _waiting_queue(root, store, n)
+            # Coordinate answers whose page is gone are refused, so they are asked about.
+            for i in range(n):
+                (root / "wiki" / f"two-{i}.md").unlink()
+            seen[n] = _listings(monkeypatch, root, store)
+
+    assert seen[2] == seen[6] > 0
+
+
+@pytest.mark.parametrize("shown", ["current", "stale"])
+def test_an_answer_written_after_the_views_were_built_is_judged_afresh(
+    root: Path, kstore: Any, shown: str
+) -> None:
+    """A person answers mid-pass, about an item that changed mid-pass."""
+    _merge(root)
+    _merge(root, "gamma", "delta")
+    calls: list[str] = []
+    answered = ["0123456789abcdef"]
+
+    def meanwhile(item: dict[str, Any], store: Any, *, config: Any = None) -> None:
+        calls.append(item["id"])
+        later = next(i for i in list_pending_decisions(store) if i["id"] != item["id"])
+        merges = root / "wiki" / "_pending_merges.md"
+        merges.write_text(
+            merges.read_text(encoding="utf-8").replace("similar", "very similar"), encoding="utf-8"
+        )
+        now = next(i for i in list_pending_decisions(store) if i["id"] == later["id"])
+        write_decision_answer(
+            store,
+            decision_id=now["id"],
+            decision_type="merge",
+            verdict="reject",
+            shown_fingerprint=now["fingerprint"] if shown == "current" else "sha256:" + "0" * 64,
+        )
+
+    # A waiting answer on the first item makes the pass build its views early.
+    first = list_pending_decisions(kstore)[0]
+    write_decision_answer(
+        kstore,
+        decision_id=first["id"],
+        decision_type="merge",
+        verdict="reject",
+        shown_fingerprint="sha256:" + answered[0] * 4,
+    )
+
+    report = run_triage(kstore, researcher=meanwhile)
+
+    if shown == "current":
+        assert len(calls) == 1
+        assert _actions(report) == [ACTION_ESCALATED, ACTION_SKIPPED]
+    else:
+        assert len(calls) == 2
+        assert _actions(report) == [ACTION_ESCALATED, ACTION_ESCALATED]

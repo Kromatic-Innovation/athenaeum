@@ -862,11 +862,12 @@ def write_decision_answer(
     acted_by: Mapping[str, str] | None = None,
     config: dict | None = None,
     location: str | None = None,
+    page_names: list[str] | None = None,
 ) -> Path:
     """Render + write one decision-answer file under ``raw/answers/`` of *store*.
 
     *location* names the wiki the coordinate check below reads (a surface's), when it is
-    not the store's default wiki.
+    not the store's default wiki. *page_names* is that check's *names*.
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
@@ -928,6 +929,7 @@ def write_decision_answer(
             verdict=verdict,
             config=config,
             location=location,
+            names=page_names,
         )
         if error_code is not None:
             raise CoordinateAnswerRefused(error_code, message)
@@ -3480,6 +3482,7 @@ def validate_coordinate_answer(
     verdict: str,
     config: dict | None,
     location: str | None = None,
+    names: list[str] | None = None,
 ) -> tuple[str | None, str, list[tuple[str, Path, Path, str, str, dict[str, dict[str, Any]]]]]:
     """Pure validation half of a ``coordinate`` decision answer (issue athenaeum#2544).
 
@@ -3494,6 +3497,7 @@ def validate_coordinate_answer(
     page-id membership in its own pair, each page resolving to a file
     under the wiki (:func:`_find_page_path_by_id`), and each named
     dimension being registered (:func:`athenaeum.config.resolve_dimensions`).
+    *names* is the shared wiki listing :func:`_find_page_path_by_id` takes.
     Reads *pending_path*/the wiki/*config*; never writes anything — a
     pure function of its arguments, exactly like the two lower-level
     checks it calls — which is what lets it run from BOTH
@@ -3589,8 +3593,8 @@ def validate_coordinate_answer(
             errors.append(f"pair {pair_key!r} is not a valid '<id>+<id>' pair key")
             continue
         id_a, id_b = ids
-        path_a = _find_page_path_by_id(store, id_a, location=location)
-        path_b = _find_page_path_by_id(store, id_b, location=location)
+        path_a = _find_page_path_by_id(store, id_a, location=location, names=names)
+        path_b = _find_page_path_by_id(store, id_b, location=location, names=names)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             errors.append(

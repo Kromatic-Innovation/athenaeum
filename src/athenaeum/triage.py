@@ -268,6 +268,7 @@ from athenaeum.decision_answers import (
     AnswerRecordInvalid,
     CoordinateAnswerRefused,
     LiveQueue,
+    _answer_md_files,
     _answer_order_key,
     _find_page_path_by_id,
     _from_a_person,
@@ -330,6 +331,7 @@ from athenaeum.triage_recommendations import (
 )
 
 if TYPE_CHECKING:
+    from athenaeum.models import EntityIndex
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
@@ -575,6 +577,7 @@ def submit_answer(
     answer: dict[str, Any],
     config: dict[str, Any] | None = None,
     shown_fingerprint: str = "",
+    page_names: list[str] | None = None,
 ) -> TriageSubmission:
     """Validate + write one decision answer — the SAME sequence
     ``athenaeum decisions answer`` runs (:func:`athenaeum._cmd_decisions._cmd_answer`),
@@ -613,7 +616,8 @@ def submit_answer(
     its channel, and carries *shown_fingerprint* -- the fingerprint of the
     queue item triage read -- so an item that changes before the answer is
     applied refuses it as ``stale`` rather than taking a verdict reached on
-    the old item.
+    the old item. *page_names* is a shared wiki listing for the coordinate
+    check (athenaeum#4353).
     """
     applier_type = answerable_as(decision_type)
     if applier_type is None:
@@ -670,6 +674,7 @@ def submit_answer(
                 None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
             ),
             config=config,
+            page_names=page_names,
         )
     except CoordinateAnswerRefused as exc:
         return TriageSubmission(ok=False, error_code=exc.error_code, message=exc.message)
@@ -921,8 +926,36 @@ def _recommendation_record(
     return record, dropped
 
 
+class _AnswerViews:
+    """The queue and page views every waiting-answer check of a pass shares.
+
+    The views hold unframed items and pages, which nothing the pass writes
+    changes; a fingerprint check reloads the presentations each time.
+    """
+
+    def __init__(
+        self, store: StorageFacade, config: dict[str, Any] | None, pages: PageMap
+    ) -> None:
+        self._store = store
+        self._config = config
+        self._seen: set[Path] = set()
+        self.pages = pages
+        self.queue = LiveQueue(store, config)
+        self.indexes: list[EntityIndex] = []
+
+    def cover(self, path: Path) -> None:
+        """Make the views fit to judge the answer file at *path*."""
+        if path in self._seen:
+            return
+        # A view older than the answer could call it stale and talk over a person.
+        self._seen = set(_answer_md_files(self._store))
+        self.queue = LiveQueue(self._store, self._config)
+        self.indexes = []
+        self.pages.all_names.clear()
+
+
 def _answer_is_refused(
-    store: StorageFacade, path: Path, config: dict[str, Any] | None
+    store: StorageFacade, path: Path, config: dict[str, Any] | None, views: _AnswerViews
 ) -> bool:
     """Whether ``ingest-answers`` would certainly refuse the answer file at *path*.
 
@@ -930,6 +963,7 @@ def _answer_is_refused(
     so it must not count as an answer in waiting. Anything not provably refused
     is treated as applicable, so triage never talks over a human.
     """
+    views.cover(path)
     answer = _load_decision_answer(path)
     if answer is None:
         return False
@@ -940,7 +974,7 @@ def _answer_is_refused(
         return True
     if _recorded_actor_refusal(store, path, answer, config) is not None:
         return True
-    live = LiveQueue(store, config)
+    live = views.queue
     if preflight_answer_record(answer, live) is not None:
         return True
     verdict = answer.verdict.strip()
@@ -948,7 +982,11 @@ def _answer_is_refused(
         return verdict.lower() not in MERGE_VERDICTS
     if answer.decision_type == "coordinate":
         code, _, _ = validate_coordinate_answer(
-            store, decision_id=answer.decision_id, verdict=answer.verdict, config=config
+            store,
+            decision_id=answer.decision_id,
+            verdict=answer.verdict,
+            config=config,
+            names=views.pages.all_names,
         )
         return code is not None
     item = live.item(answer.decision_type, answer.decision_id)
@@ -958,7 +996,7 @@ def _answer_is_refused(
     if payload.get("conflict_type") == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         if verdict.lower() == DISMISS_VERDICT:
             return False
-        return resolve_rename_target(store, verdict) is None
+        return resolve_rename_target(store, verdict, indexes=views.indexes) is None
     offered = (response_schema_for_item(item)["properties"].get("verdict") or {}).get("enum")
     return offered is not None and match_widen_candidate(answer.verdict, offered) is None
 
@@ -968,6 +1006,7 @@ def _answer_waiting(
     decision_id: str,
     decision_type: str,
     config: dict[str, Any] | None,
+    views: _AnswerViews | None = None,
 ) -> tuple[bool, str | None]:
     """Whether to leave the item alone: ``(blocked, error_code)``.
 
@@ -992,7 +1031,8 @@ def _answer_waiting(
             if answer is not None and _from_a_person(answer):
                 persons[record.decision_id] = record.path
         waiting = {*newest.values(), *persons.values()}
-        return any(not _answer_is_refused(store, p, config) for p in waiting), None
+        views = views or _AnswerViews(store, config, PageMap(store))
+        return any(not _answer_is_refused(store, p, config, views) for p in waiting), None
     except _PASS_FATAL:
         raise
     except Exception as exc:  # noqa: BLE001 - unknown means leave the item alone
@@ -1068,6 +1108,7 @@ def _withdraw_stale(
     items: dict[str, dict[str, Any]],
     config: dict[str, Any] | None,
     pages: PageMap,
+    views: _AnswerViews,
 ) -> bool:
     """Withdraw stored recommendations whose item or basis pages changed."""
     stored = load_presentations(store)
@@ -1082,7 +1123,7 @@ def _withdraw_stale(
                 store, recommendation, pages
             ):
                 continue
-            if _answer_waiting(store, decision_id, str(item.get("type") or ""), config)[0]:
+            if _answer_waiting(store, decision_id, str(item.get("type") or ""), config, views)[0]:
                 continue
             template = template_presentation(item)["recommendation"]
             changed = _set_recommendation(store, item, template) or changed
@@ -1121,6 +1162,7 @@ def run_triage(
     for a hand-built item dict in a test that omits it.
     """
     pages = PageMap(store)
+    views = _AnswerViews(store, config, pages)
     active_researcher: TriageResearcher = researcher or coordinate_request_researcher
     version = bounded(str(getattr(active_researcher, "version", "") or ""), MAX_REF_CHARS)
     if active_researcher is coordinate_request_researcher:
@@ -1145,7 +1187,7 @@ def run_triage(
             store, max_sources_per_merge=resolve_decisions_max_sources_per_merge(config)
         )
     }
-    if not dry_run and _withdraw_stale(store, unframed, config, pages):
+    if not dry_run and _withdraw_stale(store, unframed, config, pages, views):
         items = listing()  # fingerprints changed; answer against the new ones
     report = TriageReport()
 
@@ -1168,7 +1210,7 @@ def run_triage(
             record(ACTION_ESCALATED)
             continue
 
-        blocked, check_error = _answer_waiting(store, decision_id, decision_type, config)
+        blocked, check_error = _answer_waiting(store, decision_id, decision_type, config, views)
         if blocked:
             record(ACTION_SKIPPED, error_code=check_error)
             continue
@@ -1307,6 +1349,7 @@ def run_triage(
             answer={"verdict": verdict_to_submit},
             config=config,
             shown_fingerprint=str(item.get("fingerprint") or ""),
+            page_names=pages.all_names,
         )
         if not submission.ok:
             log.warning(

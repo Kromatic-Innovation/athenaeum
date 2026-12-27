@@ -59,8 +59,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.entity_index_cache import locate_entity_page
-from athenaeum.models import parse_frontmatter, render_frontmatter, slugify
+from athenaeum.entity_index_cache import entity_index_for_uid, locate_entity_page
+from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.storage import (
     ANY,
     AccessDenied,
@@ -138,7 +138,11 @@ class RenameApplyResult:
 
 
 def resolve_rename_target(
-    store: StorageFacade, uid: str, *, cache_dir: Path | None = None
+    store: StorageFacade,
+    uid: str,
+    *,
+    cache_dir: Path | None = None,
+    indexes: list[EntityIndex] | None = None,
 ) -> Path | None:
     """Resolve *uid* to its entity page, or ``None`` (unknown uid).
 
@@ -146,11 +150,21 @@ def resolve_rename_target(
     — the one shared single-uid resolver every other reader (``entity``,
     ``pii.read_entity``, the MCP ``entity_read`` tool) already uses, rather
     than a second uid->path lookup.
+
+    A caller resolving many uids passes one list as *indexes* (without
+    *cache_dir*): the first call puts the wiki's index in it and later calls
+    reuse it (athenaeum#4353).
     """
     from athenaeum.storage import content_reader_for
 
+    reader = content_reader_for(store.directory("wiki").parent)
+    index = None
+    if indexes is not None and cache_dir is None:
+        if not indexes:
+            indexes.append(entity_index_for_uid(store, uid, reader=reader))
+        index = indexes[0]
     return locate_entity_page(
-        store, uid, cache_dir=cache_dir, reader=content_reader_for(store.directory("wiki").parent)
+        store, uid, entity_index=index, cache_dir=cache_dir, reader=reader
     )
 
 
