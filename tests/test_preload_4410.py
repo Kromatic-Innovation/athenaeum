@@ -62,7 +62,7 @@ def copy(tmp_path: Path) -> Path:
     return folder
 
 
-# ``athenaeum.join_identifier`` is imported from ``athenaeum.bounce_join`` when first
+# ``athenaeum.init_knowledge_dir`` is imported from ``athenaeum.init`` when first
 # asked for, as the package root does for every public name.
 _UPDATED_UNDER_IT = """
     import importlib.util, sys
@@ -71,9 +71,9 @@ _UPDATED_UNDER_IT = """
     import athenaeum
     import athenaeum.librarian
 
-    victim = Path(athenaeum.__file__).with_name("bounce_join.py")
+    victim = Path(athenaeum.__file__).with_name("init.py")
     assert victim.is_relative_to(Path(sys.argv[1]).resolve()), victim
-    assert "athenaeum.bounce_join" not in sys.modules
+    assert "athenaeum.init" not in sys.modules
     if sys.argv[2] == "preload":
         from athenaeum.preload import load_own_modules
         load_own_modules()
@@ -81,7 +81,7 @@ _UPDATED_UNDER_IT = """
     # The .pyc of the old source, if there is one, no longer matches: Python compares
     # the size and time of the source, and the size differs.
     print("compiled:", Path(importlib.util.cache_from_source(str(victim))).exists())
-    print("got", athenaeum.join_identifier.__name__)
+    print("got", athenaeum.init_knowledge_dir.__name__)
 """
 
 
@@ -92,7 +92,7 @@ def test_a_module_replaced_after_the_load_is_not_read(
     done = _python(_UPDATED_UNDER_IT, copy, tmp_path, str(copy), "preload", bytecode=bytecode)
 
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == [f"compiled: {bytecode}", "got join_identifier"]
+    assert done.stdout.splitlines() == [f"compiled: {bytecode}", "got init_knowledge_dir"]
 
 
 @pytest.mark.parametrize("compiled", [False, True], ids=["no-pyc", "pyc"])
@@ -101,7 +101,7 @@ def test_without_the_load_the_replaced_module_is_read(
 ) -> None:
     """The control: the same script fails, also with a compiled copy of the old module."""
     if compiled:
-        warm = _python("import athenaeum.bounce_join", copy, tmp_path, bytecode=True)
+        warm = _python("import athenaeum.init", copy, tmp_path, bytecode=True)
         assert warm.returncode == 0, warm.stderr
 
     done = _python(_UPDATED_UNDER_IT, copy, tmp_path, str(copy), "late", bytecode=compiled)
@@ -197,20 +197,18 @@ def test_a_module_that_cannot_be_imported_is_logged_and_the_command_goes_on(
     root, _wiki = _root(tmp_path)
     (root / "raw" / "sessions").mkdir(parents=True, exist_ok=True)
     (root / "raw" / "sessions" / "new.md").write_text("a note\n", encoding="utf-8")
-    (copy / "athenaeum" / "bounce_join.py").write_text("raise RuntimeError('broken')\n", "utf-8")
+    (copy / "athenaeum" / "init.py").write_text("raise RuntimeError('broken')\n", "utf-8")
     where = "--knowledge-root" if command == "run" else "--path"
 
     done = _python(_COMMAND, copy, tmp_path, command, where, str(root), "--verbose")
 
     assert done.returncode == 0, done.stderr
     # Everything else was there when the first phase began. The two scripts are no modules.
-    assert (
-        "not loaded: ['athenaeum.__main__', 'athenaeum._yesno_worker', 'athenaeum.bounce_join']"
-        in done.stdout.splitlines()
-    )
+    scripts = ["athenaeum.__main__", "athenaeum._yesno_worker"]
+    assert f"not loaded: {[*scripts, 'athenaeum.init']}" in done.stdout.splitlines()
     (logged,) = [x for x in done.stderr.splitlines() if "could not load athenaeum." in x]
     assert "DEBUG" in logged
-    assert "athenaeum.bounce_join" in logged
+    assert "athenaeum.init" in logged
     assert "RuntimeError: broken" in done.stderr
 
 
@@ -266,8 +264,9 @@ def test_ingest_loads_only_when_it_compiles(tmp_path: Path, steps: list[str]) ->
     assert main(ingest) == 0
     assert steps == ["lock", "load", "compile"]
 
-    # The compile takes the note away, as a real one does; then there is nothing to do.
-    note.unlink()
+    # The compile takes the notes away, as a real one does; then there is nothing to do.
+    for path in note.parent.glob("*.md"):
+        path.unlink()
     steps.clear()
     assert main(ingest) == 0
     assert steps == ["lock"]
