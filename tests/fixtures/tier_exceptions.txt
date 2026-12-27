@@ -64,12 +64,3 @@ store_boundary -> storage.facade
 store_boundary -> storage.loading
 
 [libraries]
-batch -> anthropic
-claim_kind -> anthropic
-comparator -> anthropic
-contradictions -> anthropic
-decay_bucket -> anthropic
-decision_answers -> anthropic
-pii_attribution -> anthropic
-resolutions -> anthropic
-tiers -> anthropic

@@ -701,6 +701,7 @@ wb10-merge-dedupe,tests/test_provenance.py
 wb25-ops-host,tests/test_provider.py
 wb25-ops-host,tests/test_provider_gate.py
 wb25-ops-host,tests/test_provider_run_integration.py
+wb25-ops-host,tests/test_provider_sdk_seam.py
 wb25-ops-host,tests/test_provider_tool_passthrough.py
 wb01-tiers,tests/test_prune_code_entities_bare_slash_721.py
 wx-shared,tests/test_public_api.py
