@@ -42,15 +42,17 @@ import athenaeum.models as models_mod
 from athenaeum import batch_state, spend, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.batch import (
-    BATCH_MAX_REQUESTS,
-    BATCH_POLL_INTERVAL_SECONDS,
     BATCH_RETENTION_DAYS,
-    BatchExecutionError,
-    BatchRequest,
     BatchRunResult,
     collect_pending_batches,
-    execute_batch,
     process_batch_run,
+)
+from athenaeum.batch_transport import (
+    BATCH_MAX_REQUESTS,
+    BATCH_POLL_INTERVAL_SECONDS,
+    BatchExecutionError,
+    BatchRequest,
+    execute_batch,
 )
 from athenaeum.cli import main
 from athenaeum.config import (
@@ -2291,7 +2293,7 @@ class TestBatchAssemblyLimits:
     ) -> None:
         # Shrink the byte cap rather than building a 256 MB payload in a unit
         # test -- the predicate under test is the comparison, not the constant.
-        monkeypatch.setattr("athenaeum.batch.BATCH_MAX_PAYLOAD_BYTES", 512)
+        monkeypatch.setattr("athenaeum.batch_transport.BATCH_MAX_PAYLOAD_BYTES", 512)
         client = _FakeClient(lambda params: "ok", allow_sync=False)
         requests = [
             BatchRequest(

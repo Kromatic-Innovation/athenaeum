@@ -29,7 +29,6 @@ from athenaeum.comparator_answers import (
     question_shape,
     read_answer,
 )
-from athenaeum.config import resolve_dimensions
 from athenaeum.decision_framing import (
     DISMISS_VERDICT,
     MERGE_VERDICTS,
@@ -46,6 +45,7 @@ from athenaeum.dimensions import (
     can_separate,
     compare,
     parsed_coordinate,
+    resolve_dimensions,
 )
 from athenaeum.pending_merges import _write_coordinate
 

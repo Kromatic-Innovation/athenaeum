@@ -5859,7 +5859,7 @@ def _record_request_errors(
 
     An error, an expiry or a cancellation makes the file wait, longer each time in
     a row. Only an error about the request itself counts toward setting it aside,
-    and not one of a fault group (:meth:`~athenaeum.batch.BatchResults.fault_of`)
+    and not one of a fault group (:meth:`~athenaeum.batch_transport.BatchResults.fault_of`)
     unless every file of the group is already failing on its own request. What
     does not count is counted in ``faults``, for a person to look at. A refused key
     makes no file wait (athenaeum#4375). A file that compiled loses its entry.

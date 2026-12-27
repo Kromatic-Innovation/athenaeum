@@ -65,6 +65,7 @@ axiom_governance,wb27-cli-ledgers
 backlog_price_sheet,wb24-metrics
 batch,wb23-spend-batch
 batch_state,wb23-spend-batch
+batch_transport,wb23-spend-batch
 bounce_divergence,wb22-subjects-owner
 bounce_join,wb22-subjects-owner
 calibration,wb27-cli-ledgers
@@ -105,6 +106,7 @@ decisions,wb07-decisions-verdicts
 dedupe,wb10-merge-dedupe
 delta,wb10-merge-dedupe
 deploy_check,wb25-ops-host
+dimension_admin,wa1-config
 dimension_proposals,wb27-cli-ledgers
 dimensions,wb27-cli-ledgers
 do_not_email_divergence,wb22-subjects-owner
