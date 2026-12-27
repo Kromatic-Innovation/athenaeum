@@ -110,11 +110,16 @@ not attest, which is the shape most worth a human's attention.
 
 ### `hook-error`
 
-From `witness_hook_errors.jsonl`, one row per exception class.
+From `witness_hook_errors.jsonl`. Each exception class is one incident. The
+readout also groups the lines by class, errno and step (`hook_error_groups` in
+`--json`). `errno` is the symbolic name, such as `ENOSPC`, and is written only for
+an `OSError`. `step` is one of `load-config`, `import`, `record-turn`,
+`periodic-anchor`, `session-close` or `session-anchor`. A missing or unrecognised
+value reads `unknown`.
 
-| Error class | Count |
-|---|---|
-| `<ExceptionClassName>` | `<n>` |
+| Error class | errno | Step | Count | First | Last |
+|---|---|---|---|---|---|
+| `<ExceptionClassName>` | `<errno>` | `<step>` | `<n>` | `<time>` | `<time>` |
 
 ### `session-close-deficit`
 

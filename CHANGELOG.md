@@ -88,6 +88,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- A `witness_hook_errors.jsonl` line now also holds the `step` of the witness hook that failed and, for an `OSError`, the symbolic `errno` name; `athenaeum receipts attest-readout` lists hook errors grouped by class, errno and step with first and last times (`hook_error_groups` in `--json`), and older lines read as `unknown`. What counts as an incident is unchanged (athenaeum#4357).
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
 
 ### Fixed
