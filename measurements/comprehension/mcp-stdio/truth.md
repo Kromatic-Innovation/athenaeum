@@ -11,9 +11,19 @@ server-instructions section now states the meaning of the athenaeum#3795 copy,
 which names all four tools that take `include_sensitive`. No other section
 changed.
 
+Revised 2026-12-26 for athenaeum#4032, before any reader of that run, from the
+served behavior at develop `4f635b81`: `list_pending_decisions` (what the flag
+does on this tool and how that differs from `recall` / `read_entity`; the owner
+condition no longer applies on a stdio server, where the flag alone decides;
+held items), the server-instructions sentence about a second, remote connector,
+`resolve_question`'s `answerer`, and the attribution-tier effect of
+`review_audit_item`.
+
 ## server-instructions
 
-Athenaeum is a knowledge memory server. `remember` saves a note to raw intake,
+Athenaeum is a knowledge memory server, and this one runs on the user's own
+computer: when a remote athenaeum connector serving the same knowledge (or a
+synced copy) is also connected, use this server and do not ask both. `remember` saves a note to raw intake,
 which is compiled into the wiki later; `recall` searches the compiled wiki and
 can be narrowed to one entity class with `type`. `entity_schema` tells you which
 entity classes and fields this deployment has, so call it before narrowing by
@@ -138,7 +148,8 @@ limit still returns one bounded page.
 ## resolve_question
 
 Records a human's answer to one pending question (or confirmation item) by its
-`id`, as an answer record in raw intake. By default (`apply="immediate"`) the
+`id`, as an answer record in raw intake. An agent answering for itself must say
+so with `answerer`; an answer without one is recorded as a person's. By default (`apply="immediate"`) the
 answer is applied right away; `apply="deferred"` leaves it for the next
 `ingest-answers` run. An unknown or already-answered id fails without writing
 anything. Passing the item's `shown_fingerprint` lets the server refuse an
@@ -170,16 +181,30 @@ body, for use right before deciding on a specific merge. Read-only.
 ## list_pending_decisions
 
 The unified human-decisions queue: questions, merges, confirmations, audit
-items and other review items in one oldest-first paginated list, each tagged
-with `type`, `id`, a one-line answerable `summary` and a type-specific
-`payload`. Resolve questions and confirmations with `resolve_question`, merges
-with `resolve_merge`, audits with `review_audit_item`. With
-`include_sensitive=True`, a field-correction question about a sensitive field
-shows the value instead of a redaction marker, for an owner caller only (and on
-a network server only with a read grant). Read-only.
+items and other review items in one paginated list, each tagged with `type`,
+`id`, a one-line answerable `summary` and a type-specific `payload`. Items that
+still need an answer come first, oldest first; then `held` items, which were
+answered but whose answer could not be applied (`hold_reason` says why) and
+which cannot be answered again. Resolve questions and confirmations with
+`resolve_question`, merges with `resolve_merge`, audits with
+`review_audit_item`. Read-only.
 
-- Misreading: `include_sensitive` here returns contact data for people in
-  general, or shows items the caller could not otherwise see.
+`include_sensitive=True` has one narrow effect on this tool: a field-correction
+question about a sensitive field shows the proposed value instead of a
+redaction marker. Every other item is the same with or without the flag, and no
+item appears or disappears because of it. This differs from `recall` and
+`read_entity`, where the same flag attaches an entity's sensitive record. On
+this local stdio server the flag alone decides; a server started with sensitive
+reads off never shows the value, and a network server also checks the caller's
+read right first.
+
+- Misreading: `include_sensitive` here does what it does on `recall` or
+  `read_entity`: it returns a person's or entity's contact data or sensitive
+  record.
+- Misreading: `include_sensitive` adds hidden items to the queue, or without it
+  sensitive questions are left out of the list.
+- Misreading: `include_sensitive` reveals sensitive content in every kind of
+  item, such as merges and confirmations.
 - Misreading: it is a cheap summary meant for polling (that is `queue_digest`).
 
 ## queue_digest
@@ -237,8 +262,9 @@ Read-only.
 
 Records a human's confirm or overturn verdict on one sampled audit item (`id`
 from `list_pending_decisions`, type `audit`). Confirm leaves the original
-decision; overturn is recorded as a calibration signal only, and no merge is
-executed or undone. Applied immediately by default, or deferred.
+decision; overturn is recorded as a calibration signal, and no merge is
+executed or undone (an overturn in the attribution tier also re-files the
+contact value). Applied immediately by default, or deferred.
 
 - Misreading: an overturn reverses the original merge decision.
 
