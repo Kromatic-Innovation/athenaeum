@@ -753,7 +753,7 @@ class TestDedupePerformMerge:
         canonical = _person_wiki(
             wiki,
             uid="canon01",
-            name="Alice",
+            name="Alice S",
             extra={
                 "emails": ["alice@example.com"],
                 "tags": ["client"],

@@ -69,7 +69,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
 - [`athenaeum decompose-page`](#athenaeum-decompose-page) (command) — Redistribute an aggregate page's per-entity facts onto the company/person pages they concern, then rewrite the page itself. Default is dry-run: it writes a JSON report to --report and changes nothing. --apply attaches the facts and rewrites the source page, and refuses outright while any bullet is unresolved, sourceless or ambiguously sourced without a ruling in --resolutions. Makes no LLM call.
 - [`athenaeum dedupe`](#athenaeum-dedupe) (group) — Find or merge duplicate wiki entries.
-- [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+- [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 - [`athenaeum dedupe wiki-pages`](#athenaeum-dedupe-wiki-pages) (command) — Cluster concept/reference/principle wiki pages and propose merges for near-duplicate topics. Writes idempotent proposals to wiki/_pending_merges.md; --dry-run previews without writing.
 - [`athenaeum demo`](#athenaeum-demo) (command) — Open the recall viewer for the current Claude session — resolves the session id, picks a free port, and opens a browser.
 - [`athenaeum description`](#athenaeum-description) (group) — Page-summary maintenance: backfill the one-line description: frontmatter the recall hook injects.
@@ -921,12 +921,12 @@ Find or merge duplicate wiki entries.
 
 Subcommands:
 
-- `athenaeum dedupe persons` — Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+- `athenaeum dedupe persons` — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 - `athenaeum dedupe wiki-pages` — Cluster concept/reference/principle wiki pages and propose merges for near-duplicate topics. Writes idempotent proposals to wiki/_pending_merges.md; --dry-run previews without writing.
 
 ## `athenaeum dedupe persons`
 
-Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). Default --find prints a YAML report; --apply consumes the report and merges.
+Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

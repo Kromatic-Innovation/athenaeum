@@ -3,7 +3,9 @@
 
 Ported from the cwc-side scripts ``find_duplicate_persons.py`` and
 ``merge_duplicate_persons.py``. Behavior preserved for the HIGH-confidence
-tier (apollo_id / linkedin_url / exact normalized name); MEDIUM-tier
+tier (configured strong identifier / linkedin_url / Google contact id /
+exact normalized name), except that two pages sharing an id are only HIGH when
+their names agree (athenaeum#4427, :func:`compare_person_names`); MEDIUM-tier
 fuzzy-name matching is intentionally dropped from the public API surface
 because it requires human triage and the CSV worksheet round-trip — that
 workflow stays in the cwc scripts.
@@ -28,7 +30,7 @@ already-merged pairs (absorbed file missing → ``already_merged`` count).
 
 Layering: L4 domain/pipeline module. May import L3 services (``storage``,
 ``models``) freely. Factoring rule: only the HIGH-confidence
-apollo_id/linkedin_url/exact-name person-dedupe path lives here; MEDIUM-tier
+shared-id/exact-name person-dedupe path lives here; MEDIUM-tier
 fuzzy matching (human-triage CSV workflow) is deliberately NOT ported —
 that stays a cwc-side script, per the module's own note above.
 """
@@ -37,16 +39,36 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections import defaultdict
+import unicodedata
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from itertools import permutations
 from pathlib import Path
 from typing import Any, Iterable
 
 import yaml
 
 from athenaeum import storage
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.merge_drop_guard import (
+    AUDIT_BOOKKEEPING_KEYS,
+    CANONICAL_ONLY_KEYS,
+    FOLD_WIDENED_KEYS,
+    NEVER_ADOPTED_KEYS,
+    PAGE_TIMESTAMP_KEYS,
+    VISIBILITY_KEYS,
+    is_empty,
+    listed,
+    value_key,
+)
+from athenaeum.models import (
+    ACCESS_LEVELS,
+    is_tombstone,
+    parse_access,
+    parse_audience,
+    parse_frontmatter,
+    render_frontmatter,
+)
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -155,7 +177,7 @@ _SOCIAL_KEYS = {
 }
 
 # Fields where "list union with canonical-first order" is the merge rule.
-_LIST_UNION_KEYS = {"emails", "tags", "aliases"}
+_LIST_UNION_KEYS = {"emails", "alt_emails", "former_emails", "phones", "tags", "aliases"}
 
 # Frontmatter fields that carry an owner's *process-context* authorship
 # (issue athenaeum#263): a person fragment minted from a commit author or a
@@ -173,27 +195,41 @@ _OWNER_PROCESS_FIELDS = (
 )
 
 
+#: Values of :attr:`DuplicatePair.confidence` (athenaeum#4427). HIGH pairs are merged
+#: by an apply; REVIEW pairs only when the report says ``approved: true``; WRONG_ID
+#: pairs never.
+CONFIDENCE_HIGH = "HIGH"
+CONFIDENCE_REVIEW = "REVIEW"
+CONFIDENCE_WRONG_ID = "WRONG_ID"
+_CONFIDENCE_ORDER = {CONFIDENCE_HIGH: 0, CONFIDENCE_REVIEW: 1, CONFIDENCE_WRONG_ID: 2}
+
+
 # --- Public types ---
 
 
 @dataclass
 class DuplicatePair:
-    """A HIGH-confidence duplicate-person pair.
+    """A candidate duplicate-person pair.
 
     Attributes:
         canonical_uid: uid of the wiki that wins the merge.
         absorbed_uid: uid of the wiki to be absorbed (deleted on apply).
         match_signal: the configured strong-identifier field name
             (``"apollo_id"`` by default; issue athenaeum#2472), or one of
-            ``"linkedin_url"``, ``"google_contact"``, ``"name_exact"``, or
+            ``"linkedin_url"``, ``"google_contact"`` or a configured
+            ``dedupe.google_contact_keys`` field, ``"name_exact"``, or
             an owner auto-bind signal (``"owner_uid"`` /
             ``"owner_google_contact"`` / ``"owner_name"`` /
             ``"owner_alias"`` / ``"owner_process"``).
-        confidence: always ``"HIGH"`` for pairs returned by
-            :func:`find_duplicate_persons` — kept on the dataclass for
-            JSONL/YAML round-trip compatibility with the cwc worksheet.
+        confidence: ``"HIGH"`` (an apply merges it), ``"REVIEW"`` (the pages
+            share an id but the names only partly agree: a person decides) or
+            ``"WRONG_ID"`` (they share an id and no word of their names, so one
+            page probably carries somebody else's id: an apply never merges it).
         canonical_path: absolute path to the canonical wiki file.
         absorbed_path: absolute path to the absorbed wiki file.
+        canonical_name: the canonical page's name, for whoever reads the report.
+        absorbed_name: the absorbed page's name, likewise.
+        approved: a person's yes to a REVIEW pair. No effect on a WRONG_ID one.
     """
 
     canonical_uid: str
@@ -202,6 +238,9 @@ class DuplicatePair:
     confidence: str = "HIGH"
     canonical_path: str = ""
     absorbed_path: str = ""
+    canonical_name: str = ""
+    absorbed_name: str = ""
+    approved: bool = False
 
 
 @dataclass
@@ -224,6 +263,11 @@ class MergeReport:
     #: passed ``contacts_root``.
     contact_records_folded: int = 0
     contact_values_added: int = 0
+    #: ``"<absorbed_uid> -> <canonical_uid>"`` of pairs left alone because the names
+    #: only partly agree and nobody approved them, and of pairs whose names share
+    #: no word (athenaeum#4427).
+    needs_review: list[str] = field(default_factory=list)
+    possible_wrong_ids: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     dry_run: bool = False
 
@@ -246,6 +290,125 @@ def _normalize_name(name: str) -> str:
         and t.strip(".") not in _SUFFIXES
     ]
     return " ".join(tokens)
+
+
+#: Letters NFKD leaves whole, mapped to what people type instead (athenaeum#4427).
+_UNSPLIT_LETTERS = str.maketrans(
+    {
+        "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D",
+        "ħ": "h", "Ħ": "H", "ŧ": "t", "Ŧ": "T", "ı": "i", "ß": "ss", "ẞ": "SS",
+        "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th",
+    }
+)  # fmt: skip
+_COMPARE_TITLES = {t.strip(".") for t in _HONORIFICS | _SUFFIXES} | {
+    "miss", "mx", "madam", "rev", "phd", "dphil", "mba", "emba", "msc", "bsc",
+    "mph", "mfa", "cpa", "cfa", "pmp", "dds",
+}  # fmt: skip
+#: Degrees that are also names or nicknames ("Jack Ma"): dropped only in capitals, at
+#: the end of a name that still has two words without them.
+_AMBIGUOUS_TITLES = {"ma", "ba", "bs", "jd", "pe", "do", "rn"}
+#: Joining words of a surname. Two unrelated people can share "de la", so these are
+#: not one of the two words that make names agree.
+_NAME_PARTICLES = {
+    "al", "ap", "bin", "bint", "da", "das", "de", "del", "della", "den", "der", "di",
+    "dos", "du", "el", "ibn", "la", "las", "le", "los", "ten", "ter", "van", "von",
+    "y", "zu",
+}  # fmt: skip
+_PH_D = re.compile(r"\bph\.?\s+d\b\.?", re.IGNORECASE)
+_APOSTROPHES = re.compile(r"['’‘ʼ`´]")
+
+
+def _name_words(name: str) -> list[str]:
+    """The words of *name* for :func:`compare_person_names`, without titles or accents."""
+    text = re.sub(r"\([^)]*\)", " ", name)
+    text = unicodedata.normalize("NFKD", _APOSTROPHES.sub("", text))
+    text = "".join(c for c in text if not "\u0300" <= c <= "\u036f")
+    text = unicodedata.normalize("NFC", text).translate(_UNSPLIT_LETTERS)
+    text = _PH_D.sub(" ", text)
+    kept: list[str] = []
+    for c in text:
+        category = unicodedata.category(c)
+        if category[0] in "LNM" or c == ".":
+            kept.append(c)
+        elif category != "Cf":
+            kept.append(" ")
+    words: list[str] = []
+    for token in "".join(kept).split():
+        if token.replace(".", "").casefold() in _COMPARE_TITLES:
+            continue
+        words.extend(w for w in token.split(".") if any(c.isalpha() for c in w))
+    while (
+        len(words) > 2
+        and words[-1].isupper()
+        and words[-1].casefold() in _AMBIGUOUS_TITLES
+        and not all(w.isupper() for w in words)
+    ):
+        words.pop()
+    return [w.casefold() for w in words]
+
+
+def _is_initial(word: str) -> bool:
+    """A single letter of a cased script; one Chinese character is a whole word."""
+    return len(word) == 1 and word.upper() != word.lower()
+
+
+def _initial_matches(a: list[str], b: list[str]) -> bool:
+    return any(
+        _is_initial(x) and not _is_initial(y) and y.startswith(x)
+        for one, other in ((a, b), (b, a))
+        for x in one
+        for y in other
+    )
+
+
+def _same_letters_joined(a: list[str], b: list[str]) -> bool:
+    """Whether *a* and *b* are the same letters with the spaces put elsewhere."""
+    few, many = sorted((a, b), key=len)
+    target = "".join(few)
+    if len(target) != sum(map(len, many)):
+        return False
+    orders = permutations(many) if len(many) <= 5 else [tuple(many)]
+    return any("".join(order) == target for order in orders)
+
+
+def compare_person_names(a: str, b: str) -> str:
+    """Whether two pages that share an id are named like one person (athenaeum#4427).
+
+    Returns the confidence such a pair gets:
+
+    - ``"HIGH"``: the names share two full words, or one full word plus a matching
+      initial, or are the same letters joined differently. Titles, suffixes, accents,
+      punctuation, emoji and word order do not count, and neither do the joining
+      words of a surname ("de la").
+    - ``"WRONG_ID"``: they have no word in common.
+    - ``"REVIEW"``: anything between, and a name that cannot be compared: an email
+      address, one with no letters, or one made of initials that all fit the other.
+    """
+    normalized = _normalize_name(a)
+    if normalized and normalized == _normalize_name(b):
+        return CONFIDENCE_HIGH
+    words_a, words_b = _name_words(a), _name_words(b)
+    if not words_a or not words_b or "@" in a or "@" in b:
+        return CONFIDENCE_REVIEW
+    shared = Counter(words_a) & Counter(words_b)
+    rest_a = list((Counter(words_a) - shared).elements())
+    rest_b = list((Counter(words_b) - shared).elements())
+    if _same_letters_joined(rest_a, rest_b) or _same_letters_joined(words_a, words_b):
+        return CONFIDENCE_HIGH
+    shared_words = [w for w in shared.elements() if not _is_initial(w)]
+    telling = [w for w in shared_words if w not in _NAME_PARTICLES]
+    shared_initial = len(shared_words) < sum(shared.values())
+    if len(telling) >= 2 or (
+        telling and (shared_initial or _initial_matches(rest_a, rest_b))
+    ):
+        return CONFIDENCE_HIGH
+    if shared_words:
+        return CONFIDENCE_REVIEW
+    for initials, words in ((words_a, words_b), (words_b, words_a)):
+        starts = Counter(w[0] for w in words)
+        if all(map(_is_initial, initials)) and not Counter(initials) - starts:
+            return CONFIDENCE_REVIEW
+    return CONFIDENCE_WRONG_ID
 
 
 def _canonical_linkedin(url: str) -> str:
@@ -363,7 +526,11 @@ def owner_signal(meta: dict[str, Any], owner: dict[str, Any] | None) -> str | No
 
 
 def _load_persons(
-    store: storage.StorageFacade, identifier_key: str | None, *, location: str | None = None
+    store: storage.StorageFacade,
+    identifier_key: str | None,
+    google_keys: Iterable[str] = (_GOOGLE_CONTACT_KEY,),
+    *,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Load person pages under the store's wiki.
 
@@ -371,8 +538,11 @@ def _load_persons(
     (the first entry of ``dedupe.strong_identifier_keys``, or ``None`` when
     the configured list is empty -- see
     :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`). Its value lands on
-    ``"strong_id"`` for :func:`find_duplicate_persons` to group on.
+    ``"strong_id"`` for :func:`find_duplicate_persons` to group on;
+    ``"google_ids"`` maps each field of ``google_keys`` the page fills to its id.
+    A folded or retired page is not a person to merge with and is left out.
     """
+    google_keys = tuple(google_keys)
     wiki_root = store.directory("wiki", location=location)
     persons: list[dict[str, Any]] = []
     view = dir_view(wiki_root)
@@ -394,7 +564,7 @@ def _load_persons(
         except (OSError, UnicodeDecodeError):
             continue
         meta, _body = parse_frontmatter(text)
-        if not meta or meta.get("type") != "person":
+        if not meta or meta.get("type") != "person" or is_tombstone(meta):
             continue
         name = str(meta.get("name") or "")
         uid = str(meta.get("uid") or "")
@@ -412,7 +582,9 @@ def _load_persons(
                 "emails": [str(e).lower() for e in emails],
                 "linkedin": _canonical_linkedin(str(meta.get("linkedin_url") or "")),
                 "strong_id": str(meta.get(identifier_key) or "") if identifier_key else "",
-                "google_contact": str(meta.get("google_contact") or "").strip(),
+                "google_ids": {
+                    k: str(meta[k]).strip() for k in google_keys if str(meta.get(k) or "").strip()
+                },
                 "warm_score": meta.get("warm_score"),
                 "updated": str(meta.get("updated") or ""),
                 "meta": meta,
@@ -447,10 +619,12 @@ def find_duplicate_persons(
     store: storage.StorageFacade,
     owner: dict[str, Any] | None = None,
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
+    google_contact_keys: Iterable[str] = (),
+    unlisted_google_keys: dict[str, int] | None = None,
     *,
     location: str | None = None,
 ) -> list[DuplicatePair]:
-    """Surface HIGH-confidence duplicate-person pairs.
+    """Surface duplicate-person pairs, the HIGH-confidence ones first.
 
     HIGH-confidence signals (preserved from the cwc-side script):
 
@@ -458,10 +632,26 @@ def find_duplicate_persons(
       *strong_identifier_keys* -- ``apollo_id`` by default; issue
       athenaeum#2472)
     - shared canonicalized ``linkedin_url``
-    - shared ``google_contact`` (issue athenaeum#263)
+    - shared ``google_contact`` (issue athenaeum#263), or a shared value of
+      one of *google_contact_keys* (athenaeum#4427). A field is compared with
+      the same field only: an id is issued by one Google account, and the
+      generic field does not say which.
     - exact-match normalized ``name`` (group size 2 or 3 — name buckets
       with 4+ wikis are dropped here as common-name false-positives,
       matching the script's MEDIUM downgrade)
+
+    A shared id is evidence, not proof: an enrichment can put one person's id
+    on another's page. So a pair found by an id gets the confidence
+    :func:`compare_person_names` gives its two names. When one page's name fits
+    two others that do not fit each other ("Ada S" beside "Ada Stone" and "Ada
+    Swift"), merging both would make one person of two, so both pairs are
+    REVIEW.
+
+    ``google_contact_keys``: resolve it via
+    :func:`athenaeum.config.resolve_google_contact_keys`.
+    ``unlisted_google_keys`` is an optional accumulator: each
+    ``google_contact_*`` field seen on a person page that is not in
+    ``google_contact_keys`` is counted into it.
 
     ``strong_identifier_keys`` (resolve it via
     :func:`athenaeum.config.resolve_strong_identifier_keys`) lists the
@@ -488,7 +678,19 @@ def find_duplicate_persons(
     """
     keys = tuple(strong_identifier_keys)
     identifier_key = keys[0] if keys else None
-    persons = _load_persons(store, identifier_key, location=location)
+    google_keys = tuple(dict.fromkeys((_GOOGLE_CONTACT_KEY, *google_contact_keys)))
+    persons = _load_persons(store, identifier_key, google_keys, location=location)
+    if unlisted_google_keys is not None:
+        for p in persons:
+            for k, v in p["meta"].items():
+                if (
+                    str(k).startswith(f"{_GOOGLE_CONTACT_KEY}_")
+                    and k not in google_keys
+                    and k != _MERGED_GOOGLE_IDS_KEY
+                    and not is_empty(v)
+                ):
+                    unlisted_google_keys[k] = unlisted_google_keys.get(k, 0) + 1
+    owner_uid = str((owner or {}).get("uid") or "")
     locator = locator_for(store, location=location)
     seen: dict[tuple[str, str], DuplicatePair] = {}
 
@@ -506,6 +708,8 @@ def find_duplicate_persons(
         key = _pair_key(a["uid"], b["uid"])
         if key in seen:
             return  # first signal wins (owner > strong-id > linkedin > gc > name)
+        if forced_canonical is None and owner_uid:
+            forced_canonical = next((p for p in (a, b) if p["uid"] == owner_uid), None)
         if forced_canonical is not None:
             canonical = forced_canonical
             absorbed = b if a["uid"] == forced_canonical["uid"] else a
@@ -515,9 +719,15 @@ def find_duplicate_persons(
             canonical_uid=canonical["uid"],
             absorbed_uid=absorbed["uid"],
             match_signal=signal,
-            confidence="HIGH",
+            confidence=(
+                CONFIDENCE_HIGH
+                if _is_owner_binding(signal)
+                else compare_person_names(a["name"], b["name"])
+            ),
             canonical_path=str(canonical["path"]),
             absorbed_path=str(absorbed["path"]),
+            canonical_name=canonical["name"],
+            absorbed_name=absorbed["name"],
         )
 
     # Owner auto-bind (issue athenaeum#263) — runs FIRST so the configured owner is
@@ -529,6 +739,10 @@ def find_duplicate_persons(
                 if p["uid"] == canonical_owner["uid"]:
                     continue
                 signal = owner_signal(p["meta"], owner)
+                if signal == "owner_google_contact":
+                    # An id can be on the wrong page; a name or authorship that also
+                    # says "owner" settles it (athenaeum#4427).
+                    signal = owner_signal({**p["meta"], "google_contact": ""}, owner) or signal
                 if signal:
                     record(canonical_owner, p, signal, forced_canonical=canonical_owner)
 
@@ -550,14 +764,15 @@ def find_duplicate_persons(
             for j in range(i + 1, len(group)):
                 record(group[i], group[j], "linkedin_url")
 
-    by_google: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in persons:
-        if p["google_contact"]:
-            by_google[p["google_contact"]].append(p)
-    for group in by_google.values():
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                record(group[i], group[j], "google_contact")
+    for google_key in google_keys:
+        by_google: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for p in persons:
+            if google_key in p["google_ids"]:
+                by_google[p["google_ids"][google_key]].append(p)
+        for group in by_google.values():
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    record(group[i], group[j], google_key)
 
     by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in persons:
@@ -573,16 +788,187 @@ def find_duplicate_persons(
             for j in range(i + 1, len(group)):
                 record(group[i], group[j], "name_exact")
 
-    return list(seen.values())
+    _review_bridging_pairs(list(seen.values()))
+    # Stable: within one confidence the order is the order found.
+    return sorted(seen.values(), key=lambda pair: _CONFIDENCE_ORDER[pair.confidence])
+
+
+def _is_owner_binding(signal: str) -> bool:
+    """An owner signal that is not just an id: the page's own name need not match."""
+    return signal.startswith("owner_") and signal != "owner_google_contact"
+
+
+def _review_bridging_pairs(pairs: list[DuplicatePair]) -> None:
+    """Lower to REVIEW the HIGH pairs that would join two names that do not agree."""
+    neighbours: dict[str, list[tuple[str, DuplicatePair]]] = defaultdict(list)
+    for pair in pairs:
+        if pair.confidence == CONFIDENCE_HIGH and not _is_owner_binding(pair.match_signal):
+            neighbours[pair.canonical_uid].append((pair.absorbed_name, pair))
+            neighbours[pair.absorbed_uid].append((pair.canonical_name, pair))
+    bridging: list[DuplicatePair] = []
+    for group in neighbours.values():
+        for i, (name_a, pair_a) in enumerate(group):
+            for name_b, pair_b in group[i + 1 :]:
+                if compare_person_names(name_a, name_b) != CONFIDENCE_HIGH:
+                    bridging += [pair_a, pair_b]
+    for pair in bridging:
+        pair.confidence = CONFIDENCE_REVIEW
 
 
 # --- Merge primitives (provenance-aware) ---
 
+#: ``{absorbed_uid: {field: value}}``: what the absorbed page said where the merged page
+#: says something else (athenaeum#4427). The absorbed file is deleted, so this is the only
+#: copy left outside history.
+_MERGED_VALUES_KEY = "merged_from_values"
+#: The same for ``google_contact*`` fields, under a name with their prefix: that prefix is
+#: what hides these ids from a reader without sensitive access.
+_MERGED_GOOGLE_IDS_KEY = "google_contact_merged_from"
+_MERGE_MAP_KEYS = ("merged_from_sources", _MERGED_VALUES_KEY, _MERGED_GOOGLE_IDS_KEY)
+#: Job fields that belong together: one page's title is not a title at the other's company.
+_JOB_PAIRS = (
+    ("current_title", "current_company"),
+    ("linkedin_position_at_connect", "linkedin_company_at_connect"),
+)
+_ADDRESS_KEYS = {"emails", "alt_emails", "former_emails"}
 
-def _union_list(a: list | None, b: list | None) -> list:
+
+class MergeRefused(ValueError):
+    """The two pages cannot be merged without deciding something for a person."""
+
+
+def _merge_visibility(
+    out: dict[str, Any], canonical: dict[str, Any], absorbed: dict[str, Any]
+) -> None:
+    """Keep the narrower of the two pages' ``access``, ``audience`` and ``embedded``.
+
+    A page with no ``access`` ranks between ``open`` and the labelled levels: readers
+    treat it as the owner's only, so it never becomes ``open`` by a merge.
+    """
+    levels = [parse_access(canonical), parse_access(absorbed)]
+    order = [ACCESS_LEVELS[0], "", *ACCESS_LEVELS[1:]]
+    if canonical.get("access") != absorbed.get("access"):
+        for meta, level in zip((canonical, absorbed), levels, strict=True):
+            if level not in order or (not level and not is_empty(meta.get("access"))):
+                raise MergeRefused("the pages' access levels cannot be compared")
+    if levels[0] != levels[1]:
+        level = max(levels, key=order.index)
+        out.pop("access", None)
+        if level:
+            out["access"] = level
+    roles = [parse_audience(canonical), parse_audience(absorbed)]
+    public = [level == ACCESS_LEVELS[0] for level in levels]
+    if not all(public) and set(roles[0]) != set(roles[1]):
+        if public[0]:
+            kept = roles[1]
+        elif public[1]:
+            kept = roles[0]
+        else:
+            kept = [r for r in roles[0] if r in roles[1]]
+        out.pop("audience", None)
+        if kept:
+            out["audience"] = kept
+    if absorbed.get("embedded") is False:
+        out["embedded"] = False
+
+
+def _opted_out(record: dict[str, Any] | None, page: dict[str, Any] | None = None) -> bool:
+    from athenaeum import pii
+
+    return pii.do_not_email_state(record, page).marked
+
+
+def _record_opted_out(contact_index: Any, uid: str) -> bool:
+    """Whether a contact record of *uid* carries a do-not-email mark.
+
+    The contact-record fold carries addresses, not this mark, so the merge puts it on
+    the surviving page, where every reader looks first.
+    """
+    if contact_index is None:
+        return False
+    for path in contact_index.all_by_uid(uid):
+        if local.probe(path).exists and _opted_out(parse_frontmatter(_read_page(path)[1])[0]):
+            return True
+    return False
+
+
+def _same_text(a: Any, b: Any) -> bool:
+    return " ".join(str(a).casefold().split()) == " ".join(str(b).casefold().split())
+
+
+def _carry_remaining_fields(
+    out: dict[str, Any],
+    canonical: dict[str, Any],
+    absorbed: dict[str, Any],
+    absorbed_uid: str,
+    not_adopted: set[str],
+) -> None:
+    """Keep every absorbed value the rules above have not (athenaeum#4427).
+
+    A field only the absorbed page fills moves to the merged page, and two lists are
+    joined. A differing value, and a field in *not_adopted* or one that speaks for the
+    absorbed page only, goes under :data:`_MERGED_VALUES_KEY`.
+    """
+    settled = (
+        {"uid", "name", "type", "source", "field_sources", "merged_from", *_MERGE_MAP_KEYS}
+        | AUDIT_BOOKKEEPING_KEYS
+        | PAGE_TIMESTAMP_KEYS
+        | set(VISIBILITY_KEYS)
+        | _LIST_UNION_KEYS
+        | _MAX_KEYS_NUMERIC
+        | _MAX_KEYS_DATE
+    )
+    not_adopted = not_adopted | CANONICAL_ONLY_KEYS | NEVER_ADOPTED_KEYS | FOLD_WIDENED_KEYS
+    values: dict[str, Any] = {}
+    google_ids: dict[str, Any] = {}
+    for k, v in absorbed.items():
+        held = out.get(k)
+        if k in settled or is_empty(v) or value_key(held) == value_key(v):
+            continue
+        google = str(k).startswith(_GOOGLE_CONTACT_KEY)
+        if not google and k not in not_adopted:
+            if is_empty(held):
+                out[k] = v
+                continue
+            if isinstance(held, list) and isinstance(v, list):
+                out[k] = _union_list(held, v)
+                continue
+        (google_ids if google else values)[k] = v
+    if isinstance(out.get("related"), list):
+        # A relation between the two pages would now point at the page itself.
+        both = {str(canonical.get("uid") or ""), absorbed_uid}
+        out["related"] = [
+            e
+            for e in out["related"]
+            if str(e.get("uid") if isinstance(e, dict) else e) not in both
+        ]
+    sources = absorbed.get("field_sources")
+    if isinstance(sources, dict):
+        kept_sources = {k: sources[k] for k in values if k in sources}
+        if kept_sources:
+            values["field_sources"] = kept_sources
+    for key, kept in ((_MERGED_VALUES_KEY, values), (_MERGED_GOOGLE_IDS_KEY, google_ids)):
+        if kept:
+            out[key] = {**(out.get(key) or {}), absorbed_uid: kept}
+
+
+def _other_job(canonical: dict[str, Any], absorbed: dict[str, Any]) -> str:
+    """The absorbed page's current job as a sentence, or ``""`` when nothing is lost."""
+    parts = _JOB_PAIRS[0]
+    if not any(
+        absorbed.get(k) and canonical.get(k) and not _same_text(absorbed[k], canonical[k])
+        for k in parts
+    ):
+        return ""
+    title, company = (str(absorbed.get(k) or "").strip() for k in parts)
+    job = f"{title} at {company}" if title and company else title or company
+    return f"The merged page gave another current job: {job}."
+
+
+def _union_list(a: Any, b: Any) -> list:
     out: list = []
     seen_keys: set = set()
-    for item in (a or []) + (b or []):
+    for item in listed(a) + listed(b):
         key = repr(item) if isinstance(item, (dict, list)) else item
         if key not in seen_keys:
             seen_keys.add(key)
@@ -720,7 +1106,13 @@ def _merge_field_sources(
             # Scalar field: canonical wins; absorbed-only carries forward.
             if k in cfs:
                 merged[k] = cfs[k]
-            elif k in afs:
+            elif k in afs and (
+                k not in absorbed_meta
+                or is_empty(canonical_meta.get(k))
+                or value_key(canonical_meta[k]) == value_key(absorbed_meta[k])
+            ):
+                # Not when the canonical's own differing value stayed: the absorbed
+                # source never said that.
                 merged[k] = afs[k]
     return merged or None
 
@@ -733,6 +1125,7 @@ def _merge_meta(
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     owner: dict[str, Any] | None = None,
     dropped: dict[str, int] | None = None,
+    record_do_not_email: bool = False,
 ) -> dict[str, Any]:
     """Merge *absorbed*'s frontmatter into *canonical*'s.
 
@@ -759,8 +1152,24 @@ def _merge_meta(
 
     ``dropped`` is an optional accumulator; when supplied, dropped entries are
     counted into it per key (never the address value itself).
+
+    Nothing the absorbed page says is dropped (athenaeum#4427): see
+    :func:`_merge_visibility` and :func:`_carry_remaining_fields`. Exceptions are
+    bookkeeping, timestamps and the owner's addresses. ``record_do_not_email`` says the
+    absorbed person's contact record carries a do-not-email mark; a mark on either side
+    marks the merged page. Raises :class:`MergeRefused` for ``access`` values it cannot
+    compare.
     """
     out = dict(canonical)
+    _merge_visibility(out, canonical, absorbed)
+    if not _opted_out(None, canonical):
+        if _opted_out(None, absorbed):
+            for k in ("do_not_email", "do_not_email_reason", "do_not_email_date"):
+                out.pop(k, None)
+                if k in absorbed:
+                    out[k] = absorbed[k]
+        elif record_do_not_email:
+            out["do_not_email"] = True
 
     # Owner-address guard (issue athenaeum#1739). Inert when no owner is
     # configured, and inert when the canonical page IS the owner — the
@@ -775,7 +1184,7 @@ def _merge_meta(
     # List unions
     for k in _LIST_UNION_KEYS:
         merged = _union_list(canonical.get(k), absorbed.get(k))
-        if k == "emails" and owner_addresses:
+        if k in _ADDRESS_KEYS and owner_addresses:
             kept = [
                 e for e in merged if str(e).strip().lower() not in owner_addresses
             ]
@@ -818,6 +1227,17 @@ def _merge_meta(
         merged_v = _coalesce(canonical.get(k), absorbed.get(k))
         if merged_v is not None:
             out[k] = merged_v
+    for job in _JOB_PAIRS:
+        for kept, other in (job, job[::-1]):
+            if (
+                canonical.get(kept)
+                and not canonical.get(other)
+                and absorbed.get(kept)
+                and not _same_text(canonical[kept], absorbed[kept])
+            ):
+                out.pop(other, None)
+                if other in canonical:
+                    out[other] = canonical[other]
 
     # MAX-merge numeric/date fields
     for k in _MAX_KEYS_NUMERIC:
@@ -831,10 +1251,14 @@ def _merge_meta(
 
     # Stamp updated + audit trail
     out["updated"] = date.today().isoformat()
-    merged_from = list(out.get("merged_from") or [])
-    if absorbed_uid not in merged_from:
-        merged_from.append(absorbed_uid)
-    out["merged_from"] = merged_from
+    # The absorbed page's own trail comes along: a repair follows it from an earlier
+    # absorbed uid to the page that has it now.
+    out["merged_from"] = _union_list(
+        _union_list(out.get("merged_from"), absorbed.get("merged_from")), [absorbed_uid]
+    )
+    for k in _MERGE_MAP_KEYS:
+        if isinstance(absorbed.get(k), dict):
+            out[k] = {**absorbed[k], **(out.get(k) or {})}
 
     # Wiki-level source: canonical wins; absorbed source archived.
     absorbed_source = absorbed.get("source")
@@ -842,6 +1266,10 @@ def _merge_meta(
         mfs = dict(out.get("merged_from_sources") or {})
         mfs[absorbed_uid] = absorbed_source
         out["merged_from_sources"] = mfs
+
+    not_adopted = {k for job in _JOB_PAIRS for k in job}
+    not_adopted |= set(_DEFAULT_STRONG_IDENTIFIER_KEYS) - set(strong_identifier_keys)
+    _carry_remaining_fields(out, canonical, absorbed, absorbed_uid, not_adopted)
 
     # Per-claim field_sources merge
     new_fs = _merge_field_sources(canonical, absorbed, out)
@@ -871,6 +1299,26 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
     )
 
 
+def _held_back(
+    pair: DuplicatePair, canonical: dict[str, Any], absorbed: dict[str, Any]
+) -> str | None:
+    """Why an apply must leave *pair* alone (a ``SKIP_*`` outcome), or ``None``.
+
+    The report's confidence and the pages' present names must both allow the merge.
+    """
+    reported = pair.confidence.strip().upper()
+    names = (
+        CONFIDENCE_HIGH
+        if _is_owner_binding(pair.match_signal)
+        else compare_person_names(str(canonical.get("name") or ""), str(absorbed.get("name") or ""))
+    )
+    if CONFIDENCE_WRONG_ID in (reported, names):
+        return "SKIP_WRONG_ID"
+    if (reported != CONFIDENCE_HIGH or names != CONFIDENCE_HIGH) and pair.approved is not True:
+        return "SKIP_REVIEW"
+    return None
+
+
 def _add_counts(into: dict[str, int] | None, counts: dict[str, int]) -> None:
     if into is not None:
         for key, count in counts.items():
@@ -888,6 +1336,8 @@ def _perform_merge(
     store: storage.StorageFacade | None = None,
     *,
     location: str | None = None,
+    pair: DuplicatePair | None = None,
+    record_do_not_email: bool = False,
 ) -> str:
     wiki_path = None if store is None else store.directory("wiki", location=location)
     canonical_pages = dir_view(canonical_path.parent).pages
@@ -897,6 +1347,13 @@ def _perform_merge(
     canonical_version, canonical_raw = _read_page_raw(canonical_path)
     written: str | None = None
     merged_outcome = ""
+
+    def take_back() -> None:
+        # Nothing of this merge may stay behind when the absorbed page is not removed.
+        if written is not None:
+            with contextlib.suppress(ConflictError):
+                canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
+
     for _attempt in range(_REWRITE_ATTEMPTS):
         try:
             absorbed_version, absorbed_text = _read_page(absorbed_path)
@@ -913,19 +1370,37 @@ def _perform_merge(
         absorbed_uid = str(ameta.get("uid") or "")
         if not canonical_uid or not absorbed_uid:
             return f"SKIP_NO_UID:{absorbed_path.name}"
+        if pair is not None:
+            # Checked on the pages as they are now, so a report written before
+            # athenaeum#4427, or edited since, cannot merge two unrelated people.
+            held_back = _held_back(pair, cmeta, ameta)
+            if held_back is not None:
+                take_back()
+                return f"{held_back}:{absorbed_uid}->{canonical_uid}"
 
         # Counts of this plan only: a plan that is re-made after a conflict adds none.
         plan_dropped: dict[str, int] = {}
-        new_meta = _merge_meta(
-            cmeta,
-            ameta,
-            absorbed_uid,
-            google_contact_keys=google_contact_keys,
-            strong_identifier_keys=strong_identifier_keys,
-            owner=owner,
-            dropped=plan_dropped,
-        )
+        try:
+            new_meta = _merge_meta(
+                cmeta,
+                ameta,
+                absorbed_uid,
+                google_contact_keys=google_contact_keys,
+                strong_identifier_keys=strong_identifier_keys,
+                owner=owner,
+                dropped=plan_dropped,
+                record_do_not_email=record_do_not_email,
+            )
+        except MergeRefused:
+            take_back()
+            raise
         new_body = _merge_body(cbody, abody, absorbed_uid)
+        other_job = _other_job(cmeta, ameta)
+        if other_job:
+            heading = f"## Merged from {absorbed_uid}"
+            if heading not in new_body:
+                new_body = f"{new_body.rstrip()}\n\n{heading}"
+            new_body = f"{new_body.rstrip()}\n\n{other_job}\n"
         new_text = render_frontmatter(new_meta) + "\n" + new_body
 
         if dry_run:
@@ -966,10 +1441,7 @@ def _perform_merge(
             continue
         _add_counts(dropped, plan_dropped)
         return merged_outcome
-    if written is not None:
-        # Nothing of this merge may stay behind when the absorbed page is not removed.
-        with contextlib.suppress(ConflictError):
-            canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
+    take_back()
     raise ConflictError(
         f"{canonical_path.name} or {absorbed_path.name} kept changing under the merge"
     )
@@ -982,14 +1454,17 @@ def rewrite_references(
     wiki_view: storage.DirView,
     *,
     dry_run: bool = False,
+    absorbed_stem: str = "",
 ) -> int:
     """Repoint cross-references to ``absorbed_uid`` at ``canonical_uid``.
 
     Walks every ``*.md`` in the directory *wiki_view* is over and substitutes any occurrence of
     ``absorbed_uid`` with ``canonical_uid`` (flat string replace — catches
     ``[[uid]]`` body links, frontmatter list entries, and prose mentions
-    alike). Idempotent: when no sibling still mentions ``absorbed_uid``,
-    returns 0.
+    alike). *absorbed_stem*, the absorbed page's file name without ``.md``, is replaced
+    by the canonical page's first: a link by file name (``[[<uid>-<slug>]]``) would
+    otherwise keep the old slug and name no page. Idempotent: when no sibling still
+    mentions ``absorbed_uid``, returns 0.
 
     Skips:
 
@@ -1005,6 +1480,9 @@ def rewrite_references(
     read again and the substitution re-applied, up to five times, then
     :class:`~athenaeum.storage.ConflictError` (the caller reports it and carries on).
     """
+    stem_re = None
+    if absorbed_stem.startswith(f"{absorbed_uid}-"):
+        stem_re = re.compile(re.escape(absorbed_stem) + r"(?![\w-])")
     n = 0
     canonical_resolved = local.probe(canonical_path).resolved
     view = wiki_view
@@ -1026,7 +1504,10 @@ def rewrite_references(
         for _attempt in range(_REWRITE_ATTEMPTS):
             if absorbed_uid not in text:
                 break
-            new_text = text.replace(absorbed_uid, canonical_uid)
+            new_text = text
+            if stem_re is not None:
+                new_text = stem_re.sub(lambda _: canonical_path.stem, new_text)
+            new_text = new_text.replace(absorbed_uid, canonical_uid)
             if new_text == text:
                 break
             if dry_run:
@@ -1066,6 +1547,11 @@ def merge_duplicate_persons(
     ``apply=True`` to write changes. A pair whose pages keep changing under the merge
     (``ConflictError`` after five re-plans) lands in ``report.errors`` and the run goes on;
     a storage refusal propagates.
+
+    A pair is merged only when its report confidence and the two pages' names, compared
+    again here, are both HIGH, or a person set ``approved`` on a pair to review
+    (athenaeum#4427). The others are listed in ``report.needs_review`` and
+    ``report.possible_wrong_ids``; a possible wrong id is never merged, approved or not.
 
     *store*'s wiki is used only to resolve relative paths recorded on
     :class:`DuplicatePair` — absolute paths bypass it.
@@ -1200,10 +1686,12 @@ def merge_duplicate_persons(
                 dropped=pair_dropped,
                 store=store,
                 location=location,
+                pair=pair,
+                record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
             raise
-        except (OSError, UnicodeDecodeError, ConflictError) as exc:
+        except (OSError, UnicodeDecodeError, ConflictError, MergeRefused) as exc:
             # A pair whose pages keep changing is reported and left for the next run.
             report.errors.append(f"{pair.absorbed_uid}: {exc}")
             continue
@@ -1211,6 +1699,10 @@ def merge_duplicate_persons(
             report.errors.append(
                 f"{pair.absorbed_uid}: refused, the merge would link to a more private store"
             )
+        elif outcome.startswith("SKIP_WRONG_ID"):
+            report.possible_wrong_ids.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+        elif outcome.startswith("SKIP_REVIEW"):
+            report.needs_review.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
         elif outcome.startswith("SKIP_PARSE"):
             report.skipped_parse += 1
         elif outcome.startswith("MERGED") or outcome.startswith("WOULD_MERGE"):
@@ -1245,6 +1737,7 @@ def merge_duplicate_persons(
                         canonical_path=cpath,
                         wiki_view=dir_view(sweep_dir),
                         dry_run=not apply,
+                        absorbed_stem=apath.stem,
                     )
                 except (local.LocalRefusal, AccessDenied, BackendKeyError):
                     raise
@@ -1258,18 +1751,41 @@ def merge_duplicate_persons(
 # --- Report I/O for CLI plumbing ---
 
 
+_REPORT_HEADER = """\
+# HIGH: `dedupe persons --apply` merges the pair.
+# REVIEW: the pages share an id but the names only partly agree. To merge the pair,
+#   change its `approved: false` to `approved: true`.
+# WRONG_ID: the pages share an id and no word of their names. One of them probably
+#   carries another person's id. --apply never merges it; remove the wrong id.
+"""
+
+
 def pairs_to_yaml(pairs: list[DuplicatePair]) -> str:
-    """Serialize pairs as a YAML document (list of dicts)."""
-    return yaml.safe_dump(
-        [asdict(p) for p in pairs],
+    """Serialize pairs as a YAML document (list of dicts).
+
+    ``approved`` is written for the pairs it applies to only. When some pair is not
+    HIGH, comment lines at the top say what each confidence means.
+    """
+    items = []
+    for p in pairs:
+        item = asdict(p)
+        if p.confidence != CONFIDENCE_REVIEW and not p.approved:
+            del item["approved"]
+        items.append(item)
+    text = yaml.safe_dump(
+        items,
         default_flow_style=False,
         sort_keys=False,
         allow_unicode=True,
     )
+    return text if all(p.confidence == CONFIDENCE_HIGH for p in pairs) else _REPORT_HEADER + text
 
 
 def pairs_from_yaml(text: str) -> list[DuplicatePair]:
-    """Parse pairs back from YAML produced by :func:`pairs_to_yaml`."""
+    """Parse pairs back from YAML produced by :func:`pairs_to_yaml`.
+
+    A report from before ``approved`` and the names were added still loads.
+    """
     raw = yaml.safe_load(text) or []
     if not isinstance(raw, list):
         raise ValueError("dedupe report must be a YAML list")
@@ -1277,6 +1793,9 @@ def pairs_from_yaml(text: str) -> list[DuplicatePair]:
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError(f"dedupe entry must be a dict, got {type(item).__name__}")
+        approved = item.get("approved", False)
+        if not isinstance(approved, bool):
+            raise ValueError(f"dedupe entry: approved must be true or false, got {approved!r}")
         out.append(
             DuplicatePair(
                 canonical_uid=str(item["canonical_uid"]),
@@ -1285,6 +1804,9 @@ def pairs_from_yaml(text: str) -> list[DuplicatePair]:
                 confidence=str(item.get("confidence", "HIGH")),
                 canonical_path=str(item.get("canonical_path", "")),
                 absorbed_path=str(item.get("absorbed_path", "")),
+                canonical_name=str(item.get("canonical_name", "")),
+                absorbed_name=str(item.get("absorbed_name", "")),
+                approved=approved,
             )
         )
     return out
@@ -1292,7 +1814,9 @@ def pairs_from_yaml(text: str) -> list[DuplicatePair]:
 
 __all__ = [
     "DuplicatePair",
+    "MergeRefused",
     "MergeReport",
+    "compare_person_names",
     "find_duplicate_persons",
     "owner_signal",
     "merge_duplicate_persons",

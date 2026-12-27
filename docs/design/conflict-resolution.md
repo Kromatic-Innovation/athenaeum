@@ -214,12 +214,16 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
 
 | Field class | Keys | Rule |
 |-------------|------|------|
-| List union | `emails`, `tags`, `aliases` | Canonical entries first, then absorbed entries not already seen. Order preserved within each side. |
-| Coalesce (canonical wins if truthy) | Apollo namespace (`apollo_id`, `apollo_headline`, `apollo_location`, `apollo_employment_history`, `current_title`, `current_company`); LinkedIn namespace (`linkedin_url`, `linkedin_position_at_connect`, `linkedin_company_at_connect`, `linkedin_connected_on`); Google namespace (`google_contact`, `google_contact_kromatic`, `google_contact_personal`) | If canonical is truthy, canonical wins. Else absorbed wins. **`None`/`""`/`[]`/`{}` count as falsy.** |
+| List union | `emails`, `alt_emails`, `former_emails`, `phones`, `tags`, `aliases` | Canonical entries first, then absorbed entries not already seen. Order preserved within each side. |
+| Coalesce (canonical wins if truthy) | Apollo namespace (`apollo_id`, `apollo_headline`, `apollo_location`, `apollo_employment_history`, `current_title`, `current_company`); LinkedIn namespace (`linkedin_url`, `linkedin_position_at_connect`, `linkedin_company_at_connect`, `linkedin_connected_on`); Google namespace (`google_contact` and the fields in `dedupe.google_contact_keys`) | If canonical is truthy, canonical wins. Else absorbed wins. **`None`/`""`/`[]`/`{}` count as falsy.** |
 | Max numeric | `warm_score`, `meeting_count_24mo`, `sent_count_24mo` | Higher number wins. Non-numeric → `-inf`. `None` on one side → other wins. |
 | Max date (lexicographic ISO compare) | `last_touch`, `updated`, `apollo_enriched_on` | Later date wins by string comparison. Empty/None on one side → other wins. |
 | Implicit alias | `aliases` | If absorbed's `name` differs from canonical's `name`, absorbed's `name` is appended to `aliases`. |
-| Audit trail | `merged_from` | List append (deduped). `absorbed_uid` is added on every merge. |
+| Job pairs | `current_title` + `current_company`; `linkedin_position_at_connect` + `linkedin_company_at_connect` | One page's title is never joined to the other page's company. A differing current job is also written as a sentence in the merged body. |
+| Visibility | `access`, `audience`, `embedded` | The narrower wins. No `access` ranks between `open` and `internal`; roles are intersected; `embedded: false` stays. Unknown `access` values that differ refuse the merge. |
+| Do not email | `do_not_email`, `_reason`, `_date` | A mark on either page, or on the absorbed person's contact record, marks the merged page. |
+| Any other field | | Absorbed-only values carry over and lists are joined. A differing value, a lifecycle or provenance field, a validity or scope field, and a vendor field that is not configured go to `merged_from_values: {absorbed_uid: {field: value}}`. A differing or unlisted `google_contact*` id goes to `google_contact_merged_from` in the same shape, which keeps the prefix that marks it sensitive. |
+| Audit trail | `merged_from` | List append (deduped). `absorbed_uid` is added on every merge, with the absorbed page's own `merged_from`. |
 | Audit trail (source) | `merged_from_sources` | Dict map `{absorbed_uid: absorbed_source}`. Canonical's wiki-level `source` always wins; absorbed's `source` is archived under this map. |
 | Stamp | `updated` | Always set to today (overrides max-date result above). |
 | Body | (markdown body) | If absorbed body is empty: canonical wins. If canonical body is empty: absorbed wins. If absorbed body is a substring of canonical: canonical wins. Else: canonical body + `\n\n## Merged from <absorbed_uid>\n\n` + absorbed body. |
@@ -234,10 +238,10 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
   for athenaeum#90 provenance carry-forward. The `_merge_field_sources` helper is the
   contract.
 - **Known edge cases:**
-  - When BOTH wikis have a non-empty `google_contact` and they differ, both
-    sub-keys (`google_contact_kromatic` + `google_contact_personal`) are
-    coalesced from absorbed into canonical (lines 383–390) — keeps both sides'
-    Google account attribution.
+  - A pair is merged only when its report confidence is `HIGH` and the names on
+    the two pages still agree, or a person set `approved: true` on a `REVIEW`
+    pair. A pair with no word in common (`WRONG_ID`) is never merged
+    (athenaeum#4427).
   - List union uses `repr(item)` as the dedupe key for dict/list members — a
     shallow but stable identity. Two semantically-equal dicts with different
     key order would NOT dedupe.

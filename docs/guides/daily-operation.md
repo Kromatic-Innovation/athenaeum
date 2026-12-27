@@ -233,6 +233,38 @@ never mutates `wiki/` — it only reports. With no embedding backend available
 it degrades to an empty report rather than failing. See the
 [CLI reference](../reference/cli.md#athenaeum-claims) for every flag.
 
+## I want to find and merge duplicate person pages
+
+```bash
+athenaeum dedupe persons --find --knowledge-root ~/knowledge --out pairs.yaml
+athenaeum dedupe persons --apply --knowledge-root ~/knowledge --from pairs.yaml
+```
+
+`--find` writes nothing to the store. It pairs pages that share a strong
+identifier, a LinkedIn URL or a Google contact id, or have the same name. If you
+keep one Google contact field per account, list the fields under
+[`dedupe.google_contact_keys`](../reference/configuration.md#dedupe); `--find`
+names any `google_contact_*` field it saw that is not listed. Each field is
+compared with the same field only.
+
+Each pair has a `confidence`:
+
+- `HIGH`: `--apply` merges it. The names agree: two full words in common, or one
+  and a matching initial, or the same letters with other spacing. Accents,
+  titles, suffixes and word order do not count.
+- `REVIEW`: the pages share an id but the names only partly agree, or one page
+  fits two people. Change the pair's `approved: false` to `approved: true` to
+  merge it.
+- `WRONG_ID`: the pages share an id and no word of their names. One of them
+  probably carries another person's id. `--apply` never merges it. Remove the
+  wrong id from its page.
+
+`--apply` compares the names again on the pages as they are, so a report from an
+earlier version is safe to use. The merged page keeps the narrower `access`, the
+other page's name as an alias, and every differing value under
+`merged_from_values`. The rules are in
+[conflict resolution](../design/conflict-resolution.md#7-dedupepy_perform_merge-and-_merge_meta).
+
 ## I want to find and merge duplicate wiki pages
 
 `dedupe wiki-pages` clusters already-compiled concept/reference/principle

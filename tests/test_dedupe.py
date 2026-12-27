@@ -362,7 +362,7 @@ class TestMergePreservesFieldSources:
         apath = _write_person(
             wiki_root,
             uid="22222222",
-            name="Alice Absorb",
+            name="Alice C",
             apollo_id="apo-x",
             emails=["alice@example.net"],
             field_sources={"emails": "linkedin:profile-2"},
@@ -403,7 +403,7 @@ class TestMergePreservesFieldSources:
         apath = _write_person(
             wiki_root,
             uid="44444444",
-            name="Bob Absorb",
+            name="Bob C",
             apollo_id="apo-y",
             emails=["bob@example.net"],
             source="apollo:export-2026",
@@ -486,7 +486,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv222222",
-            name="Pat Absorb",
+            name="Pat C",
             apollo_id="apo-pv",
             emails=["pat@example.net"],
             per_value_emails=[
@@ -525,7 +525,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv444444",
-            name="Pat Absorb",
+            name="Pat C",
             apollo_id="apo-ov",
             emails=["shared@example.org", "absorb-only@example.org"],
             per_value_emails=[
@@ -563,7 +563,7 @@ class TestPerValueFieldSourcesMerge:
         apath = self._write_person_with_per_value(
             wiki_root,
             uid="pv666666",
-            name="Pat New",
+            name="Pat L",
             apollo_id="apo-mix",
             emails=["new@example.org"],
             per_value_emails=[
@@ -603,7 +603,7 @@ class TestSocialUrlCoalesce:
         apath = _write_person(
             wiki_root,
             uid="s2222222",
-            name="Social Absorb",
+            name="Social C",
             apollo_id="apo-soc",
             extra={
                 "twitter_url": "https://twitter.com/socialabsorb",
@@ -636,7 +636,7 @@ class TestSocialUrlCoalesce:
         apath = _write_person(
             wiki_root,
             uid="s4444444",
-            name="Social Absorb2",
+            name="Social C",
             apollo_id="apo-soc2",
             extra={
                 "twitter_url": "https://twitter.com/absorbed",
@@ -667,7 +667,7 @@ class TestIdempotency:
         apath = _write_person(
             wiki_root,
             uid="66666666",
-            name="Carol Absorb",
+            name="Carol C",
             apollo_id="apo-z",
         )
         pair = DuplicatePair(
@@ -715,7 +715,7 @@ class TestMaxMerge:
         apath = _write_person(
             wiki_root,
             uid="m2222222",
-            name="Max Absorb",
+            name="Max C",
             apollo_id="apo-m",
             extra={
                 "warm_score": 0.9,
@@ -748,7 +748,7 @@ class TestMaxMerge:
         apath = _write_person(
             wiki_root,
             uid="m4444444",
-            name="Max2 Absorb",
+            name="Max2 C",
             apollo_id="apo-m2",
             extra={"warm_score": 0.1, "last_touch": "2025-01-01"},
         )
@@ -776,7 +776,7 @@ class TestCoalesceOnGap:
         apath = _write_person(
             wiki_root,
             uid="g2222222",
-            name="Gap Absorb",
+            name="Gap C",
             apollo_id="apo-gap",
             linkedin_url="https://linkedin.com/in/gap",
         )
@@ -801,7 +801,7 @@ class TestCoalesceOnGap:
         apath = _write_person(
             wiki_root,
             uid="g4444444",
-            name="Gap2 Absorb",
+            name="Gap2 C",
             apollo_id="apo-shared",
             linkedin_url="https://linkedin.com/in/gap2",
         )
@@ -828,7 +828,7 @@ class TestBodyMerge:
         apath = _write_person(
             wiki_root,
             uid="b2222222",
-            name="Body Absorb",
+            name="Body C",
             apollo_id="apo-b",
         )
         pair = DuplicatePair(
@@ -844,7 +844,7 @@ class TestBodyMerge:
         assert "Body for Body Canon." in body
         # Absorbed body appended under heading with absorbed uid
         assert "## Merged from b2222222" in body
-        assert "Body for Body Absorb." in body
+        assert "Body for Body C." in body
         # Heading appears AFTER canonical body
         assert body.index("Body for Body Canon.") < body.index(
             "## Merged from b2222222"
