@@ -287,12 +287,29 @@ _is_marker() {
 }
 
 # `init` replaces only the plain marker, so put it back over the longer form in
-# folder $1. Called only when `init` is about to run.
+# folder $1. Called only when `init` is about to run. Fails, with the reason on
+# stderr, when it cannot; the caller then must not run `init`, which would leave
+# a store without the settings it writes. The new file is written beside the old
+# one and renamed, so a full disk cannot leave it empty.
 _restore_marker() {
   _rm_file="$1/athenaeum.yaml"
-  [ -f "$_rm_file" ] && [ ! -L "$_rm_file" ] &&
-    [ "$(cat "$_rm_file" 2>/dev/null)" = "$STORE_MARKER_AFTER_RUN" ] &&
-    printf '%s\n' "$STORE_MARKER" >"$_rm_file"
+  [ -f "$_rm_file" ] || return 0
+  [ "$(cat "$_rm_file" 2>/dev/null)" = "$STORE_MARKER_AFTER_RUN" ] || return 0
+  if [ -L "$_rm_file" ]; then
+    _rm_why="is a symlink"
+  elif [ ! -w "$_rm_file" ]; then
+    _rm_why="is read-only"
+  else
+    _rm_new="${_rm_file}.new.$$"
+    if { printf '%s\n' "$STORE_MARKER" >"$_rm_new"; } 2>/dev/null &&
+      mv -f "$_rm_new" "$_rm_file" 2>/dev/null; then
+      return 0
+    fi
+    rm -f "$_rm_new" 2>/dev/null
+    _rm_why="could not be written"
+  fi
+  echo "[athenaeum plugin] ${_rm_file} ${_rm_why}, so athenaeum init was not run. Fix that file and try again." >&2
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -424,7 +441,7 @@ _ensure_knowledge_dir() {
   _uv_run athenaeum --version >&2 || return 0
   _needs_init "$_ek_dir" || return 0
   echo "[athenaeum plugin] knowledge directory ${_ek_dir} is not set up -- running athenaeum init." >&2
-  _restore_marker "$_ek_dir"
+  _restore_marker "$_ek_dir" || return 0
   _uv_run athenaeum init --path "$_ek_dir" >&2 || true
 }
 
@@ -574,8 +591,11 @@ _sh_quote() {
 _first_today() {
   _ft_key=$(printf '%s' "$1" | cksum)
   _ft_mark="${PLUGIN_CACHE_DIR}/not-set-up/${_ft_key// /-}"
-  [ -n "$(find "$_ft_mark" -mmin -1440 2>/dev/null)" ] && return 1
+  _ft_now="${PLUGIN_CACHE_DIR}/not-set-up/.now"
   mkdir -p "${_ft_mark%/*}" 2>/dev/null
+  { : >"$_ft_now"; } 2>/dev/null
+  # A mark dated in the future (a clock that was wrong) counts as old.
+  [ -n "$(find "$_ft_mark" -mmin -1440 2>/dev/null)" ] && ! [ "$_ft_mark" -nt "$_ft_now" ] && return 1
   { : >"$_ft_mark"; } 2>/dev/null
   return 0
 }
@@ -659,6 +679,6 @@ fi
 # configuration on a store left half made, too.
 if [ "${1:-}" = "init" ]; then
   _resolve_knowledge_dir "$@"
-  _restore_marker "$_ek_dir"
+  _restore_marker "$_ek_dir" || exit 1
 fi
 _uv_exec athenaeum "$@"

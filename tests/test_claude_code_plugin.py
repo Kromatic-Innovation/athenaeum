@@ -1334,6 +1334,67 @@ def test_the_marker_is_only_put_back_in_the_exact_case(tmp_path: Path) -> None:
     assert (store / "athenaeum.yaml").read_text(encoding="utf-8") == edited
 
 
+def _explicit_init(install: _PluginOnly, store: Path) -> subprocess.CompletedProcess[str]:
+    return install.run(f'"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" init --path "{store}"', "init")
+
+
+def _assert_init_refused(install: _PluginOnly, store: Path, why: str) -> None:
+    """Neither the server start nor the command runs `init`, and both say why."""
+    before = _tree(store)
+    server = install.run('"$CLAUDE_PLUGIN_ROOT/hooks/launcher.sh" serve </dev/null', "serve")
+    assert server.returncode == 0, server.stderr
+    command = _explicit_init(install, store)
+    assert command.returncode != 0
+    assert why in command.stderr
+    assert not install.ran_init()
+    assert _tree(store) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any file")
+def test_init_does_not_run_over_a_read_only_marker(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    (store / "athenaeum.yaml").chmod(0o400)
+    try:
+        _assert_init_refused(install, store, "is read-only")
+    finally:
+        (store / "athenaeum.yaml").chmod(0o600)
+
+
+def test_init_does_not_run_when_the_marker_cannot_be_written(tmp_path: Path) -> None:
+    """As on a full disk: the file is left as it was, not emptied."""
+    install = _store_install(tmp_path, "x")
+    (tmp_path / "x" / "bin" / "mv").unlink()
+    _script(tmp_path / "x" / "bin" / "mv", "exit 1\n")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    _assert_init_refused(install, store, "could not be written")
+
+
+def test_init_does_not_run_over_a_symlinked_marker(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    store = install.home / "knowledge"
+    _half_made(store, "failed-compile")
+    elsewhere = tmp_path / "athenaeum.yaml"
+    (store / "athenaeum.yaml").rename(elsewhere)
+    (store / "athenaeum.yaml").symlink_to(elsewhere)
+    _assert_init_refused(install, store, "is a symlink")
+    assert elsewhere.read_text(encoding="utf-8") == _MARKER_AFTER_RUN
+
+
+def test_a_notice_mark_from_the_future_is_old(tmp_path: Path) -> None:
+    install = _store_install(tmp_path, "x")
+    _make(install.home / "knowledge", {"diary.md": "mine\n"})
+    (command,) = [c for c in install.commands("SessionStart") if "--session-start-hook" in c]
+    assert "not set up" in install.run(command, "SessionStart").stdout
+    ahead = time.time() + 30 * 86400
+    for mark in (install.cache / "claude-code-plugin" / "not-set-up").iterdir():
+        os.utime(mark, (ahead, ahead))
+    assert "not set up" in install.run(command, "SessionStart").stdout
+    assert install.run(command, "SessionStart").stdout == ""
+
+
 def test_a_file_that_appears_while_the_release_is_prepared_is_not_committed(
     tmp_path: Path,
 ) -> None:
