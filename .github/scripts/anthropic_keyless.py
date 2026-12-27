@@ -85,6 +85,11 @@ class SignInError(Exception):
     """A sign-in failure. The message never carries a token or a body."""
 
 
+def _header(text: str) -> str:
+    """*text* as one header line: a folded or crafted value cannot start another."""
+    return text.replace("\r", "").replace("\n", "")
+
+
 def _emit(line: str) -> None:
     # Leading newline so a workflow command starts its own line even when the
     # child command is in the middle of one. One write keeps it whole.
@@ -270,7 +275,7 @@ class _Forwarder(BaseHTTPRequestHandler):
 
     def _relay(self, path: str, response: http.client.HTTPResponse) -> None:
         passed = [
-            (k, v)
+            (_header(k), _header(v))
             for k, v in response.getheaders()
             if k.lower() not in _HOP_BY_HOP | {"content-length", "date", "server"}
         ]
@@ -287,7 +292,10 @@ class _Forwarder(BaseHTTPRequestHandler):
                 f"{UPSTREAM}/v1/".encode(), f"{self.server.base_url}/v1/".encode()
             )
         has_body = response.status not in (204, 304)
-        length = str(len(fixed)) if fixed is not None else response.getheader("Content-Length")
+        upstream_length = response.getheader("Content-Length")
+        length = upstream_length and str(int(upstream_length))
+        if fixed is not None:
+            length = str(len(fixed))
         chunked = has_body and length is None
 
         self._started = True

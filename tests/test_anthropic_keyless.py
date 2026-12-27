@@ -322,6 +322,10 @@ def test_errors_and_rate_limit_headers_pass_through(proxy: Any) -> None:
     assert json.load(caught.value) == {"error": "slow down"}
 
 
+def test_a_relayed_header_stays_on_one_line() -> None:
+    assert keyless._header("a\r\n b: c\nd") == "a b: cd"
+
+
 def test_stream_arrives_before_the_upstream_finishes(fake: FakeServer, proxy: Any) -> None:
     response = _call(proxy, "/v1/stream")
     assert response.read1(1024) == b"data: first\n\n"
