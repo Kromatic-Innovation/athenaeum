@@ -142,6 +142,7 @@ class TestDoctor:
         assert result.status == "ok"
         assert "default skipped: the spend ledger is off" in result.detail
 
+    @pytest.mark.usefixtures("cron_host")
     def test_run_checks_reports_instead_of_stopping(
         self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
     ) -> None:

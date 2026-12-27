@@ -834,6 +834,7 @@ def test_last_compile_no_runs_yet(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("cron_host")
 def test_schedule_unscheduled_is_ok_not_fail(tmp_path: Path) -> None:
     result = doctor.check_schedule_state(home=tmp_path / "empty-home")
     assert result.status == "ok"

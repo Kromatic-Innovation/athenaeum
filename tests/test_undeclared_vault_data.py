@@ -478,6 +478,7 @@ class TestReporting:
         assert "ann@example.org" not in result.detail
         assert "--suggest-routes" in (result.fix or "")
 
+    @pytest.mark.usefixtures("cron_host")
     def test_doctor_command_flags_it_without_touching_data(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:

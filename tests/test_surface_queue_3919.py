@@ -186,6 +186,7 @@ def test_answered_fold_question_folds_on_its_surface_only(tmp_path: Path) -> Non
     assert _snapshot(wiki) == before
 
 
+@pytest.mark.usefixtures("cron_host")
 @pytest.mark.parametrize(
     "argv",
     [

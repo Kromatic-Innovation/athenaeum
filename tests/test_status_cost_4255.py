@@ -16,6 +16,9 @@ from athenaeum import status as status_mod
 from athenaeum.cli import main
 from athenaeum.request_context import Caller, acting_as
 
+#: ``doctor`` checks the schedule: answer for it, whatever scheduler the host has.
+pytestmark = pytest.mark.usefixtures("cron_host")
+
 
 @pytest.fixture
 def kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

@@ -39,6 +39,9 @@ from tests.test_mcp_oauth_resource_server import (  # noqa: F401  (fixtures)
     issuer,
 )
 
+#: ``doctor`` checks the schedule: answer for it, whatever scheduler the host has.
+pytestmark = pytest.mark.usefixtures("cron_host")
+
 _ROUTES = {
     "routes": [{"page_type": "person", "fields": ["emails"], "to": ["excluded"]}],
 }
