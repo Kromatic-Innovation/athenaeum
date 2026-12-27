@@ -1615,3 +1615,178 @@ def test_trust_policy_that_cannot_load_fails_with_a_fix(
     assert (row.status, code) == ("fail", 1)
     assert detail in row.detail
     assert fix in row.fix
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4374: a Claude Code plugin install provides the server and hooks.
+# ---------------------------------------------------------------------------
+
+_PLUGIN_ID = "athenaeum@example-market"
+
+
+def _plugin_files(claude_dir: Path, *, enabled: bool = True, scope: str = "user", **entry) -> None:
+    """The plugin as Claude Code records it: switched in settings, listed as installed."""
+    settings_path = claude_dir / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.is_file() else {}
+    settings["enabledPlugins"] = {_PLUGIN_ID: enabled, "other@example-market": True}
+    _write_json(settings_path, settings)
+    _write_json(
+        claude_dir / "plugins" / "installed_plugins.json",
+        {"version": 2, "plugins": {_PLUGIN_ID: [{"scope": scope, **entry}]}},
+    )
+
+
+@pytest.fixture
+def no_plugin_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+
+
+@pytest.fixture
+def plugin_only(healthy_install: dict, tmp_path: Path, no_plugin_env) -> dict:
+    """A plugin install with nothing registered by hand."""
+    claude_dir = healthy_install["claude_dir"]
+    (claude_dir / ".claude.json").unlink()
+    (claude_dir / "settings.json").unlink()
+    _plugin_files(claude_dir)
+    return {**healthy_install, "project_dir": tmp_path / "project"}
+
+
+def _by_name(install: dict) -> dict[str, doctor.CheckResult]:
+    project = install.get("project_dir", install["claude_dir"].parent / "project")
+    return {r.name: r for r in _run_healthy(install, project_dir=project)}
+
+
+def test_plugin_install_passes_server_and_hooks_with_no_advice(plugin_only: dict) -> None:
+    results = _by_name(plugin_only)
+    for name in ("mcp", "hooks"):
+        assert results[name].status == "ok", results[name]
+        assert _PLUGIN_ID in results[name].detail
+        assert results[name].fix == ""
+    assert results["mcp_packages"].status == "skip"
+    report = doctor.format_report(list(results.values()))
+    assert "claude mcp add" not in report
+    assert "settings-snippet.json" not in report
+
+
+def test_hand_made_install_is_not_read_as_a_plugin(
+    healthy_install: dict, no_plugin_env
+) -> None:
+    results = _by_name(healthy_install)
+    for name in ("mcp", "hooks"):
+        assert results[name].status == "ok", results[name]
+        assert "plugin" not in results[name].detail
+
+
+def test_plugin_and_hand_made_install_together_warns_about_the_double_set(
+    healthy_install: dict, no_plugin_env
+) -> None:
+    _plugin_files(healthy_install["claude_dir"])
+    results = _by_name(healthy_install)
+    assert results["mcp"].status == "warn"
+    assert "claude mcp remove --scope user athenaeum" in results["mcp"].fix
+    assert results["hooks"].status == "warn"
+    assert "UserPromptSubmit: user-prompt-recall.sh" in results["hooks"].detail
+    assert str(healthy_install["claude_dir"] / "settings.json") in results["hooks"].detail
+    assert "remove those hook entries" in results["hooks"].fix
+
+
+@pytest.mark.parametrize(
+    ("command", "doubled"),
+    [
+        ("athenaeum-claude-hook 2>/dev/null || true", True),
+        ('"/opt/venv/bin/athenaeum-claude-lifecycle" sidecar || true', True),
+        ("athenaeum-claude-lifecycle drift-check", False),
+    ],
+)
+def test_plugin_doubles_only_the_commands_it_runs_itself(
+    plugin_only: dict, command: str, doubled: bool
+) -> None:
+    local_settings = plugin_only["project_dir"] / ".claude" / "settings.local.json"
+    _write_json(local_settings, _settings_with_command("SessionStart", command))
+    hooks = _by_name(plugin_only)["hooks"]
+    assert hooks.status == ("warn" if doubled else "ok"), hooks
+
+
+def test_plugin_install_with_a_session_end_compile_hook_is_not_doubled(
+    plugin_only: dict,
+) -> None:
+    """The plugin README's own set-up for compiling at session end."""
+    claude_dir = plugin_only["claude_dir"]
+    installed = claude_dir.parent / "tool-bin" / "athenaeum-claude-lifecycle"
+    installed.parent.mkdir()
+    installed.write_text("#!/bin/sh\n", encoding="utf-8")
+    command = f"{installed} session-end 2>/dev/null || true"
+    settings = json.loads((claude_dir / "settings.json").read_text())
+    settings.update(_settings_with_command("SessionEnd", command))
+    _write_json(claude_dir / "settings.json", settings)
+    assert _by_name(plugin_only)["hooks"].status == "ok"
+
+
+def test_disabled_plugin_is_not_an_install(plugin_only: dict) -> None:
+    _plugin_files(plugin_only["claude_dir"], enabled=False)
+    results = _by_name(plugin_only)
+    for name in ("mcp", "hooks"):
+        assert results[name].status == "warn", results[name]
+        assert "installed but disabled" in results[name].detail
+        assert f"claude plugin enable {_PLUGIN_ID}" in results[name].fix
+        assert "athenaeum serve" not in results[name].fix
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{not json", "[]", '{"plugins": []}', '{"plugins": {"athenaeum@example-market": 3}}'],
+)
+def test_broken_installed_plugins_file_is_not_an_install(
+    plugin_only: dict, content: str
+) -> None:
+    claude_dir = plugin_only["claude_dir"]
+    (claude_dir / "plugins" / "installed_plugins.json").write_text(content, encoding="utf-8")
+    results = _by_name(plugin_only)
+    assert results["mcp"].status == "warn"
+    assert results["hooks"].status == "warn"
+    assert _PLUGIN_ID not in results["mcp"].detail
+
+
+def test_broken_settings_file_beside_a_plugin_record_fails_hooks(plugin_only: dict) -> None:
+    (plugin_only["claude_dir"] / "settings.json").write_text("{not json", encoding="utf-8")
+    assert _by_name(plugin_only)["hooks"].status == "fail"
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_project_scoped_plugin_counts_in_its_project_only(
+    tmp_path: Path, no_plugin_env, scope: str
+) -> None:
+    claude_dir, project = tmp_path / "claude-home", tmp_path / "project"
+    name = "settings.json" if scope == "project" else "settings.local.json"
+    _write_json(project / ".claude" / name, {"enabledPlugins": {_PLUGIN_ID: True}})
+    _write_json(
+        claude_dir / "plugins" / "installed_plugins.json",
+        {"plugins": {_PLUGIN_ID: [{"scope": scope, "projectPath": str(project)}]}},
+    )
+    found = doctor.find_plugin_install(claude_dir, project_dir=project)
+    assert found.enabled == (_PLUGIN_ID,)
+    other = tmp_path / "other"
+    _write_json(other / ".claude" / name, {"enabledPlugins": {_PLUGIN_ID: True}})
+    assert doctor.find_plugin_install(claude_dir, project_dir=other).enabled == ()
+
+
+def test_local_settings_switch_a_user_plugin_off(tmp_path: Path, no_plugin_env) -> None:
+    claude_dir, project = tmp_path / "claude-home", tmp_path / "project"
+    _plugin_files(claude_dir)
+    _write_json(
+        project / ".claude" / "settings.local.json", {"enabledPlugins": {_PLUGIN_ID: False}}
+    )
+    found = doctor.find_plugin_install(claude_dir, project_dir=project)
+    assert (found.enabled, found.disabled) == ((), (_PLUGIN_ID,))
+
+
+def test_plugin_cache_dir_env_moves_the_installed_record(
+    tmp_path: Path, no_plugin_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_dir, moved = tmp_path / "claude-home", tmp_path / "moved"
+    _plugin_files(claude_dir)
+    (claude_dir / "plugins").rename(moved)
+    monkeypatch.setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", str(moved))
+    found = doctor.find_plugin_install(claude_dir, project_dir=tmp_path / "project")
+    assert found.enabled == (_PLUGIN_ID,)
