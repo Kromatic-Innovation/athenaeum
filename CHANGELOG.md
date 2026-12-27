@@ -86,6 +86,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
+
 ### Fixed
 
 - `recall` with `include_sensitive` parsed every record of the sensitive location on every call. It reads through the persisted record index, so it parses the records that changed and the ones it returns. It asks for no erasure key. Its ledgers lose the one row each for reading the records when none changed (athenaeum#4295).
