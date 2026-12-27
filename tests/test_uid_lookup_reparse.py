@@ -688,10 +688,10 @@ def test_a_file_that_could_not_be_read_is_read_again_next_time(
     at = _Layout(tmp_path, "registry", monkeypatch)
     real = entity_index_cache.read_person_entry
 
-    def refused(files: Any, path: Path) -> Any:
-        if path.name == "ref3.md":
+    def refused(folder: Any, name: str) -> Any:
+        if name == "ref3.md":
             raise AccessDenied("read", "people", None)
-        return real(files, path)
+        return real(folder, name)
 
     with monkeypatch.context() as patch:
         patch.setattr(entity_index_cache, "read_person_entry", refused)
@@ -742,8 +742,8 @@ def test_a_registry_look_up_writes_the_rows_an_uncached_one_does(
         decisions, _, _ = _rows_of(tmp_path, lambda: at.read(uid, at.cache))
         return sorted((r["resource"], r["outcome"]) for r in decisions)
 
-    def reading_every_file(root: Path, uid: str, _cache_dir: Path) -> Path | None:
-        entry = PersonRegistry(root).get_by_uid(uid)
+    def reading_every_file(folder: storage.DirView, uid: str, _cache_dir: Path) -> Path | None:
+        entry = PersonRegistry(folder.root).get_by_uid(uid)
         return None if entry is None else entry.path
 
     at.read("ref-3", at.cache)
@@ -819,5 +819,5 @@ def test_a_warm_up_out_of_time_leaves_a_registry_look_up_right(
 
     at = _Layout(tmp_path, "registry", monkeypatch)
 
-    assert person_pages_by_uid(at.pages, at.cache, stop=lambda: True) == {}
+    assert person_pages_by_uid(storage.dir_view(at.pages), at.cache, stop=lambda: True) == {}
     assert "body 3" in at.read("ref-3", at.cache)

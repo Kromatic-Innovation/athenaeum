@@ -880,11 +880,11 @@ def warm_record_indexes(
     def skipped(path: Path, exc: Exception) -> None:
         log.warning("index warm-up: a file was passed over (%s)", type(exc).__name__)
 
-    knowledge_root = store.directory()
+    wiki = _wiki_of(store, None, None)
 
     def contacts() -> None:
         # A vault that holds whole pages is looked up by uid through the same index.
-        whole_pages = storage.vault_page_roots(config, knowledge_root).values()
+        whole_pages = storage.vault_page_roots(config, wiki.parent).values()
         for root in dict.fromkeys([*excluded_record_roots(store, config), *whole_pages]):
             contact_index_cache.load_with_stats(
                 root,
@@ -909,10 +909,9 @@ def warm_record_indexes(
 
     def people() -> None:
         # A person registry outside the wiki folder is in no page index.
-        root = resolve_person_registry_root(knowledge_root, config)
-        wiki = store.directory("wiki")
+        root = resolve_person_registry_root(wiki.parent, config)
         if storage.local.probe(root).resolved != storage.local.probe(wiki).resolved:
-            entity_index_cache.person_pages_by_uid(root, cache_dir, stop=stop)
+            entity_index_cache.person_pages_by_uid(storage.dir_view(root), cache_dir, stop=stop)
 
     builds = [("record", contacts)] if records else []
     for name, build in [*builds, ("page", pages), ("person page", people)]:

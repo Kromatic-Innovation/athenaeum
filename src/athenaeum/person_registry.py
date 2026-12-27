@@ -82,7 +82,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from athenaeum.models import PageIndexRecord, identity_of, parse_frontmatter, resolve_page_type
-from athenaeum.storage import BackendKeyError, dir_view, local, scan_checks
+from athenaeum.storage import BackendKeyError, DirView, dir_view, local, scan_checks
 
 log = logging.getLogger(__name__)
 
@@ -111,23 +111,23 @@ class PersonRegistryEntry(NamedTuple):
 UNREADABLE_PAGE = (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal)
 
 
-def person_files(root: Path) -> tuple[Any, list[str]]:
-    """The view of *root* and the names in it that may be person pages, in reading order."""
+def person_file_names(folder: DirView) -> list[str]:
+    """The names in the registry *folder* that may be person pages, in reading order."""
     # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
     # one, e.g. a fresh `athenaeum init` before any person page exists).
-    if not dir_view(root).present():
-        log.warning("person registry folder %s does not exist: 0 people", root)
-    files = dir_view(root).files
-    names = [meta.key.name for meta in files.list(recursive=False, pattern="*.md")]
-    return files, [name for name in names if not name.startswith("_")]
+    if not folder.present():
+        log.warning("person registry folder %s does not exist: 0 people", folder.root)
+    names = [meta.key.name for meta in folder.files.list(recursive=False, pattern="*.md")]
+    return [name for name in names if not name.startswith("_")]
 
 
-def read_person_entry(files: Any, path: Path) -> PersonRegistryEntry | None:
-    """The person page at *path*, in the view *files* of its folder, or ``None`` if not one.
+def read_person_entry(folder: DirView, name: str) -> PersonRegistryEntry | None:
+    """The person page called *name* in the registry *folder*, or ``None`` if it is not one.
 
     Raises one of :data:`UNREADABLE_PAGE` for a file that cannot be read.
     """
-    raw = files.read(path.name)
+    path = folder.root / name
+    raw = folder.files.read(name)
     if raw is None:
         return None
     meta, _ = parse_frontmatter(raw.decode("utf-8"))
@@ -177,11 +177,11 @@ class PersonRegistry:
 
     def _load(self) -> None:
         once: dict[Any, Any] = {}  # loading the registry is one scan of the pages
-        files, names = person_files(self.root)
-        for name in names:
+        folder = dir_view(self.root)
+        for name in person_file_names(folder):
             try:
                 with scan_checks(once):
-                    entry = read_person_entry(files, self.root / name)
+                    entry = read_person_entry(folder, name)
             except UNREADABLE_PAGE:
                 continue
             if entry is not None:

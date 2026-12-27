@@ -81,9 +81,10 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
-from athenaeum.person_registry import UNREADABLE_PAGE, person_files, read_person_entry
+from athenaeum.person_registry import UNREADABLE_PAGE, person_file_names, read_person_entry
 from athenaeum.request_context import AccessDenied
 from athenaeum.storage import (
+    DirView,
     PageLocator,
     dir_view,
     local,
@@ -497,29 +498,29 @@ def _read_people_cache(cache_dir: Path, root: Path) -> dict[str, tuple[_Stamp, s
 
 
 def person_pages_by_uid(
-    root: Path,
+    folder: DirView,
     cache_dir: Path,
     *,
     stop: Callable[[], bool] | None = None,
     once: dict[Any, Any] | None = None,
 ) -> dict[str, list[Path]]:
-    """``uid -> pages`` of a person registry at *root*, re-reading only changed files.
+    """``uid -> pages`` of the person registry in *folder*, re-reading only changed files.
 
     For a registry kept outside the wiki folder (athenaeum#4295): the same files as
-    ``PersonRegistry(root)`` reads, in its order, and the same rule for what a person
+    ``PersonRegistry`` reads there, in its order, and the same rule for what a person
     page is. Nothing says the caller may read a page named here from the cache:
-    :func:`person_page_for_uid` asks. Only uids and file names are kept, since *root* may
+    :func:`person_page_for_uid` asks. Only uids and file names are kept, since that can
     be any folder. A file that cannot be read is passed over, as the registry does, and
     not remembered, so a refusal of one caller never answers another. One not reached
     before *stop* is left for a later call.
     """
+    root = folder.root
     old = _read_people_cache(cache_dir, root)
     fresh: dict[str, tuple[_Stamp, str]] = {}
     found: dict[str, list[Path]] = {}
     changed = old is None
     once = {} if once is None else once  # the files to read again are one scan of the folder
-    files, names = person_files(root)
-    for name in names:
+    for name in person_file_names(folder):
         stamp = _stamp(root / name)  # before the read, so a racing write is seen next time
         prior = (old or {}).get(name)
         if prior is not None and prior[0] == stamp:
@@ -529,7 +530,7 @@ def person_pages_by_uid(
                 continue
             try:
                 with scan_checks(once):
-                    entry = read_person_entry(files, root / name)
+                    entry = read_person_entry(folder, name)
             except UNREADABLE_PAGE:
                 continue
             uid = entry.uid if entry is not None else ""
@@ -550,18 +551,18 @@ def person_pages_by_uid(
     return found
 
 
-def person_page_for_uid(root: Path, uid: str, cache_dir: Path) -> Path | None:
-    """The page ``PersonRegistry(root).get_by_uid(uid)`` names, parsing only what changed.
+def person_page_for_uid(folder: DirView, uid: str, cache_dir: Path) -> Path | None:
+    """The page of *uid* a ``PersonRegistry`` over *folder* names, parsing only what changed.
 
     The page the cache names is read as the caller, so one the caller may not read is
     not found, as when every file was read; the last readable one of a uid is taken.
     """
     once: dict[Any, Any] = {}  # finding the page is one scan of the folder
-    found = person_pages_by_uid(root, cache_dir, once=once).get(uid, [])
+    found = person_pages_by_uid(folder, cache_dir, once=once).get(uid, [])
     for page in reversed(found):
         try:
             with scan_checks(once):
-                entry = read_person_entry(dir_view(root).files, page)
+                entry = read_person_entry(folder, page.name)
         except UNREADABLE_PAGE:
             continue
         if entry is not None and entry.uid == uid:

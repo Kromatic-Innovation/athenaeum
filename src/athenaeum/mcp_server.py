@@ -1320,7 +1320,7 @@ def entity_read(
         wiki_pages = local.probe(entity_index.locator.wiki_root).resolved
         if local.probe(registry_root).resolved != wiki_pages:
             if cache_dir is not None:
-                page_path = person_page_for_uid(registry_root, uid, cache_dir)
+                page_path = person_page_for_uid(dir_view(registry_root), uid, cache_dir)
             elif (entry := PersonRegistry(registry_root).get_by_uid(uid)) is not None:
                 page_path = entry.path
         if page_path is not None:
