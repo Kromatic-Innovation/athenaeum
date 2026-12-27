@@ -845,7 +845,7 @@ neither directory exists — the common case, since `--phase2` defaults off.
 ## Build prerequisites
 
 - CI pulls `ANTHROPIC_API_KEY` from 1Password at run time
-  (`op://Infrastructure/anthropic-api-key/credential`, read with the
+  (`op://Infrastructure/Anthropic - evals-ci/credential`, read with the
   existing org `OP_SERVICE_ACCOUNT_TOKEN` secret) — no raw key is stored
   as a GitHub secret. Until that op item is provisioned the load step is a
   no-op and the harness skips every eval case cleanly; the workflow is

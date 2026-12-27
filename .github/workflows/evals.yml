@@ -46,7 +46,7 @@ name: Evals
 # Credential: the Anthropic API key is pulled from 1Password at run time
 # via `1password/load-secrets-action` (mirroring promote-main.yml), so no
 # raw Anthropic key is stored as a GitHub secret. The key lives at
-# `op://Infrastructure/anthropic-api-key/credential`; the existing org
+# `op://Infrastructure/Anthropic - evals-ci/credential`; the existing org
 # secret `OP_SERVICE_ACCOUNT_TOKEN` (already used by promote-main.yml)
 # reads the Infrastructure vault.
 #
@@ -253,7 +253,7 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          ANTHROPIC_API_KEY: op://Infrastructure/anthropic-api-key/credential
+          ANTHROPIC_API_KEY: op://Infrastructure/Anthropic - evals-ci/credential
 
       - name: Run eval suite
         env:
@@ -338,7 +338,7 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          ANTHROPIC_API_KEY: op://Infrastructure/anthropic-api-key/credential
+          ANTHROPIC_API_KEY: op://Infrastructure/Anthropic - evals-ci/credential
 
       - name: Run calibration sweep
         env:
@@ -435,7 +435,7 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          ANTHROPIC_API_KEY: op://Infrastructure/anthropic-api-key/credential
+          ANTHROPIC_API_KEY: op://Infrastructure/Anthropic - evals-ci/credential
 
       - name: Check vector backend (all-MiniLM-L6-v2) availability
         # Issue athenaeum#1787: only relevant to a vector dispatch -- an
