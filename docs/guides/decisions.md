@@ -196,6 +196,31 @@ researcher still answers the `coordinate` items it can, as before. It runs only
 when you run `athenaeum triage run`, not from the nightly run. A change of
 model or prompt makes its stored results stale.
 
+### Reviewing a sampled triage answer
+
+A share of the answers the lane submits comes back to you as an `audit` item
+(`librarian.audit_sample_rate_agent_triage`). Answer it with one of two words:
+`confirm` if the answer was right, `overturn` if it was wrong. Case and
+surrounding space are ignored; any other text is refused with
+`invalid_audit_verdict` and the item stays open.
+
+```bash
+athenaeum decisions answer --id <id> --type audit --answer '{"verdict": "confirm"}'
+athenaeum calibration review --id <id> --verdict overturn
+```
+
+`decisions review` offers the same two choices. An agent's answer is stored as a
+recommendation, not a review. An overturn is counted but does not undo the
+applied answer, so correct the pages by hand. The item names the pages the
+answer was about that are still on disk.
+
+`athenaeum triage report` shows sampled, reviewed and overturned in total and
+for each kind of item; a sample with no recorded kind counts as `unknown`. Two
+overturns in a quarter are flagged there.
+
+Audit items from other sources are answered differently: there, only the item's
+own verdict confirms.
+
 ## I want to answer a contradiction question
 
 When the resolver can't settle an ambiguity or a principled contradiction,

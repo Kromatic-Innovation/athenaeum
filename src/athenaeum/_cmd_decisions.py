@@ -534,10 +534,13 @@ def _review_render(item: dict, position: int, total: int) -> list[dict]:
     return options
 
 
-def _review_prompt(options: list[dict], input_fn: Any) -> tuple[str, str]:
+def _review_prompt(
+    options: list[dict], input_fn: Any, *, triage_audit: bool = False
+) -> tuple[str, str]:
     """Ask for one answer. Returns ``(action, verdict)``; action is
     ``answer`` | ``skip`` | ``quit``. EOF and Ctrl-C quit. An unrecognised
-    reply re-prompts."""
+    reply re-prompts. On a triage audit the two words may be typed, and a
+    refusal names them (athenaeum#4358)."""
     while True:
         if options:
             question = f"Choose 1-{len(options)}, [s]kip, [q]uit: "
@@ -556,6 +559,14 @@ def _review_prompt(options: list[dict], input_fn: Any) -> tuple[str, str]:
                 return "skip", ""
             if reply.isdigit() and 1 <= int(reply) <= len(options):
                 return "answer", str(options[int(reply) - 1]["value"])
+            if triage_audit:
+                from athenaeum.calibration import AuditVerdictRefused, triage_review_word
+
+                try:
+                    return "answer", triage_review_word(reply)
+                except AuditVerdictRefused as exc:
+                    print(f"  refused ({exc.error_code}): {exc.message}", file=sys.stderr)
+                    continue
             print(f"  not an option: {reply!r}", file=sys.stderr)
             continue
         if reply == "/q":
@@ -592,6 +603,7 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
             return 2
         input_fn = input
 
+    from athenaeum.calibration import TRIAGE_TIER_NAME
     from athenaeum.decision_digest import queue_digest
 
     knowledge_root = _resolve_knowledge_root(args)
@@ -615,7 +627,10 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     answered = skipped = refused = 0
     for position, item in enumerate(items, start=1):
         options = _review_render(item, position, len(items))
-        action, verdict = _review_prompt(options, input_fn)
+        triage_audit = item.get("type") == "audit" and (
+            (item.get("payload") or {}).get("tier") == TRIAGE_TIER_NAME
+        )
+        action, verdict = _review_prompt(options, input_fn, triage_audit=triage_audit)
         if action == "quit":
             break
         if action == "skip":
@@ -927,6 +942,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     for another proposal whose sources overlap) — warns by default;
     ``--refuse-on-pending-conflict`` makes it a refusal instead.
     """
+    from athenaeum.calibration import AuditVerdictRefused
     from athenaeum.decision_answers import (
         AnswerRecordInvalid,
         CoordinateAnswerRefused,
@@ -1151,6 +1167,15 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             decision_type=decision_type,
             error_code=exc.error_code,
             headline="fails a coordinate applier check (issue athenaeum#2544)",
+            errors=[exc.message],
+        )
+    except AuditVerdictRefused as exc:
+        return _answer_refusal(
+            as_json=as_json,
+            decision_id=args.id,
+            decision_type=decision_type,
+            error_code=exc.error_code,
+            headline="is not an answer to a triage audit",
             errors=[exc.message],
         )
 

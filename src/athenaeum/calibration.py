@@ -167,6 +167,42 @@ NOT_APPLICABLE_VERDICT = "not_applicable"
 #: human-default-acceptance measurement.
 TRIAGE_TIER_NAME = "agent-triage"
 
+#: The two answers a person can give to an agent-triage audit
+#: (athenaeum#4358). The stored verdict of a triage sample is the whole answer
+#: the agent submitted, so it cannot be compared with what a person types.
+TRIAGE_REVIEW_CONFIRM = "confirm"
+TRIAGE_REVIEW_OVERTURN = "overturn"
+TRIAGE_REVIEW_WORDS = (TRIAGE_REVIEW_CONFIRM, TRIAGE_REVIEW_OVERTURN)
+
+#: Error code for an answer to a triage audit that is neither word.
+AUDIT_VERDICT_REFUSED = "invalid_audit_verdict"
+
+#: The :func:`triage_summary_by_kind` bucket for a sample with no recorded kind.
+UNKNOWN_KIND = "unknown"
+
+
+class AuditVerdictRefused(ValueError):
+    """A triage audit was answered with something other than the two words."""
+
+    error_code = AUDIT_VERDICT_REFUSED
+
+    def __init__(self, verdict: str) -> None:
+        self.message = (
+            f"a triage audit is answered with {TRIAGE_REVIEW_CONFIRM!r} or "
+            f"{TRIAGE_REVIEW_OVERTURN!r}, not {verdict!r}"
+        )
+        super().__init__(self.message)
+
+
+def triage_review_word(verdict: str) -> str:
+    """*verdict* as one of :data:`TRIAGE_REVIEW_WORDS`, ignoring case and
+    surrounding space; raises :class:`AuditVerdictRefused` otherwise."""
+    word = verdict.strip().lower()
+    if word not in TRIAGE_REVIEW_WORDS:
+        raise AuditVerdictRefused(verdict)
+    return word
+
+
 #: issue athenaeum#1995 AC7: "≥2 confirmed-wrong triage resolutions in a
 #: rolling quarter trips a review." A fixed rule, not a config knob — the
 #: issue states the number itself, not a tunable rate.
@@ -578,8 +614,10 @@ def record_audit_review(
 ) -> dict[str, Any]:
     """Record a human's review of an audit item (confirm or overturn).
 
-    Looks up the sampled audit item by ``audit_id``; ``human_verdict`` is
-    compared against the tier's original verdict — an audit item is
+    Looks up the sampled audit item by ``audit_id``. For an agent-triage item
+    ``human_verdict`` is ``confirm`` or ``overturn`` (athenaeum#4358), and
+    anything else raises :class:`AuditVerdictRefused`. For every other tier it
+    is compared against the tier's original verdict — an audit item is
     *overturned* when they differ, *confirmed* when they match. Recording is
     the whole effect: a confirm leaves the original decision untouched, and an
     overturn is a calibration signal only (no merge is executed or unwound
@@ -615,7 +653,11 @@ def record_audit_review(
     if audit_id in _reviewed_ids(records):
         raise ValueError(f"audit item already reviewed: {audit_id!r}")
 
-    overturned = human_verdict != audit.get("verdict")
+    if audit.get("tier") == TRIAGE_TIER_NAME:
+        human_verdict = triage_review_word(human_verdict)
+        overturned = human_verdict == TRIAGE_REVIEW_OVERTURN
+    else:
+        overturned = human_verdict != audit.get("verdict")
     applied = bool(audit.get("applied"))
     reviewed_at = now_iso()
     record = {
@@ -667,10 +709,16 @@ def record_audit_recommendation(
     :func:`record_audit_review` does.
     """
     records = read_calibration_ledger(store, location=location)
-    if not any(r.get("kind") == AUDIT_KIND and str(r.get("id")) == audit_id for r in records):
+    audit = next(
+        (r for r in records if r.get("kind") == AUDIT_KIND and str(r.get("id")) == audit_id),
+        None,
+    )
+    if audit is None:
         raise ValueError(f"unknown audit item id: {audit_id!r}")
     if audit_id in _reviewed_ids(records):
         raise ValueError(f"audit item already reviewed: {audit_id!r}")
+    if audit.get("tier") == TRIAGE_TIER_NAME:
+        verdict = triage_review_word(verdict)
     record = {
         "v": CALIBRATION_LEDGER_VERSION,
         "kind": RECOMMENDATION_KIND,
@@ -912,6 +960,11 @@ def sample_triage_decision(
     proposal_id: str,
     verdict: str,
     reason: str,
+    item_kind: str = "",
+    answer_class: str = "",
+    confidence: str = "",
+    researcher_version: str = "",
+    sources: Sequence[str] = (),
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     location: str | None = None,
@@ -933,6 +986,13 @@ def sample_triage_decision(
     therefore always recorded ``True`` — unlike a T2 approve, a triage
     answer has no "proposed but not yet live" state by the time this is
     called.
+
+    *item_kind*, *answer_class*, *confidence* and *researcher_version*
+    (athenaeum#4358) say what was answered and by which researcher, so an
+    overturn can be counted against the right figure; each is stored as ``""``
+    when the caller has none. *item_kind* is stored as ``item_kind`` (``kind``
+    is the ledger's record kind). *sources* are the paths of the pages the
+    answer was about.
 
     Idempotent, exactly like :func:`sample_tier_decision`: re-sampling an
     already-recorded ``(tier, proposal_id)`` pair returns ``None`` rather
@@ -966,13 +1026,55 @@ def sample_triage_decision(
         "reason": reason,
         "sample_rate": rate,
         "applied": True,
+        "item_kind": item_kind,
+        "answer_class": answer_class,
+        "confidence": confidence,
+        "researcher_version": researcher_version,
     }
+    if sources:
+        record["sources"] = [str(s) for s in sources]
     target = (
         ledger_path if ledger_path is not None
         else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
+
+
+def triage_summary_by_kind(
+    store: storage.StorageFacade,
+    *,
+    ledger_path: Path | None = None,
+    location: str | None = None,
+) -> dict[str, dict[str, int]]:
+    """``{item kind: {sampled, reviewed, overturned}}`` for agent-triage samples.
+
+    A sample written before the kind was recorded counts under
+    :data:`UNKNOWN_KIND`. A sample closed as not applicable is not counted, as
+    in :func:`calibration_summary`.
+    """
+    kinds: dict[str, str] = {}
+    summary: dict[str, dict[str, int]] = {}
+    for record in read_calibration_ledger(store, ledger_path=ledger_path, location=location):
+        if record.get("tier") != TRIAGE_TIER_NAME:
+            continue
+        audit_id = str(record.get("id"))
+        if record.get("kind") == AUDIT_KIND:
+            kinds[audit_id] = str(record.get("item_kind") or UNKNOWN_KIND)
+        elif record.get("kind") != REVIEW_KIND:
+            continue
+        bucket = summary.setdefault(
+            kinds.get(audit_id, UNKNOWN_KIND),
+            {"sampled": 0, "reviewed": 0, "overturned": 0},
+        )
+        if record.get("kind") == AUDIT_KIND:
+            bucket["sampled"] += 1
+        elif record.get("not_applicable"):
+            bucket["sampled"] = max(0, bucket["sampled"] - 1)
+        else:
+            bucket["reviewed"] += 1
+            bucket["overturned"] += bool(record.get("overturned"))
+    return summary
 
 
 def _parse_review_day(value: Any) -> date | None:
@@ -1005,8 +1107,8 @@ def triage_confirmed_wrong_count(
     :func:`read_calibration_ledger` and the ``overturned`` field
     :func:`record_audit_review` already writes — no second ledger, no
     bespoke counter. "Confirmed wrong" is a human's review of a triage
-    resolution that OVERTURNED it (``record_audit_review``'s
-    ``human_verdict != audit verdict``), restricted to ``tier ==``
+    resolution that OVERTURNED it (a person answered
+    ``overturn``), restricted to ``tier ==``
     :data:`TRIAGE_TIER_NAME` so a reasoning-tier overturn (T1/T2) or a
     sibling lane's default-acceptance overturn never counts here.
 
@@ -1235,6 +1337,14 @@ __all__ = [
     "read_calibration_ledger",
     "sample_tier_decision",
     "sample_triage_decision",
+    "triage_summary_by_kind",
+    "triage_review_word",
+    "AuditVerdictRefused",
+    "AUDIT_VERDICT_REFUSED",
+    "TRIAGE_REVIEW_CONFIRM",
+    "TRIAGE_REVIEW_OVERTURN",
+    "TRIAGE_REVIEW_WORDS",
+    "UNKNOWN_KIND",
     "triage_confirmed_wrong_count",
     "triage_confirmed_wrong_threshold_breached",
     "list_pending_audit",

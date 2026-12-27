@@ -518,7 +518,7 @@ Record a human confirm/overturn of a sampled audit item.
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--note` | `` | — | Optional free-text note on the review. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--verdict` | — | — | The human's verdict. Equal to the tier's original verdict = confirm; different = overturn (a calibration signal only). |
+| `--verdict` | — | — | The human's verdict. For an agent-triage item: 'confirm' or 'overturn'. For any other tier: equal to its original verdict = confirm; different = overturn (a calibration signal only). |
 
 ## `athenaeum calibration summary`
 
