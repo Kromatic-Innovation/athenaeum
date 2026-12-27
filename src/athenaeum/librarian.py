@@ -8761,7 +8761,7 @@ def _resolve_run_models(config: dict[str, Any] | None) -> list[tuple[str, str]]:
 #:   client, and only when the page reader is turned on.
 #:
 #: Naively setting ``_LIBRARIAN_ROUTED_KNOBS = prompt_registry.KNOBS`` would
-#: silently fold all five into the client-cache pipeline — a behaviour
+#: silently fold them all into the client-cache pipeline — a behaviour
 #: change none of these knobs' own issues asked for (in ``rule_proposals``'s
 #: case, it would also mean building a real LLM client at startup for a
 #: phase that is off by default).

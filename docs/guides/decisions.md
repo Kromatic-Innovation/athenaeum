@@ -193,7 +193,7 @@ again next run.
 
 **What it will not do.** The page reader submits no answer; the default
 researcher still answers the `coordinate` items it can, as before. It runs only
-when you run `athenaeum triage run`, not from the nightly compile. A change of
+when you run `athenaeum triage run`, not from the nightly run. A change of
 model or prompt makes its stored results stale.
 
 ## I want to answer a contradiction question
