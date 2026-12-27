@@ -187,6 +187,7 @@ wa2-models,tests/test_4282_update_without_uid.py
 wa2-models,tests/test_4292_long_notes.py
 wl1-wl3-librarian,tests/test_4298_batch_tier0.py
 wb23-spend-batch,tests/test_4303_late_people.py
+wa1-config,tests/test_4304_half_synced_places.py
 wa2-models,tests/test_4307_past_cap.py
 wb25-ops-host,tests/test_4375_no_model_reachable.py
 wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py

@@ -24,6 +24,7 @@ from athenaeum import storage
 from athenaeum.answer_targets import Places
 from athenaeum.answers import held_reason, parse_pending_questions
 from athenaeum.clock import now_iso
+from athenaeum.config import StorageConfigError
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE
 from athenaeum.pending_merges import PendingMerge, revalidate_pending_merges
 from athenaeum.storage import local
@@ -78,6 +79,13 @@ class GoneMerges:
             )
         return self._places
 
+    def note_counts(self, now: str) -> None:
+        """:meth:`Places.note_counts`; places that cannot be opened are not counted."""
+        try:
+            self._places_now().note_counts(now)
+        except (*_UNREADABLE, storage.AccessDenied, StorageConfigError) as exc:
+            log.warning("folder file counts not taken: %s", type(exc).__name__)
+
     def _answer_waits(self, merge_id: str, sources: Sequence[str]) -> bool:
         """Whether an answer to this question may still be on its way in."""
         if self._answered is None:
@@ -130,6 +138,8 @@ class GoneMerges:
         The first sighting is written into the block; it is dropped again once
         the pages are back, so a later absence is counted from its own start.
         """
+        if _SIGHTING_LINE_RE.search(block):
+            self._places_now().learn_from(block)
         state, pages = self.look(pm.id, pm.sources)
         if state == LEFT:
             return block, False
@@ -165,6 +175,7 @@ def archive_gone_merges(
         cache_dir=cache_dir,
     )
     stamp = now_iso(now)
+    check.note_counts(stamp)
     result = revalidate_pending_merges(
         merges_path,
         store=store,

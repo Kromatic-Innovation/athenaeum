@@ -3220,9 +3220,11 @@ def ingest_answers(
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
     # athenaeum#4242: looked at before anything is written below.
-    places = places or Places(
-        store, config, raw=raw_root, wiki=pending_path.parent, location=location
-    )
+    if places is None:
+        places = Places(
+            store, config, raw=raw_root, wiki=pending_path.parent, location=location
+        )
+        places.note_counts(now_iso())
     archive_memo: list[set[tuple[str, str]]] = []
     not_reached: set[str] = set()
     archive_path = pending_path.parent / "_pending_questions_archive.md"
