@@ -9,28 +9,21 @@ from typing import Any
 
 import pytest
 
-from athenaeum import answers
-from athenaeum.answer_targets import Places
-from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.config import resolve_cache_dir
 from athenaeum.librarian import _remove_raw_with_undo
 from athenaeum.storage import facade_for, write_file
+from tests import test_4304_half_synced_places as half_synced
 from tests.test_4242_answers_get_applied import _later, _note_block, _resubmitted, _root
-from tests.test_4304_half_synced_places import DAY, ONE, _kept, _queue
+from tests.test_4304_half_synced_places import DAY, ONE, _kept, _queue, _run
 from tests.test_ingest_answers_pass_4184 import CONFIG, _pending
 
 INTAKE: dict[str, Any] = {**CONFIG, "recall": {"extra_intake_roots": ["raw/mail"]}}
 
 
-def _run(root: Path) -> IngestAnswersReport:
-    """One answer pass, counting first as ``run_answer_pass`` does."""
-    report = IngestAnswersReport()
-    store = facade_for(root, INTAKE)
-    places = Places(store, INTAKE, raw=root / "raw", wiki=root / "wiki")
-    places.note_counts(answers.now_iso())
-    queue = root / "wiki" / "_pending_questions.md"
-    ingest_answers(queue, store, config=INTAKE, report=report, places=places)
-    return report
+@pytest.fixture(autouse=True)
+def _with_an_intake_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The passes of the shared ``_run`` see ``raw/mail`` as an intake folder."""
+    monkeypatch.setattr(half_synced, "CONFIG", INTAKE)
 
 
 def _mail(root: Path, numbers: range) -> list[Path]:
