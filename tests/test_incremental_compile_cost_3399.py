@@ -33,6 +33,7 @@ from athenaeum.clusters import (
     cluster_auto_memory_files,
 )
 from athenaeum.storage import facade_for
+from athenaeum.storage.runlock import RunLock
 from athenaeum.wiki_dedupe import (
     WIKI_EMBED_CACHE_NAME,
     _page_embed_key,
@@ -343,13 +344,15 @@ class TestWikiEmbeddingCache:
         )
         assert provider.texts, "the pass must have run and embedded"
         assert not cache.exists()
-        wiki_dedupe.propose_wiki_page_merges(
-            open_test_store(root),
-            config=cfg,
-            embedding_provider=provider,
-            dry_run=False,
-            cache_dir=cache,
-        )
+        with RunLock(root) as lock:  # a real pass without a lock embeds nothing
+            wiki_dedupe.propose_wiki_page_merges(
+                open_test_store(root),
+                config=cfg,
+                embedding_provider=provider,
+                dry_run=False,
+                lock=lock,
+                cache_dir=cache,
+            )
         assert (cache / WIKI_EMBED_CACHE_NAME).is_file()
 
     def test_chunking_change_re_embeds(
@@ -388,13 +391,15 @@ class TestWikiEmbeddingCache:
         cache = tmp_path / "cache"
         provider = CountingProvider()
         cfg = {"librarian": {}}
-        wiki_dedupe.propose_wiki_page_merges(
-            open_test_store(root),
-            config=cfg,
-            embedding_provider=provider,
-            dry_run=False,
-            cache_dir=cache,
-        )
+        with RunLock(root) as lock:  # a real pass without a lock embeds nothing
+            wiki_dedupe.propose_wiki_page_merges(
+                open_test_store(root),
+                config=cfg,
+                embedding_provider=provider,
+                dry_run=False,
+                lock=lock,
+                cache_dir=cache,
+            )
         db = cache / WIKI_EMBED_CACHE_NAME
         assert db.is_file()
         before = db.read_bytes()
