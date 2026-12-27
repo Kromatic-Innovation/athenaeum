@@ -122,6 +122,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A command whose `storage:` settings the store cannot be opened with (an unknown `storage.backend`, a `storage.adapters` entry without `backing_store`) prints one `error:` line with the reason and a pointer to `athenaeum doctor`, where it printed a Python traceback. It still exits `1` (athenaeum#4340).
 - A compile run while the `claude` CLI is not logged in, with no key, or with a refused key puts no note on hold and counts no failure against it. It held every note for an hour, and for good after three such runs. The next run after you log in compiles them at once, and it releases notes an earlier version held for this reason. A run that finds only notes on hold says how many there are and when they are tried again, where it said there was nothing to do (athenaeum#4375).
 
+### Security
+
+- Docs: `SECURITY.md` lists four `orjson` advisories that have no fixed release and says why athenaeum does not reach that code; a test keeps the statement true (athenaeum#4350).
+
 ## [0.37.0] - 2026-12-26
 
 **Summary.** 0.37.0 has two themes. The store-reference rename is finished:
