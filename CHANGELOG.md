@@ -109,6 +109,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A page is found first by a new name or alias after any index refresh. With the default `vector` backend the FTS5 index `recall` looks names up in was refreshed only by a Claude Code hook, so a new alias was missed until one ran, and an install without the hooks never put exact names first (athenaeum#4418).
 - `retire`, `decay-sweep` and `entity rename` apply `recall.include_globs`, `recall.exclude_globs` and the configured embedding model when they rebuild the index. They ignored all three (athenaeum#4418).
 - A full build of the FTS5 index replaces the old one in one step. Searches during the build no longer find an empty index, and a build that is killed is redone instead of being taken for complete (athenaeum#4418).
+- One `athenaeum doctor` run logs the notice for a removed or unknown setting once, not three times (athenaeum#4430).
 
 ## [0.38.0] - 2026-12-27
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import sqlite3
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -1864,3 +1865,29 @@ def test_plugin_cache_dir_env_moves_the_installed_record(
     monkeypatch.setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", str(moved))
     found = doctor.find_plugin_install(claude_dir, project_dir=tmp_path / "project")
     assert found.enabled == (_PLUGIN_ID,)
+
+
+def test_one_run_logs_a_removed_key_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The log line comes once per run, and the row still reports the key (athenaeum#4430)."""
+    from athenaeum.cli import main
+
+    monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_offline)
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    key = "librarian.auto_apply_proposals.disagreement_trigger"
+    (root / "athenaeum.yaml").write_text(
+        "librarian:\n  auto_apply_proposals:\n    disagreement_trigger: 0.5\n", encoding="utf-8"
+    )
+    folders = ["--cache-dir", str(tmp_path / "cache"), "--claude-config-dir", str(tmp_path)]
+    for run in (1, 2):  # a second run in the same process says it again
+        with caplog.at_level(logging.WARNING):
+            main(["doctor", "--path", str(root), "--home", str(tmp_path), *folders])
+        notices = [r for r in caplog.records if "Ignoring removed config key" in r.getMessage()]
+        assert len(notices) == run and key in notices[-1].getMessage()
+        out = capsys.readouterr().out
+        assert "[WARN] removed_config_keys" in out and key in out
