@@ -109,7 +109,8 @@ from athenaeum.storage.routing import (
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
-from athenaeum.storage.wiki_dir import scan_memo
+from athenaeum.storage.wiki_dir import _Memory as _MemoryEngine
+from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -264,7 +265,7 @@ def _build_location(
         # The token (athenaeum#3517) lets a directory view over this surface's directory
         # find this location, and so its authorizer, instead of the one around it.
         return _Location(
-            name, adapter, MemoryBackend(), None, None, declared, token=os.fspath(root)
+            name, adapter, _memory_backend(name, root), None, None, declared, token=os.fspath(root)
         )
     if create:
         root = _make_root(root, name, created_dirs if created_dirs is not None else [])
@@ -626,7 +627,7 @@ def open_store(
                 locations[name] = _Location(
                     name,
                     adapter,
-                    MemoryBackend(),
+                    _memory_backend(name, loc_root),
                     None,
                     layout,
                     adapter.history or history,
@@ -948,6 +949,114 @@ def _view_roots() -> list[tuple[StorageFacade, _Location, str]]:
     for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial):
         out.extend((facade, location, text) for location, text in facade._view_roots)
     return out
+
+
+def _memory_backend(name: str, root: Path) -> Backend:
+    """The backend for location *name* at *root*, which is kept in memory (athenaeum#3221).
+
+    A second store opened on the same root while the first is live sees the first one's
+    content, as two stores over one directory do: the run opens its store again for some
+    phases, and what those write must not be lost with them. The content lasts as long as
+    a live store holds it.
+    """
+    for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial):
+        for location, text in facade._view_roots:
+            if location.name != name or location.root is not None:
+                continue
+            try:
+                if _paths.names_within(root, [text])[0] == []:
+                    return location.backend
+            except _paths.PathRefused:
+                continue
+    return MemoryBackend()
+
+
+def _in_memory(path: str | os.PathLike[str]) -> tuple[StorageFacade, _Location, str] | None:
+    """The live facade and in-memory location that own *path*, and its name in there.
+
+    The innermost location wins, and the newest facade among equals, as
+    :func:`facade_for` picks one. ``None`` when no live store keeps *path* in memory.
+    """
+    roots = [
+        entry
+        for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial, reverse=True)
+        if any(location.root is None for location, _text in facade._view_roots)
+        for entry in ((facade, location, text) for location, text in facade._view_roots)
+    ]
+    if not roots:
+        return None
+    try:
+        found = _paths.names_within(path, [text for _facade, _location, text in roots])
+    except _paths.PathRefused:
+        return None
+    owners = [(names, root) for names, root in zip(found, roots) if names is not None]
+    if not owners:
+        return None
+    names, (facade, location, _text) = min(owners, key=lambda owner: len(owner[0]))
+    return None if location.root is not None else (facade, location, "/".join(names))
+
+
+def _memory_probe(path: Path, resolved: Path, listable: bool) -> local.PathProbe | None:
+    """What :func:`athenaeum.storage.local.probe` says of a path kept in memory."""
+    owner = _in_memory(path)
+    if owner is None:
+        return None
+    _facade, location, name = owner
+    engine = _MemoryEngine(
+        location.backend,
+        location.layout if location.layout is not None else SURFACE_LAYOUT,
+        _classify,
+        "",
+        "",
+    )
+    stamp = engine.stamp(name) if name else None
+    if stamp is not None:
+        return local.PathProbe(
+            exists=True,
+            is_dir=False,
+            is_symlink=False,
+            resolved=resolved,
+            is_file=True,
+            size=stamp.size,
+            mtime_ns=stamp.mtime_ns,
+            ctime_ns=stamp.ctime_ns,
+            ino=stamp.ino,
+            listable=False if listable else None,
+        )
+    modified = engine.dir_modified_ns(name)
+    if modified is None:
+        return None
+    return local.PathProbe(
+        exists=True,
+        is_dir=True,
+        is_symlink=False,
+        resolved=resolved,
+        size=0,
+        mtime_ns=modified,
+        ctime_ns=modified,
+        ino=0,
+        listable=True if listable else None,
+    )
+
+
+def _memory_tree_stamp(path: str | os.PathLike[str]) -> str:
+    """:func:`athenaeum.storage.local.tree_stamp` of a folder kept in memory; ``""`` when
+    it is not one."""
+    if not in_memory(path):
+        return ""
+    rows = [
+        f"{meta.key.name}:{meta.size}:{meta.version}" for meta in dir_view(path).files.list()
+    ]
+    return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8")).hexdigest()[:16]
+
+
+def _memory_config(knowledge_root: str | os.PathLike[str]) -> dict[str, Any] | None:
+    """The configuration of the live store whose main location, at *knowledge_root*, is in
+    memory; ``None`` when there is none. Such a root has no ``athenaeum.yaml`` to read."""
+    owner = _in_memory(knowledge_root)
+    if owner is None or owner[1].name != DEFAULT_ADAPTER_NAME or owner[2]:
+        return None
+    return copy.deepcopy(owner[0]._config or {})
 
 
 #: Facades :func:`facade_for` opened, newest last; at most :data:`_RETAINED_MAX`.

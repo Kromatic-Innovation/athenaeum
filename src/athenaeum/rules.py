@@ -144,7 +144,7 @@ from athenaeum.storage import (
     has_repository,
     load_config,
     local,
-    open_store,
+    open_history_store,
     put_undo_for_path,
     read_file,
     remove_file,
@@ -1467,7 +1467,9 @@ def _retire_raw_file(
         return True
     knowledge_path = knowledge_store.directory()
     store = (
-        store if store is not None else open_store(load_config(knowledge_path), knowledge_path)
+        store
+        if store is not None
+        else open_history_store(load_config(knowledge_path), knowledge_path)
     )
     try:
         facade = facade_for(knowledge_path)

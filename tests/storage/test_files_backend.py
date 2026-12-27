@@ -734,7 +734,7 @@ def test_an_old_file_is_listed_with_the_stat_version(backend: FilesBackend, aged
 
 
 def test_a_racy_listed_version_refuses_a_same_stat_rewrite(
-    backend: FilesBackend, root: Path
+    backend: FilesBackend, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The coarse-clock case: a same-size rewrite in the same tick leaves the whole
     stat equal. Model it by serving the old stat for the rewritten file. A stat-only
@@ -742,7 +742,11 @@ def test_a_racy_listed_version_refuses_a_same_stat_rewrite(
     backend.put(PAGE, b"AAAA")
     path = root / "wiki" / "people" / "ada.md"
     old = path.stat()
+    # List "now", however long a loaded machine takes to get here: past the window the
+    # file is not racy and gets the stat token.
+    monkeypatch.setattr(files_mod, "_now_ns", lambda: max(old.st_mtime_ns, old.st_ctime_ns))
     listed = backend.list("pages").items[0].version
+    assert not listed.startswith("stat:")
     path.write_bytes(b"BBBB")
     real = FilesBackend._stat_regular
     with pytest.MonkeyPatch.context() as patch:
