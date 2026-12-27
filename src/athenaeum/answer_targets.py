@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -107,7 +107,7 @@ class Places:
         self._roots = roots
         self._files: dict[str, list[str]] = {}
         self._counted: dict[str, list[str]] = {}
-        self._pages: tuple[set[str], set[str], str] | None = None
+        self._pages: tuple[dict[str, set[Path]], dict[str, set[Path]], str] | None = None
 
     def every_file(self, name: str) -> list[str]:
         """The relative paths of every file under the place called *name*."""
@@ -179,26 +179,29 @@ class Places:
                     return f"a file of that name is at {found}"
         return ""
 
-    def _page_index(self) -> tuple[set[str], set[str], str]:
+    def _page_index(self) -> tuple[dict[str, set[Path]], dict[str, set[Path]], str]:
         """What every page could be found by, built once.
 
         ``(ids, names, why_not)``: each file stem and frontmatter ``uid`` with
-        every ``-`` prefix of a stem; the slugs of stems, names and aliases; and
-        why a page could be among them unseen, or ``""``.
+        every ``-`` prefix of a stem; the slugs of stems, names and aliases, each
+        with the pages that answer to it; and why a page could be among them
+        unseen, or ``""``.
         """
         if self._pages is None:
-            ids: set[str] = set()
-            names: set[str] = set()
+            ids: dict[str, set[Path]] = {}
+            names: dict[str, set[Path]] = {}
             why_not = ""
             for place in self._places_of(pages=True):
                 if place in self._sensitive:
                     continue  # its records are looked up by id, see _record_ids
                 view = storage.dir_view(self._roots[place])
                 for found in self.files(place):
+                    page = self._roots[place] / found
                     stem = Path(found).stem
                     parts = stem.split("-")
-                    ids.update("-".join(parts[:n]) for n in range(1, len(parts) + 1))
-                    names.add(slugify(stem))
+                    for n in range(1, len(parts) + 1):
+                        ids.setdefault("-".join(parts[:n]), set()).add(page)
+                    names.setdefault(slugify(stem), set()).add(page)
                     try:
                         raw = view.files.read(found)
                         text = None if raw is None else raw.decode("utf-8")
@@ -208,10 +211,11 @@ class Places:
                         why_not = "a page cannot be read, and it may be that one"
                         continue
                     meta, _ = parse_frontmatter(text)
-                    ids.update(_uids_in(text, meta))
-                    names.update(
-                        slugify(n) for n in [str(meta.get("name") or ""), *aliases_of(meta)] if n
-                    )
+                    for uid in _uids_in(text, meta):
+                        ids.setdefault(uid, set()).add(page)
+                    for said in [str(meta.get("name") or ""), *aliases_of(meta)]:
+                        if said:
+                            names.setdefault(slugify(said), set()).add(page)
             self._pages = ids, names, why_not
         return self._pages
 
@@ -274,17 +278,35 @@ class Places:
             self._records = ids, why_not
         return self._records
 
-    def page_state(self, wanted: str) -> str:
-        """``""`` when no page anywhere could be *wanted* (a uid or a fold id)."""
+    def holds_pages_at(self, path: Path) -> bool:
+        """Whether *path* lies in the wiki or a surface."""
+        return any(self._roots[n] in path.parents for n in self._places_of(pages=True))
+
+    def source_state(self, path: Path, *, ignore: Collection[Path] = ()) -> str:
+        """``""`` when the file at *path* is gone, else why it may not be.
+
+        A page is judged as :meth:`page_state` judges it, anything else as
+        :meth:`note_state` does. *ignore* names pages known to be others.
+        """
+        if not self.holds_pages_at(path):
+            return self.note_state([str(path)], [])
+        return _path_unclear(path) or self.page_state(path.stem, ignore=ignore)
+
+    def page_state(self, wanted: str, *, ignore: Collection[Path] = ()) -> str:
+        """``""`` when no page anywhere could be *wanted* (a uid or a fold id).
+
+        A page named in *ignore* is not taken for it.
+        """
         if why := self.unclear(pages=True):
             return why
         split = _UID_SLUG_RE.match(wanted)
         uid = split.group("uid") if split else wanted
         slugs = {slugify(wanted), slugify(split.group("rest"))} if split else {slugify(wanted)}
         ids, names, why_not = self._page_index()
-        if uid in ids:
+        others = set(ignore)
+        if ids.get(uid, set()) - others:
             return f"a page of id {uid} may be it"
-        if slugs & names:
+        if any(names.get(slug, set()) - others for slug in slugs):
             return "a page still answers to its name"
         if why_not or not any(self.files(n) for n in self._sensitive & set(self._roots)):
             return why_not

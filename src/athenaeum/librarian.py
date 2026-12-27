@@ -15913,6 +15913,39 @@ def _run_access_archive(ctx: RunContext) -> None:
         log.warning("access ledger archiving skipped: %s", type(exc).__name__)
 
 
+def _archive_gone_merge_questions(ctx: RunContext) -> None:
+    """Archive the merge questions with fewer than two pages left (athenaeum#4393).
+
+    The one revalidation reason the run applies by itself; the rest are only
+    reported. Counted in the run summary. Never breaks a run.
+    """
+    try:
+        from athenaeum.gone_merges import archive_gone_merges
+
+        started = time.monotonic()
+        wiki = _wiki_res(ctx)
+        archived = archive_gone_merges(
+            ctx.wiki_root / "_pending_merges.md",
+            store=wiki.store,
+            location=wiki.location,
+            config=ctx.config,
+            cache_dir=ctx.cache_dir,
+        )
+        if archived:
+            ctx.run_profile.append(
+                (
+                    "merge-retire",
+                    time.monotonic() - started,
+                    {"merge_proposals_archived": archived, "reason": "completed"},
+                )
+            )
+            open_history_store(ctx.config, ctx.knowledge_root).snapshot(
+                "librarian: archive merge questions whose pages are gone"
+            )
+    except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
+        log.warning("gone-page merge sweep failed (non-fatal): %s", exc)
+
+
 def _run_finalize_phase(ctx: RunContext) -> int:
     """Finalize: run-level spend summary + athenaeum#378 ledger write, the
     athenaeum#2040 witness-anchor step, post-run push, the athenaeum#310
@@ -16254,6 +16287,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # first night, and names the one-command ``athenaeum decisions revalidate
     # --apply`` remedy. Best-effort: never breaks a run.
     if not ctx.dry_run:
+        _archive_gone_merge_questions(ctx)
         try:
             from athenaeum.pending_merges import revalidate_pending_merges
 

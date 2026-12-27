@@ -218,6 +218,7 @@ follow_through 7 orchestration
 footnote_markers 0 foundation
 frontmatter_edit 0 foundation
 generic_headings 2 policy
+gone_merges 6 routines
 hook_status 4 records
 identity_resolution 5 recall
 index_rebuild_marker 2 policy
