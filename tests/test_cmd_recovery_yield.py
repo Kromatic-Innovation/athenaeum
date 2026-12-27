@@ -141,7 +141,7 @@ class TestCorpusScan:
         # A non-auto-memory page must not be counted at all.
         self._write_page(wiki_root, "auto-other-type.md", page_type="person", sources=[])
         # A non-`auto-*` page must not be counted (discover_auto_pages is
-        # scoped to the `auto-` prefix, same as auto_memory_prune).
+        # scoped to the `auto-` prefix).
         (wiki_root / "not-auto-prefixed.md").write_text(
             "---\ntype: auto-memory\nsources: []\n---\nBody.\n", encoding="utf-8"
         )
