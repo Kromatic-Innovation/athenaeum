@@ -72,6 +72,36 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
+## I want to upgrade to 0.38.0
+
+Run `athenaeum doctor` after the upgrade, then work through each section below that
+applies to you. The full list of steps is the 0.38.0 "Upgrading from 0.37.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0380---2026-12-27).
+
+**If you do nothing about trust policies.** Nothing changes: with no `trust_policy`
+section, athenaeum's own rules decide which source wins, as before. To add one, see
+[Trust policy](../extending/trust-policy.md).
+
+**If you pin the dependencies of an extra.** The `mcp` extra needs `mcp>=2.2.0` and
+`fastmcp>=4.1.0`, and the `dev` and `bench` extras need `pytest>=9.0.3`. An install held
+below these no longer resolves.
+
+**If you run `athenaeum serve --transport http`.** The server closes a session that has had
+no request for 30 minutes. The client starts a new one.
+
+**If your `wiki/` is a link.** `athenaeum doctor` now fails its `wiki_folder` check.
+`athenaeum run` already refused such a folder. Make it a real folder inside the knowledge
+directory.
+
+**If you set `librarian.auto_apply_proposals.disagreement_trigger`.** Delete it. It has no
+effect.
+
+**If you use the Claude Code plugin.** Update it. If you also registered the server or the
+hooks by hand, remove one of the two; `athenaeum doctor` warns when both are there.
+
+**If you copied an example shell hook** (`session-start-recall.sh` or `rebuild-index.sh`)
+and set `ATHENAEUM_CACHE_DIR`. Copy it again. The old copy ignores that setting.
+
 ## I want to upgrade to 0.37.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that
