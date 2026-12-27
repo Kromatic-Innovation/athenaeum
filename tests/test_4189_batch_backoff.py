@@ -14,7 +14,7 @@ import anthropic
 import httpx
 import pytest
 
-from athenaeum import batch, batch_state, librarian
+from athenaeum import batch, batch_state, batch_transport, librarian
 from athenaeum._retry import TransientAPIError
 from athenaeum.spend import BATCH_RETENTION_DAYS
 from tests.test_4188_batch_money_gaps import (
@@ -390,7 +390,7 @@ def test_which_errors_say_something_about_the_batch(
     error: Exception, about_batch: bool
 ) -> None:
     assert batch._is_about_the_batch(error) is about_batch
-    wrapped = batch.BatchExecutionError("batch results failed")
+    wrapped = batch_transport.BatchExecutionError("batch results failed")
     wrapped.__cause__ = error
     assert batch._is_about_the_batch(wrapped) is about_batch
 

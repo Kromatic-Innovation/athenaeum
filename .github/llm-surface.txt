@@ -54,7 +54,7 @@
 # --- machine-derived D1: every function or method that calls the Anthropic
 # SDK directly (`.messages.create` / `.messages.batches.create`) ---
 src/athenaeum/audit.py::audit_page
-src/athenaeum/batch.py::execute_batch
+src/athenaeum/batch_transport.py::execute_batch
 src/athenaeum/claim_kind.py::classify_claim_kind
 src/athenaeum/comparator.py::_order_is_no_conflict
 src/athenaeum/comparator.py::content_relation
