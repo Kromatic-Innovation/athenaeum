@@ -181,7 +181,7 @@ class TestIndexableModeAndFederatedRecall:
     def test_off_corpus_content_is_indexed_and_federated_into_recall(
         self, tmp_path: Path, scratch_knowledge_root: Path
     ) -> None:
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         wiki_root = scratch_knowledge_root / "wiki"
         _write_page(
@@ -228,7 +228,7 @@ class TestIndexableModeAndFederatedRecall:
     ) -> None:
         """The default (off_corpus.enabled unset) is a strict no-op —
         federated recall behaves byte-identically to before athenaeum#984."""
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         wiki_root = scratch_knowledge_root / "wiki"
         _write_page(
@@ -258,7 +258,7 @@ class TestErasureDelete:
         """AC2: deleting an off-corpus record removes it from the federated
         recall path in the SAME operation — no separate reindex step for
         the caller to remember."""
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         wiki_root = scratch_knowledge_root / "wiki"
         wiki_root.mkdir(exist_ok=True)

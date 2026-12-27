@@ -512,7 +512,8 @@ class TestMissingCredentialCounterExample:
         `[uncompiled]`), never a silent empty result."""
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.init import init_knowledge_dir
-        from athenaeum.mcp_server import _refresh_extra_root_index, recall_search, remember_write
+        from athenaeum.mcp_server import _refresh_extra_root_index, remember_write
+        from athenaeum.recall_service import recall_search
 
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod

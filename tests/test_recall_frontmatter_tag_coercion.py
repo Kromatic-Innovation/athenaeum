@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
+from athenaeum.recall_service import recall_search
 from athenaeum.search import build_fts5_index
 from tests.store_support import wiki_store
 

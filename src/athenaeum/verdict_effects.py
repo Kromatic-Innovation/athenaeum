@@ -1216,7 +1216,7 @@ def write_contested_flag(path: Path) -> Path:
     """Set BOTH contested-page trigger fields on *path*'s frontmatter.
 
     Issue athenaeum#1679 (§3.3): the recall header
-    (``athenaeum.mcp_server``, ``mcp_server.py:736-740``) trips on EITHER
+    (``athenaeum.recall_service``) trips on EITHER
     ``status == "contradiction-flagged"`` or a truthy
     ``contradictions_detected`` -- this writes BOTH, matching the original
     C4 write shape (:func:`athenaeum.merge.render_merged_entry`, which always
@@ -1276,7 +1276,7 @@ def _queue_contradiction(
     # Issue athenaeum#1679 (§3.3): flag BOTH real files this pair identifies,
     # when their paths are known -- an unresolved contradiction implicates
     # either side equally, so a caller that later reads EITHER page alone
-    # (mcp_server's recall header) must see it as contested. No paths
+    # (recall_service's recall header) must see it as contested. No paths
     # supplied -> nothing to write; recorded either way, never a silent gap.
     contested_pages = [str(cp) for cp in (path_a, path_b) if cp is not None]
     for cp in (path_a, path_b):

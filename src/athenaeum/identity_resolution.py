@@ -72,7 +72,7 @@ populates ``contact_values`` (real values plus their facts) and leaves
 withheld field and how many values exist — "withheld ≠ absent", the rule
 athenaeum#885 established) and leaves ``contact_values`` empty.
 
-Both ``recall`` entry points (:func:`athenaeum.mcp_server.recall_search` and
+Both ``recall`` entry points (:func:`athenaeum.recall_service.recall_search` and
 :func:`athenaeum._cmd_query.cmd_recall`) call :func:`resolve_handle_query`
 once each — this module holds the one resolution implementation; neither
 caller re-derives it.
@@ -94,7 +94,7 @@ from athenaeum import storage
 
 if TYPE_CHECKING:
     # Annotation-only, mirroring the lazy-import convention every module in
-    # this read path already follows (`mcp_server.py`, `_cmd_query.py`) — the
+    # this read path already follows (`recall_service.py`, `_cmd_query.py`) — the
     # real import stays local to each function that needs it.
     from athenaeum.models import ContentReader, EntityIndex, RawFile
     from athenaeum.person_registry import PersonRegistry, PersonRegistryEntry
@@ -414,7 +414,7 @@ class ContactValueFact:
     gap between this path and ``recall``'s similarity-search excluded-facts
     block: both are the raw, unreduced :meth:`athenaeum.pii.DoNotEmailState.to_dict`
     / :meth:`athenaeum.pii.IdentifierValidity.to_dict` shapes — the same
-    objects :func:`athenaeum.mcp_server._excluded_block_for_hit` embeds via
+    objects :func:`athenaeum.recall_service._excluded_block_for_hit` embeds via
     ``do_not_email.to_dict()`` / ``field_validity[position].to_dict()`` — so
     the two ``recall`` paths carry the identical vocabulary rather than a
     hand-picked subset that could drift from it. ``do_not_email`` is a
@@ -480,7 +480,7 @@ def _assemble_contact_values(
     *usage_classes* (athenaeum#907 follow-up) restricts which classes'
     values ``assemble_excluded_read`` returns — it filters WITHIN the join,
     the same way it already does for the similarity-search path
-    (:func:`athenaeum.mcp_server._excluded_block_for_hit`). It cannot widen
+    (:func:`athenaeum.recall_service._excluded_block_for_hit`). It cannot widen
     anything and never perturbs the ``with_pii=False`` redaction-marker path,
     since that branch returns before *usage_classes* would apply.
 
@@ -624,7 +624,7 @@ def _locate_page(
     Thin wrapper over :func:`athenaeum.entity_index_cache.locate_entity_page`
     (issue athenaeum#2181 moved the mechanism there — the one-time filename fast
     path plus the persisted-cache fallback — so this module, :mod:`athenaeum.pii`
-    and :mod:`athenaeum.mcp_server` share ONE implementation rather than three).
+    and :mod:`athenaeum.recall_service` share ONE implementation rather than three).
     """
     from athenaeum.entity_index_cache import locate_entity_page
     from athenaeum.storage import content_reader_for
@@ -1037,7 +1037,7 @@ def resolve_handle_query(
         usage_classes: Restrict resolved excluded values to these usage
             classes (issue athenaeum#866/#907), threaded to the join exactly
             as the similarity-search path already accepts it (see
-            :func:`athenaeum.mcp_server.recall_search`'s ``usage_classes``
+            :func:`athenaeum.recall_service.recall_search`'s ``usage_classes``
             doc). ``None`` (default) returns every value. Only meaningful with
             *with_pii* — it filters WITHIN the excluded-value join and never
             widens it, and never perturbs the ``with_pii=False``

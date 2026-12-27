@@ -51,7 +51,7 @@ def _build_args(argv: list[str]) -> argparse.Namespace:
 
 def _recall(store: Any, knowledge: Path, cache: Path, backend: str) -> str:
     from athenaeum.config import resolve_extra_intake_roots
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     return recall_search(
         store,
@@ -170,13 +170,13 @@ class TestRunRefreshesIndex:
 
 class TestStaleHitFilter:
     def test_drop_vanished_hits_unit(self, tmp_path: Path, store: Any) -> None:
-        from athenaeum.mcp_server import _drop_vanished_hits
+        from athenaeum.recall_service import drop_vanished_hits
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(exist_ok=True)
         (wiki / "here.md").write_text("x", encoding="utf-8")
         hits = [("here.md", "here", 1.0), ("gone.md", "gone", 0.9), ("nowhere/x.md", "x", 0.5)]
-        kept = _drop_vanished_hits(hits, store, [])
+        kept = drop_vanished_hits(hits, store, [])
         # Existing file kept; deleted file dropped; unresolvable root kept as before.
         assert [h[0] for h in kept] == ["here.md", "nowhere/x.md"]
 

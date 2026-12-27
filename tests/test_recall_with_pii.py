@@ -35,8 +35,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum import mcp_server, pii
-from athenaeum.mcp_server import recall_search
+from athenaeum import pii, recall_service
+from athenaeum.recall_service import recall_search
 from athenaeum.storage import content_reader_for
 
 
@@ -167,9 +167,9 @@ class TestJoinReusesTheAssemblySeam:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("the with_pii join must not build an EntityIndex")
 
-        # athenaeum#2181 removed mcp_server's only `EntityIndex` reference
+        # athenaeum#2181 removed recall_service's only `EntityIndex` reference
         # (entity_read's build moved to entity_index_cache.entity_index_for_uid),
-        # so `mcp_server.EntityIndex` no longer exists to patch -- `pii.load_entity_index`
+        # so `recall_service.EntityIndex` no longer exists to patch -- `pii.load_entity_index`
         # alone still covers this module's own join path (recall_search /
         # _recall_via_backend), which is what this test actually exercises.
         monkeypatch.setattr(pii, "load_entity_index", _explode)
@@ -232,7 +232,7 @@ class TestJoinReusesTheAssemblySeam:
         """Withheld and absent must never collapse to the same shape."""
         page = _write_page(tmp_path / "wiki", "alex", name="Alex Widget")
 
-        block = mcp_server._excluded_block_for_hit(
+        block = recall_service._excluded_block_for_hit(
             page,
             {"uid": "alex", "type": "person"},
             store=open_test_store.for_directory(tmp_path / "wiki").store,
@@ -297,7 +297,7 @@ class TestPageClassToSurfaceClassMapping:
 
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
-        block = mcp_server._excluded_block_for_hit(
+        block = recall_service._excluded_block_for_hit(
             page,
             {"uid": "atlas", "type": "project"},
             store=open_test_store.for_directory(knowledge / "wiki").store,

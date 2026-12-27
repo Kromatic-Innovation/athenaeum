@@ -243,11 +243,11 @@ def _shares_stemmed_term(a: set[str], b: set[str]) -> bool:
     return any(len(t) >= 5 and t[:5] in prefixes_a for t in b)
 
 
-#: Same wikilink grammar as ``athenaeum.mcp_server._WIKILINK_RE`` /
+#: Same wikilink grammar as ``athenaeum.recall_service._WIKILINK_RE`` /
 #: ``athenaeum.inference_blocks._WIKILINK_RE`` / ``athenaeum.resolutions._WIKILINK_RE``
 #: (Obsidian-style ``[[slug]]`` / ``[[slug|alias]]``) -- duplicated rather
 #: than imported, matching this module's own precedent for this exact
-#: regex (see ``mcp_server.py``'s comment above its copy): this module is
+#: regex (see ``recall_service.py``'s comment above its copy): this module is
 #: imported by nearly every eval test, and importing the full
 #: MCP-SDK-dependent ``athenaeum.mcp_server`` module just for one regex would
 #: drag that import graph into every one of them.
@@ -256,7 +256,7 @@ _WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 
 def _body_wikilink_targets(body: str) -> list[str]:
     """Wikilink targets in a page BODY, order-preserved, deduped -- the same
-    shape ``athenaeum.mcp_server._extract_outbound_links`` reads to render a
+    shape ``athenaeum.recall_service._extract_outbound_links`` reads to render a
     live recall hit's ``**Links:**`` line.
 
     ``validate_core``'s ``follow_through`` check (issue athenaeum#1737 Quine
@@ -567,7 +567,7 @@ class Probe:
     * the qualifying edge must be a body ``[[wikilink]]``, not merely a
       frontmatter ``related``/``links`` entry: a live ``recall`` hit renders
       its ``**Links:**`` line from the body only
-      (``athenaeum.mcp_server._extract_outbound_links``) -- frontmatter
+      (``athenaeum.recall_service._extract_outbound_links``) -- frontmatter
       edges reach an agent only through a native arm's raw-file grep, so a
       frontmatter-only edge would make the class passable by grep and
       unpassable by Athenaeum by construction, the exact asymmetry it exists
@@ -1765,7 +1765,7 @@ def validate_core(pages: list[Page], probes: list[Probe]) -> list[str]:
 
     # Issue athenaeum#1779: the long-page tier's deterministic honesty check.
     # `recall`'s snippet is windowed to `_snippet`'s `max_chars` default
-    # (`src/athenaeum/mcp_server.py`) -- read via `inspect` rather than a
+    # (`src/athenaeum/recall_service.py`) -- read via `inspect` rather than a
     # second hardcoded `400` so this check cannot silently drift from what
     # `recall` actually shows if that default ever changes. A page in tier
     # `long` must (a) exceed a floor long enough that the tag cannot simply
@@ -1776,7 +1776,7 @@ def validate_core(pages: list[Page], probes: list[Probe]) -> list[str]:
     # local ``athenaeum.mcp_server`` imports confined to the call site that
     # needs them, rather than adding a module-level dependency to a fixture
     # generator that otherwise has none.
-    from athenaeum.mcp_server import _snippet as _mcp_snippet
+    from athenaeum.recall_service import _snippet as _mcp_snippet
 
     long_page_tag_offset_floor = inspect.signature(_mcp_snippet).parameters["max_chars"].default
     long_page_min_body_chars = 1500

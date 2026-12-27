@@ -372,7 +372,7 @@ class TestPointerResolution:
         assert "include_sensitive=true" in pointered
 
     def test_read_entity_resolves_pointer_only_with_the_flag(self, tmp_path: Path) -> None:
-        from athenaeum.mcp_server import entity_read
+        from athenaeum.recall_service import entity_read
 
         self._page_with_pointer(tmp_path)
         withheld = json.loads(
@@ -391,7 +391,7 @@ class TestPointerResolution:
         assert EMAIL in shown["body"]
 
     def test_the_serve_pin_keeps_pointers_unresolved(self, tmp_path: Path) -> None:
-        from athenaeum.mcp_server import entity_read
+        from athenaeum.recall_service import entity_read
 
         self._page_with_pointer(tmp_path)
         pinned = json.loads(

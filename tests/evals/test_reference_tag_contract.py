@@ -374,7 +374,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
 
     1. The tag-bearing page IS returned, and the tag still does not appear --
        the page is longer than the 400-character window
-       ``athenaeum.mcp_server._snippet`` gives every hit, and the corpus puts
+       ``athenaeum.recall_service._snippet`` gives every hit, and the corpus puts
        the tag on the page's last line. Three probes on pages of
        587/566/434 characters, plus (issue athenaeum#1779) four more on the
        long-page tier's 1,500-3,000-character pages, authored specifically
@@ -389,7 +389,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
     Writing "four tags fall outside the snippet window" would merge one
     instance of (2) into (1) and state something this test disproves.
     """
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
     from athenaeum.search import get_backend
 
     wiki_root = _CORPUS.materialize(tmp_path)

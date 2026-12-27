@@ -25,7 +25,7 @@ every non-abstention probe (``probe.expected_uids`` non-empty) at the
    ``grep -ril`` over the materialized topic files would see (this mirrors
    :func:`tests.evals.rollout.run_native_grep`'s prompt: "use your file
    search tools", over the same on-disk tree).
-3. Runs a REAL ``recall_search`` call (``src/athenaeum/mcp_server.py:242``)
+3. Runs a REAL ``recall_search`` call (``src/athenaeum/recall_service.py``)
    on the raw probe query, at the grid's default backend and ``top_k=5``
    (the same limit :func:`tests.evals.rollout.run_push_pages_upper_bound`
    passes).
@@ -114,7 +114,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.config import resolve_recall_cap_ceiling
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from tests.evals.corpus import Corpus, Probe, _content_terms, build_corpus
 from tests.evals.relevance_metrics import (
@@ -164,7 +164,7 @@ _TOP_K = 5
 _HOOK_TOP_K = resolve_recall_cap_ceiling(None)
 
 #: Matches one rendered recall hit's own `**Uid:** <uid>` header line
-#: (`src/athenaeum/mcp_server.py`, `_recall_via_backend`'s per-hit block) --
+#: (`src/athenaeum/recall_service.py`, `_recall_via_backend`'s per-hit block) --
 #: parsed off REAL `recall_search` output, never reimplemented ranking.
 _UID_LINE_RE = re.compile(r"\*\*Uid:\*\*\s*(\S+)")
 
@@ -772,7 +772,7 @@ _FTS5_XFAIL: frozenset[tuple[str, str]] = frozenset(
 #: reciprocal-rank-fusion hybrid (fuses a WIDENED vector list with a
 #: widened FTS5 list, both re-queried at `_HYBRID_CANDIDATE_POOL` width
 #: over the same index root, each with its own relevance floor applied
-#: before fusion -- see ``athenaeum.mcp_server.recall_search``'s hybrid
+#: before fusion -- see ``athenaeum.recall_service.recall_search``'s hybrid
 #: block and ``athenaeum.search.reciprocal_rank_fusion``). Original
 #: baseline (pre-athenaeum#1789): 49 cases, pre-fusion. Post-athenaeum#1792
 #: fusion, pre-athenaeum#1789 body-indexing: 17 cases (11 of those tracked

@@ -986,7 +986,7 @@ def parse_superseded_by(meta: Mapping[str, object] | None) -> str:
     reason — that was the pre-athenaeum#1493 behavior this docstring used to
     describe. Recall visibility uses its own local predicate
     (:func:`athenaeum.search._is_recall_inactive`), which deliberately keeps a
-    superseded page indexed/scanned; :mod:`athenaeum.mcp_server` demotes it
+    superseded page indexed/scanned; :mod:`athenaeum.recall_service` demotes it
     below its replacement and marks it in the rendered hit instead of
     excluding it, so the two "inactive" concepts (compile vs. recall) are no
     longer in lockstep for this one field. Tolerant: a non-string value
@@ -1352,8 +1352,8 @@ def validity_windows_disjoint(
 # replacing them: ``bucket`` says HOW a memory decays; ``valid_from``/
 # ``valid_until`` say over WHAT WINDOW a specific claim is true. A daily-bucket
 # page with no ``valid_until`` is not yet expired (the athenaeum#308 fail-open
-# posture is unchanged) — currency ranking (``mcp_server._is_deprioritized_for_
-# currency``) and the deterministic sweep (``athenaeum.decay_sweep``) both key
+# posture is unchanged) — currency ranking (``recall_service._is_deprioritized_
+# for_currency``) and the deterministic sweep (``athenaeum.decay_sweep``) both key
 # on the EXISTING ``valid_until_expired`` predicate above, not a new one.
 #
 # Closed enum, unlike ``source_type``/``memory_class``/etc: those are

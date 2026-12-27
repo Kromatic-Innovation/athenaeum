@@ -123,17 +123,17 @@ using the writer's classification as an input.
 
 These resolve or display off-corpus or contacts-surface content on the read
 path. They choose no write location, so step 3's scan must not flag them:
-`src/athenaeum/mcp_server.py:_resolve_hit_path`,
-`src/athenaeum/mcp_server.py:_recall_via_backend`,
-`src/athenaeum/mcp_server.py:_drop_vanished_hits`,
-`src/athenaeum/mcp_server.py:_excluded_block_for_hit`,
+`src/athenaeum/recall_service.py:resolve_hit_path`,
+`src/athenaeum/recall_service.py:_recall_via_backend`,
+`src/athenaeum/recall_service.py:drop_vanished_hits`,
+`src/athenaeum/recall_service.py:_excluded_block_for_hit`,
 `src/athenaeum/off_corpus.py:query_off_corpus`,
 `src/athenaeum/off_corpus.py:build_off_corpus_index`,
 `src/athenaeum/pii_verdicts.py:_iter_off_corpus_pii_entries`,
 `src/athenaeum/_cmd_query.py:_excluded_suffix_for_hit`, the recall re-rankers
-`src/athenaeum/mcp_server.py:_reorder_hits_by_currency`,
-`src/athenaeum/mcp_server.py:_reorder_hits_by_supersession` and
-`src/athenaeum/mcp_server.py:_reorder_hits_uncompiled_last`, and the index
+`src/athenaeum/recall_service.py:_reorder_hits_by_currency`,
+`src/athenaeum/recall_service.py:_reorder_hits_by_supersession` and
+`src/athenaeum/recall_service.py:_reorder_hits_uncompiled_last`, and the index
 rebuilds `src/athenaeum/_cmd_index.py:_rebuild_off_corpus_index_if_live` and
 `src/athenaeum/librarian.py:reindex`.
 

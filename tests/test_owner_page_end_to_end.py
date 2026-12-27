@@ -26,8 +26,8 @@ import pytest
 from athenaeum.cli import main
 from athenaeum.config import resolve_owner
 from athenaeum.drops import DROP_STAGE_CLASSIFY, iter_drops
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
+from athenaeum.recall_service import recall_search
 from athenaeum.storage import facade_for, load_config
 from tests.store_support import wiki_store
 

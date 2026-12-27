@@ -699,7 +699,7 @@ The arms split unevenly on purpose:
   single-shot completions — only the assembled context differs. They reuse
   `tests/evals/harness.py`'s `EvalSession.observe_response` / provider call
   shape directly rather than a second provider abstraction. PUSH's context
-  is exactly what `athenaeum.mcp_server.recall_search` would deliver;
+  is exactly what `athenaeum.recall_service.recall_search` would deliver;
   ORACLE's is the probe's ground-truth pages verbatim (the retrieval
   ceiling); NONE gets nothing.
 - **PULL** (`run_pull`) is a real tool-use loop: it spawns `claude -p` with

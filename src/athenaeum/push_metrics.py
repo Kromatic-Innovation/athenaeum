@@ -11,7 +11,7 @@ before any ranking/tiering change so the pre-change regime gets measured.
 Three pieces:
 
 - **Push records** (:func:`record_push`): one row per rendered recall hit,
-  written the instant :func:`athenaeum.mcp_server._recall_via_backend`
+  written the instant :func:`athenaeum.recall_service._recall_via_backend`
   assembles the block a session receives. Durable, JSONL, append-only, under
   the cache dir — never inside the wiki corpus, so a push record can never
   become a claim or enter the embedded index. Contains ONLY ids, tiers,
@@ -313,7 +313,7 @@ class ToolUseSessionResolver:
     worse answer than no answer. Constructed with ``env_fallback=False``,
     every fallback path returns an EMPTY session id (still stamped
     :data:`ATTRIBUTION_ENV_UNRESOLVED`, so a caller that logs the stamp sees
-    why), and :func:`athenaeum.mcp_server.recall_search` already skips
+    why), and :func:`athenaeum.recall_service.recall_search` already skips
     ``record_push`` on a falsy session id — no new branch at the call site.
     A genuine ``toolUseId`` → transcript join still resolves and is still
     recorded: this turns off the GUESS, not the attribution.

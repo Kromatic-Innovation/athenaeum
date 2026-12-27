@@ -669,7 +669,7 @@ def _is_recall_inactive(meta: dict[str, Any] | None, as_of: date | None = None) 
 
     A ``bucket: daily`` page that instead flows through here is picked up by
     recall's currency-aware ranking
-    (:func:`athenaeum.mcp_server._is_deprioritized_for_currency`), which
+    (:func:`athenaeum.recall_service._is_deprioritized_for_currency`), which
     ranks it lower rather than hiding it — the deterministic sweep
     (:mod:`athenaeum.decay_sweep`) is what eventually removes it from the
     live tree, on the operator's own cadence, never recall itself.
@@ -679,7 +679,7 @@ def _is_recall_inactive(meta: dict[str, Any] | None, as_of: date | None = None) 
     treats it as one for C3 compile purposes (those two predicates diverging is
     exactly why this is a separate local predicate — see above). A superseded
     page stays indexed/scanned so it remains reachable via explicit recall;
-    :func:`athenaeum.mcp_server._reorder_hits_by_supersession` demotes it below
+    :func:`athenaeum.recall_service._reorder_hits_by_supersession` demotes it below
     its replacement and the per-hit render marks it, the same demote-don't-
     filter shape ``bucket: daily`` currency already uses one paragraph up. This
     is a genuine behavior change from the pre-athenaeum#1493 shape (which DID hard-
@@ -1933,7 +1933,7 @@ class FTS5Backend:
         ``callum_drews_last_contact`` regressions) — the two goals pull the
         same knob in opposite directions with no shared value that satisfies
         both. Excluding body outright for ONE specific caller (the hybrid
-        fusion's FTS5 arm, wired in ``mcp_server.recall_search``) sidesteps
+        fusion's FTS5 arm, wired in ``recall_service.recall_search``) sidesteps
         that tension instead of trying to split it: direct FTS5 recall
         (``search_backend="fts5"``) keeps full body indexing and this
         issue's coverage fix; the FTS5 list fed to the vector-backend hybrid
@@ -2289,7 +2289,7 @@ def find_personal_page_by_exact_name(
     fresh-frontmatter pass above re-checks ``access:`` for exactly this class
     of staleness; a tombstone needs the same treatment, and needs it MORE,
     because this function's result is **prepended** by its callers
-    (:func:`athenaeum.mcp_server.recall_search`,
+    (:func:`athenaeum.recall_service.recall_search`,
     :mod:`athenaeum._cmd_query`) ahead of every backend hit, bypassing the
     index-build exclusion that keeps a tombstone out of normal recall. Without
     this check, folding an ``access: personal`` page would leave it reachable
@@ -2968,7 +2968,7 @@ class VectorBackend:
         # Issue athenaeum#1825: instance-level, not module/global -- a single
         # recall_search call that falls back to fts5 can invoke query() on
         # this SAME backend instance twice (the primary query, then the
-        # widened hybrid-fusion re-query in mcp_server._recall_via_backend),
+        # widened hybrid-fusion re-query in recall_service._recall_via_backend),
         # and the AC is ONE warning per recall, not one per query() call.
         self._chromadb_missing_warned = False
 
@@ -3897,7 +3897,7 @@ class KeywordBackend:
         # concept; the keyword backend has no persisted index, so it is inert
         # here. Recall-time enforcement of the ``recallable`` policy applies to
         # keyword results the same as every backend, at the recall render layer
-        # (``mcp_server._recall_via_backend``).
+        # (``recall_service._recall_via_backend``).
         del config
         # Issue athenaeum#898: directory-segment-aware exclusion (not just
         # p.name) — see _wiki_relpath_excluded's docstring for why a
@@ -4194,7 +4194,7 @@ def apply_relevance_cap(
     *type_of* is called ONLY for hits past *limit* -- never for a kept hit,
     and never for a hit that clears the floor but sits inside *limit*. This
     is deliberate, not an incidental optimization: a caller whose "type" is
-    expensive to resolve (:mod:`athenaeum.mcp_server`'s caller reads a
+    expensive to resolve (:mod:`athenaeum.recall_service`'s caller reads a
     page's on-disk frontmatter) only pays that cost for the withheld tail,
     which is bounded by how far past *limit* the fetch window reached --
     never for the corpus, and never for a hit that is about to be rendered
@@ -4216,7 +4216,7 @@ def apply_relevance_cap(
 
 # Issue athenaeum#1792: reciprocal rank fusion for the vector-backend hybrid
 # dispatch. Kept tiny and score-agnostic, matching ``meets_relevance_floor``'s
-# own "mechanism, not tuning" shape -- the CALLER (``athenaeum.mcp_server``'s
+# own "mechanism, not tuning" shape -- the CALLER (``athenaeum.recall_service``'s
 # vector dispatch block) decides which two lists to fuse, applies each input
 # list's own relevance floor BEFORE calling this, and truncates the result to
 # ``top_k`` via this function's own ``n``. The floor is never applied to the

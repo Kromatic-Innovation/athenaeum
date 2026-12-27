@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from athenaeum import librarian, store_rights
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     ReadOnlySurfaceError,

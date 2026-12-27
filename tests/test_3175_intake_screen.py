@@ -145,7 +145,7 @@ def test_sentinel_values_reach_no_file_but_the_vault_record(tmp_path: Path) -> N
 
 
 def test_recall_does_not_return_routed_or_discarded_values(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     kb = _kb(tmp_path)
     _remember(kb, f"Mail {ROUTED} about {DISCARDED}.", CFG)

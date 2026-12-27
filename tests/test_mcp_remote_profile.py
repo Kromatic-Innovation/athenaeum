@@ -544,7 +544,7 @@ class TestSensitiveReadsPinOff:
         returns a strict JSON document, so the notice must go INSIDE the
         object. Appending a markdown line left trailing prose after the
         closing brace and broke every client that parses that payload."""
-        from athenaeum.mcp_server import SENSITIVE_READS_WITHHELD_REASON
+        from athenaeum.recall_service import SENSITIVE_READS_WITHHELD_REASON
 
         rendered = _call(server, "recall", query=FIXTURE_EMAILS[0], include_sensitive=True)
         payload = json.loads(rendered)  # raises on trailing prose
@@ -578,7 +578,7 @@ class TestSensitiveReadsPinOff:
     def test_read_entity_reports_the_pin_rather_than_looking_like_no_record(
         self, server
     ) -> None:
-        from athenaeum.mcp_server import SENSITIVE_READS_WITHHELD_REASON
+        from athenaeum.recall_service import SENSITIVE_READS_WITHHELD_REASON
 
         payload = json.loads(
             _call(

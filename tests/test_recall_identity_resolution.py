@@ -40,7 +40,7 @@ import pytest
 
 from athenaeum import identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.storage import loading
 from tests.store_support import wiki_index
 
@@ -857,7 +857,7 @@ class TestNonHandleQueryFallsThroughUnchanged:
     """D2's hard requirement — byte-identical to calling the backend directly."""
 
     def test_recall_search_matches_the_backend_call_directly(self, corpus: Path) -> None:
-        from athenaeum.mcp_server import _recall_via_backend
+        from athenaeum.recall_service import _recall_via_backend
 
         direct = _recall_via_backend(
             _wiki_store(corpus / "wiki"),
