@@ -282,12 +282,14 @@ the tools are missing, use the retry above.
 ## The folder Claude Code is opened in
 
 Every `uv run` goes through one function in `hooks/launcher.sh`, which passes
-`--no-project --directory /` and unsets `VIRTUAL_ENV` and `CONDA_PREFIX`. So a
+`--no-project --isolated --directory /` and unsets `VIRTUAL_ENV` and `CONDA_PREFIX`. So a
 project's `pyproject.toml`, `uv.toml`, `.python-version` or `.venv` changes
 nothing and nothing is written there, while the command itself still starts in
 that folder. `--no-config` was not used: it would also drop your own user-level
 `uv` settings, such as a company package index, and `UV_*` variables, which
-must keep applying (athenaeum#4372).
+must keep applying (athenaeum#4372). `--isolated` keeps the pinned release from
+being replaced: without it, `uv` runs in the environment of your Python 3.13
+when that one already has athenaeum at the pinned version.
 
 ## What the hooks run, and what happens when one fails
 

@@ -869,7 +869,7 @@ def _unguarded_uv_runs(script: str) -> list[str]:
     return [
         line
         for line in _uv_run_lines(script)
-        if "--no-project" not in line or "--directory /" not in line
+        if not all(flag in line for flag in ("--no-project", "--isolated", "--directory /"))
     ]
 
 
@@ -884,6 +884,7 @@ def test_a_uv_run_without_the_options_is_detected() -> None:
     for added in (
         'uv run --python 3.13 --with "$PINNED_SPEC" athenaeum status',
         "uv run --no-project athenaeum status",
+        "uv run --no-project --directory / athenaeum status",
         "uv --quiet run athenaeum status",
     ):
         assert _unguarded_uv_runs(f"{script}\n{added}\n") == [added]
@@ -934,6 +935,62 @@ _PROJECTS = {
         ".python-version": "3.10\n",
     },
 }
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs a real uv")
+def test_real_uv_does_not_take_an_athenaeum_from_the_python_on_path(tmp_path: Path) -> None:
+    """A Python that has its own `athenaeum` of the pinned version, with other
+    packages beside it: without `--isolated`, uv runs in it and builds nothing."""
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    _write_stand_in_release(tmp_path / "wheels", version)
+    home = tmp_path / "home"
+    (home / ".config" / "uv").mkdir(parents=True)
+    (home / ".config" / "uv" / "uv.toml").write_text(
+        f'no-index = true\nfind-links = ["{tmp_path / "wheels"}"]\n', encoding="utf-8"
+    )
+    uv = shutil.which("uv")
+    system = tmp_path / "system"
+    subprocess.run(
+        [uv, "venv", "--quiet", "--python", sys.executable, str(system)], check=True, cwd=tmp_path
+    )
+    site = next(system.glob("lib/python*/site-packages"))
+    (site / "leakprobe.py").write_text("X = 1\n", encoding="utf-8")
+    (site / "stand_in_release.py").write_text(
+        "def main():\n    print('the athenaeum of the interpreter')\n", encoding="utf-8"
+    )
+    info = site / f"athenaeum-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: athenaeum\nVersion: {version}\nProvides-Extra: mcp\n",
+        encoding="utf-8",
+    )
+    (info / "RECORD").write_text("", encoding="utf-8")
+    _script(
+        system / "bin" / "athenaeum",
+        f'exec "{system / "bin" / "python"}" -c '
+        "'from stand_in_release import main; main()'\n",
+    )
+
+    result = subprocess.run(
+        [str(_LAUNCHER), "status"],
+        env={
+            "PATH": f"{system / 'bin'}:{Path(uv).parent}:/usr/bin:/bin",
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            "UV_PYTHON_DOWNLOADS": "never",
+            "UV_PYTHON_PREFERENCE": "only-system",
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("{"), result.stdout
+    assert not json.loads(result.stdout)["leak"], "the interpreter's packages reached the release"
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="needs a real uv")
@@ -1097,6 +1154,7 @@ class _PluginOnly:
                 "PATH": str(self.bin),
                 "HOME": str(self.home),
                 "CLAUDE_PLUGIN_ROOT": str(self.plugin),
+                "ATHENAEUM_CACHE_DIR": str(self.cache),
                 "ATHENAEUM_DISABLED": "",
             },
             cwd=self.home,
@@ -1617,6 +1675,7 @@ def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
         env={
             "PATH": str(bin_dir),
             "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
         },
         stdout=subprocess.PIPE,
@@ -1707,7 +1766,12 @@ def test_uv_starts_from_the_root_and_the_command_from_the_folder(tmp_path: Path)
     (bin_dir / "uv").write_text('#!/bin/sh\npwd\necho "$@"\n', encoding="utf-8")
     result = subprocess.run(
         [str(_LAUNCHER), "status"],
-        env={"PATH": str(bin_dir), "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR)},
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -1732,7 +1796,12 @@ def test_a_starting_folder_that_is_gone_is_not_an_error(tmp_path: Path) -> None:
             str(gone),
             str(_LAUNCHER),
         ],
-        env={"PATH": str(bin_dir), "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR)},
+        env={
+            "PATH": str(bin_dir),
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
+        },
         capture_output=True,
         text=True,
         timeout=10,
@@ -1820,9 +1889,8 @@ def test_launcher_compile_runs_the_pinned_release_and_reports(
     )
     assert result.returncode == 0, result.stderr
     version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
-    assert calls[0].startswith(
-        f"uv run --no-project --directory / --python 3.13 --with athenaeum[mcp]=={version} sh -c "
-    ), calls[0]
+    guarded = "uv run --no-project --isolated --directory / --python 3.13"
+    assert calls[0].startswith(f"{guarded} --with athenaeum[mcp]=={version} sh -c "), calls[0]
     assert calls[0].endswith(
         f" athenaeum run --path {home}/knowledge --max-runtime 480 --wait 30"
     ), calls[0]

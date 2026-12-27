@@ -230,6 +230,11 @@ DEFAULT_KNOWLEDGE_PATH="~/knowledge"
 #                   finds neither. `--no-config` would also work, but it drops
 #                   the user's own uv settings (a company package index); those
 #                   and UV_* variables must still apply.
+#   --isolated      without it, uv runs in the environment of whatever Python it
+#                   picks when that one already satisfies the requirement, so an
+#                   athenaeum installed there, with everything beside it, would
+#                   stand in for the pinned release. It is built from uv's cache,
+#                   so it works `--offline`, and uv removes it on exit.
 #   unset           an activated virtual environment or conda environment would
 #                   otherwise lend its packages to the pinned release.
 #   cd /            a `uv` that is a version manager's shim (pyenv) picks by the
@@ -251,7 +256,7 @@ _uv_exec() {
   _ur_from="${PWD:-/}" # unset when the starting folder is gone
   cd / 2>/dev/null
   # shellcheck disable=SC2016 # sh -c expands $0 and $@, not this shell
-  exec uv run --no-project --directory / ${_ur_offline} --python 3.13 --with "$PINNED_SPEC" \
+  exec uv run --no-project --isolated --directory / ${_ur_offline} --python 3.13 --with "$PINNED_SPEC" \
     sh -c 'cd -- "$0" 2>/dev/null; exec "$@"' "$_ur_from" "$@"
 }
 
