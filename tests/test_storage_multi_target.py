@@ -271,6 +271,7 @@ def test_doctor_names_an_unknown_location_of_a_legacy_rule(tmp_path: Path) -> No
     assert result.status == "fail" and "gone" in result.detail
 
 
+@pytest.mark.usefixtures("cron_host")
 def test_the_whole_doctor_runs_on_a_multi_destination_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

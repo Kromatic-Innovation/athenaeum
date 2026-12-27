@@ -350,6 +350,25 @@ def _isolate_home(
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture
+def cron_host(monkeypatch: pytest.MonkeyPatch, _isolate_home: None) -> None:
+    """The host schedules with cron and this user has no crontab (athenaeum#4338).
+
+    For a test that runs ``doctor`` and is not about scheduling: the scheduler the real
+    host has decides what the schedule check calls, so the platform and its answer are
+    both fixed here. Any call but the crontab read is refused, as ``_isolate_home`` does.
+    """
+    from athenaeum import schedule
+
+    def loader(argv: list[str], input_text: str | None = None) -> schedule.LoaderResult:
+        if argv != ["crontab", "-l"]:
+            raise AssertionError(f"a test reached the real platform scheduler: {argv}")
+        return schedule.LoaderResult(1, "", "no crontab for user\n")
+
+    monkeypatch.setattr(schedule, "detect_platform", lambda: "cron")
+    monkeypatch.setattr(schedule, "_default_loader", loader)
+
+
 @pytest.fixture(autouse=True)
 def _reset_unlogged_access_decisions() -> Iterator[None]:
     """Keep the unlogged-decision counts from crossing tests (athenaeum#4160).

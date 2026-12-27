@@ -150,6 +150,7 @@ def test_a_unit_over_the_size_cap_is_not_judged_from_its_start(tmp_path: Path) -
     assert "--audience" not in result.detail
 
 
+@pytest.mark.usefixtures("cron_host")
 def test_doctor_on_the_command_line_fails_and_names_the_unit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
