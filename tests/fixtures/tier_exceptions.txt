@@ -33,7 +33,6 @@ pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
 raise_messages -> corrections
-retire_pages -> librarian
 schemas -> pii
 sensitivity -> pii
 transcript_receipts -> intake

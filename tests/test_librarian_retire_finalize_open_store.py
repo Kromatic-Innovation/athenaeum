@@ -27,10 +27,10 @@ from athenaeum.librarian import (
     _write_deferred_manifest,
     _write_quarantine_candidates,
     _write_stuck_ledger,
-    rebuild_index,
 )
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
+from athenaeum.wiki_index import rebuild_index
 from tests.store_support import scratch_store, unopened_store
 from tests.test_audit_queue import _FakeBatchClient
 from tests.test_librarian_audit_nightly_drain_phase import _make_ctx as _drain_ctx
@@ -45,6 +45,7 @@ _GROUP = (
     "retire.py",
     "stuck_ledger.py",
     "verdicts.py",
+    "wiki_index.py",
 )
 
 
