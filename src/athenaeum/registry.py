@@ -69,7 +69,7 @@ SCALAR_HANDLE_KEYS: tuple[str, ...] = (
     # deterministically through registry.json instead of by reasoning. 89% of
     # resource names recur day over day, so the registry warms almost at once.
     #
-    # Unlike `email` (see `corrections.EMAIL_HANDLE_KEY`), a resource name is an
+    # Unlike `email` (see `corrections_registry.EMAIL_HANDLE_KEY`), a resource name is an
     # opaque provider id, not a contact identifier: it is not PII, so it belongs
     # in the registry rather than on the PII surface.
     "google_resource_name",

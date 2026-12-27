@@ -97,7 +97,7 @@ log = logging.getLogger(__name__)
 #: Deliberately NOT a :data:`~athenaeum.registry.SOURCE_HANDLE_KEYS` member
 #: and never written to a wiki page: the address's only home is the excluded
 #: contacts surface (athenaeum#427/#437). See
-#: :data:`athenaeum.corrections.EMAIL_HANDLE_KEY` for the same argument on the
+#: :data:`athenaeum.corrections_registry.EMAIL_HANDLE_KEY` for the same argument on the
 #: correction-target side.
 CORRESPONDENT_EMAIL_KEY = "correspondent_email"
 
@@ -200,12 +200,13 @@ def resolve_correspondent_page(
     No registry entities are consulted. The address is resolved
     through the contacts surface, never through ``registry.json`` — ``email``
     is not a ``SOURCE_HANDLE_KEYS`` member and cannot be one (see
-    :data:`athenaeum.corrections.EMAIL_HANDLE_KEY`), so a registry pass would
+    :data:`athenaeum.corrections_registry.EMAIL_HANDLE_KEY`), so a registry pass would
     only add a lookup that structurally cannot match.
     """
     if not ref.address:
         return None
-    from athenaeum.corrections import EMAIL_HANDLE_KEY, resolve_contact_page
+    from athenaeum.corrections import resolve_contact_page
+    from athenaeum.corrections_registry import EMAIL_HANDLE_KEY
 
     try:
         return resolve_contact_page(

@@ -411,3 +411,15 @@ src/athenaeum/comparator.py::_lines_quoted
 src/athenaeum/comparator.py::_list_blocks
 src/athenaeum/comparator.py::_contradiction_drop_reason
 src/athenaeum/comparator.py::_item_text
+
+# athenaeum#4355: the triage page reader
+# the model call
+src/athenaeum/triage_researcher.py::PageReader._ask
+src/athenaeum/triage_researcher.py::TRIAGE_SYSTEM
+src/athenaeum/triage_researcher.py::DEFAULT_TRIAGE_MODEL
+src/athenaeum/triage_researcher.py::_get_triage_model
+# builds the fenced request
+src/athenaeum/triage_evidence.py::render_evidence
+# the reply checker, and which of its refusals count as a broken reply
+src/athenaeum/triage_evidence.py::check_reply
+src/athenaeum/triage_researcher.py::PageReader._read

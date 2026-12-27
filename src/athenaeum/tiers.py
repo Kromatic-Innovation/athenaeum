@@ -77,7 +77,8 @@ if TYPE_CHECKING:
     # local to the one function that needs it, to avoid a
     # tiers <-> identity_resolution import cycle at module load time.
     #
-    # ``anthropic`` joined this block for the same reason plus a measured one
+    # The SDK's ``Message`` type (offered by the provider seam, athenaeum#3326)
+    # joined this block for the same reason plus a measured one
     # (issue athenaeum#1360): its ONLY use in this module is the annotation on
     # ``_record_usage``'s *response* parameter, and ``from __future__ import
     # annotations`` (above) means that annotation is never evaluated at runtime.
@@ -89,10 +90,9 @@ if TYPE_CHECKING:
     # subcommand tree. The SDK is still a hard dependency and every real call
     # site imports it locally — it just is not paid for by commands that never
     # talk to a model.
-    import anthropic
-
     from athenaeum.answers import PendingQuestion
     from athenaeum.pii import ExcludedRecordIndex
+    from athenaeum.provider import Message
 
 from athenaeum import entity_resolution, storage
 from athenaeum._retry import with_retry
@@ -327,7 +327,7 @@ def _get_write_model(config: dict[str, Any] | None = None) -> str:
 
 
 def _record_usage(
-    response: anthropic.types.Message,
+    response: Message,
     usage: TokenUsage | None,
     model: str | None = None,
     knob: str | None = None,

@@ -12,7 +12,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from athenaeum.corrections import load_registry, retire_batch
+from athenaeum.corrections import retire_batch
+from athenaeum.corrections_registry import load_registry
 from athenaeum.receipt_sealers import iter_months, seals_dir
 from athenaeum.storage import facade_for, open_store
 from athenaeum.transcript_receipts import RECEIPTS_DIRNAME

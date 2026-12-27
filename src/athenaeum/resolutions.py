@@ -118,7 +118,7 @@ from athenaeum.transcript_receipts import (
 from athenaeum.trust_graph import UNKNOWN_EVIDENCE_KIND, SourceTrustEdge
 
 if TYPE_CHECKING:
-    from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
+    from athenaeum.provider import MessageParam, TextBlockParam, ThinkingConfigParam
 
 log = logging.getLogger(__name__)
 

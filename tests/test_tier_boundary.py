@@ -105,6 +105,8 @@ DISPATCHERS: frozenset[tuple[str, str | None]] = frozenset(
         ("prompt_registry", "_resolve"),
         # The package root's lazy ``__getattr__`` exports.
         ("__init__", "__getattr__"),
+        # Loads every module of the package, by the names found on disk.
+        ("preload", "load_own_modules"),
         # The storage package resolves its names lazily (storage/__init__.py).
         ("storage", None),
     }

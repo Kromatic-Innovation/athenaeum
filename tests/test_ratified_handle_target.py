@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from athenaeum import corrections
+from athenaeum import corrections, corrections_registry
 from athenaeum.cli import main
-from athenaeum.corrections import load_target_registry, process_correction_record
+from athenaeum.corrections import process_correction_record
+from athenaeum.corrections_registry import load_target_registry
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import facade_for
@@ -242,13 +243,13 @@ def test_a_person_ratifying_the_name_as_it_is_records_who_gave_it(tmp_path: Path
 
 
 def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    real, seen = corrections.build_registry, [0]
+    real, seen = corrections_registry.build_registry, [0]
 
     def counted(store: Any, **kwargs: Any) -> Any:
         seen[0] += 1
         return real(store, **kwargs)
 
-    monkeypatch.setattr(corrections, "build_registry", counted)
+    monkeypatch.setattr(corrections_registry, "build_registry", counted)
     return seen
 
 
@@ -434,10 +435,10 @@ def test_a_read_only_lookup_answers_from_the_registry_alone(
         json.dumps({"entities": {"p1": entry}}), encoding="utf-8"
     )
     reads = _counted_reads(monkeypatch)
-    registry = corrections.load_registry(facade_for(tmp_path))
+    registry = corrections_registry.load_registry(facade_for(tmp_path))
 
-    found = corrections._handle_matches(registry, key, "Kept.Off@example.com")
-    missed = corrections._handle_matches(registry, key, "kept.off@example.com")
+    found = corrections_registry.handle_matches(registry, key, "Kept.Off@example.com")
+    missed = corrections_registry.handle_matches(registry, key, "kept.off@example.com")
 
     assert (found, missed, reads[0]) == (["p1"], [], 0)
 
@@ -455,7 +456,7 @@ def test_an_address_listed_only_in_the_registry_still_resolves_a_correction(
     found = corrections.resolve_target(
         {"type": "person", "handle": {"alt_emails": "kept@x.test"}},
         index=wiki_index(tmp_path / "wiki", reader=content_reader),
-        registry_entities=corrections.load_target_registry(store),
+        registry_entities=corrections_registry.load_target_registry(store),
         store=store,
     )
 

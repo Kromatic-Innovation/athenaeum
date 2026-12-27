@@ -8,7 +8,7 @@ import json
 import pytest
 
 from athenaeum import raise_messages as rm
-from athenaeum.corrections import KNOWN_SCHEMA_VERSIONS
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS
 from athenaeum.raise_messages import Fallthrough, ParsedBatch, RaiseMessage
 from athenaeum.raise_projection import mint_message_id, mint_raise_id
 
