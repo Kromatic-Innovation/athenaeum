@@ -33,6 +33,7 @@ def _run(phase: str, tmp_path: Path) -> None:
         f"athenaeum.storage; first: {(guard.disk + guard.processes)[:3]} "
         f"(entry point raised: {error})"
     )
+    assert error is None, f"{phase}: the entry point raised: {error}"
 
 
 def test_intake(tmp_path: Path) -> None:

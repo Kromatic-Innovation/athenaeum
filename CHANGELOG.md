@@ -88,6 +88,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A store whose main location is in memory (`storage.backend: memory`) runs every phase. `run`, corrections and retire stopped with a storage error, `reindex` indexed no pages, and a vault in memory beside a store on disk stopped `run` too. The content lasts as long as the open store that holds it, and has no history or restore point (athenaeum#3221, athenaeum#4349).
 - `recall` with `include_sensitive` parsed every record of the sensitive location on every call. It reads through the persisted record index, so it parses the records that changed and the ones it returns. It asks for no erasure key. Its ledgers lose the one row each for reading the records when none changed (athenaeum#4295).
 - A `read_entity` of a uid that has no page parsed every wiki page on every call when the person registry is the wiki folder (the default). It no longer does, and a page whose file name starts with a dot, which that fallback found by uid, is no longer found (athenaeum#4295).
 - `reindex`, and `serve` on a background thread as it starts, build the record and page indexes uid look-ups read, so a caller need not wait for a cold build. A request that arrives first still builds what is missing. The server stops reading new files after two minutes. Neither asks for the erasure key. Every server start opens the record location, except over HTTP with sensitive reads off, and writes its ledger rows under the request id `index-warm-up` (athenaeum#4295).

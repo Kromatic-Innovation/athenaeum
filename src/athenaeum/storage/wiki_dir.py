@@ -128,6 +128,7 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import fnmatch
+import hashlib
 import logging
 import os
 import stat as stat_mod
@@ -1035,6 +1036,23 @@ class _Memory:
     def present(self) -> bool:
         return True
 
+    def dir_modified_ns(self, name: str) -> int | None:
+        """When something under directory *name* last changed; ``None`` for no directory.
+
+        A directory is the location's root, a folder on the way to a namespace (or that
+        folder itself, even while it is empty: 0), or a folder that leads to an object.
+        """
+        inside = f"{name}/" if name else ""
+        times = [
+            int(meta.modified.timestamp() * 1_000_000_000) if meta.modified else 0
+            for held, meta in self._objects().items()
+            if held.startswith(inside)
+        ]
+        if times:
+            return max(times)
+        folders = (mount.directory for ns in self._layout.values() for mount in ns.all_mounts)
+        return 0 if not name or any(f"{f}/".startswith(inside) for f in folders) else None
+
     def ensure_dir(self, name: str) -> bool:
         return False  # a memory location has no directories to make
 
@@ -1057,7 +1075,9 @@ class _Memory:
         if found is None:
             return None
         at = int(found.modified.timestamp() * 1_000_000_000)
-        return Stamp(found.size, at, at, 0)
+        # A new version is a new file, as an atomic replace on disk gives a new inode.
+        number = int(hashlib.sha256(found.version.encode("utf-8")).hexdigest()[:12], 16)
+        return Stamp(found.size, at, at, number)
 
     def listing(
         self, prefix: str, accepts: Callable[[str], bool], descends: Callable[[str], bool]
@@ -1765,6 +1785,12 @@ def dir_view(
 ) -> DirView:
     """A :class:`DirView` over *root*, which need not exist and registers nothing."""
     return DirView(root, external_roots=external_roots)
+
+
+def in_memory(path: str | os.PathLike[str]) -> bool:
+    """Whether *path* lies in a location a live store keeps in memory, not on disk."""
+    facade = sys.modules.get("athenaeum.storage.facade")
+    return facade is not None and facade._in_memory(path) is not None
 
 
 def wiki_view(wiki_root: str | os.PathLike[str]) -> DirView:
