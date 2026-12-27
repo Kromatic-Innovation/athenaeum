@@ -197,7 +197,7 @@ jobs:
           pip install -e ".[dev,vector,witness]" -c requirements-ci.txt
           # The plugin launcher tests run it against a real uv (athenaeum#4372);
           # they skip where there is none.
-          pip install uv
+          pip install uv==0.11.21
 
       - name: Lint with ruff
         run: ruff check src/ tests/

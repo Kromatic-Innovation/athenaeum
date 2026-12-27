@@ -67,7 +67,21 @@ PLUGIN_CACHE_DIR="${CACHE_DIR}/claude-code-plugin"
 # that output is dropped, and the first failure of each hook in a session is
 # reported to the user as `systemMessage`. stderr goes to a log file holding
 # the last run. _PINNED_HOOK=1 marks a hook that runs the pinned release.
+# A payload with no session id is reported at most once an hour.
 # ---------------------------------------------------------------------------
+# $1 escaped for use inside a JSON string.
+_json_escape() {
+  _je_nl=$'\n'
+  _je_tab=$'\t'
+  _je_cr=$'\r'
+  _je="${1//\\/\\\\}"
+  _je="${_je//\"/\\\"}"
+  _je="${_je//$_je_nl/\\n}"
+  _je="${_je//$_je_tab/\\t}"
+  _je="${_je//$_je_cr/\\r}"
+  printf '%s' "$_je"
+}
+
 _PINNED_HOOK=0
 _run_hook() {
   _rh_name="$1"
@@ -95,19 +109,22 @@ _run_hook() {
   fi
   # The ready marker outlives a cleared uv cache. Drop it when the release can
   # no longer run offline, so the next session prepares it again.
-  if [ "$_PINNED_HOOK" = 1 ] && ! _uv_run --offline python -c '' >/dev/null 2>&1; then
+  if [ "$_PINNED_HOOK" = 1 ] && ! _uv_run --offline python -c 'import athenaeum' >/dev/null 2>&1; then
     rm -f "$READY_MARKER" 2>/dev/null
   fi
   _rh_sid=$(printf '%s' "$_rh_payload" |
     sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)
-  _rh_mark="${PLUGIN_CACHE_DIR}/hook-failed/${_rh_sid:-ppid-$PPID}--${_rh_name}"
-  [ -e "$_rh_mark" ] && exit 0
-  mkdir -p "${_rh_mark%/*}" 2>/dev/null
+  _rh_marks="${PLUGIN_CACHE_DIR}/hook-failed"
+  _rh_mark="${_rh_marks}/${_rh_sid:-no-session}--${_rh_name}"
+  if [ -e "$_rh_mark" ]; then
+    [ -n "$_rh_sid" ] && exit 0
+    [ -n "$(find "$_rh_mark" -mmin -60 2>/dev/null)" ] && exit 0
+  fi
+  mkdir -p "$_rh_marks" 2>/dev/null
+  find "$_rh_marks" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
   { : >"$_rh_mark"; } 2>/dev/null
-  _rh_where="${_rh_log//\\/\\\\}"
-  _rh_where="${_rh_where//\"/\\\"}"
   printf '{"systemMessage": "[athenaeum plugin] the %s hook failed (exit %s) and added nothing. The session goes on without it. Details: %s"}\n' \
-    "$_rh_name" "$_rh_status" "$_rh_where"
+    "$_rh_name" "$_rh_status" "$(_json_escape "$_rh_log")"
   exit 0
 }
 
@@ -210,6 +227,8 @@ DEFAULT_KNOWLEDGE_PATH="~/knowledge"
 #                   and UV_* variables must still apply.
 #   unset           an activated virtual environment or conda environment would
 #                   otherwise lend its packages to the pinned release.
+#   cd /            a `uv` that is a version manager's shim (pyenv) picks by the
+#                   folder it is started in, before `--directory` can apply.
 # The command itself goes back to the starting folder, so relative paths and
 # the server's working directory are unchanged. Leading `uv run` options
 # (`--offline`) come before `--`.
@@ -223,10 +242,12 @@ _uv_exec() {
     _ur_offline="--offline"
     shift
   fi
-  unset VIRTUAL_ENV CONDA_PREFIX
+  unset VIRTUAL_ENV CONDA_PREFIX PYENV_DIR
+  _ur_from="${PWD:-/}" # unset when the starting folder is gone
+  cd / 2>/dev/null
   # shellcheck disable=SC2016 # sh -c expands $0 and $@, not this shell
   exec uv run --no-project --directory / ${_ur_offline} --python 3.13 --with "$PINNED_SPEC" \
-    sh -c 'cd -- "$0" 2>/dev/null; exec "$@"' "$PWD" "$@"
+    sh -c 'cd -- "$0" 2>/dev/null; exec "$@"' "$_ur_from" "$@"
 }
 
 _uv_run() {
@@ -253,44 +274,95 @@ STORE_MARKER='# athenaeum store configuration.
 # replace it with the commented default configuration.'
 
 # ---------------------------------------------------------------------------
-# Whether `init` still has to run for the folder $1 (athenaeum#4373). `init`
-# writes a git repository, wiki/_schema/, wiki/_index.md and a configuration;
-# a folder with any of those is set up, whoever did it. So `init` runs only for
-# a missing or empty folder, or for one that holds nothing but what athenaeum
-# itself leaves behind before `init`: the marker configuration or the decision
-# queue file, its lock and journal, raw/ notes, and wiki/ system files (names
-# starting with `_`). Anything else in it means it is someone's, and it is left
-# alone.
+# Whether $1 is a store that has been set up: `init` writes wiki/_schema/ and a
+# configuration, and the marker is not one. The hooks open only such a folder,
+# because opening any other one writes into it (athenaeum#4373).
 # ---------------------------------------------------------------------------
+_is_set_up() {
+  [ -d "$1/wiki/_schema" ] && return 0
+  [ -f "$1/athenaeum.yaml" ] && [ -r "$1/athenaeum.yaml" ] &&
+    [ "$(cat "$1/athenaeum.yaml" 2>/dev/null)" != "$STORE_MARKER" ]
+}
+
+# ---------------------------------------------------------------------------
+# Whether `init` may and should run for the folder $1 (athenaeum#4373). It
+# makes a git repository and commits what is there, so it runs only for a
+# missing or empty folder, or for one that holds nothing but what athenaeum
+# itself makes before `init`: the marker configuration, the decision queue
+# file, its lock and journal, and notes under raw/<source>/ named the way
+# athenaeum names them. Anything not recognised, or any folder that cannot be
+# listed, is taken to be someone's and left alone.
+# ---------------------------------------------------------------------------
+# A folder that is really a folder and whose entries can be read. A glob over
+# one that cannot be listed finds nothing, which would look like empty.
+_can_list() {
+  [ -d "$1" ] && [ ! -L "$1" ] && ls -A "$1" >/dev/null 2>&1
+}
+
+# raw/: only source folders holding only athenaeum's note files.
+_raw_is_ours() {
+  _can_list "$1" || return 1
+  for _ro_dir in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$_ro_dir" ] || [ -L "$_ro_dir" ] || continue
+    [ "${_ro_dir##*/}" = .DS_Store ] && continue
+    _can_list "$_ro_dir" || return 1
+    _ro_notes=0
+    for _ro_note in "$_ro_dir"/* "$_ro_dir"/.[!.]* "$_ro_dir"/..?*; do
+      [ -e "$_ro_note" ] || [ -L "$_ro_note" ] || continue
+      case "${_ro_note##*/}" in
+        .DS_Store) ;;
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].md)
+          [ -f "$_ro_note" ] && [ ! -L "$_ro_note" ] || return 1
+          _ro_notes=1
+          ;;
+        *) return 1 ;;
+      esac
+    done
+    # An empty source folder is athenaeum's only under a name it uses.
+    case "${_ro_dir##*/}" in
+      auto-memory | claude-session | remote-session | sessions) ;;
+      *) [ "$_ro_notes" = 1 ] || return 1 ;;
+    esac
+  done
+}
+
 _needs_init() {
   _ni_dir="$1"
-  [ -d "$_ni_dir" ] || return 0
-  for _ni_sign in .git wiki/_schema wiki/_index.md; do
-    [ -e "${_ni_dir}/${_ni_sign}" ] && return 1
-  done
-  _ni_ours=0
-  _ni_other=0
-  if [ -e "${_ni_dir}/athenaeum.yaml" ]; then
-    [ "$(cat "${_ni_dir}/athenaeum.yaml" 2>/dev/null)" = "$STORE_MARKER" ] || return 1
-    _ni_ours=1
+  if [ ! -d "$_ni_dir" ]; then
+    [ ! -e "$_ni_dir" ] && [ ! -L "$_ni_dir" ]
+    return
   fi
-  [ -f "${_ni_dir}/wiki/_decisions_queue.jsonl" ] && _ni_ours=1
+  ls -A "$_ni_dir" >/dev/null 2>&1 || return 1
+  _ni_ours=0  # something only athenaeum writes
+  _ni_found=0 # anything at all
   for _ni_entry in "$_ni_dir"/* "$_ni_dir"/.[!.]* "$_ni_dir"/..?*; do
     [ -e "$_ni_entry" ] || [ -L "$_ni_entry" ] || continue
     case "${_ni_entry##*/}" in
-      .DS_Store) ;;
-      athenaeum.yaml | .athenaeum | .athenaeum.lock | raw | wiki) _ni_other=1 ;;
+      .DS_Store) continue ;;
+      athenaeum.yaml)
+        [ ! -L "$_ni_entry" ] &&
+          [ "$(cat "$_ni_entry" 2>/dev/null)" = "$STORE_MARKER" ] || return 1
+        _ni_ours=1
+        ;;
+      .athenaeum.lock) [ -f "$_ni_entry" ] || return 1 ;;
+      .athenaeum) _can_list "$_ni_entry" || return 1 ;;
+      raw) _raw_is_ours "$_ni_entry" || return 1 ;;
+      wiki)
+        _can_list "$_ni_entry" || return 1
+        for _ni_page in "$_ni_entry"/* "$_ni_entry"/.[!.]* "$_ni_entry"/..?*; do
+          [ -e "$_ni_page" ] || [ -L "$_ni_page" ] || continue
+          case "${_ni_page##*/}" in
+            .DS_Store) ;;
+            _decisions_queue.jsonl) _ni_ours=1 ;;
+            *) return 1 ;;
+          esac
+        done
+        ;;
       *) return 1 ;;
     esac
+    _ni_found=1
   done
-  for _ni_entry in "$_ni_dir"/wiki/*; do
-    [ -e "$_ni_entry" ] || continue
-    case "${_ni_entry##*/}" in
-      _*) ;;
-      *) return 1 ;;
-    esac
-  done
-  [ "$_ni_other" = 0 ] || [ "$_ni_ours" = 1 ]
+  [ "$_ni_found" = 0 ] || [ "$_ni_ours" = 1 ]
 }
 
 _ensure_knowledge_dir() {
@@ -442,16 +514,40 @@ if [ "${1:-}" = "-c" ]; then
   _uv_exec --offline python "$@"
 fi
 
-# Opening a store creates it, so the two adapter hooks stay away until it
-# exists: setting it up is `init`'s job (athenaeum#4373). The root is resolved
-# the way the adapter does it.
-_hook_store_exists() {
-  _hs_root="${KNOWLEDGE_ROOT:-}"
-  if [ -z "$_hs_root" ] && [ -f "${CACHE_DIR}/config.env" ]; then
-    _hs_root=$(sed -n 's/^KNOWLEDGE_ROOT=//p' "${CACHE_DIR}/config.env" | tail -n 1)
+# The folder a hook would open. The two adapter hooks resolve the knowledge
+# root the way the adapter does; the index script takes the wiki's parent.
+_hook_store_dir() {
+  if [ "$1" = --index-hook ]; then
+    _hs_dir="${KNOWLEDGE_WIKI_PATH:-${KNOWLEDGE_ROOT:-$HOME/knowledge}/wiki}"
+    _hs_dir="${_hs_dir%/}"
+    _hs_dir="${_hs_dir%/*}"
+    return
   fi
-  [ -d "${_hs_root:-$HOME/knowledge}" ]
+  _hs_dir="${KNOWLEDGE_ROOT:-}"
+  if [ -z "$_hs_dir" ] && [ -f "${CACHE_DIR}/config.env" ]; then
+    _hs_dir=$(sed -n 's/^KNOWLEDGE_ROOT=//p' "${CACHE_DIR}/config.env" | tail -n 1)
+  fi
+  _hs_dir="${_hs_dir:-$HOME/knowledge}"
 }
+
+# Opening a folder writes into it, so no hook goes near one that is not set up:
+# that is `init`'s job (athenaeum#4373). For a folder the server will not set
+# up either, say so at session start, with the command that does.
+_require_store() {
+  _hook_store_dir "$1"
+  _is_set_up "$_hs_dir" && return 0
+  if [ "$1" = --session-start-hook ] && [ -e "$_hs_dir" ] && ! _needs_init "$_hs_dir"; then
+    printf '{"systemMessage": "[athenaeum plugin] %s is not set up as a knowledge store, so the search index and recall on each message are off. The plugin does not change a folder holding files it does not recognise. If this is meant to be your knowledge store, run: %s (this adds athenaeum files there and, if it is not a git repository yet, commits what is in it)."}\n' \
+      "$(_json_escape "$_hs_dir")" \
+      "$(_json_escape "\"${_self}\" init --path \"${_hs_dir}\"")"
+  fi
+  exit 0
+}
+
+case "$0" in
+  /*) _self="$0" ;;
+  *) _self="${PWD:-.}/$0" ;;
+esac
 
 case "${1:-}" in
   --session-start-hook | --index-hook | --user-prompt-hook)
@@ -464,18 +560,16 @@ esac
 
 case "${1:-}" in
   --session-start-hook)
-    _hook_store_exists || exit 0
+    _require_store "$1"
     _run_hook decision-queue _uv_run --offline athenaeum-claude-hook --session-start
     ;;
   --user-prompt-hook)
-    _hook_store_exists || exit 0
+    _require_store "$1"
     _run_hook prompt-recall _uv_run --offline athenaeum-claude-hook
     ;;
   --index-hook)
-    case "$0" in
-      /*) export ATHENAEUM_PYTHON="$0" ;;
-      *) export ATHENAEUM_PYTHON="${PWD}/$0" ;;
-    esac
+    _require_store "$1"
+    export ATHENAEUM_PYTHON="$_self"
     _run_hook knowledge-index "$2"
     ;;
 esac

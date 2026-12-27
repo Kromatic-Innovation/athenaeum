@@ -184,12 +184,14 @@ No hook needs athenaeum on `PATH`. Each goes through `hooks/launcher.sh`:
 
 The three that run athenaeum run the pinned release with `uv run --offline`, so
 none ever downloads. Until the release has been prepared they add nothing; on a
-first install that means the index is built at the next session start. The two
-that answer from the knowledge base also wait until the knowledge folder
-exists, so no hook creates it.
+first install that means the index is built at the next session start. They also
+open only a folder that is set up as a store (a `wiki/_schema/`, or a
+configuration other than the marker), because opening one writes into it. For a
+folder that the server will not set up either, the session-start notice says so
+and names the `launcher.sh init --path` command that does.
 
 A hook that fails never blocks the session or the prompt. You see one message
-per hook per session, naming a log under
+per hook per session (at most hourly if Claude Code sends no session id), naming a log under
 `~/.cache/athenaeum/claude-code-plugin/` (athenaeum#4371).
 
 The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
@@ -198,13 +200,13 @@ The hooks use `~/knowledge` (or `KNOWLEDGE_ROOT`). They do not receive the
 ## Setting up the knowledge store
 
 At each server start the launcher runs `athenaeum init` if the store was never
-set up (athenaeum#4373). A folder is set up if it has a `.git`, a
-`wiki/_schema/`, a `wiki/_index.md` or a configuration other than the marker
-athenaeum writes on opening a store. Otherwise `init` runs only when the folder
-is missing or empty, or holds nothing but what athenaeum leaves before `init`
-(that marker or `wiki/_decisions_queue.jsonl`, `raw/` notes, `_` system files
-in `wiki/`). A folder with anything else is left alone; `hooks/launcher.sh init
---path <folder>` sets it up if you want that.
+set up (athenaeum#4373). `init` makes a git repository and commits what is
+there, so it runs only when the folder is missing or empty, or holds nothing but
+what athenaeum makes before `init`: the marker configuration or
+`wiki/_decisions_queue.jsonl`, the lock and journal, and notes under
+`raw/<source>/` with athenaeum's own file names. A folder with anything else, or
+one that cannot be listed, is left alone; `hooks/launcher.sh init --path
+<folder>` sets it up if you want that.
 
 ## First run while the dependency build is pending (AC4)
 
