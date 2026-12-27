@@ -1793,6 +1793,19 @@ def _retained_reingest_statement(
     return "", ""
 
 
+def _answer_source(pq: PendingQuestion) -> str:
+    """The typed source of what *pq*'s answer says: whoever gave it.
+
+    athenaeum#4194: an agent's answer is attributed to the agent.
+    athenaeum#4044: an unknown answerer may be a person who gave no kind, so the
+    value is protected as a person's; the source says nobody knows who answered.
+    """
+    if pq.answered_by_agent:
+        return f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
+    unknown = ":answerer-unknown" if pq.answerer_unknown else ""
+    return f"user:pending-question:{pq.id}{unknown}"
+
+
 def _ruling_heading(pq: PendingQuestion) -> str:
     if pq.answered_by_agent:
         return "Agent ruling"
@@ -1841,6 +1854,35 @@ def _render_reingest_note(
     )
 
 
+def _render_carried_note(pq: PendingQuestion, answer_body: str, resolved_at: str) -> str:
+    """The raw-intake note for an answer kept without its note (athenaeum#4416).
+
+    Unlike :func:`_render_reingest_note` there is no statement to go with it: the
+    answer is the content, so its source is whoever gave it.
+    """
+    if pq.answered_by_agent:
+        who = "An agent, not a person, answered it as follows."
+    elif pq.answerer_unknown:
+        who = "An unidentified answerer answered it as follows."
+    else:
+        who = "A human answered it as follows; treat what the answer says as authoritative."
+    return (
+        "---\n"
+        f"source: {_answer_source(pq)}\n"
+        f"original_source: raw/{pq.source}\n"
+        f"pending_question_id: {pq.id}\n"
+        f"resolved_at: {resolved_at}\n"
+        + (f"answered_by: agent:{pq.answered_by_agent}\n" if pq.answered_by_agent else "")
+        + "---\n\n"
+        f"## {_ruling_heading(pq)}\n\n"
+        f"A pending question about {pq.entity} asked: {pq.question}\n\n"
+        "The note it came from is gone and the question kept none of its text. Apply "
+        "what the answer says by itself; where it only makes sense with the missing "
+        f"note, change nothing. {who}\n\n"
+        f"{answer_body}\n"
+    )
+
+
 def _apply_reingest_answer(
     pq: PendingQuestion,
     store: storage.StorageFacade,
@@ -1866,14 +1908,18 @@ def _apply_reingest_answer(
     - ``"dismissed"`` -- the answer leads with a
       :data:`_REINGEST_DISMISS_TOKENS` token, or is empty: nothing is
       written, the block (with its statement) is archived.
-    - ``"unrecoverable"`` -- the block has no retained copy and its source
-      raw note no longer resolves, so there is nothing to apply the answer
-      to. Reported, never held: holding it would wait forever on a file
-      that was consumed by design.
+    - ``"carried-over"`` -- there is no statement left to go with the answer,
+      but the answer says something by itself, so its own text was written as
+      the note (athenaeum#4416). Idempotent in the same way.
+    - ``"unrecoverable"`` -- the block has no retained copy, its source raw
+      note no longer resolves, and the answer is one word that means nothing
+      without them. Reported, never held: holding it would wait forever on a
+      file that was consumed by design.
 
     *lost_note* (athenaeum#4242) is an ordinary question whose note is gone and
     that names no page: the text the question stored goes back into intake with
-    the answer, or the outcome is ``"closed"`` when there is nothing to apply.
+    the answer. The outcome is ``"closed"`` when the answer is a dismissal or
+    means nothing without the note.
     """
     raw_root = store.directory("raw", location=location)
     answer_body = _answer_body(pq)
@@ -1889,13 +1935,13 @@ def _apply_reingest_answer(
         origin = "stored text"
         if archived is not None and (pq.id, _answer_body(pq)) in archived:
             return "reingested", f"{gone}; this answer was already re-submitted"
-        if not statement:
-            return "closed", f"{gone} and the question stored no text from it"
+        if _is_dismissal(answer_body):
+            return "closed", f"{gone} and the answer {one_line(answer_body)!r} asks for no change"
         if _is_bare_verdict(answer_body):
             return "closed", f"{gone} and the answer {answer_body!r} means nothing without it"
     else:
         statement, origin = _retained_reingest_statement(pq, roots)
-    if not statement:
+    if not statement and _is_bare_verdict(answer_body):
         return (
             "unrecoverable",
             f"no retained copy of the statement and source ref raw/{pq.source} "
@@ -1909,7 +1955,11 @@ def _apply_reingest_answer(
     # makes a re-run after a crash find the note it already wrote.
     id8 = pq.id[:8]
     reingest_files = storage.dir_view(reingest_dir).files
-    note = _render_reingest_note(pq, statement, answer_body, resolved_at)
+    note = (
+        _render_reingest_note(pq, statement, answer_body, resolved_at)
+        if statement
+        else _render_carried_note(pq, answer_body, resolved_at)
+    )
     target = reingest_dir / f"{filename_ts}-{id8}.md"
     for _attempt in range(_RMW_ATTEMPTS):
         existing = sorted(
@@ -1929,6 +1979,12 @@ def _apply_reingest_answer(
     else:
         raise storage.ConflictError(f"could not write the re-ingest note for block {pq.id}")
     rel = target.relative_to(raw_root).as_posix()
+    if not statement:
+        return (
+            "carried-over",
+            f"the note raw/{pq.source} is gone and the question stored no text from it; "
+            f"the answer itself was submitted as raw/{rel} for the next librarian run",
+        )
     return (
         "reingested",
         f"{origin} + answer re-submitted as raw/{rel} for the next librarian run",
@@ -1941,9 +1997,26 @@ _BARE_ANSWERS: frozenset[str] = frozenset(
 )
 
 
+# athenaeum#4416: "dismiss", or "dismiss: <why>" on one line. A longer answer that
+# opens with such a word ("Drop the second title; hers is X") is an instruction.
+_DISMISSAL_RE = re.compile(
+    r"(?:dismiss|dismissed|moot)(?:\s*[:,\u2013\u2014-].*|\s+because\b.*)?", re.IGNORECASE
+)
+
+
+def _bare_text(answer_body: str) -> str:
+    return answer_body.strip().rstrip(".!:").strip().lower()
+
+
+def _is_dismissal(answer_body: str) -> bool:
+    """Whether *answer_body* only says that nothing is to be done."""
+    text = _bare_text(answer_body)
+    return text in _REINGEST_DISMISS_TOKENS or bool(_DISMISSAL_RE.fullmatch(text))
+
+
 def _is_bare_verdict(answer_body: str) -> bool:
     """Whether *answer_body* is one recognised token with no words of its own."""
-    text = answer_body.strip().rstrip(".!").strip().lower()
+    text = _bare_text(answer_body)
     return text in (
         _BARE_ANSWERS
         | _VERDICT_TOKENS
@@ -1953,6 +2026,9 @@ def _is_bare_verdict(answer_body: str) -> bool:
     )
 
 
+_RESUBMITTED_RE = re.compile(r"^\*\*Write-back\*\*: (?:reingested|carried-over)\b", re.MULTILINE)
+
+
 def _resubmitted_answers(
     archive_path: Path, memo: "list[set[tuple[str, str]]]"
 ) -> set[tuple[str, str]]:
@@ -1960,7 +2036,7 @@ def _resubmitted_answers(
     if not memo:
         found: set[tuple[str, str]] = set()
         for pq in parse_pending_questions(archive_path):
-            if "**Write-back**: reingested" not in pq.raw_block:
+            if not _RESUBMITTED_RE.search(pq.raw_block):
                 continue
             lines = _answer_body(pq).splitlines()
             said = [line for line in lines if not line.startswith("**Archived**")]
@@ -2681,16 +2757,7 @@ def _apply_one_field_correction(
     # `process_correction_record`'s ratified mode skip §6.2 entirely: the
     # operator IS the highest-precedence source, so there is nothing left
     # to arbitrate.
-    ratified_source = f"user:pending-question:{pq.id}"
-    if pq.answered_by_agent:
-        # athenaeum#4194: ratified the same way, attributed to the agent.
-        ratified_source = (
-            f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
-        )
-    elif pq.answerer_unknown:
-        # athenaeum#4044: it may be a person who gave no kind, so the value is
-        # protected as a person's; the source says nobody knows who answered.
-        ratified_source = f"user:pending-question:{pq.id}:answerer-unknown"
+    ratified_source = _answer_source(pq)
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -2809,7 +2876,8 @@ class IngestAnswersReport:
             blocks archived this run whose answer directed no page write.
         unrecoverable: Issue athenaeum#2705 — ``classification_failed``
             blocks archived this run whose answer could not be applied
-            because neither a retained copy nor the source raw note exists.
+            because neither a retained copy nor the source raw note exists
+            and it says nothing by itself.
             Reported here (and logged as a warning) instead of held.
         blocks_total: athenaeum#4184 -- blocks the pass read, for progress.
         blocks_done: athenaeum#4184 -- blocks the pass has finished with.
@@ -2845,6 +2913,9 @@ class IngestAnswersReport:
     erasure_refused: int = 0
     #: athenaeum#4242: one "<id> (<entity>): <why>" per answer closed unapplied.
     closed: list[str] = field(default_factory=list)
+    #: athenaeum#4416: one "<id> (<entity>): <what>" per answer whose note is gone
+    #: and whose own text went into intake.
+    carried_over: list[str] = field(default_factory=list)
     #: athenaeum#4242: every answered block still in the queue that this pass dealt
     #: with, as it reads now.
     seen_blocks: set[str] = field(default_factory=set)
@@ -3862,6 +3933,8 @@ def ingest_answers(
                 if report is not None:
                     if outcome == "reingested":
                         report.reingested += 1
+                    elif outcome == "carried-over":
+                        report.carried_over.append(f"{pq.id} ({pq.entity}): {detail}")
                     elif outcome == "dismissed":
                         report.reingest_dismissed += 1
                     else:
@@ -3901,7 +3974,10 @@ def ingest_answers(
             if outcome == "closed":
                 closed_reason = detail
             elif report is not None:
-                report.reingested += 1
+                if outcome == "carried-over":
+                    report.carried_over.append(f"{pq.id} ({pq.entity}): {detail}")
+                else:
+                    report.reingested += 1
         elif existing_state == "waived":
             skip_writeback = True
             if report is not None:
