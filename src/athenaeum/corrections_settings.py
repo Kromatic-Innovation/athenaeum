@@ -735,24 +735,6 @@ def _resolve_nested_rate(
     return default
 
 
-def resolve_auto_apply_proposals_disagreement_trigger(config: dict[str, Any] | None) -> float:
-    """``librarian.auto_apply_proposals.disagreement_trigger`` (default 0.2).
-
-    No longer read: it was compared with the merge screen's overturn rate,
-    which says nothing about a resolver action (athenaeum#4376). Kept so an
-    existing setting is still recognised. See
-    :func:`resolve_auto_apply_proposals_max_overturn_rate`.
-    """
-    return _resolve_nested_rate(
-        config,
-        env_var="ATHENAEUM_AUTO_APPLY_PROPOSALS_DISAGREEMENT_TRIGGER",
-        section="librarian",
-        subsection="auto_apply_proposals",
-        yaml_key="disagreement_trigger",
-        default=0.2,
-    )
-
-
 def resolve_auto_apply_proposals_widen_step(config: dict[str, Any] | None) -> float:
     """``librarian.auto_apply_proposals.widen_step`` (default 0.05).
 

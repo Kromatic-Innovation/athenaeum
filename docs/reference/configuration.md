@@ -1051,21 +1051,6 @@ load_authority_manifest`) handle a missing file as "no manifest configured"
 (empty, not an error). No seed in ``_DEFAULTS`` so this code
 default stays reachable.
 
-### `resolve_auto_apply_proposals_disagreement_trigger`
-
-- **YAML path:** `librarian.auto_apply_proposals.disagreement_trigger`
-- **Environment variable:** `ATHENAEUM_AUTO_APPLY_PROPOSALS_DISAGREEMENT_TRIGGER`
-- **CLI flag:** —
-- **Default:** `0.2`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-``librarian.auto_apply_proposals.disagreement_trigger`` (default 0.2).
-
-No longer read: it was compared with the merge screen's overturn rate,
-which says nothing about a resolver action. Kept so an
-existing setting is still recognised. See
-`resolve_auto_apply_proposals_max_overturn_rate`.
-
 ### `resolve_auto_apply_proposals_enabled`
 
 - **YAML path:** `librarian.auto_apply_proposals.enabled`
