@@ -22,6 +22,10 @@
 #      so it works with no athenaeum on PATH (athenaeum#3768). Never blocks
 #      either: before the pinned release is ready it prints nothing and
 #      exits 0.
+#   3. ../commands/compile.md (the `/athenaeum:compile` slash command):
+#      `launcher.sh compile --path <dir>` -- runs `athenaeum run` from the
+#      same pinned release, then prints a short report (athenaeum#4374). No
+#      hook calls it.
 #
 # Deliberately POSIX-ish bash with (almost) no external-command dependency
 # on its two tested paths (see tests/test_claude_code_plugin.py):
@@ -293,6 +297,47 @@ if [ "${1:-}" = "--session-start-hook" ]; then
     exit 0
   fi
   exec uv run --python 3.13 --with "$PINNED_SPEC" athenaeum-claude-hook --session-start
+fi
+
+# ---------------------------------------------------------------------------
+# `/athenaeum:compile` (athenaeum#4374): compile pending notes into wiki pages,
+# then report. The full output of `run` is long, so it goes to a log file and
+# only the result lines are printed. `--max-runtime` stops the run cleanly
+# (exit 75) before the 10-minute limit of the tool call that started this.
+# `--wait` is short so a second compile says so instead of hanging.
+# `--no-project`: the call is made from the user's project folder, and `uv run`
+# must not install that project.
+# ---------------------------------------------------------------------------
+if [ "${1:-}" = "compile" ]; then
+  _ensure_knowledge_dir "$@"
+  mkdir -p "$PLUGIN_CACHE_DIR" 2>/dev/null || true
+  _log="${PLUGIN_CACHE_DIR}/compile.log"
+  uv run --no-project --python 3.13 --with "$PINNED_SPEC" athenaeum run \
+    --path "$_ek_dir" --max-runtime 480 --wait 30 >"$_log" 2>&1
+  _rc=$?
+  echo "athenaeum compile: exit code ${_rc}, knowledge folder ${_ek_dir}"
+  _shown=0
+  while IFS= read -r _line; do
+    case "$_line" in
+      *'] Done'* | *'No raw files to process'* | *' ERROR '* | *'error:'* | 'WARNING: '* | '{"command"'*)
+        echo "${_line:0:500}"
+        _shown=$((_shown + 1))
+        [ "$_shown" -ge 15 ] && break
+        ;;
+    esac
+  done <"$_log"
+  # Nothing recognised: show the end of the log rather than nothing.
+  if [ "$_shown" = 0 ]; then
+    tail -n 15 "$_log"
+  fi
+  uv run --no-project --python 3.13 --with "$PINNED_SPEC" athenaeum status --path "$_ek_dir" 2>/dev/null |
+    while IFS= read -r _line; do
+      case "$_line" in
+        'Raw files pending:'* | 'Wiki entities:'* | 'Last compile:'* | '  why:'*) echo "$_line" ;;
+      esac
+    done
+  echo "Full log: ${_log}"
+  exit "$_rc"
 fi
 
 # ---------------------------------------------------------------------------
