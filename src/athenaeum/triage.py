@@ -398,11 +398,14 @@ class TriageResolution:
     ``ref`` is the free-form researcher identifier that becomes
     ``agent:<ref>``; ``rationale`` is audit-readable context carried onto
     the calibration sample, never into the submitted verdict itself.
+    ``confidence`` is a band (:data:`CONFIDENCE_BANDS`), recorded on that
+    sample; ``""`` when the researcher states none.
     """
 
     verdict: str
     ref: str
     rationale: str = ""
+    confidence: str = ""
 
 
 class TriageResearcher(Protocol):
@@ -1169,6 +1172,19 @@ def _withdraw_stale(
     return changed
 
 
+def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) -> list[str]:
+    """The paths of the pages *item* is about, for its audit sample."""
+    found = [str(s["path"]) for s in item.get("subjects") or [] if s.get("resolved")]
+    payload = item.get("payload")
+    members = payload.get("members") if isinstance(payload, dict) else None
+    for member in members or []:
+        for page_id in str(member.get("pair") or "").split("+"):
+            path = _find_page_path_by_id(store, page_id, names=pages.all_names)
+            if path is not None:
+                found.append(str(path))
+    return list(dict.fromkeys(found))
+
+
 def run_triage(
     store: StorageFacade,
     *,
@@ -1451,6 +1467,11 @@ def _run_pass(
             proposal_id=decision_id,
             verdict=verdict_to_submit,
             reason=f"decided_by: {decided_by}; {resolution.rationale}",
+            item_kind=item_kind(source) or "",
+            answer_class=answer_class(source, resolution.verdict, config=config) or "",
+            confidence=resolution.confidence,
+            researcher_version=version,
+            sources=_answered_pages(store, item, pages),
             config=config,
         )
         if sampled_record is not None:

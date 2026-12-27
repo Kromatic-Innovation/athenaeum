@@ -95,6 +95,12 @@ import copy
 import json
 from typing import Any
 
+from athenaeum.calibration import (
+    TRIAGE_REVIEW_CONFIRM,
+    TRIAGE_REVIEW_OVERTURN,
+    TRIAGE_REVIEW_WORDS,
+    TRIAGE_TIER_NAME,
+)
 from athenaeum.context import estimate_tokens
 from athenaeum.merge_drop_guard import ACCEPT_LOSS_VERDICT
 
@@ -1019,6 +1025,21 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
     decision_type = str(item.get("type") or "")
     schema = response_schema_for(decision_type)
     payload = item.get("payload")
+    if (
+        decision_type == "audit"
+        and isinstance(payload, dict)
+        and payload.get("tier") == TRIAGE_TIER_NAME
+    ):
+        # athenaeum#4358: a triage sample's stored verdict is the whole
+        # submitted answer, so the review is one of two words.
+        schema["properties"]["verdict"] = {
+            "type": "string",
+            "enum": list(TRIAGE_REVIEW_WORDS),
+            "description": (
+                f"{TRIAGE_REVIEW_CONFIRM} = the sampled answer was right; "
+                f"{TRIAGE_REVIEW_OVERTURN} = it was wrong."
+            ),
+        }
     if decision_type == "merge" and not _dropped_fields_of(item):
         # Offered only when there is something to lose (athenaeum#4152).
         verdict = schema["properties"]["verdict"]
@@ -1355,6 +1376,16 @@ _GENERIC_OPTION: dict[str, _Opt] = {
 #: Per-``(type, verdict)`` option copy. Keys are the exact verdict tokens the
 #: type's response schema accepts.
 _OPTION_COPY: dict[tuple[str, str], _Opt] = {
+    ("audit", "confirm"): (
+        "Confirm",
+        ["Counts the sampled answer as right."],
+        ["Recorded once; it cannot be taken back."],
+    ),
+    ("audit", "overturn"): (
+        "Overturn",
+        ["Counts the sampled answer as wrong."],
+        ["The applied answer is not undone; correct the pages by hand."],
+    ),
     ("merge", "approve"): (
         "Merge the pages",
         ["One whole page for recall to return."],

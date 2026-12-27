@@ -82,6 +82,13 @@ applies to you. The full list of steps is the 0.38.0 "Upgrading from 0.37.0" blo
 section, athenaeum's own rules decide which source wins, as before. To add one, see
 [Trust policy](../extending/trust-policy.md).
 
+**If you installed the `mcp` extra.** Name the extra when you upgrade with pip:
+`athenaeum[mcp]`, not `athenaeum`. Without it, pip leaves an older `mcp` and `fastmcp` in
+place, and `mcp` 2.0.0 to 2.1.1 have five published advisories. Then check that `mcp` is
+2.2.0 or newer and `fastmcp` 4.1.0 or newer, with `pip show mcp fastmcp`. The commands,
+for pip and for `uv tool`, are in
+[Upgrading an install that has extras](install.md#i-want-to-upgrade-an-install-that-has-extras).
+
 **If you pin the dependencies of an extra.** The `mcp` extra needs `mcp>=2.2.0` and
 `fastmcp>=4.1.0`, and the `dev` and `bench` extras need `pytest>=9.0.3`. An install held
 below these no longer resolves.

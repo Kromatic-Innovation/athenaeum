@@ -177,7 +177,7 @@ def test_the_index_refresh_after_a_run_indexes_the_named_wiki(
         calls.append(("reindex", given, kwargs["wiki_location"]))
         return "fts5", 1
 
-    monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
+    monkeypatch.setattr("athenaeum.search.reindex_would_change", _would_change)
     monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
 
     refresh_index_after_run(store, tmp_path / "cache", wiki=root / "shared")
