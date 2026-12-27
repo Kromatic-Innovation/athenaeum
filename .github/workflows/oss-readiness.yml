@@ -103,13 +103,18 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install packaging tooling
+      # The same install and build commands as release.yml's `build` job, so a
+      # broken requirements-release.txt fails here and not on a release tag
+      # (athenaeum#4404).
+      - name: Install build tooling
         run: |
-          python -m pip install --upgrade pip
-          pip install build pyroma twine
+          python -m pip install --require-hashes --only-binary :all: -r requirements-release.txt
 
       - name: Build sdist + wheel
-        run: python -m build
+        run: python -m build --no-isolation
+
+      - name: Install the checkers
+        run: pip install pyroma twine
 
       - name: twine check
         run: twine check --strict dist/*

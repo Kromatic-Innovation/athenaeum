@@ -179,6 +179,7 @@ _GREEN_ENV = {
     "STORAGE_PATHS_NEEDED": "false",
     "STORAGE_PATHS_MACOS_RESULT": "skipped",
     "WITNESS_UPGRADE_RESULT": "success",
+    "LOCKED_INSTALL_RESULT": "success",
 }
 
 
@@ -395,6 +396,7 @@ _ATTEST_GREEN = {
     "public-safe-lint": "success",
     "clean-venv": "success",
     "pin-parity": "success",
+    "locked-install": "success",
     "storage-paths-changes": "success",
     "storage-paths-macos": "success",
 }

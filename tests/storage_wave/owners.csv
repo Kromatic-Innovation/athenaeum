@@ -504,6 +504,7 @@ wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
 wx-shared,tests/test_glossary_terms.py
 wb25-ops-host,tests/test_harness_recording.py
+wx-shared,tests/test_hashed_requirements_parity.py
 wb06-answers,tests/test_held_approve_listing_4195.py
 wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
@@ -585,6 +586,7 @@ wa1-config,tests/test_live_delta_cadence.py
 wb29-uncovered-modules,tests/test_llm_schemas.py
 wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
+wx-shared,tests/test_locked_installs_ci_wiring.py
 wx-shared,tests/test_logconf.py
 wa2-models,tests/test_mcp_caller_authz_e2e.py
 wb05-mcp-memory,tests/test_mcp_gate_store_3919.py
