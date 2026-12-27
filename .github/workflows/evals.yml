@@ -43,18 +43,21 @@ name: Evals
 # Regular CI (ci.yml) is on `develop` only, so this workflow does NOT
 # collide with it: they trigger on distinct refs.
 #
-# Credential: the Anthropic API key is pulled from 1Password at run time
-# via `1password/load-secrets-action` (mirroring promote-main.yml), so no
-# raw Anthropic key is stored as a GitHub secret. The key lives at
-# `op://Infrastructure/Anthropic - evals-ci/credential`; the existing org
-# secret `OP_SERVICE_ACCOUNT_TOKEN` (already used by promote-main.yml)
-# reads the Infrastructure vault.
+# Credential: the paid jobs sign in without a stored key (workload identity
+# federation). `.github/scripts/anthropic_keyless.py` trades a GitHub identity
+# token for a short-lived Anthropic token, renews it for as long as the job
+# runs, and hands the tests a loopback ANTHROPIC_BASE_URL. It reads these
+# repository variables: ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
+# ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID and, optionally,
+# ANTHROPIC_FEDERATION_AUDIENCE.
 #
-# Until that op item exists the load step is a no-op (continue-on-error)
-# and the harness cleanly skips every eval case (no ANTHROPIC_API_KEY →
-# build_live_client returns None → pytest.skip). The recorded-fixture
-# replay tests under tests/test_recorded_fixtures.py still run in the
-# regular develop-CI suite with zero network. Regular CI is unaffected.
+# Fallback: when a variable is unset or the exchange is refused, the job logs a
+# warning and loads the API key from 1Password
+# (`op://Infrastructure/Anthropic - evals-ci/credential`, read with the org
+# secret `OP_SERVICE_ACCOUNT_TOKEN`). With neither route, the eval cases skip
+# (no ANTHROPIC_API_KEY → build_live_client raises → pytest.skip). The
+# recorded-fixture replay tests in tests/test_recorded_fixtures.py run in the
+# regular develop-CI suite with zero network.
 #
 # GitHub-published actions are SHA-pinned (mirroring ci.yml); the
 # load-secrets action is tag-pinned to match promote-main.yml's
@@ -228,6 +231,9 @@ jobs:
       group: evals-eval-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -242,11 +248,25 @@ jobs:
           pip install -e ".[dev,vector]"
           pip install pyyaml
 
+      - name: Choose the Anthropic sign-in route
+        # Keyless if one token exchange works, otherwise the 1Password key.
+        id: auth
+        # A crash here must still reach the 1Password step.
+        continue-on-error: true
+        run: python .github/scripts/anthropic_keyless.py check
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+
       - name: Load Anthropic API key from 1Password
         # No-op until the op item exists / OP_SERVICE_ACCOUNT_TOKEN is set —
         # continue-on-error keeps the workflow green-skips rather than
         # crashing, preserving the "mergeable before provisioning" property.
         id: op-key
+        if: steps.auth.outputs.route != 'keyless'
         continue-on-error: true
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2  # v5.0.1
         with:
@@ -257,15 +277,25 @@ jobs:
 
       - name: Run eval suite
         env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+          SIGN_IN_ROUTE: ${{ steps.auth.outputs.route }}
           # ``ATHENAEUM_EVAL_RECORD`` toggles the `--record` mode inside the
           # harness so a workflow_dispatch with record=true seeds fixtures
           # for the follow-up commit. The default dispatch does NOT record.
           ATHENAEUM_EVAL_RECORD: ${{ github.event.inputs.record == 'true' && '1' || '0' }}
         run: |
-          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+          LAUNCH=()
+          if [ "$SIGN_IN_ROUTE" = "keyless" ]; then
+            LAUNCH=(python .github/scripts/anthropic_keyless.py run --)
+          fi
+          if [ "$SIGN_IN_ROUTE" != "keyless" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
             echo "::warning::ANTHROPIC_API_KEY not set (op item not provisioned) — eval suite will skip"
           fi
-          pytest tests/evals/ -m eval -v --tb=short \
+          "${LAUNCH[@]}" pytest tests/evals/ -m eval -v --tb=short \
             --eval-summary=eval-summary.json
 
       - name: Upload eval summary
@@ -308,6 +338,9 @@ jobs:
       group: evals-calibration-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     # The default `eval` job, sweep included, ran 77 minutes in run
     # 41325591218 at 420 cases. Issue athenaeum#2343: the corpus resize to
     # ~650 cases scales wall-clock to about 110 minutes before any K3 growth,
@@ -329,9 +362,23 @@ jobs:
           pip install -e ".[dev,vector]"
           pip install pyyaml
 
+      - name: Choose the Anthropic sign-in route
+        # Keyless if one token exchange works, otherwise the 1Password key.
+        id: auth
+        # A crash here must still reach the 1Password step.
+        continue-on-error: true
+        run: python .github/scripts/anthropic_keyless.py check
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+
       - name: Load Anthropic API key from 1Password
         # Same no-op-until-provisioned discipline as the `eval` job above.
         id: op-key
+        if: steps.auth.outputs.route != 'keyless'
         continue-on-error: true
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2  # v5.0.1
         with:
@@ -342,6 +389,12 @@ jobs:
 
       - name: Run calibration sweep
         env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+          SIGN_IN_ROUTE: ${{ steps.auth.outputs.route }}
           # Issue athenaeum#2343: records unconditionally -- never gated on
           # the workflow's shared `record` input (that input still governs
           # the `eval` job only, default unchanged). A multi-million-token
@@ -350,10 +403,14 @@ jobs:
           # sweep's own spend, so the calibration job always pays it.
           ATHENAEUM_EVAL_RECORD: "1"
         run: |
-          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+          LAUNCH=()
+          if [ "$SIGN_IN_ROUTE" = "keyless" ]; then
+            LAUNCH=(python .github/scripts/anthropic_keyless.py run --)
+          fi
+          if [ "$SIGN_IN_ROUTE" != "keyless" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
             echo "::warning::ANTHROPIC_API_KEY not set (op item not provisioned) — calibration sweep will skip"
           fi
-          pytest tests/evals/ -m calibration -v --tb=short \
+          "${LAUNCH[@]}" pytest tests/evals/ -m calibration -v --tb=short \
             --calibration-summary=calibration-summary.json
 
       - name: Upload calibration summary and record
@@ -399,6 +456,9 @@ jobs:
       group: evals-north-star-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     # Issue athenaeum#1751: 60 minutes could not hold the full grid even
     # concurrently -- `--scale full --dry-run` projects 1392 cells, and at
     # the default 4 workers that is hours, not one. 300 minutes is under
@@ -422,6 +482,19 @@ jobs:
           pip install -e ".[dev,vector]"
           pip install pyyaml
 
+      - name: Choose the Anthropic sign-in route
+        # Keyless if one token exchange works, otherwise the 1Password key.
+        id: auth
+        # A crash here must still reach the 1Password step.
+        continue-on-error: true
+        run: python .github/scripts/anthropic_keyless.py check
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+
       - name: Load Anthropic API key from 1Password
         # Same no-op-until-provisioned discipline as the `eval` job above --
         # the grid's own single-shot arms and API-mode tool loops both go
@@ -429,6 +502,7 @@ jobs:
         # raising inside north_star_cli.py, which the run step below reports
         # as an aborted/PARTIAL report rather than a bare crash.
         id: op-key
+        if: steps.auth.outputs.route != 'keyless'
         continue-on-error: true
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2  # v5.0.1
         with:
@@ -463,6 +537,12 @@ jobs:
         # succeeded -- never a job failure when the model is unavailable.
         if: github.event.inputs.north_star_search_backend != 'vector' || steps.minilm-check.outcome == 'success'
         env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_AUDIENCE: ${{ vars.ANTHROPIC_FEDERATION_AUDIENCE }}
+          SIGN_IN_ROUTE: ${{ steps.auth.outputs.route }}
           # Routed through env:, never interpolated into run: (Quine review,
           # issue athenaeum#1733, SHOULD item 6) -- an untrusted/unexpected
           # dispatch input value lands in a shell variable, not spliced
@@ -484,7 +564,11 @@ jobs:
           NORTH_STAR_PHASE2_SCALES: ${{ github.event.inputs.north_star_phase2_scales }}
           NORTH_STAR_PHASE2_SYSTEMS: ${{ github.event.inputs.north_star_phase2_systems }}
         run: |
-          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+          LAUNCH=()
+          if [ "$SIGN_IN_ROUTE" = "keyless" ]; then
+            LAUNCH=(python .github/scripts/anthropic_keyless.py run --)
+          fi
+          if [ "$SIGN_IN_ROUTE" != "keyless" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
             echo "::warning::ANTHROPIC_API_KEY not set (op item not provisioned) — north-star run will fail to construct a client"
           fi
           # Issue athenaeum#1787: a vector dispatch is scoped to core+medium
@@ -591,7 +675,7 @@ jobs:
           # see tests/evals/README.md) uploadable the same way the read
           # grid's own store already is.
           mkdir -p measurements measurements/materialize
-          python -m tests.evals.north_star_cli \
+          "${LAUNCH[@]}" python -m tests.evals.north_star_cli \
             --mode api \
             --scale "$NORTH_STAR_SCALE" \
             --max-spend "$NORTH_STAR_MAX_SPEND" \

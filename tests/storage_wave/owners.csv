@@ -232,6 +232,7 @@ wb06-answers,tests/test_answer_pass_cost.py
 wb07-decisions-verdicts,tests/test_answer_rebinding_4194.py
 wb06-answers,tests/test_answer_writeback_dead_page.py
 wb06-answers,tests/test_answers.py
+wx-shared,tests/test_anthropic_keyless.py
 wb25-ops-host,tests/test_attribution_567.py
 wa2-models,tests/test_attribution_context_checks.py
 wb27-cli-ledgers,tests/test_attribution_escalation.py
