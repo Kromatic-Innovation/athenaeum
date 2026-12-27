@@ -90,6 +90,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
 
+### Fixed
+
+- An answer about a lost note is no longer held because `raw/` or an extra intake folder was compiled. Files that Athenaeum itself removed on this machine are not counted as missing, neither after the 24 hours nor for the 30 days that follow a fuller time. Files that went away in any other way still hold the answer. The held line now names the folder and says how many files are missing (athenaeum#4412).
+
 ## [0.38.0] - 2026-12-27
 
 **Summary.** 0.38.0 has two themes. You can install a trust policy: a small

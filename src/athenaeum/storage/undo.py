@@ -20,6 +20,8 @@ one window setting (``librarian.undo_window_days``, default 7 days).
   by path is written back to that path) and re-applies the recorded mode.
 * :func:`find_undo` lists the entry ids recorded for one reference, newest first, so a
   restore command that knows only what was removed can find its copy.
+* :func:`removed_paths` lists the paths removed since a time, for a reader that has to
+  tell what Athenaeum took away from what went missing.
 * :func:`purge_undo` removes entries older than the window and nothing newer. It is
   idempotent and takes no path: it acts on entry names inside the area only, and refuses
   anything that is not an entry name.
@@ -95,6 +97,7 @@ __all__ = [
     "put_undo_file",
     "put_undo_for_path",
     "read_undo",
+    "removed_paths",
     "restore_undo",
     "undo_filed",
     "undo_operation",
@@ -195,7 +198,15 @@ def undo_operation() -> Iterator[None]:
         _OPERATION.reset(token)
 
 
-def _header(ref: Ref | None, path: str, mode: int | None, when: float, size: int) -> dict[str, Any]:
+def _header(
+    ref: Ref | None,
+    path: str,
+    mode: int | None,
+    when: float,
+    size: int,
+    *,
+    replaced: bool = False,
+) -> dict[str, Any]:
     return {
         "ref": None
         if ref is None
@@ -209,6 +220,8 @@ def _header(ref: Ref | None, path: str, mode: int | None, when: float, size: int
         "mode": mode,
         "time": when,
         "size": size,
+        # Only a copy the storage layer took of an object it then wrote again says so.
+        **({"replaced": True} if replaced else {}),
     }
 
 
@@ -229,6 +242,7 @@ def file_copy(
     path: str,
     mode: int | None,
     cache_dir: Path | str | None,
+    replaced: bool = False,
 ) -> str:
     """File *data* (the bytes about to be replaced or removed) and return the entry id.
 
@@ -236,14 +250,17 @@ def file_copy(
     transaction call it before the backend acts (athenaeum#3790). *identity* names the
     object (location and key, or the absolute path) for :func:`undo_operation`: inside
     one operation a second copy of the same object is not filed and the first id is
-    returned. Any failure raises :class:`UndoCopyError`; the caller refuses the write.
+    returned. *replaced* says the object stays, with other bytes, so that
+    :func:`removed_paths` does not report it (athenaeum#4412). Any failure raises
+    :class:`UndoCopyError`; the caller refuses the write.
     """
     scope = _OPERATION.get()
     if scope is not None and identity in scope:
         return scope[identity]
     when = now_epoch()
     try:
-        undo_id = _put_entry(_header(ref, path, mode, when, len(data)), data, cache_dir, when)
+        header = _header(ref, path, mode, when, len(data), replaced=replaced)
+        undo_id = _put_entry(header, data, cache_dir, when)
     except Exception as exc:
         raise UndoCopyError(
             f"the undo copy of {path} could not be filed ({type(exc).__name__}: {exc}); "
@@ -505,6 +522,31 @@ def find_undo_for_path(
     Raises ``ValueError`` for a path no namespace of *store* owns (athenaeum#3919).
     """
     return find_undo(store.ref_for_path(path), cache_dir=cache_dir)
+
+
+def removed_paths(since: float, *, cache_dir: Path | str | None = None) -> set[str]:
+    """The recorded paths of what was removed on this machine from *since* (epoch) on.
+
+    Each removal leaves an entry here, so this is the record of what Athenaeum itself took
+    away (athenaeum#4412). A copy of an object that was written again is left out, and so
+    is an entry that cannot be read. An entry filed by a caller before it removes an object
+    says nothing about whether the removal then happened: check that the object is gone.
+    Purged entries are not known, so nothing older than the undo window is.
+    """
+    first = int(since * 1000)
+    found: set[str] = set()
+    for name in _area(cache_dir).list():
+        match = _ID.match(name[: -len(_SUFFIX)]) if name.endswith(_SUFFIX) else None
+        if match is None or int(match.group("ms")) < first:
+            continue
+        try:
+            header, _data = _read_entry(name[: -len(_SUFFIX)], cache_dir)
+        except (UndoError, OSError, local.LocalRefusal):
+            continue
+        path = header.get("path")
+        if isinstance(path, str) and header.get("replaced") is not True:
+            found.add(path)
+    return found
 
 
 def read_undo(undo_id: str, *, cache_dir: Path | str | None = None) -> bytes:

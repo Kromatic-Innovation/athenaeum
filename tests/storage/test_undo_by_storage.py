@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.clock import now_epoch
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import dir_view, erase_file, redact_file, registry, undo
 from athenaeum.storage.backend import Key
@@ -252,6 +253,27 @@ def test_replace_or_delete_files_an_undo_copy_first(
     undo_id = undo.find_undo(Ref(key.namespace, key.name, None, location), cache_dir=cache)[0]
     undo.restore_undo(store, undo_id, cache_dir=cache)
     assert store.read(ref) == OLD
+
+
+@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize("medium", ["git", "files"])
+def test_only_what_was_removed_is_listed_as_removed(tmp_path: Path, medium: str, op: str) -> None:
+    store, root, cache = _open(tmp_path, medium)
+    ref = Ref("raw", "src/note.md", None, None)
+    store.put(ref, OLD)
+    path = _view_path(store, ref)
+    OPS[op](store, root, ref)
+    assert len(_entries(cache)) == 1
+    expected = set() if path.exists() else {str(path)}
+    assert undo.removed_paths(0.0, cache_dir=cache) == expected
+    assert undo.removed_paths(now_epoch() + 60, cache_dir=cache) == set()
+
+
+def test_a_damaged_undo_entry_is_not_listed_as_removed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    (cache / "undo").mkdir(parents=True, mode=0o700)
+    (cache / "undo" / "000000000000001-deadbeef.undo").write_bytes(b"not a header\n")
+    assert undo.removed_paths(0.0, cache_dir=cache) == set()
 
 
 @pytest.mark.parametrize("medium", ["git", "files"])

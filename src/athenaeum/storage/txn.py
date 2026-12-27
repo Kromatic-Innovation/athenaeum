@@ -443,7 +443,7 @@ class Transaction:
         on_step: StepHook | None = None,
         screen: Callable[[str, Key, bytes], bytes] | None = None,
         applied: Callable[[Sequence[Step], Sequence[str]], None] | None = None,
-        undo: Callable[[str, Key], str | None] | None = None,
+        undo: Callable[..., str | None] | None = None,
     ) -> None:
         if lease is not None and lease.name != TXN_LEASE:
             raise ValueError(
@@ -461,9 +461,10 @@ class Transaction:
         self._screen = screen
         #: ``applied(steps, outcomes)``: called once the steps have run, before the journal goes.
         self._applied = applied
-        #: ``undo(location, key)``: files the current bytes of an object a step replaces or
-        #: removes in the undo area (athenaeum#3790), once per object, after the pre-check
-        #: and before the journal; a failure refuses the commit before anything is written.
+        #: ``undo(location, key, replaced=...)``: files the current bytes of an object a step
+        #: replaces or removes in the undo area (athenaeum#3790), once per object, after the
+        #: pre-check and before the journal; a failure refuses the commit before anything
+        #: is written.
         self._undo = undo
         self._pending = _Pending()
         self._done = False
@@ -600,6 +601,8 @@ class Transaction:
         if self._undo is None:
             return
         seen: set[tuple[str, Key]] = set()
+        # Whether the commit leaves the object there is what its last step does.
+        last = {(step.location, step.key): step.kind for step in steps}
         for step in steps:
             if step.phase == _VAULT_PUT or step.expect is None:
                 continue
@@ -607,7 +610,7 @@ class Transaction:
             if target in seen:
                 continue
             seen.add(target)
-            self._undo(step.location, step.key)
+            self._undo(step.location, step.key, replaced=last[target] == "put")
 
     def _same_object(self, step: Step, current: str | None) -> bool:
         """Whether *step*'s expected version names the object now at its key.

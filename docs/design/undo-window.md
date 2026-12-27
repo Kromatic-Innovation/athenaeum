@@ -55,6 +55,9 @@ The area is implemented in `athenaeum.storage.undo` (tracked in
 - **Modes.** Entries are `0600` files in a `0700` directory.
 - **Put.** `put_undo` reads the object through the store facade and files an undo copy: the
   bytes, the original reference and path, the file mode and the time. It returns an id.
+- **What was removed.** `removed_paths` lists the paths removed since a time. The entry of
+  an object that a storage write replaced says `replaced`, and is left out. The answer pass
+  uses it to tell a file that was compiled from one that went missing (athenaeum#4412).
 - **Restore.** `restore_undo` writes an entry back through the store facade and re-applies the
   recorded file mode. The entry stays until it ages out.
 - **Purge.** `purge_undo` removes entries older than the window and nothing newer. It is

@@ -2470,8 +2470,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         operational_scope="machine-local",
         location="cache dir",
         source_ref="storage.local kind place_counts (athenaeum#4304): the most files each "
-        "folder of a store has held and since when it holds fewer; folder paths and "
-        "counts, no page name and no content",
+        "folder of a store has held and since when it holds fewer; folder paths, counts "
+        "and, for raw/ and the intake folders, a digest of each file name last seen "
+        "(athenaeum#4412); no file name and no content",
         face="local",
         kind="place_counts",
         anchor="cache",
