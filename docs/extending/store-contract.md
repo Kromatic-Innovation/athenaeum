@@ -239,6 +239,10 @@ location: `storage.backend: memory` for the whole store, or
 git and memory locations mix freely in one store; the facade holds one backend
 per location.
 
+What a memory location holds lasts as long as an open store on that root does. A
+second store opened on the same root meanwhile sees the same content. It has no
+history, so there is no restore point to go back to.
+
 A third-party backend is run against the conformance suite and used through the
 `athenaeum.storage.backend` helpers. **Selecting a third-party backend for a
 location from configuration is not a published option yet**: the facade builds

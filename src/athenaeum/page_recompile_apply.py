@@ -256,7 +256,7 @@ from athenaeum.storage import (
     dir_view,
     load_entity_index,
     note_vault_page,
-    open_store,
+    open_history_store,
     put_undo_for_path,
     read_file,
     refuse_read_only_write,
@@ -3031,7 +3031,7 @@ def write_apply(
     )
     _append_record(target_ledger, ledger_record)
 
-    snapshot_sha = open_store(config, knowledge_root).snapshot(
+    snapshot_sha = open_history_store(config, knowledge_root).snapshot(
         f"page-recompile apply {plan.uid} ({resolved_plan_id})"
     )
 

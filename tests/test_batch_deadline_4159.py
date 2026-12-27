@@ -672,7 +672,7 @@ def test_sigterm_during_the_collect_keeps_the_results(
 
     # The summary must already be written when the snapshot starts.
     at_snapshot: list[int] = []
-    real_open = librarian.open_store
+    real_open = librarian.open_history_store
 
     def watching_open(*args: Any, **kwargs: Any) -> Any:
         opened = real_open(*args, **kwargs)
@@ -688,7 +688,7 @@ def test_sigterm_during_the_collect_keeps_the_results(
 
         return _Watched()
 
-    monkeypatch.setattr(librarian, "open_store", watching_open)
+    monkeypatch.setattr(librarian, "open_history_store", watching_open)
 
     def _sentinel(signum: int, frame: object) -> None:
         raise AssertionError("run() installed no handler")
