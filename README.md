@@ -201,8 +201,8 @@ merge proposals, and more). → [guides/decisions](docs/guides/decisions.md)
 
 **Recall is scoped, and fails closed.** A scheduled agent that needs operational context
 must not be able to reach PII or client-confidential pages — and "visible unless labeled
-private" means one missed label is a leak. A restricted reader sees only what it is
-explicitly authorized for; untagged pages stay hidden.
+private" means one missed label is a leak. A restricted reader sees only what the `access:`
+policy grants it, by store and location; a page's own labels do not decide.
 → [modules/sensitivity](docs/modules/sensitivity.md)
 
 **The background compiler is bounded.** An unattended LLM batch job with no ceiling turns a
