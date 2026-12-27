@@ -1061,15 +1061,10 @@ default stays reachable.
 
 ``librarian.auto_apply_proposals.disagreement_trigger`` (default 0.2).
 
- (Plan step 6): the auto-apply-threshold
-proposal drafter's trigger. `athenaeum.calibration.calibration_summary`'s
-per-tier ``overturned / reviewed`` rate -- the share of audited T1-reject
-verdicts a human later overturned, i.e. judged the reject too strict --
-must reach this rate before
-`athenaeum.auto_apply_proposals.run_auto_apply_proposal_detection`
-drafts a proposal to widen the corresponding
-`athenaeum.resolutions.resolve_auto_apply_threshold_for` floor.
-Clamped to ``[0.0, 1.0]`` -- this is a rate, not a count.
+No longer read: it was compared with the merge screen's overturn rate,
+which says nothing about a resolver action. Kept so an
+existing setting is still recognised. See
+`resolve_auto_apply_proposals_max_overturn_rate`.
 
 ### `resolve_auto_apply_proposals_enabled`
 
@@ -1085,10 +1080,56 @@ Clamped to ``[0.0, 1.0]`` -- this is a rate, not a count.
 the attribution-threshold drafter that the nightly
 ``auto_apply_proposals`` phase runs. Needs ``librarian.signal_mining.enabled``
 on as well (signal mining stays the master switch); with either off, neither
-drafter runs and no ledger is written. Env
+drafter runs, and the only write is the withdrawal of pending proposals
+drafted under an old evidence rule. Env
 ``ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.auto_apply_proposals.enabled`` >
 default ``False``.
+
+### `resolve_auto_apply_proposals_evidence_days`
+
+- **YAML path:** `librarian.auto_apply_proposals.evidence_days`
+- **Environment variable:** `ATHENAEUM_AUTO_APPLY_PROPOSALS_EVIDENCE_DAYS`
+- **CLI flag:** —
+- **Default:** `90`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.auto_apply_proposals.evidence_days`` (default 90).
+
+Only a resolver action's verdicts sampled in this many past days are
+evidence for a proposal. Env
+``ATHENAEUM_AUTO_APPLY_PROPOSALS_EVIDENCE_DAYS`` > yaml > default. A value
+that is not a positive integer is ignored.
+
+### `resolve_auto_apply_proposals_max_overturn_rate`
+
+- **YAML path:** `librarian.auto_apply_proposals.max_overturn_rate`
+- **Environment variable:** `ATHENAEUM_AUTO_APPLY_PROPOSALS_MAX_OVERTURN_RATE`
+- **CLI flag:** —
+- **Default:** `0.05`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.auto_apply_proposals.max_overturn_rate`` (default 0.05).
+
+The highest share of a resolver action's reviewed verdicts that may be
+overturned for a proposal to lower that action's auto-apply floor. Env
+``ATHENAEUM_AUTO_APPLY_PROPOSALS_MAX_OVERTURN_RATE`` > yaml > default.
+Clamped to ``[0.0, 1.0]``.
+
+### `resolve_auto_apply_proposals_min_reviewed`
+
+- **YAML path:** `librarian.auto_apply_proposals.min_reviewed`
+- **Environment variable:** `ATHENAEUM_AUTO_APPLY_PROPOSALS_MIN_REVIEWED`
+- **CLI flag:** —
+- **Default:** `20`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.auto_apply_proposals.min_reviewed`` (default 20).
+
+How many of a resolver action's verdicts from the evidence period must be
+reviewed before a proposal is drafted for it. Env
+``ATHENAEUM_AUTO_APPLY_PROPOSALS_MIN_REVIEWED`` > yaml > default. A value
+that is not a positive integer is ignored.
 
 ### `resolve_auto_apply_proposals_widen_step`
 
@@ -1103,12 +1144,10 @@ default ``False``.
  (Plan step 6): how far a single
 auto-apply-threshold proposal widens (LOWERS) the resolver action's
 current `athenaeum.resolutions.resolve_auto_apply_threshold_for`
-floor when `resolve_auto_apply_proposals_disagreement_trigger`'s
-rate is crossed. Deliberately small and additive, never multiplicative:
-a single approved proposal moves the floor one conservative step, not
-all the way to the disagreement rate itself -- the next detection pass
-proposes the next step if the signal persists. Clamped to ``[0.0,
-1.0]``.
+floor. Deliberately small and additive, never multiplicative: a single
+approved proposal moves the floor one conservative step, and the next
+detection pass proposes the next step if the evidence still supports it.
+Clamped to ``[0.0, 1.0]``.
 
 ### `resolve_auto_supersession_enabled`
 

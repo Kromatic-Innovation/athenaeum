@@ -52,9 +52,9 @@ def _seed_approved_ledger_override(
     approved_at: datetime,
     drafted_at: datetime | None = None,
 ) -> str:
-    """Write a proposal + approve record directly (bypassing the T1
-    disagreement-rate drafter, which this module's tests don't need) so the
-    approve record's ``created_at`` can be pinned to an exact instant.
+    """Write a proposal + approve record directly (bypassing the drafter,
+    which this module's tests don't need) so the approve record's
+    ``created_at`` can be pinned to an exact instant.
     """
     item_id = proposal_item_id(action, current, proposed)
     draft = AutoApplyThresholdProposalDraft(
@@ -64,11 +64,13 @@ def _seed_approved_ledger_override(
         current_threshold=current,
         proposed_threshold=proposed,
         step=round(current - proposed, 6),
-        disagreement_rate_value=0.5,
-        trigger=0.2,
-        sampled=10,
-        reviewed=10,
-        overturned=5,
+        overturn_rate_value=0.0,
+        max_overturn_rate=0.05,
+        sampled=20,
+        reviewed=20,
+        overturned=0,
+        evidence_days=90,
+        evidence_since="2026-01-01T00:00:00Z",
     )
     ledger_path = default_auto_apply_proposals_ledger_path(store)
     ledger_path.parent.mkdir(parents=True, exist_ok=True)

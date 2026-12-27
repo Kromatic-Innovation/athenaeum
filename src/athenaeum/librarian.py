@@ -10443,6 +10443,21 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         )
 
 
+def _withdraw_old_auto_apply_proposals(ctx: RunContext) -> None:
+    """Withdraw pending proposals drafted under the old evidence rule."""
+    try:
+        from athenaeum.auto_apply_proposals import withdraw_old_rule_proposals
+        from athenaeum.store_decisions import open_store_scope
+
+        proposals_wiki = _wiki_res(ctx)
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            withdraw_old_rule_proposals(
+                proposals_wiki.store, location=proposals_wiki.location, now=ctx.now
+            )
+    except Exception:
+        log.exception("auto-apply-proposals withdrawal failed; continuing run")
+
+
 def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     """Auto-apply-threshold widen proposal drafting (issue athenaeum#2018,
     athenaeum#719 Plan step 6), threaded through the self-tuning loop's ONE
@@ -10467,12 +10482,15 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     covered automatically the next time this phase runs, with no second
     edit required here.
 
+    **Withdrawal ignores the switches** (athenaeum#4376): pending proposals
+    drafted under the old evidence rule are withdrawn even with drafting off or
+    the run's deadline passed; only a dry run (``ctx.dry_run``) skips it.
+
     **Ordering: must run AFTER `_run_audit_nightly_drain_phase`** (and, by
     virtue of this phase's call position in ``run()``, after
     `_run_signal_mining_phase`/`_run_tier_movement_proposals_phase` too):
-    this rail reads the tier audit-sampling/calibration ledgers
-    (:func:`athenaeum.calibration.calibration_summary`, consumed via
-    :func:`athenaeum.auto_apply_proposals.disagreement_rate`) that the
+    this rail reads the calibration ledger (via
+    :func:`athenaeum.auto_apply_proposals.resolver_action_outcomes`), which the
     nightly drain's own audit sampling may have just written this same run.
 
     **Dry-run**: identical precedence to the two phases above (``ctx.dry_run``
@@ -10481,24 +10499,28 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     Deterministic -- no LLM, no client -- same as the two phases above.
 
     **A second drafter, same phase, same gate** (issue athenaeum#2219,
-    design §8.3): right after the merge-dedupe widen pass above,
+    design §8.3): right after the resolver-action widen pass above,
     :func:`athenaeum.auto_apply_proposals.run_attribution_threshold_proposal_detection`
     runs over :data:`athenaeum.pii_attribution.QUESTION_CLASSES` -- the
     seam's OWN question-class vocabulary, not a hand-written list, so a
     newly-added class is covered automatically the next time this phase
-    runs, mirroring the merge-dedupe pass's own "no second edit required
+    runs, mirroring the resolver-action pass's own "no second edit required
     here" design intent. No new config knob and no new gate: it shares
     ``resolve_signal_mining_enabled`` and the SAME dry-run precedence, and
     runs at the SAME call position, which already satisfies the "must run
     AFTER `_run_audit_nightly_drain_phase`" ordering constraint this rail
-    needs for the identical reason the merge-dedupe one does (both read
-    :func:`athenaeum.calibration.calibration_summary`, which the nightly
+    needs for the same reason the resolver-action one does (both read
+    the calibration ledger, which the nightly
     drain's audit sampling may have just written this same run). A SEPARATE
     ``try``/``except`` so a failure in one drafter never suppresses the
     other's result. Safe to run unconditionally once the master key is on:
     a draft changes no threshold until a human approves it (issue
     athenaeum#2219 AC5).
     """
+    # athenaeum#4376: before the gates below, so old-rule proposals leave the
+    # queue whether or not anything still drafts them.
+    if not ctx.dry_run:
+        _withdraw_old_auto_apply_proposals(ctx)
     if not resolve_signal_mining_enabled(ctx.config):
         return
     # athenaeum#3647: this phase has its own switch on top of the master one.

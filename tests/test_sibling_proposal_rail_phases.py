@@ -37,11 +37,17 @@ from typing import Any
 import pytest
 
 from athenaeum.auto_apply_proposals import (
+    RESOLVER_ACTION_TIER_NAME,
     AutoApplyProposalRunSummary,
     default_auto_apply_proposals_ledger_path,
     read_auto_apply_proposals_ledger,
 )
-from athenaeum.calibration import read_calibration_ledger, record_audit_review, sample_tier_decision
+from athenaeum.calibration import (
+    default_calibration_ledger_path,
+    read_calibration_ledger,
+    record_audit_review,
+    sample_tier_decision,
+)
 from athenaeum.librarian import (
     RunContext,
     _run_auto_apply_proposals_phase,
@@ -131,42 +137,36 @@ def _master_config(
         section["dry_run"] = dry_run
     librarian_cfg: dict = {
         "signal_mining": section,
-        "auto_apply_proposals": {"enabled": True},
+        "auto_apply_proposals": {"enabled": True, "min_reviewed": 1},
     }
     if extra:
         librarian_cfg.update(extra)
     return {"librarian": librarian_cfg}
 
 
-def _sample_and_review(store: Any, *, proposal_id: str, human_verdict: str) -> None:
-    sample_tier_decision(
-        store,
-        tier="T1",
-        verdict="reject",
-        proposal_id=proposal_id,
-        reason="test",
-        config=_FULL_SAMPLE_CONFIG,
-    )
-    audit_id = next(
-        r["id"]
-        for r in read_calibration_ledger(store)
-        if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
-    )
-    record_audit_review(store, audit_id=audit_id, human_verdict=human_verdict)
+def _seed_resolver_outcomes(store: Any) -> None:
+    """One confirmed resolver-action audit row for every resolver action."""
+    path = default_calibration_ledger_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for action in DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION:
+        row = {
+            "kind": "audit",
+            "id": action,
+            "created_at": _NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tier": RESOLVER_ACTION_TIER_NAME,
+            "verdict": action,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+        record_audit_review(store, audit_id=action, human_verdict=action)
 
 
-def _seed_t1_disagreement(store: Any, *, overturned: int, confirmed: int) -> None:
-    """Sample + review N T1-reject audits so
-    ``auto_apply_proposals.disagreement_rate`` reports a real, non-trivial
-    rate -- same pattern as ``tests/test_auto_apply_proposals.py``'s own
-    helper, copied (not imported) per this file's docstring."""
-    idx = 0
-    for _ in range(overturned):
-        idx += 1
-        _sample_and_review(store, proposal_id=f"prop-{idx}", human_verdict="approve")
-    for _ in range(confirmed):
-        idx += 1
-        _sample_and_review(store, proposal_id=f"prop-{idx}", human_verdict="reject")
+def _append_old_proposal(store: Any) -> None:
+    """A pending proposal as written before athenaeum#4376."""
+    path = default_auto_apply_proposals_ledger_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"kind": "proposal", "id": "old", "action": "forget_a", "tier": "T1"}
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
 
 
 def _usage(id_: str = "low-value", *, pushed: int = 10, referenced: int = 0) -> ClaimUsage:
@@ -334,7 +334,7 @@ class TestAutoApplyPhaseDryRun:
     ) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=_master_config(enabled=True))
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)  # 75% disagreement
+        _seed_resolver_outcomes(store)
 
         _run_auto_apply_proposals_phase(ctx)
 
@@ -351,7 +351,7 @@ class TestAutoApplyPhaseDryRun:
             wiki_root=wiki_root,
             config=_master_config(enabled=True, dry_run=False),
         )
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)  # 75% disagreement
+        _seed_resolver_outcomes(store)
 
         _run_auto_apply_proposals_phase(ctx)
 
@@ -372,12 +372,53 @@ class TestAutoApplyPhaseDryRun:
             config=_master_config(enabled=True, dry_run=False),
             dry_run=True,
         )
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_resolver_outcomes(store)
 
         _run_auto_apply_proposals_phase(ctx)
 
         assert ctx.auto_apply_proposals_summary["dry_run"] is True
         assert read_auto_apply_proposals_ledger(store) == []
+
+
+class TestAutoApplyPhaseWithdrawal:
+    """athenaeum#4376: old-rule proposals are withdrawn by the next run."""
+
+    @pytest.mark.parametrize(
+        "switches",
+        [
+            {},
+            {"signal_mining": {"enabled": True, "dry_run": False}},
+            {
+                "signal_mining": {"enabled": True, "dry_run": False},
+                "auto_apply_proposals": {"enabled": True},
+            },
+        ],
+    )
+    def test_withdrawn_whether_or_not_drafting_is_on(
+        self, tmp_path: Path, store, switches: dict
+    ) -> None:
+        _append_old_proposal(store)
+        ctx = _make_ctx(tmp_path, config={"librarian": switches})
+        _run_auto_apply_proposals_phase(ctx)
+        assert [r["kind"] for r in read_auto_apply_proposals_ledger(store)] == [
+            "proposal",
+            "withdraw",
+        ]
+
+    def test_withdrawn_when_the_deadline_has_passed(self, tmp_path: Path, store) -> None:
+        _append_old_proposal(store)
+        ctx = _make_ctx(tmp_path, config=_master_config(enabled=True, dry_run=False))
+        ctx.deadline_tripped = True
+        _run_auto_apply_proposals_phase(ctx)
+        assert len(read_auto_apply_proposals_ledger(store)) == 2
+
+    def test_a_dry_run_writes_nothing(self, tmp_path: Path, store) -> None:
+        _append_old_proposal(store)
+        ctx = _make_ctx(
+            tmp_path, config=_master_config(enabled=True, dry_run=False), dry_run=True
+        )
+        _run_auto_apply_proposals_phase(ctx)
+        assert len(read_auto_apply_proposals_ledger(store)) == 1
 
 
 class TestAutoApplyPhaseActionListDerivation:
@@ -731,7 +772,7 @@ class TestAutoApplyOwnSwitch:
         config = _master_config(enabled=True, dry_run=False)
         config["librarian"]["auto_apply_proposals"] = {"enabled": False}
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_resolver_outcomes(store)
 
         _run_auto_apply_proposals_phase(ctx)
 
@@ -757,7 +798,7 @@ class TestAutoApplyOwnSwitch:
             }
         }
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_resolver_outcomes(store)
 
         _run_auto_apply_proposals_phase(ctx)
 

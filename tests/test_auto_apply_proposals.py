@@ -4,7 +4,8 @@ athenaeum#719 Plan step 6)."""
 
 from __future__ import annotations
 
-from datetime import datetime
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +13,15 @@ import pytest
 
 from athenaeum.auto_apply_proposals import (
     AUTO_APPLY_PROPOSALS_LEDGER_FILENAME,
+    RESOLVER_ACTION_TIER_NAME,
     approve_auto_apply_threshold_proposal,
     attribution_overturn_rate,
     default_auto_apply_proposals_ledger_path,
-    disagreement_rate,
     draft_attribution_threshold_proposal,
     draft_auto_apply_threshold_proposal,
     list_pending_auto_apply_threshold_proposals,
     proposal_item_id,
+    read_auto_apply_proposals_ledger,
     reject_auto_apply_threshold_proposal,
     run_attribution_threshold_proposal_detection,
     run_auto_apply_proposal_detection,
@@ -27,11 +29,16 @@ from athenaeum.auto_apply_proposals import (
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
+    default_calibration_ledger_path,
     read_calibration_ledger,
+    record_audit_not_applicable,
     record_audit_review,
     sample_tier_decision,
 )
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.resolutions import (
+    _VALID_ACTIONS,
+    CLAIM_REMOVING_ACTIONS,
     DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION,
     auto_apply_threshold_ledger_override_for,
     resolve_auto_apply_threshold_for,
@@ -75,72 +82,269 @@ def _seed_t1_disagreement(store: Any, *, overturned: int, confirmed: int) -> Non
         _sample_and_review(store, proposal_id=f"prop-{idx}", human_verdict="reject")
 
 
-class TestDisagreementRate:
-    def test_none_when_nothing_reviewed(self, store) -> None:
-        assert disagreement_rate(store) is None
+def _seed_action(
+    store: Any,
+    action: str,
+    *,
+    confirmed: int,
+    overturned: int = 0,
+    days_ago: int = 1,
+    batch: str = "a",
+) -> list[str]:
+    """Write reviewed resolver-action audit rows, sampled *days_ago* days ago."""
+    path = default_calibration_ledger_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sampled_at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    ids = []
+    for index in range(confirmed + overturned):
+        audit_id = f"{action}-{batch}-{index}"
+        row = {
+            "kind": "audit",
+            "id": audit_id,
+            "created_at": sampled_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tier": RESOLVER_ACTION_TIER_NAME,
+            "verdict": action,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+        record_audit_review(
+            store,
+            audit_id=audit_id,
+            human_verdict=action if index < confirmed else "retain_both_with_context",
+        )
+        ids.append(audit_id)
+    return ids
 
-    def test_computed_rate(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
-        assert disagreement_rate(store) == pytest.approx(0.75)
+
+def _config(**knobs: Any) -> dict[str, Any]:
+    return {"librarian": {"auto_apply_proposals": {"min_reviewed": 4, **knobs}}}
 
 
-class TestDraftAutoApplyThresholdProposal:
-    def test_below_trigger_drafts_nothing(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=1, confirmed=9)  # 10% disagreement
+def _append_old_proposal(
+    store: Any, action: str, *, current: float, proposed: float, **extra: Any
+) -> str:
+    """A proposal record as written before athenaeum#4376 (no evidence_rule)."""
+    path = default_auto_apply_proposals_ledger_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    item_id = proposal_item_id(action, current, proposed)
+    record = {
+        "v": 1,
+        "kind": "proposal",
+        "id": item_id,
+        "created_at": "2026-01-01T00:00:00Z",
+        "action": action,
+        "tier": "T1",
+        "current_threshold": current,
+        "proposed_threshold": proposed,
+        "disagreement_rate": 0.5,
+        "reviewed": 10,
+        "overturned": 5,
+        **extra,
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+    return item_id
+
+
+class TestEvidenceRule:
+    def test_merge_screen_evidence_proposes_nothing_for_any_action(self, store) -> None:
+        _seed_t1_disagreement(store, overturned=30, confirmed=0)
+        summary = run_auto_apply_proposal_detection(
+            sorted(_VALID_ACTIONS), store=store, config=_config()
+        )
+        assert summary.drafts == []
+        assert list_pending_auto_apply_threshold_proposals(store) == []
+
+    def test_a_merge_screen_row_naming_an_action_is_not_evidence_about_it(
+        self, store
+    ) -> None:
+        _seed_action(store, "forget_a", confirmed=10)
+        assert draft_auto_apply_threshold_proposal("forget_a", store=store, config=_config())
+        path = default_calibration_ledger_path(store)
+        path.write_text(
+            path.read_text().replace(f'"tier": "{RESOLVER_ACTION_TIER_NAME}"', '"tier": "T1"')
+        )
+        draft = draft_auto_apply_threshold_proposal("forget_a", store=store, config=_config())
+        assert draft is None
+
+    def test_only_the_reviewed_action_is_proposed(self, store) -> None:
+        _seed_action(store, "keep_a", confirmed=10)
+        summary = run_auto_apply_proposal_detection(
+            sorted(DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION), store=store, config=_config()
+        )
+        assert [d.action for d in summary.drafts] == ["keep_a"]
+        draft = summary.drafts[0]
+        assert (draft.reviewed, draft.overturned, draft.sampled) == (10, 0, 10)
+        assert draft.proposed_threshold == pytest.approx(0.85)
+
+    @pytest.mark.parametrize(("overturned", "drafted"), [(1, True), (2, False)])
+    def test_overturned_share_must_not_exceed_the_maximum(
+        self, store, overturned: int, drafted: bool
+    ) -> None:
+        _seed_action(store, "keep_a", confirmed=20 - overturned, overturned=overturned)
+        draft = draft_auto_apply_threshold_proposal("keep_a", store=store)
+        assert (draft is not None) is drafted
+
+    def test_minimum_reviewed_defaults_to_twenty_and_is_configurable(self, store) -> None:
+        _seed_action(store, "keep_a", confirmed=19)
+        assert draft_auto_apply_threshold_proposal("keep_a", store=store) is None
+        assert (
+            draft_auto_apply_threshold_proposal(
+                "keep_a", store=store, config=_config(min_reviewed=19)
+            )
+            is not None
+        )
+        _seed_action(store, "keep_a", confirmed=1, batch="b")
+        assert draft_auto_apply_threshold_proposal("keep_a", store=store) is not None
+
+    def test_verdicts_older_than_the_period_do_not_count(self, store) -> None:
+        _seed_action(store, "keep_a", confirmed=25, days_ago=91)
+        assert draft_auto_apply_threshold_proposal("keep_a", store=store) is None
+        longer = _config(evidence_days=120)
+        assert (
+            draft_auto_apply_threshold_proposal("keep_a", store=store, config=longer)
+            is not None
+        )
+
+    def test_not_applicable_reviews_do_not_count(self, store) -> None:
+        _seed_action(store, "keep_a", confirmed=3)
+        path = default_calibration_ledger_path(store)
+        row = json.loads(path.read_text().splitlines()[0])
+        row["id"] = "moot"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+        record_audit_not_applicable(store, audit_id="moot", note="source gone")
+        draft = draft_auto_apply_threshold_proposal("keep_a", store=store, config=_config())
+        assert draft is None
+
+    def test_an_action_that_never_auto_applies_drafts_nothing(self, store) -> None:
+        _seed_action(store, "propose_merge", confirmed=10)
         draft = draft_auto_apply_threshold_proposal(
-            "not_a_conflict",
-            store=store,
-            config={"librarian": {"auto_apply_proposals": {"disagreement_trigger": 0.2}}},
+            "propose_merge", store=store, config=_config()
         )
         assert draft is None
 
-    def test_at_or_above_trigger_drafts_a_strictly_wider_value(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)  # 75% disagreement
-        current = DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION["not_a_conflict"]
+    def test_step_is_clamped_at_zero(self, store) -> None:
+        _seed_action(store, "not_a_conflict", confirmed=10)
         draft = draft_auto_apply_threshold_proposal(
-            "not_a_conflict",
-            store=store,
-            config={
-            "librarian": {
-                "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
-                    "widen_step": 0.05,
-                }
-            }
-        },
-        )
-        assert draft is not None
-        assert draft.current_threshold == pytest.approx(current)
-        assert draft.proposed_threshold < draft.current_threshold
-        assert draft.proposed_threshold == pytest.approx(current - 0.05)
-
-    def test_never_auto_apply_action_drafts_nothing(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
-        draft = draft_auto_apply_threshold_proposal(
-            "propose_merge",
-            store=store,
-            config={"librarian": {"auto_apply_proposals": {"disagreement_trigger": 0.2}}},
-        )
-        assert draft is None  # propose_merge never auto-applies -- nothing to widen
-
-    def test_floor_clamped_at_zero_never_narrows(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
-        # A step bigger than the current threshold would clamp to 0.0 --
-        # still strictly wider, so it still drafts.
-        draft = draft_auto_apply_threshold_proposal(
-            "not_a_conflict",
-            store=store,
-            config={
-            "librarian": {
-                "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
-                    "widen_step": 5.0,
-                }
-            }
-        },
+            "not_a_conflict", store=store, config=_config(widen_step=5.0)
         )
         assert draft is not None
         assert draft.proposed_threshold == 0.0
+
+    def test_every_resolver_action_is_classified(self) -> None:
+        # A new resolver action fails here until it is put on one side.
+        keeps_both_claims = {
+            "attribute_both",
+            "merge",
+            "not_a_conflict",
+            "propose_merge",
+            "retain_both_with_context",
+            "scope_a",
+            "scope_b",
+        }
+        assert CLAIM_REMOVING_ACTIONS.isdisjoint(keeps_both_claims)
+        assert CLAIM_REMOVING_ACTIONS | keeps_both_claims == _VALID_ACTIONS
+
+    @pytest.mark.parametrize(
+        ("action", "removes"), [("forget_a", True), ("not_a_conflict", False)]
+    )
+    def test_text_names_action_counts_and_period(
+        self, store, action: str, removes: bool
+    ) -> None:
+        _seed_action(store, action, confirmed=39, overturned=1)
+        run_auto_apply_proposal_detection([action], store=store, config=_config())
+        (item,) = [
+            d for d in list_pending_decisions(store) if d["type"] == "auto-apply-threshold"
+        ]
+        summary = item["summary"]
+        assert f'"{action}" verdicts from the last 90 days (since 2' in summary
+        assert "checked 40 and overturned 1 (2%)" in summary
+        assert ("removes, replaces or deprecates a claim" in summary) is removes
+        assert item["payload"]["evidence_days"] == 90
+
+
+class TestWithdrawal:
+    def test_next_run_withdraws_once_and_the_item_leaves_the_queue(self, store) -> None:
+        old = _append_old_proposal(store, "forget_a", current=0.95, proposed=0.9)
+        assert [d["id"] for d in list_pending_decisions(store)] == [old]
+
+        first = run_auto_apply_proposal_detection(["forget_a"], store=store)
+        second = run_auto_apply_proposal_detection(["forget_a"], store=store)
+
+        assert (first.withdrawn, second.withdrawn) == ([old], [])
+        kinds = [r["kind"] for r in read_auto_apply_proposals_ledger(store)]
+        assert kinds == ["proposal", "withdraw"]
+        assert list_pending_auto_apply_threshold_proposals(store) == []
+        assert list_pending_decisions(store) == []
+
+    def test_dry_run_lists_but_writes_nothing(self, store) -> None:
+        old = _append_old_proposal(store, "forget_a", current=0.95, proposed=0.9)
+        summary = run_auto_apply_proposal_detection([], store=store, dry_run=True)
+        assert summary.withdrawn == [old]
+        assert len(read_auto_apply_proposals_ledger(store)) == 1
+
+    def test_approved_rejected_and_attribution_proposals_are_left_alone(
+        self, store
+    ) -> None:
+        approved = _append_old_proposal(store, "keep_a", current=0.9, proposed=0.85)
+        approve_auto_apply_threshold_proposal(store, proposal_id=approved)
+        rejected = _append_old_proposal(store, "keep_b", current=0.9, proposed=0.85)
+        reject_auto_apply_threshold_proposal(store, proposal_id=rejected)
+        action = attribution_threshold_action_id("held-elsewhere")
+        attribution = _append_old_proposal(store, action, current=0.9, proposed=0.85)
+        before = read_auto_apply_proposals_ledger(store)
+
+        summary = run_auto_apply_proposal_detection(["keep_a"], store=store)
+
+        assert summary.withdrawn == []
+        assert read_auto_apply_proposals_ledger(store) == before
+        pending = list_pending_auto_apply_threshold_proposals(store)
+        assert [r["id"] for r in pending] == [attribution]
+        assert auto_apply_threshold_ledger_override_for("keep_a", store=store) == 0.85
+
+    @pytest.mark.parametrize(
+        "resolve",
+        [approve_auto_apply_threshold_proposal, reject_auto_apply_threshold_proposal],
+    )
+    def test_a_withdrawn_proposal_cannot_be_resolved(self, store, resolve) -> None:
+        old = _append_old_proposal(store, "forget_a", current=0.95, proposed=0.9)
+        run_auto_apply_proposal_detection([], store=store)
+        with pytest.raises(ValueError, match="already resolved .withdrawn."):
+            resolve(store, proposal_id=old)
+        assert auto_apply_threshold_ledger_override_for("forget_a", store=store) is None
+
+    def test_a_withdrawn_proposal_does_not_suppress_the_same_numbers(self, store) -> None:
+        old = _append_old_proposal(store, "keep_a", current=0.9, proposed=0.85)
+        _seed_action(store, "keep_a", confirmed=10)
+        summary = run_auto_apply_proposal_detection(
+            ["keep_a"], store=store, config=_config()
+        )
+        assert summary.withdrawn == [old]
+        (pending,) = list_pending_auto_apply_threshold_proposals(store)
+        assert pending["proposed_threshold"] == 0.85
+        assert pending["id"] != old
+
+        again = run_auto_apply_proposal_detection(["keep_a"], store=store, config=_config())
+        assert (again.withdrawn, again.proposed, again.skipped_pending) == ([], 0, 1)
+
+
+class TestRunAutoApplyProposalDetection:
+    def test_a_rejected_value_stays_out_and_a_different_one_is_drafted(self, store) -> None:
+        _seed_action(store, "not_a_conflict", confirmed=10)
+        run_auto_apply_proposal_detection(["not_a_conflict"], store=store, config=_config())
+        (pending,) = list_pending_auto_apply_threshold_proposals(store)
+        reject_auto_apply_threshold_proposal(store, proposal_id=pending["id"])
+
+        same = run_auto_apply_proposal_detection(
+            ["not_a_conflict"], store=store, config=_config()
+        )
+        other = run_auto_apply_proposal_detection(
+            ["not_a_conflict"], store=store, config=_config(widen_step=0.10)
+        )
+
+        assert (same.proposed, same.skipped_suppressed) == (0, 1)
+        assert other.proposed == 1
 
 
 class TestProposalItemId:
@@ -150,68 +354,16 @@ class TestProposalItemId:
         assert id_a != id_b
 
 
-class TestRunAutoApplyProposalDetection:
-    def test_idempotent_pending(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
-        config = {
-            "librarian": {
-                "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
-                    "widen_step": 0.05,
-                }
-            }
-        }
-        first = run_auto_apply_proposal_detection(
-            ["not_a_conflict"], store=store, config=config
-        )
-        assert first.proposed == 1
-        second = run_auto_apply_proposal_detection(
-            ["not_a_conflict"], store=store, config=config
-        )
-        assert second.proposed == 0
-        assert second.skipped_pending == 1
-
-    def test_rejected_specific_value_does_not_suppress_a_different_value(
-        self, store
-    ) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
-        config_a = {
-            "librarian": {
-                "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
-                    "widen_step": 0.05,
-                }
-            }
-        }
-        run_auto_apply_proposal_detection(["not_a_conflict"], store=store, config=config_a)
-        pending = list_pending_auto_apply_threshold_proposals(store)
-        assert len(pending) == 1
-        reject_auto_apply_threshold_proposal(store, proposal_id=pending[0]["id"])
-
-        config_b = {
-            "librarian": {
-                "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
-                    "widen_step": 0.10,  # different step
-                }
-            }
-        }
-        again = run_auto_apply_proposal_detection(
-            ["not_a_conflict"], store=store, config=config_b
-        )
-        assert again.proposed == 1  # fresh id, not suppressed by the earlier rejection
-
-
 class TestApproveWidensConfigOnlyNeverBypassesInFlight:
     """AC: approving an auto-apply-threshold proposal only widens config,
     never bypasses in-flight decisions."""
 
     def test_approve_widens_the_resolved_threshold(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -231,11 +383,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         """A pre-athenaeum#2018 call site that never passes wiki_root sees
         zero behavior change -- the ledger override layer is a pure no-op
         for it."""
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -248,11 +400,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         assert unaffected == DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION["not_a_conflict"]
 
     def test_explicit_operator_config_still_wins_over_ledger_override(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -283,11 +435,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         ``ATHENAEUM_RESOLVE_AUTO_APPLY_THRESHOLD``) only ever applies to
         ``keep_a``/``keep_b`` — see ``_LEGACY_SCALAR_FALLBACK_ACTIONS``.
         """
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "keep_a", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             },
@@ -319,11 +471,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         before_questions = pending_questions.read_bytes()
         before_merges = pending_merges.read_bytes()
 
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -340,11 +492,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
             approve_auto_apply_threshold_proposal(store, proposal_id="nope")
 
     def test_approve_already_resolved_raises(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -359,11 +511,11 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
 
 class TestLedgerOverrideResolver:
     def test_most_recent_approved_wins(self, store) -> None:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
                 "auto_apply_proposals": {
-                    "disagreement_trigger": 0.2,
+                    "min_reviewed": 4,
                     "widen_step": 0.05,
                 }
             }
@@ -402,10 +554,10 @@ class TestAsOfCutoff:
     """
 
     def _approve(self, store, *, approved_at: datetime) -> float:
-        _seed_t1_disagreement(store, overturned=3, confirmed=1)
+        _seed_action(store, "not_a_conflict", confirmed=4)
         config = {
             "librarian": {
-                "auto_apply_proposals": {"disagreement_trigger": 0.2, "widen_step": 0.05}
+                "auto_apply_proposals": {"min_reviewed": 4, "widen_step": 0.05}
             }
         }
         run_auto_apply_proposal_detection(["not_a_conflict"], store=store, config=config)
