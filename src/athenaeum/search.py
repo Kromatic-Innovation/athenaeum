@@ -87,6 +87,7 @@ from athenaeum.models import (
     parse_access,
     parse_deprecated,
     parse_frontmatter,
+    refuse_folder_as_store,
     resolve_page_type,
     underscore_segment_excluded,
     valid_until_expired,
@@ -4426,6 +4427,7 @@ def build_fts5_index(
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
     """
+    refuse_folder_as_store("build_fts5_index", store)
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
@@ -4481,6 +4483,7 @@ def build_vector_index(
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
     """
+    refuse_folder_as_store("build_vector_index", store)
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
