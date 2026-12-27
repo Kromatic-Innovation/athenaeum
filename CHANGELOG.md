@@ -88,6 +88,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The triage ledger records each row's item kind, answer class and researcher version, keeps a researcher's decline so the same unchanged item is not researched again, asks again when the item, a page it rests on or the version changes, and lists pages and reads the ledger a fixed number of times per pass (athenaeum#4353).
 - Docs: `SECURITY.md` says which access decisions are written as a row before data returns, and that the local owner's own reads are counted and written later (athenaeum#4336).
 
 ### Fixed

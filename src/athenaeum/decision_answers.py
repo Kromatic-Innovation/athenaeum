@@ -94,7 +94,10 @@ from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
+    MERGE_VERDICTS,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
+    is_coordinate_dismissal,
+    read_merge_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -2021,11 +2024,8 @@ def _apply_merge_answer(
     )
     from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 
-    decision = answer.verdict.strip().lower()
-    accept_loss = decision == ACCEPT_LOSS_VERDICT  # athenaeum#4152
-    if accept_loss:
-        decision = "approve"
-    if decision not in ("approve", "reject", "attach-as-subpage", "already-merged"):
+    decision, accept_loss = read_merge_verdict(answer.verdict)
+    if decision not in MERGE_VERDICTS:
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -3169,6 +3169,7 @@ def _find_page_path_by_id(
     page_id: str,
     *,
     location: str | None = None,
+    names: list[str] | None = None,
 ) -> Path | None:
     """Reverse-lookup a comparator page id to its file under the wiki of *store*.
 
@@ -3187,6 +3188,10 @@ def _find_page_path_by_id(
     first place. Returns ``None`` (never raises) when nothing matches — a
     resolution miss is a refusal for the caller to report, not a crash; a *store*
     argument that names no wiki is a miss too.
+
+    A caller looking up many ids passes one list as *names*: the first call
+    fills it with the wiki's listing (hidden files included) and later calls
+    reuse it (athenaeum#4353).
     """
     from athenaeum.verdicts import page_id_for_path
 
@@ -3196,8 +3201,11 @@ def _find_page_path_by_id(
         # an unusable store argument names no wiki to search
         log.debug("decision_answers: page lookup skipped (%s)", exc)
         return None
-    listed = storage.dir_view(wiki_dir).pages.list(hidden=True)
-    for candidate in sorted(wiki_dir / m.key.name for m in listed):
+    names = [] if names is None else names
+    if not names:
+        listed = storage.dir_view(wiki_dir).pages.list(hidden=True)
+        names.extend(m.key.name for m in listed)
+    for candidate in sorted(wiki_dir / name for name in names):
         if candidate.name.startswith("_"):
             continue
         if page_id_for_path(candidate) == page_id:
@@ -3462,11 +3470,6 @@ def _older_scope_value(
     if rec_a and rec_b and rec_a != rec_b:
         return existing_a if rec_a < rec_b else existing_b
     return existing_a if id_a <= id_b else existing_b
-
-
-def is_coordinate_dismissal(verdict: str) -> bool:
-    """Whether a ``coordinate`` *verdict* is the reserved dismissal (athenaeum#3560)."""
-    return verdict.strip().lower() == DISMISS_VERDICT
 
 
 def validate_coordinate_answer(
