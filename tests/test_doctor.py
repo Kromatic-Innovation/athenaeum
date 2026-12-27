@@ -254,6 +254,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "raw_values_in_history",
         "quarantined_journals",
         "deferred_journals",
+        "wiki_folder",
         "storage_layout",
         "access_log",
         "access_ledgers",
@@ -1504,6 +1505,78 @@ def test_cli_reports_a_store_that_cannot_be_opened(healthy_install: dict, monkey
     assert rc == 1
     assert "[FAIL] knowledge_store" in out
     assert "placement_conflicts" in out and "hooks" in out
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4341: the ``wiki_folder`` row fails when `athenaeum run` would refuse
+# a ``wiki/`` that is a link.
+# ---------------------------------------------------------------------------
+
+
+def _doctor_cli(
+    install: dict, monkeypatch: pytest.MonkeyPatch, root: Path | None = None
+) -> tuple[int, str]:
+    from athenaeum import __version__ as installed_version
+
+    monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
+    return _run_cli(
+        [
+            "doctor",
+            "--path",
+            str(root or install["knowledge_root"]),
+            "--cache-dir",
+            str(install["cache_dir"]),
+            "--claude-config-dir",
+            str(install["claude_dir"]),
+            "--home",
+            str(install["home_dir"]),
+        ]
+    )
+
+
+@pytest.mark.parametrize("target", ["inside", "outside", "missing"])
+@pytest.mark.parametrize("opens", [True, False])
+def test_a_linked_wiki_folder_fails_with_the_message_run_prints(
+    opens: bool,
+    target: str,
+    layout_install: dict,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from athenaeum.cli import main
+
+    root = layout_install["knowledge_root"]
+    wiki = root / "wiki"
+    pages = tmp_path / "pages" if target == "outside" else root / "pages"
+    wiki.rename(pages if target != "missing" else tmp_path / "kept")
+    wiki.symlink_to(pages, target_is_directory=True)
+    if not opens:
+        (root / "athenaeum.yaml").write_text("storage:\n  backend: nonsense\n", encoding="utf-8")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(layout_install["cache_dir"]))
+
+    assert main(["run", "--dry-run", "--knowledge-root", str(root)]) == 1
+    said = capsys.readouterr().err.strip().splitlines()[-1]
+    message = said.removeprefix("error: `run`: ")
+    assert message != said and "is a link to" in message
+
+    rc, out = _doctor_cli(layout_install, monkeypatch)
+    assert rc == 1
+    assert f"[FAIL] wiki_folder: {message}" in out
+    assert f"fix: replace the link {wiki}" in out
+    assert ("[FAIL] knowledge_store" in out) is not opens
+
+
+def test_a_linked_knowledge_root_passes(
+    layout_install: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = tmp_path / "linked-root"
+    link.symlink_to(layout_install["knowledge_root"], target_is_directory=True)
+
+    rc, out = _doctor_cli(layout_install, monkeypatch, root=link)
+
+    assert rc == 0, out
+    assert "[OK] wiki_folder" in out
 
 
 # ---------------------------------------------------------------------------

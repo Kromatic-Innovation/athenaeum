@@ -16,8 +16,9 @@ named in the issue (package version, interpreter version, MCP registration,
 hook presence, LLM key mode, search index, last compile time), plus
 :func:`check_page_relations` (issue athenaeum#2535 AC7: the count of
 one-sided parent/child page relation pairs) and :func:`check_storage_layout`
-(issue athenaeum#3674: a pending ``athenaeum storage migrate``), each in one of
-three states:
+(issue athenaeum#3674: a pending ``athenaeum storage migrate``) and
+:func:`check_wiki_folder` (athenaeum#4341: a ``wiki/`` that is a link), each in one of
+these states:
 
 - ``"ok"`` -- healthy, or (package version only) nothing to report.
 - ``"fail"`` -- broken; ``detail`` says what is wrong and ``fix`` names the
@@ -2691,6 +2692,26 @@ def check_deferred_journals(
     )
 
 
+def check_wiki_folder(folder: Path) -> CheckResult:
+    """FAIL when the store's ``wiki/`` *folder* is a link (athenaeum#4341).
+
+    ``athenaeum run`` and ``athenaeum drain`` refuse one before they write anything, so
+    this row says so with the sentence they print. A knowledge root that is itself a
+    link is accepted.
+    """
+    from athenaeum.layout_migrate import linked_wiki_message
+
+    reason = linked_wiki_message(folder)
+    if reason is None:
+        return CheckResult("wiki_folder", "ok", "wiki/ is not a link")
+    return CheckResult(
+        "wiki_folder",
+        "fail",
+        f"{reason} `athenaeum run` and `athenaeum drain` refuse to start",
+        fix=f"replace the link {folder} with a real folder that holds the pages",
+    )
+
+
 def check_storage_layout(
     store: StorageFacade,
     cache_dir: Path | None = None,
@@ -2909,6 +2930,7 @@ def _checks_without_store(
     claude_config_dir: Path | None,
     home: Path | None,
     cli_parser: Callable[[], Any] | None,
+    wiki_folder: Path,
     project_dir: Path | None = None,
 ) -> list[CheckResult]:
     """What can still be checked when the knowledge store cannot be opened (athenaeum#3919).
@@ -2931,6 +2953,7 @@ def _checks_without_store(
             f"the knowledge store could not be opened, so its checks were skipped: {reason}",
             fix=f"{fix}, then run `athenaeum doctor` again",
         ),
+        check_wiki_folder(wiki_folder),
         check_package_version(),
         check_interpreter_version(),
         mcp_result,
@@ -3224,6 +3247,7 @@ def run_checks(
         _refusable("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
         _refusable("quarantined_journals", lambda: check_quarantined_journals(store)),
         _refusable("deferred_journals", lambda: check_deferred_journals(store)),
+        check_wiki_folder(knowledge_dir / "wiki"),
         _refusable("storage_layout", lambda: check_storage_layout(store, resolved_cache_dir)),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),

@@ -174,6 +174,30 @@ def open_context(store: StorageFacade, cache_dir: Path | None = None) -> Migrate
     )
 
 
+def link_target(folder: Path) -> Path | None:
+    """Where *folder* leads when it is itself a link, else ``None``."""
+    try:
+        probed = storage.local.probe(Path(folder).expanduser())
+    except RuntimeError:  # a link loop, which Python before 3.13 raises on
+        return None
+    return probed.resolved if probed.is_symlink else None
+
+
+def linked_wiki_message(folder: Path) -> str | None:
+    """Why the wiki *folder* is refused when it is a link, else ``None``.
+
+    The refusal ``athenaeum run`` and ``athenaeum drain`` print, and the one
+    ``athenaeum doctor`` reports (athenaeum#4341).
+    """
+    target = link_target(folder)
+    if target is None:
+        return None
+    return (
+        f"{folder} is a link to {target}. A linked wiki folder is not accepted: make it a "
+        "real folder."
+    )
+
+
 def cache_dir_inside_store_message(knowledge_dir: Path) -> str | None:
     """The one-line error when the cache dir lies inside *knowledge_dir*, else ``None``.
 
