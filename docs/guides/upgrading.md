@@ -87,10 +87,14 @@ default `wiki/` as well: `run` and `drain` refuse it when it is a link, with or 
 `--wiki-root`. `run` and `drain` also
 need a surface to sit directly under the knowledge directory.
 
-**If your `storage:` settings are invalid.** Read-only commands, dry runs and the Claude
-Code hooks used to work around them. They now stop: a command exits non-zero with the
-reason, and a hook skips its work and shows one line. `athenaeum doctor` reports the
-problem as a failed `knowledge_store` check.
+**If the store cannot be opened with your `storage:` settings** (for example an unknown
+`storage.backend`, or a `storage.adapters` entry without `backing_store`). Read-only
+commands, dry runs and the Claude Code hooks used to work around such settings. They now
+stop: a command exits non-zero with the reason, and a hook skips its work and shows one
+line. `athenaeum doctor` reports the problem as a failed `knowledge_store` check. An
+invalid setting the store can be opened with does not have this effect: an unknown key
+under `storage.routes` stops `athenaeum run`, its dry run included, but not `recall` or
+`decisions count`, and `athenaeum status` answers with a warning.
 
 **If your cache directory is inside the knowledge directory.** `athenaeum recall` refuses
 it, as `run` and `storage migrate` already did. Move `--cache-dir` or

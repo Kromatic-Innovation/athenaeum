@@ -63,7 +63,10 @@ summary says the session-start hook adds a line to the session's context,
 read by the model, rather than showing a notice (athenaeum#3769); the 0.36.0
 section was revised after its cut so that its summary names
 `athenaeum keys` and `athenaeum access log` among the added commands
-(athenaeum#4061). Earlier release sections are kept as cut.
+(athenaeum#4061); the 0.37.0 section was revised after its cut so that its
+summary names all eight exports whose signatures changed and says which
+`storage:` settings stop a command (athenaeum#4337). Earlier release sections
+are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -103,8 +106,9 @@ It is a MINOR release because it changes public function signatures and
 removes names, and adds commands (`athenaeum access log archive`,
 `athenaeum access log reseal`, `athenaeum schedule install --interval`) and
 settings (`access.drops`, `access_ledgers.*` and four under `librarian`).
-`athenaeum.__all__` does not change, but `athenaeum.run` and
-`athenaeum.rebuild_index`, which are in it, take a store now.
+`athenaeum.__all__` does not change, but the signatures of eight names in it
+do, because they take a store now: `run`, `ingest`, `reindex`, `session_end`,
+`process_one`, `rebuild_index`, `discover_raw_files` and `EntityIndex`.
 
 For most users:
 
@@ -120,8 +124,11 @@ For most users:
 - Breaking for the command line: `--wiki-root` must name the store's `wiki/`
   folder or a declared surface; `run` and `drain` refuse a `wiki/` that is a
   link; `recall` refuses a cache directory inside the knowledge root; and
-  invalid `storage:` settings now stop read-only commands, dry runs and the
-  hooks too, where they used to be bypassed.
+  `storage:` settings the store cannot be opened with now stop read-only
+  commands, dry runs and the hooks too, where they used to be bypassed. Other
+  invalid settings do not: an unknown key under `storage.routes` stops
+  `athenaeum run`, its dry run included, but not `status`, `recall` or
+  `decisions count`.
 - Behaviour changes: a run stopped by its deadline after the compile exits
   `75`, where it used to exit `0`; name-collision and duplicate-page scans run
   after the compile; `status` and `doctor` show the last measured page counts
