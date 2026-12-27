@@ -718,6 +718,16 @@ register_kind("hook_degradation", private=True, relpath="hook_degradation.jsonl"
 register_kind(
     "witness_hook_errors", private=True, relpath="witness_hook_errors.jsonl", apis=("ledger",)
 )
+#: The closed set of ``step`` values in a ``witness_hook_errors`` line (athenaeum#4357):
+#: the part of the witness hook that failed. The writer and the readout both check it.
+WITNESS_HOOK_STEPS: tuple[str, ...] = (
+    "load-config",
+    "import",
+    "record-turn",
+    "periodic-anchor",
+    "session-close",
+    "session-anchor",
+)
 _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("pending_batches", "pending_batches.json"),
     ("decision_notify_state", "decision-notify-state.json"),
@@ -3276,11 +3286,13 @@ def tree_stamp(path: Path | str) -> str:
 
     One directory walk and one stat per file, nothing read. Changes when a file
     is written, added or removed anywhere below *path*, committed or not. The
-    empty string when *path* is not a directory. ``.git`` is not entered.
+    empty string when *path* is not a directory. ``.git`` is not entered. A folder a
+    live store keeps in memory is stamped from its objects and their versions.
     """
     root = str(path)
     if not os.path.isdir(root):
-        return ""
+        facade = sys.modules.get("athenaeum.storage.facade")
+        return "" if facade is None else str(facade._memory_tree_stamp(path))
     digest = hashlib.sha256()
     stack = [root]
     rows: list[str] = []
@@ -3326,12 +3338,22 @@ def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
     with symlinks followed and made absolute, even when it does not exist. With
     *listable*, ``listable`` says whether the directory can be listed. Store locations are
     not refused: only metadata is looked at.
+
+    A path that is not on disk and lies in a store location kept in memory is answered
+    from that location (athenaeum#3221): an object is a file, and the location's root, its
+    namespaces' folders and every folder that leads to an object are directories.
     """
     p = Path(path)
+    resolved = p.resolve()
     try:
         st: os.stat_result | None = os.stat(p)
     except OSError:
         st = None
+    if st is None:
+        facade = sys.modules.get("athenaeum.storage.facade")
+        held = None if facade is None else facade._memory_probe(p, resolved, listable)
+        if held is not None:
+            return held
     can_list: bool | None = None
     if listable:
         try:
@@ -3344,7 +3366,7 @@ def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
         exists=st is not None,
         is_dir=st is not None and stat.S_ISDIR(st.st_mode),
         is_symlink=p.is_symlink(),
-        resolved=p.resolve(),
+        resolved=resolved,
         is_file=st is not None and stat.S_ISREG(st.st_mode),
         size=None if st is None else st.st_size,
         mtime_ns=None if st is None else st.st_mtime_ns,

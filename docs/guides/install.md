@@ -111,6 +111,11 @@ only happens once, the moment the file is first created.
 athenaeum doctor
 ```
 
+With the [Claude Code plugin](../../examples/claude-code-plugin/README.md),
+`doctor` counts the MCP server and the hooks as set up, and warns if you also
+registered them by hand. The plugin has its own compile command,
+`/athenaeum:compile`.
+
 `doctor` is read-only. On a fresh install, steps you have not done yet show
 as `WARN` with `setup pending` and the command that finishes each one; `doctor`
 still exits `0`. Only something present but broken (an unparseable

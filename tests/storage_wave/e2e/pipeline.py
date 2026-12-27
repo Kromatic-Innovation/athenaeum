@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from athenaeum.storage import facade_for
 from tests.storage_wave.support import Guard, run_entry
 from tests.store_support import queue_store, wiki_index, wiki_store
@@ -72,22 +74,44 @@ def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
 def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """One librarian pass over the store (athenaeum#3219: refuses a store with no ``.git``)."""
     _import_pipeline()
+    import anthropic
+    import pytest
+
     from athenaeum import librarian
     from athenaeum.request_context import acting_as
 
-    def go() -> None:
+    if root.is_dir():  # the run reads its settings from the store's own file
+        (root / WIKI).mkdir(exist_ok=True)
+        (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    def go(store: Any) -> None:
         with acting_as(_caller()):
-            librarian.run(
+            code = librarian.run(
                 facade_for(root),
                 dry_run=False,
                 retire=False,
                 push_after_run=False,
                 pull_before_run=False,
                 live_session_guard=False,
+                cache_dir=root.parent / "cache",
             )
+            if code != 0:
+                raise RuntimeError(f"the run exited {code}")
+            if store.raw.list():
+                raise RuntimeError("the run left its raw file uncompiled")
 
-    with _held(root, config), guard.active():
-        return run_entry(go)
+    with pytest.MonkeyPatch.context() as patch, _held(root, config) as store:
+        # The seeded raw file is a finished page, so the pass calls no model.
+        patch.setattr(anthropic, "Anthropic", lambda **_kw: object())
+        patch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
+        patch.setenv("ATHENAEUM_LLM_PROVIDER", "api")
+        with acting_as(_caller()):
+            store.raw.put(
+                "sessions/20260101T000000Z-aaaa0001.md",
+                b"---\nuid: p-0001\ntype: person\nname: Alice Example\n---\n\nKeeps bees.\n",
+            )
+        with guard.active():
+            return run_entry(lambda: go(store))
 
 
 def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:

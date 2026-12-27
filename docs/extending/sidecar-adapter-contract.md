@@ -343,7 +343,7 @@ and marks the verified/assumed split at the time this issue shipped.
 written even for a turn the recall path itself skips. It is gated on
 `ATHENAEUM_WITNESS_LEDGER_ENABLED` (default off) and wrapped in its own
 `try`/`except`: any failure — including `athenaeum_witness` failing to import —
-degrades to one `{ts, error}` line in
+degrades to one `{ts, error, step}` line (plus `errno` for an `OSError`) in
 `<cache_dir>/witness_hook_errors.jsonl`, never to stdout or stderr, and never
 changes this adapter's own exit code or output. The `SessionEnd` half
 (`athenaeum_witness.close_session`) is called the same way,
