@@ -310,7 +310,11 @@ over and names each one.
 
 An answer about a statement that could not be filed (`classification_failed`)
 does not wait a day, because its note is expected to be gone. Without stored
-text, a one-word answer to it is counted as `unrecoverable`.
+text, an answer in words is carried over in the same way, and a one-word answer
+is counted as `unrecoverable`. For these questions the first word decides: an
+answer that opens with `dismiss`, `drop`, `skip`, `ignore`, `reject` or
+`not_a_person` is a dismissal, and anything after that word is not applied. To
+give an instruction, do not open with one of them.
 
 Answers that an earlier version already archived are not taken up again. Look for
 `**Write-back**: closed` in `wiki/_pending_questions_archive.md`, and give the

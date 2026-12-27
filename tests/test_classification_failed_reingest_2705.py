@@ -266,6 +266,20 @@ class TestHeldAnswersReapply:
         assert "Belongs to Dana Example." in note.read_text()
         assert "source: user:pending-question:" in note.read_text()
 
+    def test_the_first_word_decides_even_when_more_follows(
+        self, roots: tuple[Path, Path]
+    ) -> None:
+        """As docs/guides/decisions.md says; a lost note's answer differs (athenaeum#4416)."""
+        pending, raw = roots
+        answer = "dismiss: spam\n\nHer name is Jo Doe."
+        pending.write_text(
+            "# Pending Questions\n\n" + _held_block(observation=False, answer=answer)
+        )
+        report = IngestAnswersReport()
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
+        assert (report.reingest_dismissed, report.carried_over) == (1, [])
+        assert _reingest_notes(raw) == []
+
     def test_held_without_copy_but_source_restored_is_reapplied(
         self, roots: tuple[Path, Path]
     ) -> None:

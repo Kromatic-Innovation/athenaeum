@@ -1907,7 +1907,9 @@ def _apply_reingest_answer(
       duplicated.
     - ``"dismissed"`` -- the answer leads with a
       :data:`_REINGEST_DISMISS_TOKENS` token, or is empty: nothing is
-      written, the block (with its statement) is archived.
+      written, the block (with its statement) is archived. The first word
+      decides here, whatever follows it; for a *lost_note* it does not, see
+      :func:`_is_dismissal`.
     - ``"carried-over"`` -- there is no statement left to go with the answer,
       but the answer says something by itself, so its own text was written as
       the note (athenaeum#4416). Idempotent in the same way.
