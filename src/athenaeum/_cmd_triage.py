@@ -7,7 +7,9 @@
               offered to the default researcher and submitted through the
               same ``athenaeum decisions answer`` interface when resolved.
               ``--dry-run`` reports what WOULD happen without submitting or
-              sampling anything.
+              sampling anything. With ``triage.researcher: page-reader`` (or
+              ``--researcher``) a model also reads the pages of the items left
+              and recommends an answer (athenaeum#4355).
 - ``report``  read-only summary of the agent-triage calibration channel:
               per the SAME ``calibration summary`` shape
               (:func:`athenaeum.calibration.calibration_summary`), plus the
@@ -28,7 +30,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root, _resolve_wiki_root
 from athenaeum.calibration import (
@@ -38,9 +42,53 @@ from athenaeum.calibration import (
     triage_confirmed_wrong_count,
     triage_confirmed_wrong_threshold_breached,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
 from athenaeum.storage import facade_for, load_config
-from athenaeum.triage import run_triage
+from athenaeum.triage import coordinate_request_researcher, run_triage
+from athenaeum.triage_recommendations import PageMap
+from athenaeum.triage_settings import (
+    RESEARCHER_PAGE_READER,
+    TRIAGE_RESEARCHERS,
+    resolve_triage_max_items_per_run,
+    resolve_triage_max_usd_per_run,
+    resolve_triage_researcher,
+)
+
+
+def _page_reader(args: argparse.Namespace, store: Any, config: Any) -> Any:
+    """The page reader when it is turned on and can be used, else ``None``."""
+    chosen = args.researcher or resolve_triage_researcher(config)
+    if chosen != RESEARCHER_PAGE_READER:
+        return None
+    limit = args.limit
+    if limit is None:
+        limit = resolve_triage_max_items_per_run(config)
+    max_usd = resolve_triage_max_usd_per_run(config)
+
+    from athenaeum._cmd_audit import _load_cache_config_env
+    from athenaeum.models import configure_model_rates
+    from athenaeum.triage_researcher import PageReaderUnavailable, build_page_reader
+
+    _load_cache_config_env()  # a model or key set only there counts
+    configure_model_rates(resolve_model_rates(config))
+    pages = PageMap(store)
+    try:
+        return build_page_reader(
+            store,
+            first=partial(coordinate_request_researcher, pages=pages),
+            config=config,
+            max_items=limit,
+            max_usd=max_usd,
+            dry_run=args.dry_run,
+            pages=pages,
+        )
+    except PageReaderUnavailable as exc:
+        print(
+            f"triage: the page reader cannot run: {exc}. "
+            "Using the deterministic researcher.",
+            file=sys.stderr,
+        )
+        return None
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -48,7 +96,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     # athenaeum#3855: the queue, answer and budget ledger writes run under the store.
     store = facade_for(knowledge_root, config)
-    report = run_triage(store, config=config, dry_run=args.dry_run)
+    try:
+        researcher = _page_reader(args, store, config)
+    except ValueError as exc:  # an unusable setting, or an unknown provider
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    report = run_triage(store, config=config, researcher=researcher, dry_run=args.dry_run)
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")
@@ -63,6 +116,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"({report.answer_check_failed} unreadable answers), "
         f"{report.quotes_dropped} quotes dropped"
         + (" [dry-run]" if args.dry_run else "")
+    )
+    read = "would be read" if args.dry_run else "read"
+    notional = " at API prices, not billed" if report.billing_mode == "subscription" else ""
+    print(
+        f"page reader: {report.items_read} {read}, "
+        f"{report.competence_recommended} recommended, "
+        f"{report.competence_declined} declined, {report.competence_failed} failed, "
+        f"{report.competence_absorbed} resolved, "
+        f"{report.competence_not_reached} not reached, "
+        f"cost ${report.cost_usd:.4f}{notional}"
     )
     if not args.dry_run and report.competence_absorbed:
         print("Run `athenaeum ingest-answers` to apply the absorbed answer(s).")
@@ -116,6 +179,14 @@ def _cmd_triage_dispatch(args: argparse.Namespace) -> int:
     return 2
 
 
+def _count(text: str) -> int:
+    """Argparse type for a whole number of zero or more."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
 def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum triage`` and its subcommands on *subparsers*."""
     t_parser = subparsers.add_parser(
@@ -151,7 +222,21 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
     run_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Report what would happen without submitting, sampling or storing anything.",
+        help=(
+            "Report what would happen without submitting, sampling or storing anything, "
+            "and without calling a model."
+        ),
+    )
+    run_p.add_argument(
+        "--researcher",
+        choices=TRIAGE_RESEARCHERS,
+        help="Who to ask, in place of the triage.researcher setting.",
+    )
+    run_p.add_argument(
+        "--limit",
+        type=_count,
+        metavar="N",
+        help="Most items the page reader reads, in place of triage.max_items_per_run.",
     )
     run_p.set_defaults(func=_cmd_run)
 
