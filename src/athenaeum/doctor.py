@@ -2859,8 +2859,13 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     outside the lock, and the sealed rows of the active file for a torn line.
     ``athenaeum access log verify`` walks the whole chain (athenaeum#4160).
     """
-    from athenaeum.access import UNSEALED_CAUTION, log_status
-    from athenaeum.access.audit import TORN, closed_stray, reseal_would_repair
+    from athenaeum.access import (
+        TORN,
+        UNSEALED_CAUTION,
+        closed_stray,
+        log_status,
+        reseal_would_repair,
+    )
 
     status = log_status(cache_dir=cache_dir, use_cursor=False)
     if status.torn and status.state != "broken":

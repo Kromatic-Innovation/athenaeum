@@ -55,20 +55,20 @@ from typing import Any
 
 import pytest
 
-from athenaeum.cli import main
-from athenaeum.config import (
-    resolve_serve_auth_allowed_identities,
-    resolve_serve_auth_issuer,
-    resolve_serve_auth_resource,
-    resolve_serve_auth_scopes,
-)
-from athenaeum.serve_auth import (
+from athenaeum.access.serve_auth import (
     DEFAULT_READ_SCOPE,
     DEFAULT_WRITE_SCOPE,
     JWKS_PATH,
     SIGNING_ALGORITHM,
     ServeAuthError,
     build_serve_auth,
+)
+from athenaeum.cli import main
+from athenaeum.config import (
+    resolve_serve_auth_allowed_identities,
+    resolve_serve_auth_issuer,
+    resolve_serve_auth_resource,
+    resolve_serve_auth_scopes,
 )
 
 #: The fake authorization server's issuer identifier. ``.invalid`` is reserved
@@ -110,7 +110,7 @@ WRITE_TOOL = "remember"
 
 
 def _serve_auth(**overrides: Any):
-    """A fully configured :class:`~athenaeum.serve_auth.ServeAuth`."""
+    """A fully configured :class:`~athenaeum.access.serve_auth.ServeAuth`."""
     kwargs: dict[str, Any] = {
         "issuer": ISSUER,
         "resource": RESOURCE,
@@ -1713,7 +1713,7 @@ class TestCheckTimeClaims:
     NOW = 1_000_000.0
 
     def _check(self, claims: dict[str, Any], **kw: Any) -> str | None:
-        from athenaeum.serve_auth import check_time_claims
+        from athenaeum.access.serve_auth import check_time_claims
 
         return check_time_claims(claims, self.NOW, **kw)
 
@@ -1796,22 +1796,22 @@ class TestTimeClaimSettings:
 
     @pytest.mark.parametrize("bad", [0, -5, True, 1.5, "abc"])
     def test_invalid_lifetime_is_refused(self, bad: Any) -> None:
+        from athenaeum.access.serve_auth import ServeAuthError
         from athenaeum.config import resolve_serve_auth_max_token_lifetime
-        from athenaeum.serve_auth import ServeAuthError
 
         with pytest.raises(ServeAuthError):
             resolve_serve_auth_max_token_lifetime({"serve": {"auth": {"max_token_lifetime": bad}}})
 
     @pytest.mark.parametrize("bad", [-1, True, 1.5, "abc"])
     def test_invalid_leeway_is_refused(self, bad: Any) -> None:
+        from athenaeum.access.serve_auth import ServeAuthError
         from athenaeum.config import resolve_serve_auth_clock_leeway
-        from athenaeum.serve_auth import ServeAuthError
 
         with pytest.raises(ServeAuthError):
             resolve_serve_auth_clock_leeway({"serve": {"auth": {"clock_leeway": bad}}})
 
     def test_build_serve_auth_carries_and_validates(self) -> None:
-        from athenaeum.serve_auth import ServeAuthError
+        from athenaeum.access.serve_auth import ServeAuthError
 
         built = _serve_auth(clock_leeway=3, max_token_lifetime=77)
         assert (built.clock_leeway, built.max_token_lifetime) == (3, 77)
@@ -1866,7 +1866,7 @@ class TestJwksLocation:
         assert fetch.calls == []
 
     def test_configured_must_be_an_absolute_http_url(self) -> None:
-        from athenaeum.serve_auth import ServeAuthError
+        from athenaeum.access.serve_auth import ServeAuthError
 
         with pytest.raises(ServeAuthError):
             self._build(jwks_uri="keys.example.net/jwks")
@@ -1901,7 +1901,7 @@ class TestJwksLocation:
         assert len(fetch.calls) == 2
 
     def test_path_scoped_issuer_uses_rfc8414_insertion_and_oidc_append(self) -> None:
-        from athenaeum.serve_auth import discovery_urls
+        from athenaeum.access.serve_auth import discovery_urls
 
         assert discovery_urls(self.PATH_ISS) == [
             "https://id.example.net/.well-known/oauth-authorization-server/tenant-a",
@@ -1912,7 +1912,7 @@ class TestJwksLocation:
         "named", ["https://id.example.net/", "https://other.example.net", None]
     )
     def test_issuer_mismatch_refuses_to_start(self, named: Any) -> None:
-        from athenaeum.serve_auth import ServeAuthError
+        from athenaeum.access.serve_auth import ServeAuthError
 
         fetch = self._fetcher(
             {
@@ -1941,7 +1941,7 @@ class TestJwksLocation:
         import socket
         import threading
 
-        from athenaeum.serve_auth import fetch_discovery_document
+        from athenaeum.access.serve_auth import fetch_discovery_document
 
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
@@ -1962,7 +1962,7 @@ class TestJwksLocation:
             server.close()
 
     def test_real_fetcher_returns_none_when_unreachable(self) -> None:
-        from athenaeum.serve_auth import fetch_discovery_document
+        from athenaeum.access.serve_auth import fetch_discovery_document
 
         assert fetch_discovery_document("http://127.0.0.1:9/.well-known/x") is None
 
@@ -2088,11 +2088,11 @@ class TestJwksSettings:
         )
 
     def test_invalid_values_are_refused(self) -> None:
+        from athenaeum.access.serve_auth import ServeAuthError
         from athenaeum.config import (
             resolve_serve_auth_jwks_refetch_interval,
             resolve_serve_auth_jwks_uri,
         )
-        from athenaeum.serve_auth import ServeAuthError
 
         with pytest.raises(ServeAuthError):
             resolve_serve_auth_jwks_uri({"serve": {"auth": {"jwks_uri": 5}}})
