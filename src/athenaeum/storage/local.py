@@ -754,7 +754,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 # (athenaeum#4255): no page name, so nothing to erase with a page.
 register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json", apis=("state",))
 # The most files each folder of a store has held (athenaeum#4304), one file per
-# knowledge root: folder paths and counts, no page name.
+# knowledge root: folder paths and counts, and for raw/ and the intake folders a short
+# digest of each file name there or missing, with times (athenaeum#4412). No file name.
 register_kind("place_counts", private=True, relpath="place-counts-{key}.json", apis=("state",))
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
