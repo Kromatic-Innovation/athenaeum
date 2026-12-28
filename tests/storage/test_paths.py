@@ -16,6 +16,7 @@ import pytest
 from athenaeum.storage import paths
 from athenaeum.storage.paths import PathRefused
 from tests.env_contract import require
+from tests.storage.descriptors import no_new_descriptor
 
 DIR = os.O_RDONLY | os.O_DIRECTORY
 
@@ -414,33 +415,6 @@ def test_remove_empty_dirs_under_never_follows_a_symlink_among_created_component
 
 
 # -- descriptors ------------------------------------------------------------------------
-
-
-def _open_descriptors() -> set[tuple[int, int, int]]:
-    """Every open descriptor with the object it is open on: ``(number, st_dev, st_ino)``."""
-    found = set()
-    for name in os.listdir("/dev/fd"):
-        try:
-            st = os.fstat(int(name))
-        except OSError:  # the one the listing itself used
-            continue
-        found.add((int(name), st.st_dev, st.st_ino))
-    return found
-
-
-@contextmanager
-def no_new_descriptor() -> Iterator[None]:
-    """Fail if a descriptor opened in the block is still open after it.
-
-    Not a count: a file an earlier test left behind may be closed by the garbage
-    collector at any moment, which changes the number and would also hide a leak. A new
-    descriptor that takes over a freed number is still seen, as it is open on another
-    object.
-    """
-    before = _open_descriptors()
-    yield
-    left = _open_descriptors() - before
-    assert not left, f"left open (number, device, inode): {sorted(left)}"
 
 
 def test_the_descriptor_check_sees_a_leak_and_ignores_what_others_close(tmp_path: Path) -> None:
