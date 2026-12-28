@@ -165,6 +165,7 @@ from athenaeum.comparator import (
     ComparatorPage,
     CompareOutcome,
     asked_fingerprint,
+    passages_located,
 )
 from athenaeum.config import (
     resolve_auto_supersession_enabled,
