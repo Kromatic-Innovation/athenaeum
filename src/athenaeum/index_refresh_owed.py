@@ -13,8 +13,7 @@ The mark lives at ``<cache_dir>/index-refresh-owed.json``, beside the index. It 
 advisory: ``run``, ``session-end`` and ``reindex`` compare the index with the pages
 themselves and need no mark.
 
-Layering: L2 leaf. Imports :mod:`athenaeum.storage`, :mod:`athenaeum.clock` and
-:mod:`athenaeum.page_changes` only.
+Layering: L2 leaf. Imports :mod:`athenaeum.storage` and :mod:`athenaeum.clock` only.
 """
 
 from __future__ import annotations
@@ -23,9 +22,8 @@ import logging
 import uuid
 from pathlib import Path
 
-from athenaeum import page_changes
 from athenaeum.clock import now_iso
-from athenaeum.storage import ANY, local
+from athenaeum.storage import ANY, local, page_changes
 
 log = logging.getLogger(__name__)
 

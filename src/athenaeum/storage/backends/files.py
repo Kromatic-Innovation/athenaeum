@@ -152,7 +152,6 @@ try:  # pragma: no cover - non-POSIX
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
-from athenaeum import page_changes
 from athenaeum.storage import paths
 from athenaeum.storage.backend import (
     ANY,
@@ -170,6 +169,7 @@ from athenaeum.storage.backend import (
     check_put_expect,
     line_break,
     logical_name,
+    page_changes,
     page_names,
 )
 

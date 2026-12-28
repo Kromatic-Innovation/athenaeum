@@ -29,10 +29,10 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import page_changes, storage
+from athenaeum import storage
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.layout_migrate import link_target, linked_wiki_message
-from athenaeum.storage import local
+from athenaeum.storage import local, page_changes
 
 #: Where a help string points a reader for a document that is not in the
 #: wheel (athenaeum#3393): the docs tree on the released branch.
@@ -605,7 +605,6 @@ def refresh_index_after_run(
     spend. The FTS5 index is refreshed all the same, and stderr says what is missing.
     """
     from athenaeum import index_refresh_owed
-    from athenaeum.librarian import reindex
     from athenaeum.search import (
         IndexBusy,
         index_is_of_another_wiki,
@@ -648,6 +647,9 @@ def refresh_index_after_run(
         if only_update:
             _update_index(store, resolved, config, location, seen, command)
             return
+        # Here, not above: it loads the whole compile, model client included.
+        from athenaeum.librarian import reindex
+
         reindex(
             store,
             wiki_location=location,
@@ -747,7 +749,7 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
 
     Wraps every command in ``cli.main``, so none needs a call of its own, and one that
     returns early or fails half way is covered too. The storage engines say whether a
-    page changed (:mod:`athenaeum.page_changes`); a command that changed none
+    page changed (``storage.page_changes``); a command that changed none
     costs nothing. ``ingest`` is also the pass that repairs: it looks, with one
     ``stat``, whether an earlier refresh is still owed.
 

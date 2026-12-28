@@ -27,13 +27,12 @@ from athenaeum import (
     _cli_shared,
     _cmd_index,
     index_refresh_owed,
-    page_changes,
     search,
     storage,
 )
 from athenaeum.cli import main
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import load_config, local
+from athenaeum.storage import load_config, local, page_changes
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 

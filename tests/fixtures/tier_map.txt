@@ -280,7 +280,6 @@ owner 0 foundation
 owner_memory_bridge 6 routines
 owner_page 6 routines
 owner_settings 1 settings
-page_changes 0 foundation
 page_decompose 6 routines
 page_description 6 routines
 page_merge 0 foundation

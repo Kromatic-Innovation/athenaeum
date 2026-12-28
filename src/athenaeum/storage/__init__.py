@@ -341,6 +341,7 @@ __all__ = [
     "flush_counts",
     "holding_ledger_lock",
     "is_own_read",
+    "page_changes",
 ]
 
 
@@ -374,6 +375,7 @@ _BACKEND_MODULES: dict[str, str] = {
             "LeaseLostError",
             "Meta",
             "NotFoundError",
+            "page_changes",
             "Page",
         ),
         "athenaeum.storage.backend",
