@@ -975,6 +975,7 @@ wb07-decisions-verdicts,tests/test_triage_auto_settle.py
 wb07-decisions-verdicts,tests/test_triage_evidence.py
 wb07-decisions-verdicts,tests/test_triage_hold_visible.py
 wb07-decisions-verdicts,tests/test_triage_kinds.py
+wb07-decisions-verdicts,tests/test_triage_merge_settle.py
 wb07-decisions-verdicts,tests/test_triage_recommendations.py
 wb07-decisions-verdicts,tests/test_triage_researcher.py
 wb07-decisions-verdicts,tests/test_triage_settled_hold.py

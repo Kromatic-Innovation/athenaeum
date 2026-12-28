@@ -6749,9 +6749,10 @@ through a rule without being moved.
 Resolve ``triage.auto_settle``: the kinds of item triage may settle by itself.
 
 A list, empty by default. A kind in it is settled only while the page
-reader's measured agreement with you meets the bar. Only ``coordinate`` can
-be listed: every other answer lacks a tested way back. Any other entry, or a
-value that is not a list, raises ``ValueError``.
+reader's measured agreement with you meets the bar. Only ``coordinate`` and
+``merge`` can be listed: every other answer lacks a tested way back. Of a merge
+only the approval of a small one without personal data is given. Any other entry,
+or a value that is not a list, raises ``ValueError``.
 
 ### `resolve_triage_confirm_first`
 

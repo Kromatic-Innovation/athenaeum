@@ -71,7 +71,7 @@ from athenaeum.triage_agreement import (
     placement_row,
     read_evidence,
 )
-from athenaeum.triage_kinds import KINDS
+from athenaeum.triage_kinds import KIND_MERGE, KINDS
 from athenaeum.triage_recommendations import PageMap
 from athenaeum.triage_settings import (
     RESEARCHER_PAGE_READER,
@@ -168,6 +168,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if report.settling:
         would = "would be settled" if args.dry_run else "settled"
         print(f"without a person: {report.competence_settled} {would}")
+        for kind, count in report.settled_by_kind.items():
+            print(f"  {kind}: {count}")
         _print_settling([entry for entry in report.settling if entry["why_not"]])
         for reason, count in sorted(report.not_settled.items()):
             print(f"  left to you, {_words(reason)}: {count}")
@@ -437,6 +439,11 @@ def _cmd_confirm_settled(args: argparse.Namespace) -> int:
         return _fail(f"the ledger of settled answers cannot be read: {exc}")
     if entry is None:
         return _fail(f"{args.answer_id!r} is no settled answer that waits to be confirmed")
+    if entry["review"] == OVERTURNED and entry["kind"] == KIND_MERGE:
+        return _fail(
+            "you found this merge wrong; take it back with `athenaeum decisions unfold "
+            "<the folded page> --apply`, which also frees the pages once each is restored"
+        )
     if entry["review"] == OVERTURNED:
         return _fail(
             "you found this answer wrong; take it back with "

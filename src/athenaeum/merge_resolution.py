@@ -2375,7 +2375,8 @@ def resolve_merge(
             [
                 *(resolve_source_path(s, store=store, location=location) for s in nameable),
                 resolve_target_page(target_pm.merge_target_name, store, location=location),
-            ]
+            ],
+            apart_from=merge_id,
         ):
             return {
                 "ok": False,

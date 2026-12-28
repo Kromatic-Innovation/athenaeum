@@ -541,6 +541,7 @@ def _resolve_fold_question(
             store=res.store,
             location=res.location,
             by_person=by_person,
+            auto_applied=decision == "approve" and not by_person,
             # Issue athenaeum#2546 review finding: consistent with every
             # other resolve_merge("approve") call site that has a config
             # in scope. Always exactly two pages here (canonical_path,
@@ -565,9 +566,12 @@ def _resolve_fold_question(
             detail = f"{error_code}: {result.get('message')}"
             if error_code == "hold_not_recorded":
                 return "held", detail  # athenaeum#4361: carried out once that is put right
-            if error_code == "fold_drops_values":
+            if error_code == "fold_drops_values" or (
+                error_code == "fold_narrows_coordinate" and not by_person
+            ):
                 # athenaeum#4152: the proposal stays open so a person can
-                # accept the loss or correct the draft.
+                # accept the loss or correct the draft, or approve a fold that
+                # only a person may widen (athenaeum#4362).
                 return "held", detail
             # Issue athenaeum#2518 review finding (MEDIUM): `resolve_merge`
             # refuses most safety checks (`no_git_repo`, `fold_target_missing`,
