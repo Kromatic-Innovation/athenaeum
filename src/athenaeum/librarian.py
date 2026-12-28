@@ -112,7 +112,6 @@ from athenaeum import (
 from athenaeum import drops as drops_mod
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
-from athenaeum._retry import TransientAPIError
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.authority import load_authority_manifest
 from athenaeum.clock import log_step_done, now_iso, phase_clock, stamp_is_ahead
@@ -282,6 +281,7 @@ from athenaeum.provider import (
     LLMBackend,
     LLMClientCache,
     ProviderConfigError,
+    TransientAPIError,
     build_llm_client,
     capabilities_for_knob,
     is_model_access_error,

@@ -3562,10 +3562,15 @@ def _judge_scope_sameness(
     if client is None:
         return ScopeSamenessResult(relation=ScopeSameness.UNAVAILABLE, rationale="llm-unavailable")
 
-    from athenaeum._retry import TransientAPIError, with_retry
     from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.models import cache_usage_counts
-    from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+    from athenaeum.provider import (
+        TransientAPIError,
+        resolve_max_tokens,
+        resolve_thinking,
+        response_text,
+        with_retry,
+    )
 
     model = resolve_model(
         _SCOPE_SAMENESS_MODEL_KNOB, _SCOPE_SAMENESS_ENV_VAR, DEFAULT_CLASSIFY_MODEL, config

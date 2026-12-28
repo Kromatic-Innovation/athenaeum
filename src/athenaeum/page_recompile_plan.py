@@ -67,7 +67,7 @@ Layering: L4 domain/pipeline, the same layer as its S1 sibling
 :mod:`athenaeum.page_relations` (all L3),
 :mod:`athenaeum.config` (L2), :mod:`athenaeum.models`,
 :mod:`athenaeum.footnote_markers` and :mod:`athenaeum.storage.filestore` (L1),
-:mod:`athenaeum.json_utils` and :mod:`athenaeum._retry` (L0).
+:mod:`athenaeum.json_utils` (L0).
 """
 
 from __future__ import annotations
@@ -82,7 +82,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum._retry import with_retry
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     DEFAULT_CLASSIFY_MODEL,
@@ -96,7 +95,7 @@ from athenaeum.json_utils import extract_json_object
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.page_recompile import SegmentResult, Unit, check_conservation, decode_page_text
 from athenaeum.prompt_safety import fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
 from athenaeum.storage import (
     AccessDenied,
     append_file,

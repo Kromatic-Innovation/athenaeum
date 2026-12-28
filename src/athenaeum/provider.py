@@ -73,7 +73,10 @@ but this module never writes the ledger itself).
 **Layering:** L3 service. Module scope imports :mod:`athenaeum._retry` and
 :mod:`athenaeum.outbound_pii` (sibling L3) — never L4. ``anthropic`` (the
 ``api`` backend's SDK) is imported lazily inside :func:`build_llm_client` so a
-``claude-cli``-only deployment need not have it installed.
+``claude-cli``-only deployment need not have it installed. The retry wrapper
+``with_retry``, its give-up type ``TransientAPIError`` and
+``DEFAULT_MAX_ATTEMPTS`` are offered from here (athenaeum#3356): code outside the
+provider group takes them from this module, not from the private ``_retry``.
 
 **Per-knob routing (issue athenaeum#786 scaffolding, athenaeum#841 wired the
 librarian pipeline).** :func:`resolve_provider` and :func:`build_llm_client`
@@ -112,7 +115,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from athenaeum import run_overrides
-from athenaeum._retry import TransientAPIError, TransientError
+from athenaeum._retry import (
+    DEFAULT_MAX_ATTEMPTS,
+    TransientAPIError,
+    TransientError,
+    with_retry,
+)
 from athenaeum.cli_tool_bridge import ToolBridgeHost
 from athenaeum.config import resolve_llm_provider
 from athenaeum.killswitch import Aspect, require_enabled
@@ -2187,3 +2195,46 @@ def global_provider_is_metered(config: dict[str, Any] | None) -> bool:
         return resolve_provider(config) != "claude-cli"
     except ProviderConfigError:
         return True
+
+
+#: The names code outside the provider group uses.
+__all__ = [
+    "DEFAULT_MAX_ATTEMPTS",
+    "VALID_PROVIDERS",
+    "AnthropicBatchClientBackend",
+    "ClaudeCliClient",
+    "ClaudeCliNotLoggedInError",
+    "LLMBackend",
+    "LLMClientCache",
+    "ProviderCapabilities",
+    "ProviderConfigError",
+    "TransientAPIError",
+    "build_llm_client",
+    "capabilities_for",
+    "capabilities_for_knob",
+    "global_provider_is_metered",
+    "is_api_error",
+    "is_model_access_error",
+    "is_not_found",
+    "is_sdk_error",
+    "is_unreadable_response",
+    "names_model_access_error",
+    "preflight_provider",
+    "reported_stop_reason",
+    "resolve_max_tokens",
+    "resolve_provider",
+    "resolve_thinking",
+    "response_text",
+    "text_or_truncated",
+    "with_retry",
+]
+
+if TYPE_CHECKING:
+    # The SDK types exist only for a type checker, so only it is offered them.
+    __all__ += [
+        "Anthropic",
+        "Message",
+        "MessageParam",
+        "TextBlockParam",
+        "ThinkingConfigParam",
+    ]

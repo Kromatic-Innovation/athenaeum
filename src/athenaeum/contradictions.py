@@ -35,8 +35,8 @@ Out of scope (deliberate):
 - Re-scoring cluster centroids (C2/C3's territory).
 - Multi-cluster or cross-cluster reasoning -- one call per cluster.
 
-**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum._retry`,
-:mod:`athenaeum.config`, :mod:`athenaeum.json_utils`, :mod:`athenaeum.models`,
+**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum.config`,
+:mod:`athenaeum.json_utils`, :mod:`athenaeum.models`,
 :mod:`athenaeum.prompt_safety`) plus a sibling L3 module
 (:mod:`athenaeum.provider`) normally. The shared classify-model default is read
 from the :mod:`athenaeum.config` leaf (``DEFAULT_CLASSIFY_MODEL``), single-
@@ -53,7 +53,6 @@ import logging
 from typing import TYPE_CHECKING, cast
 
 from athenaeum import storage
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -70,9 +69,11 @@ from athenaeum.models import (
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
 from athenaeum.provider import (
     LLMBackend,
+    TransientAPIError,
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.storage import local
 

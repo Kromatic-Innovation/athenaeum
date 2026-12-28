@@ -152,7 +152,7 @@ comparator over the pending merge queue.
 (:mod:`athenaeum.provider`), athenaeum#219's lenient JSON extraction
 (:mod:`athenaeum.json_utils`), athenaeum#562's untrusted-content fencing
 (:mod:`athenaeum.prompt_safety`), and athenaeum#193/athenaeum#782's retry wrapper
-(:mod:`athenaeum._retry`) -- the same substrate :mod:`athenaeum.contradictions`
+(``with_retry``, taken from the provider seam) -- the same substrate :mod:`athenaeum.contradictions`
 (C4, athenaeum#198) already stands on, deliberately mirrored rather than
 reinvented. Does NOT import :mod:`athenaeum.librarian`,
 :mod:`athenaeum.decision_answers`, or :mod:`athenaeum.merge` -- this module
@@ -172,7 +172,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from athenaeum import storage
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.contact_patterns import (
     is_pii_flagged,
@@ -210,7 +209,13 @@ from athenaeum.models import (
     slugify,
 )
 from athenaeum.prompt_safety import fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import (
+    TransientAPIError,
+    resolve_max_tokens,
+    resolve_thinking,
+    response_text,
+    with_retry,
+)
 from athenaeum.storage import RunLock, read_file
 from athenaeum.verdicts import (
     VERDICT_VALUES,

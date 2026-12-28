@@ -255,4 +255,5 @@ __all__ = [
     "SubprocessYesNoScorer",
     "preflight_yesno_scorer",
     "DEFAULT_TIMEOUT_SECS",
+    "read_temperature",
 ]

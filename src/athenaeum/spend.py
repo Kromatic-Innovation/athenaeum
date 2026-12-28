@@ -1637,7 +1637,7 @@ def format_reprice(reprice_summary: dict[str, Any], *, since_label: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _start_of_accounting_day(
+def start_of_accounting_day(
     now: datetime, config: dict[str, Any] | None = None
 ) -> datetime:
     """Midnight of the CONFIGURED accounting day containing *now* (issue athenaeum#1136).
@@ -1680,7 +1680,7 @@ def spend_today(
     that doesn't have a config in scope.
     """
     now = now if now is not None else _now_utc()
-    records = read_ledger(ledger_path, since=_start_of_accounting_day(now, config))
+    records = read_ledger(ledger_path, since=start_of_accounting_day(now, config))
     tokens = 0
     usd = 0.0
     for record in records:
@@ -2003,7 +2003,7 @@ def ceiling_tripped(
         # run — subscription notional and API real dollars are two metrics the
         # ledger never blends (athenaeum#487). Day boundary matches every
         # other per-day ceiling: the configured ACCOUNTING day (issue
-        # athenaeum#1136) via ``_start_of_accounting_day`` (``spend_today``),
+        # athenaeum#1136) via ``start_of_accounting_day`` (``spend_today``),
         # not a rolling 7-day window (deferred; see the athenaeum#785 design
         # notes).
         weekly_limit = resolve_spend_weekly_token_limit(config)
@@ -2775,7 +2775,7 @@ def ceiling_backtest(
     itself, never a later run) — exactly the view the predicate has when it
     actually gates a run, before that run's own record is appended. This is
     what makes the per-day trip determination agree with production day-
-    bucketing (:func:`_start_of_accounting_day` via :func:`spend_today`)
+    bucketing (:func:`start_of_accounting_day` via :func:`spend_today`)
     rather than a reimplementation of it (AC2/AC3).
 
     A run is evaluated against a candidate ceiling only via the SAME
@@ -2816,7 +2816,7 @@ def ceiling_backtest(
         }
 
     def _day_key(ts: datetime) -> str:
-        return _start_of_accounting_day(ts, config).date().isoformat()
+        return start_of_accounting_day(ts, config).date().isoformat()
 
     all_days = {_day_key(ts) for ts, _ in dated}
 
@@ -2940,3 +2940,47 @@ def format_ceiling_backtest(report: dict[str, Any]) -> str:
                 "    no runs on this knob's billing path in the replayed window"
             )
     return "\n".join(lines)
+
+
+#: The names code outside the provider group uses.
+__all__ = [
+    "BATCH_RETENTION_DAYS",
+    "PROVIDER_CLAUDE_CLI",
+    "RESERVATION_STATE_SETTLED",
+    "RUN_TYPE_ANSWERS",
+    "RUN_TYPE_AUDIT",
+    "RUN_TYPE_DESCRIPTION_BACKFILL",
+    "RUN_TYPE_LIBRARIAN",
+    "RUN_TYPE_LIBRARIAN_TRIGGERED",
+    "RUN_TYPE_MEMORY_CLASS_BACKFILL",
+    "RUN_TYPE_QUERY_TOPICS",
+    "RUN_TYPE_RERESOLVE",
+    "RUN_TYPE_TRIAGE",
+    "budget_window_status",
+    "ceiling_backtest",
+    "ceiling_tripped",
+    "counted_reservations",
+    "format_budget_window",
+    "format_ceiling_backtest",
+    "format_reprice",
+    "format_summary",
+    "is_librarian_run_type",
+    "ledger_provider",
+    "outstanding_reservation_usd",
+    "outstanding_reservations",
+    "parse_since",
+    "per_day_limit_reached",
+    "read_ledger",
+    "read_reservation_ledger",
+    "record_reservation",
+    "record_settlement",
+    "record_spend",
+    "record_spend_per_knob_provider",
+    "recorded_knob_spend_usd",
+    "reprice",
+    "resolve_ledger_path",
+    "spend_today",
+    "start_of_accounting_day",
+    "summarize",
+    "tokens_by_knob",
+]

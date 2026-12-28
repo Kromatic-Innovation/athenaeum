@@ -15,7 +15,7 @@ Covers:
 - :func:`athenaeum.config.resolve_spend_accounting_timezone` — the AC1
   config resolver: env > yaml > system-local default, and the
   invalid-zone-name-falls-back-to-UTC-with-a-warning contract.
-- :func:`athenaeum.spend._start_of_accounting_day` — the renamed
+- :func:`athenaeum.spend.start_of_accounting_day` — the renamed
   ``_start_of_utc_day``, now timezone-aware.
 - AC3: a fixed-IANA-zone, fixed-timestamp regression proving
   :func:`athenaeum.spend.ceiling_tripped` refuses the nightly under the OLD
@@ -157,7 +157,7 @@ class TestResolveSpendAccountingTimezone:
 
 
 # ---------------------------------------------------------------------------
-# _start_of_accounting_day (renamed from _start_of_utc_day)
+# start_of_accounting_day (renamed from _start_of_utc_day)
 # ---------------------------------------------------------------------------
 
 
@@ -171,8 +171,8 @@ class TestStartOfAccountingDay:
         monkeypatch.delenv("ATHENAEUM_SPEND_ACCOUNTING_TIMEZONE", raising=False)
         # 2026-08-25 06:16 UTC == 2026-08-25 02:16 EDT.
         now = datetime(2026, 8, 25, 6, 16, tzinfo=timezone.utc)
-        utc_start = spend._start_of_accounting_day(now, {"spend": {"accounting_timezone": "UTC"}})
-        local_start = spend._start_of_accounting_day(
+        utc_start = spend.start_of_accounting_day(now, {"spend": {"accounting_timezone": "UTC"}})
+        local_start = spend.start_of_accounting_day(
             now, {"spend": {"accounting_timezone": _NY}}
         )
         assert utc_start == datetime(2026, 8, 25, 0, 0, tzinfo=timezone.utc)
@@ -185,7 +185,7 @@ class TestStartOfAccountingDay:
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_SPEND_ACCOUNTING_TIMEZONE", raising=False)
         now = datetime(2026, 8, 25, 6, 16, tzinfo=timezone.utc)
-        start = spend._start_of_accounting_day(now, {"spend": {"accounting_timezone": _NY}})
+        start = spend.start_of_accounting_day(now, {"spend": {"accounting_timezone": _NY}})
         assert start.tzinfo == timezone.utc
 
 
