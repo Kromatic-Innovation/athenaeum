@@ -41,6 +41,7 @@ from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_o
 
 _GROUP = (
     "audit.py",
+    "compile_io.py",
     "librarian.py",
     "retire.py",
     "stuck_ledger.py",

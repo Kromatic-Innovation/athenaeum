@@ -8,7 +8,7 @@ the published contract, the check, and the shipped gate all say the same thing:
   verdict, one unmet condition at a time, so a producer's failure report is
   actionable rather than a bare boolean.
 - ``TestGateAgreement`` — the check's verdict matches what
-  ``librarian.tier0_bounce_mark`` actually does, over the whole fixture
+  ``tier0_marks.tier0_bounce_mark`` actually does, over the whole fixture
   matrix, asserted against the REAL gate run in ``dry_run`` (which writes
   nothing) rather than against a reimplementation of it. This is the seam that
   would catch someone re-inlining the eligibility logic into the gate.
@@ -46,8 +46,8 @@ from athenaeum.bounce_contract import (
     check_tier0_bounce_conformance,
 )
 from athenaeum.cli import main as cli_main
-from athenaeum.librarian import tier0_bounce_mark
 from athenaeum.models import RawFile
+from athenaeum.tier0_marks import tier0_bounce_mark
 from tests.store_support import unopened_store
 
 CONTRACT_DOC = (

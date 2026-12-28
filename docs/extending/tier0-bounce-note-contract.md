@@ -3,7 +3,7 @@
 # Contract: the Tier-0 bounce note a producer must emit (athenaeum#854)
 
 This document pins the exact raw-intake note shape the deterministic Tier-0
-hard-bounce gate (`librarian.tier0_bounce_mark`, athenaeum#765) recognizes, so
+hard-bounce gate (`tier0_marks.tier0_bounce_mark`, athenaeum#765) recognizes, so
 a producer in another repository can implement against it instead of inferring
 it from the source. It describes what the shipped gate already does; it does
 not redesign it, and it changes no runtime behaviour on the intake path.
@@ -192,7 +192,7 @@ added to the code without being documented here fails CI.
 A contract document that drifts from the gate it describes is worse than no
 document, so agreement is enforced three ways rather than asserted:
 
-1. **One code path.** `librarian.tier0_bounce_mark` calls
+1. **One code path.** `tier0_marks.tier0_bounce_mark` calls
    `bounce_contract.check_tier0_bounce_conformance` for its whole recognition
    decision and does nothing but write the mark on top of it. The check cannot
    answer differently from the gate, because it *is* the gate's answer.
@@ -211,6 +211,6 @@ document, so agreement is enforced three ways rather than asserted:
 - `docs/design/deprecated-email-tracking.md` § Q3 — the design decision this contract
   implements, in prose.
 - `src/athenaeum/bounce_contract.py` — the check.
-- `src/athenaeum/librarian.py` — `tier0_bounce_mark`, the gate.
+- `src/athenaeum/tier0_marks.py` — `tier0_bounce_mark`, the gate.
 - `src/athenaeum/contact_patterns.py` — `detect_hard_bounce_fact`.
 - `src/athenaeum/pii.py` — `mark_bounced`, `is_bounced`.

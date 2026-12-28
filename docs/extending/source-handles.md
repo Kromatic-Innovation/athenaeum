@@ -22,7 +22,7 @@ Those handles are **knowledge about the entity**, so they belong ON the entity
 page as frontmatter — owned by the wiki, consumed by source adapters.
 Athenaeum's tier0 passthrough already round-trips arbitrary custom-namespace
 frontmatter byte-for-byte (see `docs/why-athenaeum.md` and
-`athenaeum.librarian.tier0_passthrough`), so these keys survive compilation
+`athenaeum.intake.tier0_passthrough`), so these keys survive compilation
 without any schema change — `WikiBase` is `extra="allow"` by design
 (`src/athenaeum/schemas.py`).
 

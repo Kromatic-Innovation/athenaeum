@@ -161,6 +161,7 @@ clusters 6 routines
 codex_adapter 8 surfaces
 comparator 6 routines
 comparator_answers 6 routines
+compile_io 4 records
 compile_routing 6 routines
 compiled_exempt 2 policy
 config 1 settings
@@ -451,6 +452,7 @@ sync_machine_local 6 routines
 t1_census 0 foundation
 templates 0 foundation
 text_overlap 0 foundation
+tier0_marks 6 routines
 tier_movement_proposals 6 routines
 tiers 6 routines
 tombstone_repair 6 routines
