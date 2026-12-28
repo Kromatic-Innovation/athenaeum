@@ -28,7 +28,7 @@ from athenaeum.dimensions import resolve_dimensions
 from athenaeum.pending_merges import parse_pending_merges_text
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config
-from athenaeum.triage import run_triage
+from athenaeum.triage import coordinate_request_researcher, run_triage
 from athenaeum.triage_agreement import (
     AGREEMENT_FILENAME,
     Evidence,
@@ -1086,7 +1086,7 @@ def test_an_unusable_reader_is_an_error_and_not_another_researcher(
 def recommend(root: Path, live: Any, client: FakeClient) -> None:
     """One pass of the page reader over the live queue."""
     reader = triage_researcher.build_page_reader(
-        live, first=lambda *a, **k: None, config=None, max_items=50, max_usd=1.0
+        live, first=coordinate_request_researcher, config=None, max_items=50, max_usd=1.0
     )
     assert run_triage(live, researcher=reader).competence_recommended
 

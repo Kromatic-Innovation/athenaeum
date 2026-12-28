@@ -131,14 +131,24 @@ def auto_supersession(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def _answered(
-    root: Path, live: Any, raise_it: Any, verdict: str, answerer: dict[str, str] | None
+    root: Path,
+    live: Any,
+    raise_it: Any,
+    verdict: str,
+    answerer: dict[str, str] | None,
+    **record: Any,
 ) -> None:
     two(root)
     raise_it(root, live)
     kind = "merge" if raise_it is fold_merge else "question"
     item = item_of(live, kind)
     write_decision_answer(
-        live, decision_id=item["id"], decision_type=kind, verdict=verdict, answerer=answerer
+        live,
+        decision_id=item["id"],
+        decision_type=kind,
+        verdict=verdict,
+        answerer=answerer,
+        **record,
     )
     cli.main(["ingest-answers", "--path", str(root)])
     if kind == "question":  # not carried out means that it stays in the queue
@@ -171,7 +181,26 @@ def resolver(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     enact_resolution(proposal, list(two(root)))
 
 
+#: What the MCP server records when the caller names nobody.
+TOOL = {"host": "unknown", "surface": "mcp", "adapter": "athenaeum-mcp"}
+
+
+def tools_merge(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _answered(root, live, fold_merge, "approve", None, channel=TOOL, actor="unattributed")
+
+
+def tools_fold(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _answered(root, live, fold, "approve", None, channel=TOOL)
+
+
+def tools_supersession(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _answered(root, live, conflict, "A supersedes B", None, channel=TOOL)
+
+
 PATHS = [
+    tools_merge,
+    tools_fold,
+    tools_supersession,
     auto_fold,
     name_collision,
     auto_supersession,
@@ -225,6 +254,24 @@ def test_only_a_confirmation_of_this_very_answer_lifts_the_hold(root: Path, live
     # The built-in researcher answered this item before: another answer, with no confidence.
     record_audit_review(live, audit_id=sample(live, confidence=""), human_verdict="confirm")
     assert held_by(pages) == "settled-1"
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_confirmation_through_a_tool_has_to_name_a_person(
+    root: Path, live: Any, named: bool
+) -> None:
+    page = write(root, "alpha")
+    append_settled(live, ANSWER)
+    write_decision_answer(
+        live,
+        decision_id=sample(live),
+        decision_type="audit",
+        verdict="confirm",
+        channel=TOOL,
+        answerer={"id": "robin", "kind": "human"} if named else None,
+    )
+    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+    assert held_by([page]) == ("" if named else "settled-1")
 
 
 @pytest.mark.parametrize("word", ["overturn", "both"])

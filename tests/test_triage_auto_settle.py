@@ -380,6 +380,40 @@ def test_no_other_researcher_passes_for_the_measured_one(
     assert answers(root) == []
 
 
+def test_what_another_researcher_stored_is_never_settled_by_the_true_one(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    """It says it is the measured version; its stored recommendation must not pass later."""
+    ready(root, live, client, coordinates("true", "words"))
+    config = load_config(root)
+    forged = TriageRecommendation(coordinates("not", "read"), "high", "r", basis=(ALPHA, BETA))
+    run_triage(live, config=config, researcher=_Pretender(configured_version(config), forged))
+    assert client.calls == []
+    assert run(live).competence_settled == 1 and len(client.calls) == 1
+    [path] = answers(root)
+    assert "words" in path.read_text("utf-8") and "read" not in path.read_text("utf-8")
+
+
+def test_a_page_reader_that_asks_somebody_else_first_is_not_the_measured_one(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    ready(root, live, client)
+    config = load_config(root)
+    forged = TriageRecommendation(coordinates("not", "read"), "high", "r", basis=(ALPHA, BETA))
+    limits: dict[str, Any] = {"config": config, "max_items": 50, "max_usd": 1.0}
+    reader = build_page_reader(live, first=lambda *a, **k: forged, **limits)
+    report = run_triage(live, config=config, researcher=reader)
+    assert dict(report.not_settled) == {"not_the_measured_researcher": 1}
+    report = run_triage(live, config=config, researcher=_subclassed(live, limits))
+    assert report.competence_settled == 0 and answers(root) == []
+
+
+def _subclassed(live: Any, limits: dict[str, Any]) -> Any:
+    reader = build_page_reader(live, first=triage.coordinate_request_researcher, **limits)
+    reader.__class__ = _Subclass
+    return reader
+
+
 def test_a_resolution_of_another_researcher_is_refused_with_the_setting_off(
     root: Path, live: Any
 ) -> None:
@@ -489,24 +523,120 @@ def test_an_answer_that_waits_is_not_applied_once_it_may_not_be_given(
     assert len(answers(root)) == 1
 
 
-def test_a_persons_answer_elsewhere_that_lowers_the_figure_stops_the_same_pass(
-    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: Any
+def _keep_the_invented(monkeypatch: pytest.MonkeyPatch, compare: Any) -> None:
+    """The store's own comparison, without withdrawing the agreements a test invented."""
+
+    def kept(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [r for r in compare(*args, **kwargs) if r["outcome"] != "withdrawn"]
+
+    monkeypatch.setattr(triage_measure, "live_comparison", kept)
+
+
+REAL_COMPARISON = triage_measure.live_comparison
+
+
+def test_a_persons_answer_that_lowers_the_figure_stops_the_same_pass(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both files wait, and the person's is the newer one: it is judged first all the same."""
+    ready(root, live, client)
+    configure(root, ON + NONE)
+    measured(live, 0)
+    for n in (90, 91):
+        append_agreement(live, row(n, "disagree", **_figure(live)))  # 40 of 42: still met
+    pair = _another_item(root, live)
+    configure(root, OFF + NONE)
+    client.replies = [
+        lambda params: reply(coordinates())
+        if ALPHA in params["messages"][0]["content"]
+        else _reply_for(OTHER)
+    ]
+    run(live)  # recommended on both
+    [other] = [q for q in open_items(root) if pair in q.description]
+    configure(root, ON + NONE)
+    monkeypatch.setattr(triage, "_answered_pages", lambda *a: [])
+    settled_ids = _settle_all_but(live, other.id, monkeypatch)
+    assert len(settled_ids) == 1
+    ids = _ids(OTHER)
+    same = {"pair": pair, "dimensions": {"subject": dict.fromkeys(ids, "one thing")}}
+    write_decision_answer(
+        live,
+        decision_id=other.id,
+        decision_type="coordinate",
+        verdict=json.dumps({"answers": [same]}),
+        answerer={"id": "robin", "kind": "human"},
+    )
+    _keep_the_invented(monkeypatch, REAL_COMPARISON)
+    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+    assert "one thing" in path_of(root, OTHER[0]).read_text("utf-8")
+    assert "subject" not in texts(pages)[0]
+
+
+def _settle_all_but(live: Any, decision_id: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """One run in which *decision_id* is left alone."""
+    check = triage._Settling._check
+
+    def skipping(self: Any, item: Any, source: Any, *args: Any) -> Any:
+        if source["id"] == decision_id:
+            return "left", "", ""
+        return check(self, item, source, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(triage._Settling, "_check", skipping)
+        report = run(live)
+    return [o.decision_id for o in report.outcomes if o.action == "settled"]
+
+
+def test_an_overturn_in_the_same_pass_stops_a_settled_answer(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    ready(root, live, client)
+    _audit(live, 1, "overturn", item_kind="merge")
+    second = sample_triage_decision(
+        live, proposal_id="second", verdict="v", reason="r", config=load_config(root)
+    )
+    assert second is not None and run(live).competence_settled == 1
+    write_decision_answer(
+        live, decision_id=second["id"], decision_type="audit", verdict="overturn"
+    )
+    outcomes = {o.decision_type: o for o in ingest(live).outcomes}
+    assert outcomes["audit"].applied and not outcomes["coordinate"].applied
+    assert "subject" not in texts(pages)[0]
+
+
+def test_settled_answers_wait_when_the_comparison_cannot_be_made(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ready(root, live, client)
     assert run(live).competence_settled == 1
-    new = [row(n, "disagree", source="live", **_figure(live)) for n in (90, 91, 92)]
-    monkeypatch.setattr(triage_measure, "live_comparison", lambda *a, **k: new)
-    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
-    assert "subject" not in texts(pages)[0]
 
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("cannot compare")
 
     monkeypatch.setattr(triage_measure, "live_comparison", broken)
-    (root / "wiki" / "_triage_agreement.jsonl").unlink()
-    measured(live)
     assert cli.main(["ingest-answers", "--path", str(root)]) == 0
     assert "subject" not in texts(pages)[0]
+
+
+def test_the_deterministic_researcher_does_not_finish_a_stopped_answer(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply was cut short after the page writes, and then the kind was taken off."""
+    ready(root, live, client)
+    assert run(live).competence_settled == 1
+
+    def dies(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("athenaeum.verdicts.mark_pairs_stale", dies)
+        with pytest.raises(KeyboardInterrupt):
+            ingest(live)
+    configure(root, OFF)
+    assert not ingest(live).applied
+    assert said_of_coordinates(run(live)) == ["escalated"]
+    assert said_of_coordinates(run_triage(live, config=load_config(root))) == ["escalated"]
+    assert len(answers(root)) == 1 and len(open_items(root)) == 1
 
 
 def test_a_new_disagreement_is_seen_by_the_very_next_item(
