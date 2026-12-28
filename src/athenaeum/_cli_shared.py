@@ -736,8 +736,8 @@ def _update_index(
 #: to the next pass.
 INDEX_LOCK_WAIT_SEC = 10.0
 
-#: Commands that do not refresh when they end: a server answers for hours, and its tools
-#: refresh what they write.
+#: Commands that answer for hours. They refresh nothing when they end; each change they
+#: make leaves a mark, and the next ``ingest`` or ``run`` refreshes the index.
 _SERVERS = frozenset({"serve", "viewer", "demo"})
 
 
@@ -756,19 +756,20 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
     from athenaeum import index_refresh_owed
     from athenaeum.storage import page_changes
 
-    if args.command in _SERVERS:
-        yield
-        return
     given = getattr(args, "cache_dir", None)
     cache_dir = resolve_cache_dir(Path(given) if given else None)
-    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir)):
+    serves = args.command in _SERVERS
+    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir), every=serves):
         try:
             yield
         except KeyboardInterrupt:
             raise  # the mark is left for the next pass
         except BaseException:
-            _refresh_if_owed(args, cache_dir)
+            if not serves:
+                _refresh_if_owed(args, cache_dir)
             raise
+        if serves:
+            return
         _refresh_if_owed(args, cache_dir)
 
 

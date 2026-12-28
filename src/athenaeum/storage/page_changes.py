@@ -21,8 +21,9 @@ __all__ = ["note", "note_tree", "pending", "recording", "settled"]
 
 
 class _Recorder:
-    def __init__(self, on_change: Callable[[], None]) -> None:
+    def __init__(self, on_change: Callable[[], None], every: bool) -> None:
         self.on_change = on_change
+        self.every = every
         self.pending = False
 
 
@@ -31,15 +32,16 @@ _RECORDER: _Recorder | None = None
 
 
 @contextmanager
-def recording(on_change: Callable[[], None]) -> Iterator[None]:
+def recording(on_change: Callable[[], None], *, every: bool = False) -> Iterator[None]:
     """Record changes until the block ends.
 
     *on_change* is called before the first change, and before the first one after each
-    :func:`settled`. It must not raise and must not change a page.
+    :func:`settled`; with *every*, before each change. It must not raise and must not
+    change a page.
     """
     global _RECORDER
     with _LOCK:
-        outer, _RECORDER = _RECORDER, _Recorder(on_change)
+        outer, _RECORDER = _RECORDER, _Recorder(on_change, every)
     try:
         yield
     finally:
@@ -61,10 +63,10 @@ def note(name: str) -> None:
 def note_tree() -> None:
     """Any file of a store may be about to change."""
     recorder = _RECORDER
-    if recorder is None or recorder.pending:
+    if recorder is None or (recorder.pending and not recorder.every):
         return
     with _LOCK:
-        if recorder.pending:
+        if recorder.pending and not recorder.every:
             return
         recorder.pending = True
         recorder.on_change()

@@ -233,6 +233,7 @@ gone_merges 6 routines
 hook_status 4 records
 identity_resolution 5 recall
 index_rebuild_marker 2 policy
+index_refresh_owed 2 policy
 inference_blocks 0 foundation
 init 6 routines
 intake 6 routines
@@ -416,6 +417,7 @@ storage.loading 3 storage
 storage.local 0 foundation
 storage.markers 3 storage
 storage.off_corpus_route 3 storage
+storage.page_changes 0 foundation
 storage.paths 0 foundation
 storage.place 3 storage
 storage.placement 3 storage

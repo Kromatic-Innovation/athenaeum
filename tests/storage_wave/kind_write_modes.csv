@@ -45,6 +45,7 @@ full_rebuild_marker,private,baseline
 hook_degradation,private,baseline
 hook_notice_shown,umask,baseline
 import_memory_state,private,baseline
+index_refresh_owed,private,born in index_refresh_owed (no pre-storage writer)
 ingest_manifest,umask,baseline
 kill_switch,umask,baseline
 legacy_adapter_provenance,umask,baseline
