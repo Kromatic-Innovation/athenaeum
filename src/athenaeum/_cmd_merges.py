@@ -209,6 +209,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     stays the separate, unchanged ``resolve_merge`` step — no second write
     path is introduced.
     """
+    from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.models import is_tombstone, parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
@@ -552,6 +553,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     try:
         write_pending_merge(
             wiki_root / "_pending_merges.md",
+            audit=audit_on_touch,
             merge_target_name=merge_target_name,
             sources=sources,
             rationale=rationale,
