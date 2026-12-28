@@ -24,7 +24,7 @@ discipline, and the same reasoning
 **One owner for the witnessed rewrite.** :func:`witnessed_source_fields` is
 the ONLY place the ``witnessed`` provenance fields are composed, and the only
 place the ``#turn<N>`` ref is built. Both writers call it — intake's
-:func:`athenaeum.intake.persist_witnessed_source` and
+:func:`athenaeum.frontmatter_stamp.persist_witnessed_source` and
 ``repair --backfill-sources`` (:func:`athenaeum.repair.backfill_sources`) —
 which is what makes "the two rewrites are identical" (issue athenaeum#2159
 AC 5) structural rather than two transcriptions free to drift. The ref comes

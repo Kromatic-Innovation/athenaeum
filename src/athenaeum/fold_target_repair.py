@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from athenaeum.merge_provenance import default_merge_provenance_path
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
     is_tombstone,
@@ -58,7 +59,6 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.pending_merges import find_identity_pages
-from athenaeum.provenance import default_merge_provenance_path
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -115,7 +115,7 @@ def _rewrite_ledger_canonical_slugs(
     value. Returns the number of records that were (``apply=True``) or
     would be (``apply=False``) changed. A blank, malformed, or non-dict
     JSON line is kept byte-for-byte — the same fail-open tolerance
-    :func:`athenaeum.provenance.read_merge_provenance` already extends to
+    :func:`athenaeum.merge_provenance.read_merge_provenance` already extends to
     a torn trailing write or a hand-edit.
     """
     if not rewrites:

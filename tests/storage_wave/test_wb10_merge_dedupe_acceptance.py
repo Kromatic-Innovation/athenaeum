@@ -348,7 +348,7 @@ def test_a_storage_refusal_on_a_ledger_append_is_not_swallowed(
     """``AccessDenied`` is a ``PermissionError``: the ledger writers' "never raises on an
     I/O failure" contract must not turn it into a ``False`` return."""
     from athenaeum.entity_rename import record_rename_provenance
-    from athenaeum.provenance import record_merge_provenance
+    from athenaeum.merge_provenance import record_merge_provenance
     from athenaeum.storage import AccessDenied, wiki_dir
 
     def refuse(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
@@ -390,7 +390,7 @@ def test_ledger_and_report_files_keep_the_modes_of_the_writers_they_replace(
     tmp_path: Path,
 ) -> None:
     from athenaeum.clusters import write_cluster_report
-    from athenaeum.provenance import default_merge_provenance_path, record_merge_provenance
+    from athenaeum.merge_provenance import default_merge_provenance_path, record_merge_provenance
 
     assert record_merge_provenance(
         tmp_path, merge_id="m1", write_kind="fold", canonical_slug="a", source_paths=["b"]

@@ -2,7 +2,7 @@
 """Tests for the unfold compensating-repair path (issue athenaeum#716).
 
 Lane B (a sibling, concurrent lane for this same issue) owns
-``src/athenaeum/merge_resolution.py`` / ``src/athenaeum/provenance.py`` and is
+``src/athenaeum/merge_resolution.py`` / ``src/athenaeum/merge_provenance.py`` and is
 the module that will eventually WRITE merge-provenance records carrying the
 issue athenaeum#716 pinned fields (``folded_sources`` / ``links_rewritten`` /
 ``canonical_content_hash`` / ...). It had not landed in this checkout at the
@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from athenaeum import provenance
+from athenaeum import merge_provenance
 from athenaeum.clock import now_iso
 from athenaeum.content_hashing import content_hash
 from athenaeum.decisions import list_pending_decisions
@@ -61,8 +61,8 @@ def _write_tombstone(
 
 def _write_fold_record(wiki_root: Path, record: dict) -> None:
     """Append one merge-provenance record directly — see the module
-    docstring for why this bypasses :func:`athenaeum.provenance.record_merge_provenance`."""
-    path = provenance.default_merge_provenance_path(wiki_root)
+    docstring for why this bypasses :func:`athenaeum.merge_provenance.record_merge_provenance`."""
+    path = merge_provenance.default_merge_provenance_path(wiki_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")

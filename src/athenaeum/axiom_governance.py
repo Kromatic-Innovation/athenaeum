@@ -19,7 +19,7 @@ Design:
   :mod:`athenaeum.schemas`'s ``_validate_memory_class``, which is a pure,
   no-I/O per-value check). So this module mirrors the established
   "external-context lint" shape used by
-  :mod:`athenaeum.merge_type_gate` (:func:`read_memory_class`): a plain
+  :func:`athenaeum.wiki_dedupe.read_memory_class`: a plain
   function a caller invokes with the page's slug + the ledger, separate
   from the pydantic boundary.
 - **Authorization: CLI acknowledgement, not the decisions-queue.**
@@ -194,7 +194,7 @@ def record_promotion(
 
     This is the ONLY sanctioned way a page's ``memory_class: axiom`` is
     backed by governance — see the module docstring. Unlike
-    :func:`athenaeum.provenance.record_merge_provenance`, this raises on
+    :func:`athenaeum.merge_provenance.record_merge_provenance`, this raises on
     failure rather than swallowing it: a promotion write silently failing
     would leave a human believing an axiom is on record when it is not,
     which is the exact silent-mint failure mode athenaeum#434 exists to close.
@@ -250,7 +250,7 @@ def read_axiom_ledger(
     Optional ``slug`` filters to just that page's records. Returns ``[]``
     when the ledger does not exist. Malformed lines (a crash mid-write, or
     hand-editing) are skipped, not fatal — mirrors
-    :func:`athenaeum.provenance.read_merge_provenance`.
+    :func:`athenaeum.merge_provenance.read_merge_provenance`.
     """
     target = (
         ledger_path if ledger_path is not None

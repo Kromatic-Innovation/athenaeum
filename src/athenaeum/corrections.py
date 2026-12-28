@@ -188,6 +188,7 @@ from athenaeum.storage import (
     local,
     location_for_class,
     note_discard,
+    off_page_fields,
     open_history_store,
     put_undo_for_path,
     read_file,
@@ -2490,7 +2491,9 @@ def _process_correction_record(
             today=today,
         )
         try:
-            validate_wiki_meta(created_meta, declared_types=valid_types, config=config)
+            validate_wiki_meta(
+                created_meta, declared_types=valid_types, off_page=off_page_fields(config)
+            )
         except PydanticValidationError as exc:
             return _raised(
                 f"create violates schema for type {resolution.entity_type!r}: {exc}"
@@ -3078,7 +3081,7 @@ def _process_correction_record(
             "types.md",
         )
         or sorted(KNOWN_TYPES),
-        config=config,
+        off_page=off_page_fields(config),
     )
     try:
         _write_if_unchanged(
