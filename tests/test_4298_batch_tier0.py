@@ -10,7 +10,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import embedding, librarian
+from athenaeum import embedding, tier0_marks
 from athenaeum.librarian import run
 from athenaeum.storage import ReadOnlySurfaceError
 from tests.test_batch_mode import (
@@ -102,7 +102,7 @@ def test_a_read_only_surface_keeps_the_note(
     def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise ReadOnlySurfaceError("read-only surface")
 
-    monkeypatch.setattr(librarian, "tier0_handle_upsert", refuse)
+    monkeypatch.setattr(tier0_marks, "tier0_handle_upsert", refuse)
 
     root, asked = _run(tmp_path, monkeypatch, batch)
 

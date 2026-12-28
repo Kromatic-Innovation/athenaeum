@@ -1856,11 +1856,14 @@ def redact_file(
     # Removing the file's undo history is as destructive as an erasure: gated as ``erase``
     # before anything changes, as :meth:`StorageFacade.forget_undo` is.
     view._access("erase", _checked(name))
+    before = files.read(name)
     version = _view_write(view, "put", name, data, expect=expect, erasure=True)
     assert version is not None
     access = view._access("put", name)
     if access.facade is not None:
-        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+        access.facade._forget_undo_path(
+            os.path.join(os.path.abspath(view.root), name), (before, data)
+        )
     return version
 
 
@@ -1877,9 +1880,12 @@ def erase_file(path: str | os.PathLike[str]) -> bool:
     view = files._view
     # Gated as ``erase`` before anything changes: no undo copy is kept and earlier ones go.
     view._access("erase", name)
+    before = files.read(name)
     access = view._access("delete", name)
     _refuse_unbound_store_write(view, access, name)
     removed = access.engine.delete(name, ANY)
     if access.facade is not None:
-        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+        access.facade._forget_undo_path(
+            os.path.join(os.path.abspath(view.root), name), (before,)
+        )
     return bool(removed)

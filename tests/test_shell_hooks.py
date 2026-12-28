@@ -4710,10 +4710,9 @@ class TestRebuildIndex:
     ) -> None:
         _require("bash")
         _require_hook_python(hook_env, "athenaeum.search")
-        # `rebuild-index.sh` defaults to the vector backend and builds FTS5 as
-        # a SECONDARY index, so the whole script exits 2 without `chromadb` --
-        # `_require_hook_python` cannot see that, because `athenaeum.search`
-        # imports fine and defers its chromadb import to backend-open time.
+        # `rebuild-index.sh` defaults to the vector backend, which one call
+        # refreshes together with the FTS5 index. Without `chromadb` only the
+        # second is built.
         require("vector_backend")
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
@@ -4725,11 +4724,14 @@ class TestRebuildIndex:
         assert result.returncode == 0, f"stderr: {result.stderr}"
         index_db = tmp_path / ".cache" / "athenaeum" / "wiki-index.db"
         assert index_db.is_file()
+        assert (index_db.parent / "vector-manifest.json").is_file()
         log_file = tmp_path / ".cache" / "athenaeum" / "rebuild.log"
         assert log_file.is_file()
         log = log_file.read_text()
         assert "rebuild: start" in log
         assert "rebuild: done" in log
+        # The default intake folders are not there, which is no news in a hook.
+        assert "extra_intake_root not found" not in log
 
     def test_skips_when_lock_held(
         self, hook_env: dict[str, str], tmp_path: Path
@@ -4818,6 +4820,7 @@ class TestKillSwitchHooks:
             timeout=30,
         )
         assert result.returncode == 0
+        assert "extra_intake_root not found" not in result.stderr
         # compile scope leaves recall on — the index IS built.
         assert (tmp_path / ".cache" / "athenaeum" / "wiki-index.db").is_file()
 

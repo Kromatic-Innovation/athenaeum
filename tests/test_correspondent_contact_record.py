@@ -387,7 +387,7 @@ def _person(name: str) -> ClassifiedEntity:
 
 
 class TestAttributionSeamWiring:
-    """Issue athenaeum#2210: ``_record_correspondent_contact`` calls the seam
+    """Issue athenaeum#2210: ``record_correspondent_contact`` calls the seam
     before calling ``record_observed_contact_value`` at all (not inside that
     function — see its own docstring on why), in observe mode — unchanged
     output plus a logged verdict for every disposition, except D1-narrow,
@@ -825,7 +825,7 @@ class TestAmbiguityIsPreserved:
             raise OSError("contacts surface is read-only")
 
         monkeypatch.setattr(
-            "athenaeum.librarian.record_observed_contact_value", _boom
+            "athenaeum.tier0_marks.record_observed_contact_value", _boom
         )
         knowledge, result = _compile(
             tmp_path,
@@ -977,7 +977,7 @@ class TestLocalPartMatchesNameTable:
     def test_accepted_and_declined_forms(
         self, local_part: str, name: str, aliases: list[str], expected: bool
     ) -> None:
-        from athenaeum.librarian import _local_part_matches_name
+        from athenaeum.tier0_marks import _local_part_matches_name
 
         assert _local_part_matches_name(local_part, name, aliases) is expected
 
@@ -1077,9 +1077,9 @@ class TestTypeSpecificDiscardRule:
     def test_discard_rule_writes_no_record(
         self, tmp_path: Path, content_reader, page_exists: bool, open_test_store
     ) -> None:
-        from athenaeum.librarian import _record_correspondent_contact
         from athenaeum.models import ProcessingResult, WikiEntity
         from athenaeum.request_context import RequestContext, acting_as
+        from athenaeum.tier0_marks import record_correspondent_contact
 
         config: dict[str, object] = {
             "storage": {
@@ -1097,7 +1097,7 @@ class TestTypeSpecificDiscardRule:
         result = ProcessingResult(raw_file=raw.ref)
         escalations: list = []
         with acting_as(RequestContext.system("cli")):
-            _record_correspondent_contact(
+            record_correspondent_contact(
                 result,
                 raw=raw,
                 created_people=[entity],

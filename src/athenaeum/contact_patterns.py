@@ -941,7 +941,7 @@ VERIFIED_NON_RFC_BOUNCE_VERDICTS: tuple[str, ...] = (
 class BounceVerdictFact:
     """A verified-undeliverable, non-RFC-3463 bounce verdict recognized in
     ordinary free-text raw intake (reversal of athenaeum#852's read-only
-    stance for this narrow class — see ``librarian.tier0_bounce_verdict_mark``).
+    stance for this narrow class — see ``tier0_marks.tier0_bounce_verdict_mark``).
 
     ``identifier`` is the single email-shaped token the note names;
     ``verdict`` is the bare SMTP code or verdict token that matched;
@@ -998,7 +998,7 @@ def detect_bounce_verdict_fact(text: str) -> BounceVerdictFact | None:
     - text carries NO RFC 3463 ``5.x.x`` enhanced code — that shape is
       :func:`detect_hard_bounce_fact`'s territory exclusively (it is checked
       here for standalone correctness, not merely relied on via dispatch
-      order — see ``librarian.tier0_bounce_verdict_mark``'s docstring); and
+      order — see ``tier0_marks.tier0_bounce_verdict_mark``'s docstring); and
     - a bare 550-559 SMTP reply code (:func:`find_bare_smtp_5xx_code`) OR a
       :data:`VERIFIED_NON_RFC_BOUNCE_VERDICTS` token
       (:func:`find_verified_bounce_verdict_token`) appears somewhere in the

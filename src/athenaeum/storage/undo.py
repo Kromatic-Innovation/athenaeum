@@ -43,11 +43,12 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import logging
 import os
 import re
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -102,6 +103,8 @@ __all__ = [
     "undo_filed",
     "undo_operation",
 ]
+
+log = logging.getLogger(__name__)
 
 #: The :mod:`athenaeum.storage.local` kind of the shared undo area.
 UNDO_AREA_KIND = "undo_area"
@@ -274,7 +277,11 @@ def file_copy(
 
 
 def forget_undo(
-    ref: Ref, *, cache_dir: Path | str | None = None, path: str | os.PathLike[str] | None = None
+    ref: Ref,
+    *,
+    cache_dir: Path | str | None = None,
+    path: str | os.PathLike[str] | None = None,
+    uids: Collection[str] = (),
 ) -> list[str]:
     """Remove every entry recorded for *ref*, or for the on-disk *path* when given; return
     the removed ids.
@@ -284,14 +291,36 @@ def forget_undo(
     Raises :class:`UndoError` when an entry cannot be read, since the erasure could then
     not confirm that no copy is left.
     """
-    return forget_undo_for(ref, None if path is None else os.fspath(path), cache_dir=cache_dir)
+    return forget_undo_for(
+        ref, None if path is None else os.fspath(path), cache_dir=cache_dir, uids=uids
+    )
+
+
+_UID_LINE = re.compile(rb"^uid:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
+
+
+def page_uid(data: bytes | None) -> str:
+    """The ``uid:`` in the frontmatter of the page *data*, or ``""``."""
+    if not data or not data.startswith(b"---"):
+        return ""
+    found = _UID_LINE.search(data[: max(data.find(b"\n---", 3), 0)])
+    return found.group(1).decode("utf-8", errors="replace") if found else ""
 
 
 def forget_undo_for(
-    ref: Ref | None, path: str | None, *, cache_dir: Path | str | None = None
+    ref: Ref | None,
+    path: str | None,
+    *,
+    cache_dir: Path | str | None = None,
+    uids: Collection[str] = (),
 ) -> list[str]:
-    """Remove every entry recorded for *ref* (when given) or for the absolute *path* (when
-    given); return the removed ids.
+    """Remove every entry recorded for *ref* (when given), for the absolute *path* (when
+    given) or for a page with one of *uids*; return the removed ids.
+
+    A page keeps its uid when it is renamed, so the copies filed under its earlier names go
+    as well (athenaeum#4359). Only copies of pages are matched that way: a raw note that
+    carries the uid is another object. When another page shares the uid, its copies go too,
+    since they may be this page's from before a rename; the log then names that page.
 
     For an erasure or redaction (athenaeum#3790): an entry may have been filed with the
     reference or by path alone, so both are matched. An entry that cannot be read raises
@@ -304,12 +333,13 @@ def forget_undo_for(
     wanted = os.path.realpath(path) if path is not None else None
     removed: list[str] = []
     unreadable: list[str] = []
+    shared: set[str] = set()
     for name in sorted(area.list()):
         if not name.endswith(_SUFFIX) or _ID.match(name[: -len(_SUFFIX)]) is None:
             continue
         undo_id = name[: -len(_SUFFIX)]
         try:
-            header, _data = _read_entry(undo_id, cache_dir)
+            header, data = _read_entry(undo_id, cache_dir)
         except (UndoError, OSError, local.LocalRefusal) as exc:
             unreadable.append(f"{undo_id} ({exc})")
             continue
@@ -325,15 +355,40 @@ def forget_undo_for(
             and isinstance(recorded, str)
             and os.path.realpath(recorded) == wanted
         )
-        if same_ref or same_path:
+        same_uid = (
+            bool(uids)
+            and (header["ref"] or {}).get("namespace") == "pages"
+            and page_uid(data) in uids
+        )
+        if same_ref or same_path or same_uid:
+            if not (same_ref or same_path) and _still_a_page(recorded, page_uid(data)):
+                shared.add(os.path.basename(str(recorded)))
             area.delete(name)
             removed.append(undo_id)
+    if shared:
+        log.warning(
+            "undo: the erased page shares its uid with %s; the undo copies of that page were "
+            "removed as well",
+            ", ".join(sorted(shared)),
+        )
     if unreadable:
         raise UndoError(
             "the undo area holds entries that could not be read, so it cannot be confirmed "
             f"that no copy of the erased object is left: {', '.join(unreadable)}"
         )
     return removed
+
+
+def _still_a_page(path: object, uid: str) -> bool:
+    """Whether the file at *path* is there and carries *uid*."""
+    from athenaeum.storage.wiki_dir import read_file
+
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    try:
+        return page_uid(read_file(path)) == uid
+    except (OSError, local.LocalRefusal):
+        return False
 
 
 def _area(cache_dir: Path | str | None) -> local.Area:
