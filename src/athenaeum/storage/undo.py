@@ -45,7 +45,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -270,11 +270,29 @@ def forget_undo(
     return forget_undo_for(ref, None if path is None else os.fspath(path), cache_dir=cache_dir)
 
 
+_UID_LINE = re.compile(rb"^uid:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
+
+
+def page_uid(data: bytes | None) -> str:
+    """The ``uid:`` in the frontmatter of the page *data*, or ``""``."""
+    if not data or not data.startswith(b"---"):
+        return ""
+    found = _UID_LINE.search(data[: max(data.find(b"\n---", 3), 0)])
+    return found.group(1).decode("utf-8", errors="replace") if found else ""
+
+
 def forget_undo_for(
-    ref: Ref | None, path: str | None, *, cache_dir: Path | str | None = None
+    ref: Ref | None,
+    path: str | None,
+    *,
+    cache_dir: Path | str | None = None,
+    uids: Collection[str] = (),
 ) -> list[str]:
-    """Remove every entry recorded for *ref* (when given) or for the absolute *path* (when
-    given); return the removed ids.
+    """Remove every entry recorded for *ref* (when given), for the absolute *path* (when
+    given) or for a page with one of *uids*; return the removed ids.
+
+    A page keeps its uid when it is renamed, so the copies filed under its earlier names go
+    as well (athenaeum#4359).
 
     For an erasure or redaction (athenaeum#3790): an entry may have been filed with the
     reference or by path alone, so both are matched. An entry that cannot be read raises
@@ -292,7 +310,7 @@ def forget_undo_for(
             continue
         undo_id = name[: -len(_SUFFIX)]
         try:
-            header, _data = _read_entry(undo_id, cache_dir)
+            header, data = _read_entry(undo_id, cache_dir)
         except (UndoError, OSError, local.LocalRefusal) as exc:
             unreadable.append(f"{undo_id} ({exc})")
             continue
@@ -308,7 +326,7 @@ def forget_undo_for(
             and isinstance(recorded, str)
             and os.path.realpath(recorded) == wanted
         )
-        if same_ref or same_path:
+        if same_ref or same_path or (uids and page_uid(data) in uids):
             area.delete(name)
             removed.append(undo_id)
     if unreadable:

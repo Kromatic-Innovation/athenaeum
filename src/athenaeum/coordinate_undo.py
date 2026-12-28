@@ -1,68 +1,80 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Take back what a ``coordinate`` answer wrote (athenaeum#4359).
+"""Take back a ``coordinate`` answer: ``athenaeum decisions challenge-coordinate`` (athenaeum#4359).
 
 An answer to a ``coordinate`` item writes values such as ``claimed_scope:`` into the
-frontmatter of the pages it names. ``athenaeum decisions challenge-coordinate`` has to put
-back what was there before, so that the next comparison does not read the challenged
-values.
+frontmatter of the pages it names, and :mod:`athenaeum.coordinate_record` records them. A
+challenge (:func:`challenge_answer`) undoes that in this order:
 
-**What is recorded, and where.** :func:`record_answer_writes` runs just before the answer
-writes a pair. It copies each page into the shared undo area
-(``docs/design/undo-window.md``) and appends one row per page and dimension to
-``_resolution_claims.jsonl``, the ledger that already holds the answer itself. A row names
-the answer, the page and the frontmatter fields, says which fields were absent, and holds
-the id of the undo copy and a keyed hash
-(:func:`athenaeum.erasure.erasure_content_hash`) of the fields before and after. It never
-holds a value: an earlier value may be private, and the ledger is read more widely than the
-page. The earlier values are only in the undo copy, which an erasure of the page removes
-and which is purged after ``librarian.undo_window_days``.
+1. **The values.** Each page is found by its name, then by its ``uid``, and its recorded
+   writes are walked from the newest to the oldest. A field that still holds what the
+   answer wrote gets its earlier value back, or is removed if there was none. If the earlier
+   value came from another answer that has been challenged as well, the walk goes on to what
+   was there before that one, so the order of two challenges does not matter. A page is
+   compared by all fields of one dimension together with their ``field_sources`` entries, so
+   a value that somebody has since given a source of its own is not taken away.
+2. **What was made of them.** The ledger row of a verdict holds the coordinates it was
+   decided on. Every verdict the engine reached on a value that is gone now is marked stale,
+   whichever pair it is about. The relations it wrote are removed, its open question is
+   withdrawn, and the contested flag that came with the question is lifted. A verdict that
+   somebody gave by answering a question stands, and so does what rests on it.
+3. **The record.** A revocation row says what is settled. It comes after the pages, so a
+   challenge that is interrupted can be run again.
 
-**What a challenge does.** :func:`challenge_answer` finds each page (by its name, then by
-its ``uid``) and walks the page's rows from the newest to the oldest:
+Whatever could not be undone is named with the reason. A field that somebody changed since is
+settled: it is theirs now. Anything else that is left makes the challenge ``partial``: the
+same command goes on where it stopped, and does not touch what it has settled.
 
-- A field that still holds what the answer wrote gets its earlier value back, or is removed
-  if there was none. If that earlier value came from another answer that has been
-  challenged as well, the walk goes on to what was there before that one, so the order of
-  two challenges does not matter.
-- Anything else is left alone and named with the reason: changed since, written by a later
-  answer, page folded or gone, undo copy purged, or a page that more people may read now
-  than when the value was on it.
+An earlier value is never put back when it may have been withdrawn in the meantime: an
+erasure or a redaction of a page removes the undo copies filed under any of its names, and a
+page without a ``uid``, which cannot be followed through a rename, gets no value back.
 
-Then a revocation row records the challenge, and the verdicts are marked stale as before.
-That row comes last of the page work, so a challenge that is interrupted can be run again:
-a field that already holds its earlier value counts as done.
-
-A page is compared by the state of all fields of one dimension, together with their
-``field_sources`` entries, so a value that somebody has since given a source of its own is
-not taken away.
-
-Layering: tier 6 (routines). The ledger step stays in
+Layering: tier 6 (routines). The ledger step for the answer's own pairs stays in
 :func:`athenaeum.verdicts.challenge_coordinate_answer`.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.answers import parse_pending_questions
 from athenaeum.clock import now_iso
-from athenaeum.comparator import DECIDED_BY
+from athenaeum.comparator import DECIDED_BY, _json_safe_dates
+from athenaeum.comparator_answers import lift_contested_flag
 from athenaeum.config import StorageConfigError
-from athenaeum.erasure import ErasureKeyError, erasure_content_hash, key_source_from_config
+from athenaeum.coordinate_record import (
+    DERIVED_KIND,
+    WRITE_KIND,
+    append_rows,
+    coordinate_digest,
+    is_challenge,
+    key_name,
+    page_meta,
+    read_rows,
+    sources_of,
+    state_digest,
+    state_of,
+    verdict_ref,
+)
+from athenaeum.decision_framing import is_coordinate_dismissal
+from athenaeum.dimensions import coordinate_value, resolve_dimensions
+from athenaeum.erasure import ErasureKeyError, key_source_from_config
 from athenaeum.models import (
     ACCESS_LEVELS,
     is_tombstone,
     parse_access,
     parse_audience,
     parse_frontmatter,
+    parse_superseded_by,
     render_frontmatter,
+    slugify,
+    tombstone_target,
 )
-from athenaeum.pending_merges import _write_coordinate
 from athenaeum.pii import is_pii_flagged
+from athenaeum.queue_tombstones import withdraw_items
 from athenaeum.resolution_claims import (
     CLAIM_KIND,
     RESOLUTION_CLAIMS_VERSION,
@@ -78,29 +90,15 @@ from athenaeum.verdicts import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
-    from athenaeum.dimensions import Dimension
     from athenaeum.storage import RunLock, StorageFacade
     from athenaeum.verdicts import VerdictEntry
 
-__all__ = [
-    "WRITE_KIND",
-    "ChallengeNotPossible",
-    "PageWrite",
-    "WriteNotRecorded",
-    "challenge_answer",
-    "challenged_pairs",
-    "is_challenged_file",
-    "pairs_to_ask_again",
-    "record_answer_writes",
-]
-
-#: The ``kind`` of a row that says what one answer wrote into one page.
-WRITE_KIND = "coordinate-write"
+__all__ = ["ChallengeNotPossible", "challenge_answer"]
 
 #: Bound on the re-plan loop when a page keeps changing under the write.
 _ATTEMPTS = 5
 
-# Why a field was not put back. Fixed text: it may never carry a value.
+# Why something was not undone. Fixed text: it may never carry a value.
 _CHANGED = "changed since the answer"
 _LATER_ANSWER = "a later answer wrote it"
 _NO_PAGE = "the page was not found (removed or retired)"
@@ -108,232 +106,20 @@ _FOLDED = "the page has been folded into another page"
 _AMBIGUOUS = "several pages carry its uid"
 _COPY_GONE = "the copy of the earlier value is no longer in the undo area"
 _WIDER = "more people may read the page now than when it held the earlier value"
-_NO_KEY = "the key that the record was made with is gone, so a later change cannot be ruled out"
+_NO_UID = "the page has no uid, so a redaction under another name cannot be ruled out"
+_NO_KEY = "the key that the record was made with was not found, so nothing can be compared"
 _BUSY = "the page kept changing while it was being written"
+_VOUCHED = "somebody has given this relation a source of its own"
+_ANSWERED = "the question has an answer that is not applied yet; apply it, then run this again"
+_FOLDED_ON_IT = "folded on the challenged values; undo it with `athenaeum decisions unfold`"
+_SUPERSEDED_ON_IT = "superseded on the challenged values; undo it with `athenaeum decisions unfold`"
+
+#: What is left belongs to somebody else now. Anything else that is left can still be undone.
+_SETTLED = frozenset({_CHANGED, _LATER_ANSWER})
 
 
 class ChallengeNotPossible(RuntimeError):
     """The challenge cannot be carried out now; nothing was changed, so it can be repeated."""
-
-
-class WriteNotRecorded(RuntimeError):
-    """What an answer is about to write cannot be recorded, so it must not write it."""
-
-
-@dataclass(frozen=True)
-class PageWrite:
-    """One page an answer is about to write: its text before and after."""
-
-    page_id: str
-    path: Path
-    before: str
-    after: str
-    dimensions: tuple[Dimension, ...]
-
-
-def _fields_of(dimension: Dimension) -> tuple[str, ...]:
-    """The frontmatter fields the coordinate of *dimension* is written to."""
-    if dimension.name == "valid-time":
-        return ("valid_from", "valid_until")
-    probe: dict[str, Any] = {}
-    _write_coordinate(probe, dimension, "x")
-    return tuple(probe)
-
-
-def _meta(text: str) -> dict[str, Any]:
-    meta, _body = parse_frontmatter(text)
-    return dict(meta) if isinstance(meta, dict) else {}
-
-
-def _sources(meta: Mapping[str, Any]) -> Mapping[str, Any]:
-    found = meta.get("field_sources")
-    return found if isinstance(found, Mapping) else {}
-
-
-def _state(meta: Mapping[str, Any], fields: Iterable[str]) -> dict[str, list[Any]]:
-    """What *meta* says about *fields*: value and ``field_sources`` entry, absent left out."""
-    sources = _sources(meta)
-    state: dict[str, list[Any]] = {}
-    for name in fields:
-        if name in meta or name in sources:
-            value = [meta[name]] if name in meta else []
-            state[name] = [value, sources.get(name)]
-    return state
-
-
-def _digest(state: Mapping[str, Any], key: bytes) -> str:
-    return erasure_content_hash(json.dumps(state, sort_keys=True, default=str), key=key)
-
-
-def _key_name(key: bytes) -> str:
-    """Tells a record made with another key from a page that changed."""
-    return erasure_content_hash("coordinate-write key", key=key)[:16]
-
-
-# ---------------------------------------------------------------------------
-# The rows
-# ---------------------------------------------------------------------------
-
-
-def _rows(store: StorageFacade, location: str | None) -> list[dict[str, Any]]:
-    """Every row of the ledger. A ledger that cannot be read raises: taken for an empty
-    one, it would report that an answer has no record."""
-    raw = storage.read_file(default_resolution_claims_path(store, location=location))
-    rows: list[dict[str, Any]] = []
-    for line in (raw or b"").decode("utf-8", errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue  # torn last line
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
-
-
-def _append(store: StorageFacade, location: str | None, rows: list[dict[str, Any]]) -> None:
-    text = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
-    storage.append_file(
-        default_resolution_claims_path(store, location=location),
-        text.encode("utf-8"),
-        whole_lines=True,
-    )
-
-
-def record_answer_writes(
-    store: StorageFacade,
-    *,
-    decision_id: str,
-    answer_file: str,
-    pair: str,
-    writes: Iterable[PageWrite],
-    config: dict[str, Any] | None,
-    location: str | None = None,
-) -> None:
-    """Record what an answer is about to write, before it writes it.
-
-    Call it inside :func:`athenaeum.storage.undo_operation`, together with the page writes,
-    so that the copy filed here is the one copy of each page. Raises
-    :class:`WriteNotRecorded` when the record cannot be made; the caller then writes
-    nothing, because the answer could not be taken back.
-
-    A field the answer sets to the value it already had is recorded too: the value now
-    rests on this answer as well, so challenging an earlier one must not remove it.
-    """
-    try:
-        key = key_source_from_config(config, store).load_or_create()
-        rows = [
-            {
-                "v": RESOLUTION_CLAIMS_VERSION,
-                "kind": WRITE_KIND,
-                "decision_id": decision_id,
-                "answer_file": answer_file,
-                "pair": pair,
-                **row,
-                "written_at": now_iso(),
-            }
-            for write in writes
-            for row in _write_rows(store, write, key)
-        ]
-        if rows:
-            _append(store, location, rows)
-    except storage.ConflictError:
-        raise  # the caller reads the pages again and starts over
-    except (
-        ErasureKeyError,
-        StorageConfigError,
-        storage.UndoError,
-        storage.local.LocalRefusal,
-        OSError,
-    ) as exc:
-        raise WriteNotRecorded(f"{type(exc).__name__}: {exc}") from exc
-
-
-def _write_rows(store: StorageFacade, write: PageWrite, key: bytes) -> list[dict[str, Any]]:
-    """The part of a row that is about the page: one per dimension of *write*."""
-    before, after = _meta(write.before), _meta(write.after)
-    undo_id = ""
-    rows: list[dict[str, Any]] = []
-    for dimension in write.dimensions:
-        fields = _fields_of(dimension)
-        old, new = _state(before, fields), _state(after, fields)
-        absent = [name for name in fields if name not in before]
-        # An absence needs no copy: the row itself says it.
-        needs_copy = old != new and len(absent) < len(fields)
-        if needs_copy and not undo_id:
-            undo_id = storage.put_undo_for_path(store, write.path)
-        rows.append(
-            {
-                "page": write.page_id,
-                "uid": str(before.get("uid") or ""),
-                "fields": list(fields),
-                "absent": absent,
-                "before": _digest(old, key),
-                "after": _digest(new, key),
-                "key": _key_name(key),
-                "undo_id": undo_id if needs_copy else "",
-            }
-        )
-    return rows
-
-
-def _challenge_row(row: Mapping[str, Any]) -> bool:
-    return row.get("kind") == REVOCATION_KIND and row.get("challenged_pairs") is not None
-
-
-def challenged_pairs(
-    store: StorageFacade, pairs: Iterable[str], *, location: str | None = None
-) -> dict[str, str]:
-    """Those of *pairs* that a challenged answer was about, each with the id of the last one.
-
-    A question that is asked again names that answer, which also gives it an id of its own:
-    under the old id, the challenged answer file would be applied to it (athenaeum#4359).
-    """
-    wanted = set(pairs)
-    return {
-        str(pair): str(row.get("decision_id") or "")
-        for row in _rows(store, location)
-        if _challenge_row(row)
-        for pair in row["challenged_pairs"] or ()
-        if pair in wanted
-    }
-
-
-def pairs_to_ask_again(
-    store: StorageFacade, pairs: Iterable[str], *, location: str | None = None
-) -> set[str]:
-    """Those of *pairs* whose last challenge no later answer has followed.
-
-    Only for these does a new question replace the open ones. An answer that is being
-    applied has already recorded its writes, so the follow-up it raises never replaces the
-    item that is being answered.
-    """
-    waiting: set[str] = set()
-    for row in _rows(store, location):
-        if _challenge_row(row):
-            waiting |= {str(pair) for pair in row["challenged_pairs"] or ()}
-        elif row.get("kind") == WRITE_KIND:
-            waiting.discard(str(row.get("pair") or ""))
-    return waiting & set(pairs)
-
-
-def is_challenged_file(
-    store: StorageFacade, decision_id: str, answer_file: str, *, location: str | None = None
-) -> bool:
-    """Whether the answer in *answer_file* has been challenged.
-
-    An answer that was interrupted after its page writes leaves its question open, so a
-    challenge of it would otherwise be undone by the next pass over the answer files.
-    """
-    return any(
-        row.get("decision_id") == decision_id and answer_file in (row.get("answer_files") or ())
-        for row in _rows(store, location)
-        if _challenge_row(row)
-    )
-
-
-# ---------------------------------------------------------------------------
-# The challenge
-# ---------------------------------------------------------------------------
 
 
 class _Pages:
@@ -349,25 +135,29 @@ class _Pages:
         ]
         self._by_uid: dict[str, list[Path]] | None = None
 
-    def _uid(self, path: Path) -> str | None:
+    def uid(self, path: Path) -> str | None:
         """The uid on the page at *path*; ``None`` when there is no page to read."""
         data = storage.read_file(path)
         if data is None:
             return None
-        return str(_meta(data.decode("utf-8", errors="replace")).get("uid") or "")
+        return str(page_meta(data.decode("utf-8", errors="replace")).get("uid") or "")
+
+    def meta(self, path: Path) -> dict[str, Any]:
+        """The frontmatter of the page at *path* as it is now."""
+        return page_meta((storage.read_file(path) or b"").decode("utf-8", errors="replace"))
 
     def find(self, page_id: str, uid: str) -> tuple[Path | None, str]:
         """``(path, "")``, or ``(None, reason)``."""
         for path in self._paths:
-            # A page that has no uid can only be known by its name.
-            if page_id_for_path(path) == page_id and self._uid(path) == uid:
+            # A page that had no uid can only be known by its name; it may have one by now.
+            if page_id_for_path(path) == page_id and (not uid or self.uid(path) == uid):
                 return path, ""
         if not uid:
             return None, _NO_PAGE
         if self._by_uid is None:
             self._by_uid = {}
             for path in self._paths:
-                self._by_uid.setdefault(self._uid(path) or "", []).append(path)
+                self._by_uid.setdefault(self.uid(path) or "", []).append(path)
         found = self._by_uid.get(uid, [])
         if len(found) == 1:
             return found[0], ""
@@ -400,7 +190,7 @@ class _Entry:
     at: int  #: its place in the ledger
     row: dict[str, Any]
     mine: bool  #: written by the answer that is being challenged now
-    challenged_at: int | None  #: the place of the earlier challenge of its answer
+    challenged_at: int | None  #: the place of the challenge that settled it, if one has
 
 
 def _walk_back(
@@ -413,22 +203,24 @@ def _walk_back(
     """
     fields = list(history[-1].row["fields"])
     current: dict[str, Any] = {name: meta[name] for name in fields if name in meta}
-    current["field_sources"] = {k: v for k, v in _sources(meta).items() if k in fields}
+    current["field_sources"] = {k: v for k, v in sources_of(meta).items() if k in fields}
     #: The place of the last write that was taken back; ``None`` until one of ours is met.
     reached: int | None = None
     for entry in reversed(history):
         row = entry.row
-        if key is None or row.get("key") != _key_name(key):
+        if key is None or row.get("key") != key_name(key):
             if reached is None:
                 return {}, _NO_KEY
             break
-        state = _digest(_state(current, fields), key)
+        state = state_digest(state_of(current, fields), key, row)
         wrote, confirmed = state == row["after"], row["before"] == row["after"]
         if entry.mine:
             if not wrote and state != row["before"]:
                 if reached is not None:
                     continue
-                if any(_went_past(entry, older, state) for older in history):
+                if any(
+                    _went_past(entry, older, state_of(current, fields), key) for older in history
+                ):
                     return dict(meta), ""  # an interrupted challenge had got this far
                 return {}, _CHANGED
             reached = entry.at
@@ -448,19 +240,19 @@ def _walk_back(
             reached = entry.at
         if wrote and not confirmed:
             step = _earlier(row, fields, current)
-            if step is None or _digest(_state(step, fields), key) != row["before"]:
+            if step is None or state_digest(state_of(step, fields), key, row) != row["before"]:
                 return {}, _COPY_GONE
             current = step
     return (current, "") if reached is not None else ({}, _CHANGED)
 
 
-def _went_past(entry: _Entry, older: _Entry, state: str) -> bool:
+def _went_past(entry: _Entry, older: _Entry, state: Mapping[str, Any], key: bytes) -> bool:
     """Whether *state* is what taking back *entry* and then *older* leaves behind."""
     return (
         older.at < entry.at
         and older.challenged_at is not None
         and older.challenged_at > entry.at
-        and older.row["before"] == state
+        and older.row["before"] == state_digest(state, key, older.row)
     )
 
 
@@ -472,20 +264,20 @@ def _earlier(
     if absent >= set(fields):
         # Nothing but the absence is needed, so this works after the undo window too.
         return {
-            "field_sources": _sources(current),
+            "field_sources": sources_of(current),
             **{k: v for k, v in current.items() if k not in {*fields, "field_sources"}},
         }
     try:
         text = storage.read_undo(str(row.get("undo_id") or "")).decode("utf-8")
     except (storage.UndoError, OSError, UnicodeDecodeError, storage.local.LocalRefusal):
         return None
-    return _meta(text)
+    return page_meta(text)
 
 
 def _put_back(meta: dict[str, Any], fields: list[str], earlier: Mapping[str, Any]) -> None:
     """Set *fields* of *meta*, and their ``field_sources`` entries, as *earlier* has them."""
-    sources = dict(_sources(meta))
-    old_sources = _sources(earlier)
+    sources = dict(sources_of(meta))
+    old_sources = sources_of(earlier)
     for name in fields:
         for target, old in ((meta, earlier), (sources, old_sources)):
             if name in old:
@@ -494,7 +286,7 @@ def _put_back(meta: dict[str, Any], fields: list[str], earlier: Mapping[str, Any
                 target.pop(name, None)
     if sources:
         meta["field_sources"] = sources
-    elif _sources(meta):
+    elif sources_of(meta):
         meta.pop("field_sources")
 
 
@@ -523,11 +315,20 @@ def _undo_page(
             earlier, reason = _walk_back(meta, history, key)
             if reason:
                 results.append(("kept", reason))
-            elif _state(earlier, fields) == _state(meta, fields):
+            elif state_of(earlier, fields) == state_of(meta, fields):
                 results.append(("unchanged", ""))
             elif any(name in earlier for name in fields):
-                if _wider(earlier, meta):
-                    results.append(("kept", _WIDER))
+                # A redaction removes the copies of a page by its uid. A copy without one,
+                # or of a page that has another uid now, may have escaped it.
+                refused = (
+                    _NO_UID
+                    if not earlier.get("uid") or earlier.get("uid") != meta.get("uid")
+                    else _WIDER
+                    if _wider(earlier, meta)
+                    else ""
+                )
+                if refused:
+                    results.append(("kept", refused))
                     continue
                 _put_back(changed, fields, earlier)
                 results.append(("restored", ""))
@@ -548,50 +349,330 @@ def _undo_page(
     return [("kept", _BUSY)] * len(histories)
 
 
-def _page_of(row: Mapping[str, Any]) -> tuple[str, str]:
-    """What makes two rows be about one page: the uid, or the name when it has none."""
-    uid = str(row.get("uid") or "")
-    return ("uid", uid) if uid else ("page", str(row.get("page") or ""))
+def _page_key(row: Mapping[str, Any]) -> str:
+    """What a revocation row calls the page of *row*."""
+    return str(row.get("uid") or row.get("page") or "")
 
 
-def _take_back(
-    store: StorageFacade,
-    location: str | None,
-    entries: list[_Entry],
-    key: bytes | None,
-) -> dict[str, list[dict[str, Any]]]:
-    """Undo the writes of the challenged answer; the outcome of each page and field."""
-    out: dict[str, list[dict[str, Any]]] = {
-        "restored": [],
-        "removed": [],
-        "unchanged": [],
-        "kept": [],
-    }
-    by_page: dict[tuple[str, str], dict[tuple[str, ...], list[_Entry]]] = {}
-    for entry in entries:
-        fields = tuple(str(name) for name in entry.row["fields"])
-        by_page.setdefault(_page_of(entry.row), {}).setdefault(fields, []).append(entry)
-    pages = _Pages(store, location)
-    for groups in by_page.values():
-        histories = [g for g in groups.values() if any(entry.mine for entry in g)]
-        if not histories:
-            continue
-        latest = next(e.row for e in reversed(histories[0]) if e.mine)
-        page_id = str(latest.get("page") or "")
-        path, reason = pages.find(page_id, str(latest.get("uid") or ""))
-        results = (
-            [("kept", reason)] * len(histories)
-            if path is None
-            else _undo_page(path, histories, key)
+@dataclass
+class _Challenge:
+    """One run of the command."""
+
+    store: StorageFacade
+    location: str | None
+    answer_id: str
+    config: dict[str, Any] | None
+    rows: list[dict[str, Any]]
+    key: bytes | None = None
+    restored: list[dict[str, Any]] = field(default_factory=list)
+    removed: list[dict[str, Any]] = field(default_factory=list)
+    unchanged: list[dict[str, Any]] = field(default_factory=list)
+    withdrawn: list[dict[str, Any]] = field(default_factory=list)
+    kept: list[dict[str, Any]] = field(default_factory=list)
+    #: ``[page, field, ...]`` per page and dimension that this answer has no claim to now.
+    settled: list[list[str]] = field(default_factory=list)
+    #: The verdicts whose effects are taken back.
+    verdicts: list[str] = field(default_factory=list)
+    #: Those of them with a relation that could not be removed.
+    unfinished: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.pages = _Pages(self.store, self.location)
+        self.pending = (
+            default_resolution_claims_path(self.store, location=self.location).parent
+            / "_pending_questions.md"
         )
-        for history, (outcome, why) in zip(histories, results, strict=True):
-            item: dict[str, Any] = {"page": page_id, "fields": list(history[-1].row["fields"])}
-            if path is not None and page_id_for_path(path) != page_id:
-                item["now"] = page_id_for_path(path)
-            if why:
-                item["reason"] = why
-            out[outcome].append(item)
-    return out
+        #: The place of the last challenge of this answer that left nothing to do.
+        self.done_at = max(
+            (
+                i
+                for i, row in enumerate(self.rows)
+                if is_challenge(row)
+                and row.get("decision_id") == self.answer_id
+                and row.get("complete")
+            ),
+            default=-1,
+        )
+
+    def _settled_at(self, place: int, row: Mapping[str, Any]) -> int | None:
+        """The place of the first challenge that settled the write *row*."""
+        name = [_page_key(row), *map(str, row.get("fields") or ())]
+        for i in range(place + 1, len(self.rows)):
+            later = self.rows[i]
+            if (
+                is_challenge(later)
+                and later.get("decision_id") == row.get("decision_id")
+                and (later.get("complete") or name in (later.get("settled") or ()))
+            ):
+                return i
+        return None
+
+    def entries(self) -> list[_Entry]:
+        """Every recorded write, oldest first."""
+        out = []
+        for i, row in enumerate(self.rows):
+            if row.get("kind") == WRITE_KIND and row.get("fields"):
+                settled_at = self._settled_at(i, row)
+                ours = row.get("decision_id") == self.answer_id and i > self.done_at
+                out.append(_Entry(i, row, ours and settled_at is None, settled_at))
+        return out
+
+    def _name(self, page_id: str, path: Path | None) -> dict[str, Any]:
+        now = page_id if path is None else page_id_for_path(path)
+        return {"page": page_id} if now == page_id else {"page": page_id, "now": now}
+
+    # -- the values -----------------------------------------------------------------------
+
+    def take_back_values(self) -> None:
+        """Undo the writes of the answer, page by page."""
+        entries = self.entries()
+        targets: dict[Path | str, tuple[str, str, Path | None, str]] = {}
+        for entry in entries:
+            if entry.mine:
+                page_id, uid = str(entry.row.get("page") or ""), str(entry.row.get("uid") or "")
+                path, reason = self.pages.find(page_id, uid)
+                targets[path or _page_key(entry.row)] = (page_id, uid, path, reason)
+        for page_id, uid, path, reason in targets.values():
+            # The page may have been renamed, or been given a uid, between two answers.
+            uids = {uid, self.pages.uid(path) or ""} - {""} if path is not None else {uid} - {""}
+            names = {page_id} | {
+                str(e.row.get("page")) for e in entries if e.row.get("uid") in uids
+            }
+            groups: dict[tuple[str, ...], list[_Entry]] = {}
+            for entry in entries:
+                row_uid = str(entry.row.get("uid") or "")
+                if row_uid in uids if row_uid else entry.row.get("page") in names:
+                    group = tuple(str(name) for name in entry.row["fields"])
+                    groups.setdefault(group, []).append(entry)
+            histories = [g for g in groups.values() if any(e.mine for e in g)]
+            results = (
+                [("kept", reason)] * len(histories)
+                if path is None
+                else _undo_page(path, histories, self.key)
+            )
+            for history, (outcome, why) in zip(histories, results, strict=True):
+                fields = list(history[-1].row["fields"])
+                item = {**self._name(page_id, path), "fields": fields}
+                if why:
+                    item["reason"] = why
+                getattr(self, outcome).append(item)
+                if outcome != "kept" or why in _SETTLED:
+                    self.settled += [[_page_key(e.row), *fields] for e in history if e.mine]
+
+    # -- what was made of them -------------------------------------------------------------
+
+    def verdicts_on_gone_values(self, verdicts: list[VerdictEntry]) -> list[VerdictEntry]:
+        """The verdicts in *verdicts* that were decided on a value the answer wrote and the
+        page does not hold any more."""
+        registry = resolve_dimensions(self.config)
+        found: dict[int, VerdictEntry] = {}
+        for i, row in enumerate(self.rows):
+            if (
+                i <= self.done_at
+                or row.get("kind") != WRITE_KIND
+                or row.get("decision_id") != self.answer_id
+                or self.key is None
+                or row.get("key") != key_name(self.key)
+                or not row.get("coord")
+            ):
+                continue
+            dimension = registry.get(str(row.get("dimension")))
+            path, _reason = self.pages.find(str(row.get("page")), str(row.get("uid") or ""))
+            if dimension is None or path is None:
+                continue
+            held = _json_safe_dates(coordinate_value(dimension, self.pages.meta(path)))
+            if coordinate_digest(held, self.key, row) == row["coord"]:
+                continue
+            names = {row.get("page"), page_id_for_path(path)}
+            for entry in verdicts:
+                for side, coords in zip(entry.pair.split("+", 1), entry.basis.coords):
+                    if (
+                        side in names
+                        and isinstance(coords, Mapping)
+                        and coordinate_digest(coords.get(dimension.name), self.key, row)
+                        == row["coord"]
+                    ):
+                        found[id(entry)] = entry
+        return list(found.values())
+
+    def take_back_effects(
+        self, gone: list[VerdictEntry], current: dict[str, VerdictEntry]
+    ) -> set[str]:
+        """Undo what the engine did because of the verdicts *gone*; returns the pairs to
+        compare again. *current* holds the verdict that counts for each pair: one a person
+        gave leaves the pair alone, and a later one of the engine keeps its question."""
+        ours = [entry for entry in gone if _follows_the_pages(current[entry.pair])]
+        self.verdicts = sorted({verdict_ref(entry) for entry in ours})
+        standing = {
+            verdict_ref(entry)
+            for entry in current.values()
+            if not entry.stale and verdict_ref(entry) not in self.verdicts
+        }
+        reopen = self._take_back_relations(standing)
+        pairs = sorted({entry.pair for entry in ours if current[entry.pair] is entry})
+        self._name_retired_pages(pairs, ours)
+        self._withdraw_questions(pairs)
+        return reopen | set(pairs)
+
+    def _take_back_relations(self, standing: set[str]) -> set[str]:
+        """Remove the relations that only :attr:`verdicts` back, not one in *standing*.
+        Returns the pairs they are about."""
+        relations = [
+            (i, row, (_page_key(row), row.get("field"), row.get("of")))
+            for i, row in enumerate(self.rows)
+            if row.get("kind") == DERIVED_KIND
+        ]
+        seen = {name for _i, row, name in relations if row.get("verdict") in standing}
+        pairs: set[str] = set()
+        for i, row, relation in relations:
+            if row.get("verdict") not in self.verdicts or relation in seen:
+                continue
+            if any(
+                is_challenge(later) and row["verdict"] in (later.get("verdicts") or ())
+                for later in self.rows[i + 1 :]
+            ):
+                continue  # taken back before: what is there now was written since
+            seen.add(relation)
+            page_id, name, of = str(row["page"]), str(row["field"]), str(row["of"])
+            path, reason = self.pages.find(page_id, str(row.get("uid") or ""))
+            if path is not None:
+                reason = _drop_relation(path, name, of)
+            if reason == _CHANGED:
+                pairs.add(str(row["pair"]))
+                continue  # the page does not hold the relation any more
+            item = {**self._name(page_id, path), "fields": [name], "of": of}
+            if reason:
+                self.kept.append({**item, "reason": reason})
+                self.unfinished.add(row["verdict"])
+            else:
+                self.removed.append(item)
+                pairs.add(str(row["pair"]))
+        return pairs
+
+    def _name_retired_pages(self, pairs: list[str], stale: list[VerdictEntry]) -> None:
+        """Name the pages that were folded or superseded on a value that is gone."""
+        decided = {(entry.pair, entry.verdict) for entry in stale}
+        for pair in pairs:
+            sides = pair.split("+", 1)
+            for page_id, other in zip(sides, reversed(sides)):
+                path, _reason = self.pages.find(page_id, "")
+                if path is None:
+                    continue
+                meta = self.pages.meta(path)
+                if (pair, "duplicate") in decided and _names(tombstone_target(meta), other):
+                    item = {"page": page_id, "fields": ["folded_into"], "reason": _FOLDED_ON_IT}
+                elif (pair, "contradiction") in decided and _names(
+                    parse_superseded_by(meta), other
+                ):
+                    item = {
+                        "page": page_id,
+                        "fields": ["superseded_by"],
+                        "reason": _SUPERSEDED_ON_IT,
+                    }
+                else:
+                    continue
+                self.kept.append(item)
+
+    def _withdraw_questions(self, pairs: list[str]) -> None:
+        """Withdraw the open questions the engine asked about *pairs*, unless somebody has
+        answered. The next comparison asks again if it has to."""
+        sources = {f"comparator:{pair}": pair for pair in pairs}
+        asked = [pq for pq in parse_pending_questions(self.pending) if pq.source.strip() in sources]
+        withdraw = {}
+        for pq in asked:
+            pair = sources[pq.source.strip()]
+            item = {"question": pq.id, "pair": pair}
+            if pq.answered or self._has_answer_file(pq.id):
+                self.kept.append({**item, "reason": _ANSWERED})
+                continue
+            if pq.conflict_type != "duplicate":
+                sides = [(page, self.pages.find(page, "")[0]) for page in pair.split("+", 1)]
+                # First the flag: once the question is gone, nothing leads to it.
+                lift_contested_flag(sides, self.pending, except_for=pq.id)
+            withdraw[pq.id] = "an answer that it rested on was challenged"
+            self.withdrawn.append(item)
+        if withdraw:
+            withdraw_items(storage.dir_view(self.pending.parent), withdraw)
+
+    def _has_answer_file(self, question_id: str) -> bool:
+        return any(
+            name.startswith("answers/") and question_id.encode("utf-8") in self.store.raw.read(name)
+            for name in self.store.raw.names()
+        )
+
+    # -- the record ------------------------------------------------------------------------
+
+    @property
+    def left(self) -> int:
+        """How much is left that the command could still undo."""
+        return sum(1 for item in self.kept if item["reason"] not in _SETTLED)
+
+    def record(self, pairs: set[str], *, complete: bool) -> None:
+        """Add the revocation row, unless the last one of this answer says the same."""
+        earlier = [
+            r for r in self.rows if is_challenge(r) and r.get("decision_id") == self.answer_id
+        ]
+        open_one = earlier[-1] if earlier and not earlier[-1].get("complete") else None
+        # What an earlier run settled is not looked at again, so it is carried along.
+        settled = {tuple(x) for x in [*self.settled, *((open_one or {}).get("settled") or ())]}
+        row = {
+            "v": RESOLUTION_CLAIMS_VERSION,
+            "kind": REVOCATION_KIND,
+            "decision_id": self.answer_id,
+            "reason": "coordinate answer challenged",
+            "challenged_pairs": sorted(pairs - {""}),
+            "answer_files": sorted(
+                {
+                    str(r.get("answer_file"))
+                    for r in self.rows
+                    if r.get("kind") == WRITE_KIND and r.get("decision_id") == self.answer_id
+                }
+            ),
+            "complete": complete,
+            "settled": [list(x) for x in sorted(settled)],
+            "verdicts": [ref for ref in self.verdicts if ref not in self.unfinished],
+        }
+        if open_one and {k: v for k, v in open_one.items() if k != "revoked_at"} == row:
+            return
+        append_rows(self.store, self.location, [{**row, "revoked_at": now_iso()}])
+
+
+def _names(value: str | None, page_id: str) -> bool:
+    return bool(value) and slugify(str(value)) == slugify(page_id)
+
+
+def _drop_relation(path: Path, name: str, of: str) -> str:
+    """Remove *of* from the list field *name* of the page at *path*; ``""`` when it is
+    done, or the reason why it stays (:data:`_CHANGED` when it was not there)."""
+    for _attempt in range(_ATTEMPTS):
+        files = storage.dir_view(path.parent).files
+        found = files.meta(path.name)
+        data = files.read(path.name) if found is not None else None
+        if found is None or data is None:
+            return _CHANGED
+        meta, body = parse_frontmatter(data.decode("utf-8"))
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        if is_tombstone(meta):
+            return _FOLDED
+        raw = meta.get(name)
+        listed = [str(v) for v in raw] if isinstance(raw, list) else [str(raw)] if raw else []
+        left = [value for value in listed if not _names(value, of)]
+        if left == listed:
+            return _CHANGED
+        if name in sources_of(meta):
+            return _VOUCHED
+        if left:
+            meta[name] = left
+        else:
+            del meta[name]
+        try:
+            files.put(
+                path.name, (render_frontmatter(meta) + body).encode("utf-8"), expect=found.version
+            )
+        except storage.ConflictError:
+            continue
+        return ""
+    return _BUSY
 
 
 def _follows_the_pages(entry: VerdictEntry) -> bool:
@@ -607,111 +688,87 @@ def challenge_answer(
     config: dict[str, Any] | None = None,
     location: str | None = None,
 ) -> dict[str, Any]:
-    """Take back the coordinate answer *answer_id*: its values, then its verdicts.
+    """Take back the coordinate answer *answer_id*: its values, then what was made of them.
 
     Returns what :func:`athenaeum.verdicts.challenge_coordinate_answer` returns, plus
-    ``values``: ``status`` and the lists ``restored``, ``removed``, ``unchanged`` and
-    ``kept`` of ``{page, fields[, now][, reason]}``. They name pages and fields and never
-    hold a value. ``status`` is
+    ``values``: ``status``, ``left`` (how much is left to undo) and the lists ``restored``,
+    ``removed``, ``unchanged``, ``withdrawn`` and ``kept``. They name pages, fields and
+    questions and never hold a value. ``ok`` is ``False`` when the answer still has an
+    effect. ``status`` is
 
-    - ``taken-back``: the record of the answer was followed (``kept`` may not be empty);
-    - ``unfinished``: a page kept changing while it was written; run it again;
-    - ``already-challenged``: nothing was changed;
-    - ``not-recorded``: the answer was applied before the values were recorded, so only the
+    - ``taken-back``: nothing of the answer is left, except fields in ``kept`` that somebody
+      changed since;
+    - ``partial``: something is left; see ``kept``, and run it again;
+    - ``already-challenged``: an earlier challenge left nothing to do; nothing was changed;
+    - ``not-recorded``: the answer was applied before its values were recorded, so only the
       verdicts are marked;
+    - ``nothing-written``: the answer dismissed the item, so there is nothing to take back;
     - ``unknown``: nothing names this answer.
 
     The question is not queued here. The next comparison of the pair decides it afresh, and
     asks again if it still has to.
     """
-    rows = _rows(store, location)
-    last = max(
-        (i for i, r in enumerate(rows) if _challenge_row(r) and r.get("decision_id") == answer_id),
-        default=-1,
+    run = _Challenge(store, location, answer_id, config, read_rows(store, location))
+    recorded = any(
+        i > run.done_at and row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
+        for i, row in enumerate(run.rows)
     )
-
-    def challenged_at(place: int, decision_id: object) -> int | None:
-        return next(
-            (
-                i
-                for i in range(place + 1, len(rows))
-                if _challenge_row(rows[i]) and rows[i].get("decision_id") == decision_id
-            ),
-            None,
-        )
-
-    entries = [
-        _Entry(
-            at=i,
-            row=row,
-            mine=row.get("decision_id") == answer_id and i > last,
-            challenged_at=challenged_at(i, row.get("decision_id")),
-        )
-        for i, row in enumerate(rows)
-        if row.get("kind") == WRITE_KIND and row.get("fields")
-    ]
-    mine = [entry for entry in entries if entry.mine]
-    current = {entry.pair: entry for _, entry in iter_live_entries(store, location=location)}
+    verdicts = [entry for _, entry in iter_live_entries(store, location=location)]
+    current = {entry.pair: entry for entry in verdicts}
     pairs = set(select_stale_for_coordinate_challenged(list(current.values()), answer_id))
-    answered = any(
-        row.get("kind") == CLAIM_KIND
+    claims = [
+        str(row.get("verdict") or "")
+        for row in run.rows
+        if row.get("kind") == CLAIM_KIND
         and row.get("decision_id") == answer_id
         and row.get("decision_type") == "coordinate"
-        for row in rows
-    )
-    values: dict[str, Any] = {"restored": [], "removed": [], "unchanged": [], "kept": []}
+    ]
     also_stale: dict[str, str] = {}
-    if mine:
+    if recorded:
         try:
-            key = key_source_from_config(config, store).load()
+            run.key = key_source_from_config(config, store).load()
         except (ErasureKeyError, StorageConfigError) as exc:
             # A key that is locked away now is not a key that is gone.
             raise ChallengeNotPossible(
                 f"the key of the recorded writes cannot be read, so nothing was changed: {exc}"
             ) from exc
-        values = dict(_take_back(store, location, entries, key))
-        busy = any(item.get("reason") == _BUSY for item in values["kept"])
-        status = "unfinished" if busy else "taken-back"
-        settled = {
-            item["page"] for name in ("restored", "removed", "unchanged") for item in values[name]
-        }
-        # A later answer about the same pair decided it on this answer's values as well,
-        # and its verdict does not name this answer.
-        rests_on_it = {
-            str(entry.row.get("pair") or "") for entry in mine if entry.row.get("page") in settled
-        } - pairs
+        run.take_back_values()
+        reopen = run.take_back_effects(run.verdicts_on_gone_values(verdicts), current)
         also_stale = {
-            pair: f"values of the challenged coordinate answer {answer_id!r} were taken back"
-            for pair in rests_on_it
-            if pair in current and _follows_the_pages(current[pair])
+            pair: f"decided on a value of the challenged answer {answer_id!r}"
+            for pair in reopen - pairs
+            if _follows_the_pages(current[pair])
         }
-        pairs |= {str(entry.row.get("pair") or "") for entry in mine}
-    elif last >= 0:
+        status = "partial" if run.left else "taken-back"
+        pairs |= set(also_stale) | {
+            str(row.get("pair") or "")
+            for row in run.rows
+            if row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
+        }
+    elif run.done_at >= 0:
         status = "already-challenged"
-    elif pairs or answered:
+    elif claims and is_coordinate_dismissal(claims[-1]):
+        status = "nothing-written"
+    elif pairs or claims:
         status = "not-recorded"
     else:
         status = "unknown"
     marked = mark_pairs_stale(store, also_stale, lock=lock, location=location)
-    if status in ("taken-back", "not-recorded"):
+    if status in ("taken-back", "partial", "not-recorded"):
         # After the pages: until this row is there, a second run finishes the first. Before
-        # the verdicts: a question that is asked again has to see it.
-        _append(
-            store,
-            location,
-            [
-                {
-                    "v": RESOLUTION_CLAIMS_VERSION,
-                    "kind": REVOCATION_KIND,
-                    "decision_id": answer_id,
-                    "reason": "coordinate answer challenged",
-                    "challenged_pairs": sorted(pairs - {""}),
-                    "answer_files": sorted({str(e.row.get("answer_file")) for e in mine}),
-                    "revoked_at": now_iso(),
-                }
-            ],
-        )
+        # the answer's own verdicts: a question that is asked again has to see it.
+        run.record(pairs, complete=status == "taken-back")
     result = challenge_coordinate_answer(store, answer_id, lock=lock, location=location)
     result["marked_stale"] += marked
     result["pairs"] = sorted({*result["pairs"], *also_stale})
-    return {**result, "values": {"status": status, **values}}
+    result["ok"] = status not in ("partial", "not-recorded")
+    values = {
+        "status": status,
+        "left": run.left,
+        "restored": run.restored,
+        "removed": run.removed,
+        "unchanged": run.unchanged,
+        "withdrawn": run.withdrawn,
+        "kept": run.kept,
+    }
+    return {**result, "values": values}

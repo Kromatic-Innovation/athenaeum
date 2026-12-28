@@ -39,7 +39,7 @@ import stat
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -3052,22 +3052,26 @@ class StorageFacade:
             return None
         return os.path.join(root, str(rel_path(key)))
 
-    def _forget_undo_at(self, location: str, key: Key) -> list[str]:
-        """Remove every undo entry filed for *key* at *location*, matched by its reference
-        or by its on-disk path (an entry filed by path alone has no reference)."""
+    def _forget_undo_at(
+        self, location: str, key: Key, uids: Collection[str] = ()
+    ) -> list[str]:
+        """Remove every undo entry filed for *key* at *location*, matched by its reference,
+        by its on-disk path (an entry filed by path alone has no reference), or by *uids*."""
         return _undo.forget_undo_for(
             Ref(key.namespace, key.name, None, location),
             self._physical_of(location, key),
             cache_dir=self._cache_dir,
+            uids=uids,
         )
 
-    def _forget_undo_path(self, path: str) -> list[str]:
-        """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
+    def _forget_undo_path(self, path: str, uids: Collection[str] = ()) -> list[str]:
+        """Remove every undo entry filed for the file at the absolute *path* (an erasure),
+        or for a page with one of *uids*, whatever its name was then."""
         try:
             ref: Ref | None = self.ref_for_path(path)
         except ValueError:
             ref = None
-        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir)
+        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir, uids=uids)
 
     def _screen_apply(
         self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
@@ -3884,6 +3888,11 @@ class StorageFacade:
             )
 
         target_pairs = {(location, key) for location, key in targets}
+        uids: set[str] = set()
+        for location, key in targets:
+            with contextlib.suppress(BackendKeyError):
+                uids.add(_undo.page_uid(self._locations[location].backend.read(key)))
+        uids.discard("")
         held = self._take_lease(caller, TXN_LEASE)  # a fresh hold replays orphaned journals first
         try:
             with _txn.write_barrier():
@@ -3939,7 +3948,7 @@ class StorageFacade:
             held.release()
         # An undo copy holds the bytes from before the erasure: none may outlive it.
         for location, key in targets:
-            self._forget_undo_at(location, key)
+            self._forget_undo_at(location, key, uids)
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count

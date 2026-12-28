@@ -121,9 +121,10 @@ An erasure must not leave the erased bytes in the undo area. `StorageFacade.eras
 `athenaeum.storage.erase_file` (the erasure counterpart of `remove_file`, used by
 `erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
 delete of the same object filed in the store's undo area. An entry is matched by its
-reference or by its file path, so a copy filed by path alone is removed too. If an entry in
-the area cannot be read, the purge raises `UndoError` instead of reporting that no copy is
-left.
+reference or by its file path, so a copy filed by path alone is removed too, and by the `uid`
+in the page's frontmatter, so a copy filed before the page was renamed is removed as well. A
+page without a `uid` has no such link to its earlier names. If an entry in the area cannot be
+read, the purge raises `UndoError` instead of reporting that no copy is left.
 
 Both `erase_file` and `redact_file` require the `erase` authorization on the file's location
 before they change anything, as `StorageFacade.forget_undo` does: removing a file's undo

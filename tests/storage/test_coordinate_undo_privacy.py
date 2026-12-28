@@ -17,7 +17,7 @@ from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import erase_file, local, redact_file
 from athenaeum.storage.facade import open_store
 from athenaeum.storage.runlock import RunLock
-from tests.coordinate_undo_support import ID_A, answer, meta_of, scope, two_pages
+from tests.coordinate_undo_support import ID_A, UID_A, answer, meta_of, scope, two_pages
 from tests.storage.facade_support import _store_locations  # noqa: F401
 
 MARKER = "private/marker-earlier-value"
@@ -82,3 +82,37 @@ def test_a_challenge_puts_the_value_on_the_page_and_nowhere_else(answered: Any) 
         challenge_answer(store, answer_id, lock=lock)
     assert meta_of(a)["claimed_scope"] == MARKER
     assert _holding(root) == [f"wiki/{ID_A}.md"]
+
+
+@pytest.mark.parametrize("how", ["erase", "redact"])
+@pytest.mark.parametrize("back", [False, True])
+def test_a_page_redacted_under_another_name_does_not_get_the_value_back(
+    answered: Any, how: str, back: bool
+) -> None:
+    store, root, cache, a, answer_id = answered
+    moved = a.rename(a.with_name("moved.md"))
+    if how == "erase":
+        erase_file(moved)
+    else:
+        redact_file(moved, moved.read_bytes())
+        if back:
+            moved.rename(a)
+    assert _holding(cache) == []
+    with RunLock(root) as lock:
+        values = challenge_answer(store, answer_id, lock=lock)["values"]
+    assert values["status"] == "partial" and _holding(root) == []
+
+
+def test_redacting_one_page_leaves_the_copies_of_another(answered: Any) -> None:
+    store, root, cache, a, _answer_id = answered
+    other = a.with_name("page-b.md")
+    assert not redact_file(other, other.read_bytes()) == ""
+    assert _holding(cache)
+
+
+def test_erasing_through_the_store_removes_a_copy_filed_under_another_name(answered: Any) -> None:
+    store, root, cache, a, _answer_id = answered
+    moved = a.rename(a.with_name("moved.md"))
+    ref = store.ref_for_path(moved)
+    store.erase(ref, uid=UID_A)
+    assert _holding(cache) == []

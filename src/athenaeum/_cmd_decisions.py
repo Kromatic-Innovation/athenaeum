@@ -400,8 +400,9 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     (:func:`athenaeum.coordinate_undo.challenge_answer`, athenaeum#4359), then
     stale-marks every live verdict whose ``basis.coord_origins`` names the answer
     (athenaeum#1994), so the next comparison decides the pair afresh. The output names
-    pages and fields, never a value. A field that could not be put back is named with the
-    reason; that is a report, not a failure, so the exit code stays 0.
+    pages and fields, never a value. Whatever is left is named with the reason, and the
+    exit code is then 1, so that nobody takes the answer for undone; the same command goes
+    on from there.
     """
     from athenaeum.coordinate_undo import ChallengeNotPossible, challenge_answer
     from athenaeum.dimension_proposals import mark_proposals_stale_for_decision
@@ -425,10 +426,10 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
 
     if args.json:
         sys.stdout.write(json.dumps(result) + "\n")
-        return 0
-    for line in _challenge_lines(args.answer_id, result):
-        print(line)
-    return 0
+    else:
+        for line in _challenge_lines(args.answer_id, result):
+            print(line)
+    return 0 if result["ok"] else 1
 
 
 def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:
@@ -437,8 +438,13 @@ def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     if values["status"] == "already-challenged":
         lines.append(f"answer {answer_id!r} was already challenged; no page was changed")
-    elif values["status"] == "unfinished":
-        lines.append(f"answer {answer_id!r} is not fully taken back yet: run the command again")
+    elif values["status"] == "partial":
+        lines.append(
+            f"the challenge of answer {answer_id!r} is not complete: {values['left']} thing(s) "
+            "left, named below; run the command again when that is settled"
+        )
+    elif values["status"] == "nothing-written":
+        lines.append(f"answer {answer_id!r} was a dismissal: it wrote no value to take back")
     elif values["status"] == "not-recorded":
         lines.append(
             f"the values that answer {answer_id!r} wrote were not restored: it was applied "
@@ -451,9 +457,15 @@ def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:
         ("kept", "NOT restored"),
     ):
         for item in values[outcome]:
+            if "question" in item:
+                lines.append(f"question {item['question']}: NOT withdrawn: {item['reason']}")
+                continue
             page = item["page"] + (f" (now {item['now']})" if "now" in item else "")
             reason = f": {item['reason']}" if "reason" in item else ""
-            lines.append(f"{page}: {', '.join(item['fields'])}: {text}{reason}")
+            field = ", ".join(item["fields"]) + (f" ({item['of']})" if "of" in item else "")
+            lines.append(f"{page}: {field}: {text}{reason}")
+    for item in values["withdrawn"]:
+        lines.append(f"question {item['question']}: withdrawn (about {item['pair']})")
     pairs = ", ".join(result["pairs"])
     if result["marked_stale"]:
         lines.append(
@@ -1627,9 +1639,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         "challenge-coordinate",
         help=(
             "Take back a previously answered coordinate decision: puts back the values the answer "
-            "replaced, removes the ones it added, and stale-marks every verdict whose basis names "
-            "the given answer id, so the pair is compared again. A field that has changed since is "
-            "left alone and named."
+            "replaced, removes the ones it added, reopens every verdict that read them, and takes "
+            "back what those verdicts wrote. What somebody changed since is left alone and named. "
+            "Exits with 1 when something is left to undo; run it again then."
         ),
     )
     challenge_p.add_argument(

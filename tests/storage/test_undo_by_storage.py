@@ -529,7 +529,7 @@ _CALLER_CACHE = (
     "storage layer files its copy under the owning store's cache directory"
 )
 EXPLICIT_UNDO_CALLERS: dict[str, str] = {
-    "coordinate_undo.py": "the id is recorded in the claims ledger before the page is replaced",
+    "coordinate_record.py": "the id is recorded in the claims ledger before the page is replaced",
     "corrections.py": "batch retire: " + _CALLER_CACHE + ", and a git-history store removes "
     "the batch with git rm, which no storage write path sees",
     "decay_sweep.py": "copies every swept page before the first removal, so one failed copy "

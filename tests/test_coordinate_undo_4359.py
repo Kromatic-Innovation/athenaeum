@@ -19,7 +19,8 @@ from athenaeum.comparator import (
     page_from_path,
     record_comparison,
 )
-from athenaeum.coordinate_undo import WRITE_KIND, challenge_answer
+from athenaeum.coordinate_record import WRITE_KIND
+from athenaeum.coordinate_undo import challenge_answer
 from athenaeum.decision_answers import apply_decision_answers
 from athenaeum.erasure import ErasureKeyError, purge_erasure_key
 from athenaeum.models import stamp_tombstone
@@ -103,12 +104,14 @@ def test_a_challenged_answer_no_longer_decides_the_pair(
         assert result["marked_stale"] == 1 and result["pairs"] == [PAIR]
         assert result["values"] == {
             "status": "taken-back",
+            "left": 0,
             "restored": [],
             "removed": [
                 {"page": ID_A, "fields": ["claimed_scope"]},
                 {"page": ID_B, "fields": ["claimed_scope"]},
             ],
             "unchanged": [],
+            "withdrawn": [],
             "kept": [],
         }
         again = _compare(store, a, b, lock)
@@ -469,9 +472,7 @@ def test_a_challenged_answer_that_never_finished_is_not_applied_again(
     assert meta_of(a)["claimed_scope"] == "launch/gamma"
 
 
-def test_a_follow_up_that_the_answer_raised_is_replaced_not_doubled(
-    store: Any, tmp_path: Path
-) -> None:
+def test_a_pair_with_an_open_follow_up_is_not_asked_about_twice(store: Any, tmp_path: Path) -> None:
     """A same-subject answer with no model to judge the scope queues a scope item at once."""
     a, b = two_pages(
         store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
@@ -484,12 +485,13 @@ def test_a_follow_up_that_the_answer_raised_is_replaced_not_doubled(
         _challenge(store, lock, decision_id)
         assert _compare(store, a, b, lock)["verdict"] == VERDICT_UNDERDETERMINED
         (asked,) = open_questions(store)
-        assert asked.id != follow_up.id and decision_id in asked.description
-        # The item asked again can be answered, and may raise a follow-up of its own.
+        assert asked.id == follow_up.id
+        # It can still be answered, and that answer may raise a follow-up of its own.
         give(store, asked.id, {"subject": {ID_A: "launch", ID_B: "launch"}})
         outcomes = {o.decision_id: o for o in apply_decision_answers(store, lock=lock).outcomes}
         assert outcomes[asked.id].applied, outcomes[asked.id]
-        assert len(open_questions(store)) == 1
+        (last,) = open_questions(store)
+        assert last.id != asked.id
 
 
 def test_a_pair_that_a_later_answer_decided_is_compared_again(store: Any, tmp_path: Path) -> None:
@@ -537,7 +539,7 @@ def test_a_page_that_stays_busy_can_be_challenged_again(
         with monkeypatch.context() as patch:
             patch.setattr(coordinate_undo, "_ATTEMPTS", 0)
             values = _challenge(store, lock, answer_id)
-        assert values["status"] == "unfinished" and len(values["kept"]) == 2
+        assert values["status"] == "partial" and len(values["kept"]) == 2
         assert _challenge(store, lock, answer_id)["status"] == "taken-back"
     assert "claimed_scope" not in meta_of(a)
 
@@ -632,13 +634,15 @@ def test_an_answer_from_before_the_record_only_marks_its_verdicts_and_says_so(
         answer_id = answer(store, lock, APART)
     _forget_the_record(store)
     argv = ["decisions", "challenge-coordinate", answer_id, "--path", str(tmp_path)]
-    assert main(argv) == 0
+    assert main(argv) == 1
     out = capsys.readouterr().out
     assert "were not restored" in out and "1 verdict(s) stale-marked" in out
     assert meta_of(a)["claimed_scope"] == "launch/alpha"
     assert all(e.stale for _, e in iter_live_entries(store) if e.pair == PAIR)
-    assert main(argv) == 0
-    assert "was already challenged" in capsys.readouterr().out
+    count = len(rows(store))
+    assert main(argv) == 1  # still true, and nothing to add to the record
+    assert "were not restored" in capsys.readouterr().out
+    assert len(rows(store)) == count
 
 
 # -- the command ------------------------------------------------------------------------

@@ -375,6 +375,7 @@ wb07-decisions-verdicts,tests/test_coordinate_answer_loop.py
 wb24-metrics,tests/test_coordinate_coverage.py
 wb10-merge-dedupe,tests/test_coordinate_scope_sameness.py
 wb07-decisions-verdicts,tests/test_coordinate_undo_4359.py
+wb07-decisions-verdicts,tests/test_coordinate_undo_verdicts_4359.py
 wa1-config,tests/test_corpus_pii_lint.py
 wa2-models,tests/test_correct_authorship_gate.py
 wb08-corrections,tests/test_corrections.py

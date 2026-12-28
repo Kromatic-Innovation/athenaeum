@@ -3756,7 +3756,7 @@ def _apply_coordinate_answer(
         page_from_path,
         record_comparison,
     )
-    from athenaeum.coordinate_undo import (
+    from athenaeum.coordinate_record import (
         PageWrite,
         WriteNotRecorded,
         is_challenged_file,

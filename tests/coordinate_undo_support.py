@@ -20,15 +20,19 @@ UID_A, UID_B = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
 PAIR = make_pair_key(ID_A, ID_B)
 
 
-def conflicting_client() -> MagicMock:
-    """A model that says the two pages contradict each other."""
+def conflicting_client(relation: str = "conflicting") -> MagicMock:
+    """A model that says how the two pages relate: by default, that they contradict."""
     client = MagicMock()
     text = json.dumps(
         {
-            "content_relation": "conflicting",
-            "conflicting_passages": ["Jan 1 vs July 4"],
+            "content_relation": relation,
+            "conflicting_passages": ["on Jan 1", "on July 4"] if relation == "conflicting" else [],
             "predicate_a": "launch-jan-1",
             "predicate_b": "launch-july-4",
+            "claim_a": "The launch is on Jan 1.",
+            "claim_b": "The launch is on July 4.",
+            "why_incompatible": "One launch has one date.",
+            "both_can_be_true": False,
             "rationale": "test",
         }
     )

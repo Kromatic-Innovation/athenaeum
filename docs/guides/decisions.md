@@ -552,29 +552,46 @@ answers and for an agent's. The command:
 
 - puts back the value each field held before the answer, or removes the field if
   there was none, together with its `field_sources` entry;
-- marks the verdicts that rested on the answer as stale. The next comparison of
-  the two pages decides afresh and, if it still has to, asks again as a new item
-  that names the challenged answer.
+- marks every verdict that athenaeum reached on those values as stale, also one
+  about another pair of pages, and takes back what it did because of them: a
+  `refines:` it wrote is removed, a question it asked is withdrawn, and the
+  contested mark that came with the question is lifted. A verdict that somebody
+  gave by answering a question stands;
+- lets the next comparison decide afresh. If it still has to ask, it does so once,
+  in an item that names the challenged answer, unless an open item already asks
+  about the pair.
 
-The output names each page and field, never a value. A field is left as it is, and
-listed as `NOT restored` with the reason, when:
+The output names pages, fields and questions, never a value.
 
-- it has changed since the answer, or a later answer wrote it (challenge that
-  answer too, in any order, and the field goes back to what it held before both);
-- the page has been folded into another page, or is gone. A page that was only
-  renamed is found by its `uid`;
-- the answer replaced a value and the copy of the old one has aged out. It is kept
-  in the [undo area](../design/undo-window.md) for `librarian.undo_window_days`
-  (7 by default). A field that the answer added can still be removed later;
-- more people may read the page now than when it held the old value;
-- the command runs on another machine than the answer did, or the erasure key was
-  purged since. A later change then cannot be ruled out.
+**What is left.** A field that has changed since the answer, or that a later answer
+wrote, is not the answer's any more: it is left as it is and named. (Challenge the
+later answer too, in any order, and the field goes back to what it held before
+both.) Everything else that is left makes the challenge `partial`: the exit code is
+1, `--json` says `"ok": false`, and the same command goes on from there once the
+reason is gone. That is so when:
 
-A second challenge of the same answer changes nothing and says so. If a challenge
-is interrupted, or the key cannot be read (exit code 1, nothing changed), run it
-again. An answer applied by a version that did not yet
-record what it wrote only gets its verdicts marked; the command says that the
-values were not restored, and you correct the pages by hand.
+- the page is folded or not found, or two pages carry its `uid`. A page that was
+  only renamed is found by its `uid`;
+- the answer replaced a value, and the copy of the old one has aged out of the
+  [undo area](../design/undo-window.md) (`librarian.undo_window_days`, 7 by default)
+  or was removed because the page was redacted. Set the field by hand. A field that
+  the answer *added* can be removed at any time;
+- the page has no `uid`, so nobody can tell whether it was redacted under another
+  name, or more people may read it now than when it held the old value;
+- athenaeum folded or superseded a page on the answered values: undo that with
+  `athenaeum decisions unfold`;
+- somebody gave a `refines:` a source of its own, or has answered a question that
+  would be withdrawn and the answer is not applied yet;
+- the key of the record is missing, as on another machine than the one that applied
+  the answer. If the key is there but cannot be read, nothing is changed.
+
+A page that was deleted for good cannot be told from one that is away for a while, so
+such a challenge stays `partial`.
+
+A second challenge of an answer that is fully taken back changes nothing and says
+so. An answer applied by a version that did not yet record what it wrote only gets
+its verdicts marked: the command says so and exits with 1, and you correct the pages
+by hand. A dismissal wrote nothing, so there is nothing to take back.
 
 To undo a merge or a supersession, use `athenaeum decisions unfold`.
 
