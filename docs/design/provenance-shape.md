@@ -794,7 +794,7 @@ deprioritizes an EXPIRED `bucket: daily` page — reorders it to the bottom
 of the result set it would already have occupied — rather than dropping it;
 it stays findable. This reuses the existing `valid_until_expired` predicate
 (§8.1) exactly, not a new one
-(`athenaeum.mcp_server._is_deprioritized_for_currency`,
+(`athenaeum.recall_service._is_deprioritized_for_currency`,
 `_reorder_hits_by_currency`). `weekly` / `durable` / unbucketed pages are
 never touched by this reorder — a corpus with no `bucket:` anywhere is
 completely unaffected.

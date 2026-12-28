@@ -22,7 +22,7 @@ Two tests bind the ceiling value (never a typed literal in either):
 The rest of this module unit-tests :func:`athenaeum.search.apply_relevance_cap`
 and :func:`athenaeum.config.resolve_recall_cap_ceiling` directly, then proves
 the three case shapes (floor-only, ceiling-hit, empty) end to end through
-:func:`athenaeum.mcp_server.recall_search` -- the hook-surface equivalents
+:func:`athenaeum.recall_service.recall_search` -- the hook-surface equivalents
 live in ``tests/test_shell_hooks.py`` (``TestUserPromptRecall``'s
 ``test_cap_*`` methods), reusing that module's own hook-subprocess fixtures
 rather than duplicating them here.
@@ -36,7 +36,7 @@ import pytest
 import yaml
 
 from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_recall_cap_ceiling
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import FTS5Backend, apply_relevance_cap
 from tests.store_support import wiki_store
 

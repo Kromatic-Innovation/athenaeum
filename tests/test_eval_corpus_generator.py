@@ -616,7 +616,7 @@ def test_follow_through_rejects_frontmatter_only_edge() -> None:
     """AC (issue athenaeum#1737, MUST finding): the qualifying edge must be a
     body ``[[wikilink]]``, not merely a ``related``/``links`` frontmatter
     entry. A live ``recall`` hit renders its ``**Links:**`` line from the
-    body only (``athenaeum.mcp_server._extract_outbound_links``) --
+    body only (``athenaeum.recall_service._extract_outbound_links``) --
     frontmatter-only edges reach an agent solely through a native arm's
     raw-file grep, so a probe authored that way would be passable by grep
     and structurally unpassable by Athenaeum, the exact asymmetry this class
@@ -1874,7 +1874,8 @@ def test_long_tier_tag_is_outside_the_recall_snippet() -> None:
     the actual claim ("read_entity was required"), not merely a proxy for
     it. No model call.
     """
-    from athenaeum.mcp_server import _snippet, tokenize_keyword_query
+    from athenaeum.recall_service import _snippet
+    from athenaeum.search import tokenize_keyword_query
 
     pages_by_uid = {page.uid: page for page in load_core_pages()}
     long_probes = [probe for probe in load_probes() if probe.tier == "long"]
@@ -1965,7 +1966,7 @@ def test_distractors_actually_reach_the_top_k() -> None:
     """
     import tempfile
 
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
     from tests.evals.metrics import uids_from_recall_output
 
     corpus = build_corpus(scale="medium_verydense")

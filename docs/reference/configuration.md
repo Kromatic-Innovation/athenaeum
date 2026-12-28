@@ -5015,7 +5015,7 @@ Resolve the unprompted push budget in tokens-per-turn.
 The one documented dial for how much recall pushes into a turn
 unprompted — deliberately "the entire expensive-and-noisy dial" per
 that issue's AC. Enforced at
-`athenaeum.mcp_server._recall_via_backend`'s ``unprompted=True``
+`athenaeum.recall_service._recall_via_backend`'s ``unprompted=True``
 path: hits are greedily packed, in their existing relevance order,
 while the running token total (`athenaeum.push_metrics.estimate_tokens`)
 stays within this budget — a hit that would exceed it is skipped, never
@@ -5498,7 +5498,7 @@ yaml > ``5``. A malformed env value WARNs and falls through (see
 `_env_number`); a non-int / ``<= 0`` yaml value falls through to
 the default. No seed in ``_DEFAULTS``. The cap is
 applied AFTER the same read filters the hit itself passed
-through (`athenaeum.mcp_server._render_relation_lines`) — a
+through (`athenaeum.recall_service._render_relation_lines`) — a
 sub-page the caller may not see is excluded before this cap, and
 therefore before the remainder count, ever sees it.
 

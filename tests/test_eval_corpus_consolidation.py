@@ -396,7 +396,7 @@ def small_wiki(tmp_path: Path) -> Path:
 
 
 def _retrieved(wiki_root: Path, query: str) -> list[str]:
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     output = recall_search(
         wiki_store(wiki_root),

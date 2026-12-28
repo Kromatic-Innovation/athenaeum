@@ -738,7 +738,7 @@ def resolve_page_meta_by_uid(
     ``<uid>-<slug>.md`` convention (:meth:`athenaeum.models.WikiEntity.filename`)
     -- and verifies the candidate's OWN ``uid:`` before accepting a prefix
     match (an exact stem match is accepted by construction, mirroring
-    :class:`athenaeum.mcp_server._LinkNameIndex`'s identical rule for
+    :class:`athenaeum.recall_service._LinkNameIndex`'s identical rule for
     outbound-link targets).
 
     Returns ``None`` when *store*'s wiki is not a directory, *uid* is empty, or

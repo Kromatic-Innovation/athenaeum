@@ -22,8 +22,8 @@ from athenaeum.entity_index_cache import (
 )
 from athenaeum.entity_index_cache import load_entity_index as load_cached_entity_index
 from athenaeum.librarian import tier0_structured_upsert
-from athenaeum.mcp_server import _LinkNameIndex, entity_read, recall_search
 from athenaeum.models import AmbiguousPageUidError, RawFile, parse_frontmatter
+from athenaeum.recall_service import _LinkNameIndex, entity_read, recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import PageLocator, resolve_locator_surfaces
 from tests.store_support import wiki_index

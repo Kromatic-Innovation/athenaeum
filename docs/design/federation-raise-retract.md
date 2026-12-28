@@ -99,7 +99,7 @@ inside one store, and the rules that keep stores apart.
 | Behaviour | Anchor |
 |---|---|
 | A page is marked replaced by a `superseded_by` frontmatter pointer, which holds the winner's name slug. The page stays on disk. | `src/athenaeum/models.py:parse_superseded_by` |
-| Recall keeps a superseded page reachable, sorts it after the other hits and marks it. | `src/athenaeum/mcp_server.py:_is_superseded` and the hit partition that calls it |
+| Recall keeps a superseded page reachable, sorts it after the other hits and marks it. | `src/athenaeum/recall_service.py:_is_superseded` and the hit partition that calls it |
 | Unattended supersession stamps `superseded_by` on the losing page and records the retired passage in `superseded_claim`. It raises instead of doing nothing. | `src/athenaeum/supersession.py:enact_supersession` |
 | A page folded into another stays on disk as a tombstone: `status: folded`, `folded_into: <slug>`, `embedded: false`. | `src/athenaeum/models.py:stamp_tombstone`, `is_tombstone`, `tombstone_target` |
 | Retiring pages by uid is two commits: a snapshot, then `git rm` together with the withdrawal of pending merge proposals that name the page and a rebuild of the wiki index. Recovery is from git. | `src/athenaeum/retire_pages.py:apply_retirement` |

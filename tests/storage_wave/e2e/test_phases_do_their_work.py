@@ -194,7 +194,7 @@ def test_an_approved_merge_folds_two_pages(store: Any, tmp_path: Path) -> None:
 
 
 def test_recall_finds_a_page(store: Any, tmp_path: Path) -> None:
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     store.pages.put(
         "alice.md", b"---\nuid: p-1\ntype: person\nname: Alice\n---\n\nAlice keeps bees.\n"
@@ -208,7 +208,7 @@ def test_recall_finds_a_page_through_a_built_index(
     store: Any, tmp_path: Path, backend: str
 ) -> None:
     from athenaeum.librarian import reindex
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     cache = tmp_path / "cache"
     store.pages.put(

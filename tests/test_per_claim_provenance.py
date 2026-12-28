@@ -579,7 +579,7 @@ class TestFootnotesExposedToCallers:
         assert "footnotes" in read_entity_tool_docstring()
 
     def test_recall_hit_resolves_only_the_markers_its_snippet_cites(self) -> None:
-        from athenaeum.mcp_server import _cited_marker_labels
+        from athenaeum.recall_service import _cited_marker_labels
 
         assert _cited_marker_labels("A claim.[^src-1] Another.[^src-3]") == [
             "src-1",

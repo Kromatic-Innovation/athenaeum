@@ -124,13 +124,13 @@ it, because it was never touching the backend.
 
 None of this widens what a search can surface. `include_sensitive` is a strictly
 render-layer join, not a search predicate: `_excluded_block_for_hit` in
-`src/athenaeum/mcp_server.py` runs only for a hit that has already survived
+`src/athenaeum/recall_service.py` runs only for a hit that has already survived
 audience scoping (the fail-closed read predicate, athenaeum#312/#538) and the
 `recallable` drop, and it is skipped entirely — costing zero scans — when the
-flag is unset. The `mcp_server` module docstring states the ordering
-explicitly: "`recall`'s `include_sensitive` join runs strictly AFTER that predicate, so
-it can never be used to probe whether a record exists behind a page the caller
-may not read." An authorized reader gets more FACTS about a hit already in
+flag is unset. The `recall_service` module docstring states the ordering
+explicitly, under the parameter's internal name: "`recall_search`'s `with_pii` join
+runs strictly AFTER the `recallable` drop, so it can never be used to probe whether a
+record exists behind a page the caller may not read." An authorized reader gets more FACTS about a hit already in
 scope; they never get a wider candidate set than an unauthorized-for-excluded
 caller would see from the same query.
 

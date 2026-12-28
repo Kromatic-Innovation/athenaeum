@@ -126,7 +126,7 @@ marker for the whole page).
 
 **AC3's constraint, restated precisely, because it is the fact that forces
 this section's decision.** The existing excluded-surface read machinery —
-`include_sensitive=True` in `recall`, `mcp_server._excluded_block_for_hit`,
+`include_sensitive=True` in `recall`, `recall_service._excluded_block_for_hit`,
 `read_entity` — resolves through
 `pii.ExcludedRecordIndex.by_uid(uid)`. It is uid-keyed by construction. A
 hit with no `uid` has nothing to join on and the excluded block is simply

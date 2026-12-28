@@ -203,7 +203,7 @@ def test_each_page_a_listing_returns_has_its_own_row(
 
 
 def test_each_sensitive_record_a_recall_returns_has_its_own_row(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     config = _person_config()
     _people(tmp_path, MANY)

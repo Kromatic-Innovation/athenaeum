@@ -385,7 +385,7 @@ class TestUnchangedWithoutAServedProcess:
         assert without["contact_included"] is False
 
     def test_command_line_path_is_unchanged(self, knowledge: Path) -> None:
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         out = recall_search(
             wiki_store(knowledge / "wiki"), "shared widgets", config=CONFIG, with_pii=True

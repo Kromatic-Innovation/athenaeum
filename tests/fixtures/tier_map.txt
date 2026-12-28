@@ -332,6 +332,7 @@ reasoning_tiers 6 routines
 reasoning_triggers 2 policy
 recall_metrics 7 orchestration
 recall_overflow 0 foundation
+recall_service 5 recall
 recall_settings 1 settings
 receipt_sealers 4 records
 receipt_settings 1 settings

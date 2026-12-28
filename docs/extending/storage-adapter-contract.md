@@ -58,7 +58,7 @@ of a capability is dropped from it, even for a page that physically sits inside
 | Capability | Meaning | Enforced at |
 |---|---|---|
 | `embedded` | pages are indexed into the FTS5 / vector store | index **build** — a non-`embedded` class is dropped by the scan (`search._scan_indexed_records`), the same way a `pii:`-flagged page is (athenaeum#427). No persisted index for the keyword backend, so it is inert there. |
-| `recallable` | pages are eligible to be returned by `recall` | recall **render** — a non-`recallable` class is dropped against fresh on-disk frontmatter (`mcp_server._recall_via_backend`, and the `athenaeum recall` CLI), the same fail-closed re-check the audience predicate uses (athenaeum#312 Layer C). Applies to every backend. |
+| `recallable` | pages are eligible to be returned by `recall` | recall **render** — a non-`recallable` class is dropped against fresh on-disk frontmatter (`recall_service._recall_via_backend`, and the `athenaeum recall` CLI), the same fail-closed re-check the audience predicate uses (athenaeum#312 Layer C). Applies to every backend. |
 | `merge_eligible` | pages may be proposed for wiki-dedup consolidation | candidate discovery — a non-`merge_eligible` class is dropped from merge candidates (`wiki_dedupe.discover_wiki_dedupe_candidates`). |
 
 All three are **defense-in-depth on top of the by-construction path exclusion**
@@ -229,7 +229,7 @@ Every corpus consumer honors the matching policy bit (issue athenaeum#532):
 - The embedder drops a non-`embedded` class at index build
   (`search._scan_indexed_records`).
 - `recall` drops a non-`recallable` class at render
-  (`mcp_server._recall_via_backend`, and the `athenaeum recall` CLI).
+  (`recall_service._recall_via_backend`, and the `athenaeum recall` CLI).
 - The wiki-dedup merge pass drops a non-`merge_eligible` class from candidates
   (`wiki_dedupe.discover_wiki_dedupe_candidates`).
 

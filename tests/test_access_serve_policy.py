@@ -309,7 +309,7 @@ def test_the_command_line_recall_still_reports_no_results_when_nothing_matches(
 
 
 def test_the_refusal_names_the_log_when_the_log_is_why() -> None:
-    from athenaeum.mcp_server import read_refused_message
+    from athenaeum.recall_service import read_refused_message
 
     text = read_refused_message("audit-unwritable", local=True)
     assert "athenaeum access log verify" in text
