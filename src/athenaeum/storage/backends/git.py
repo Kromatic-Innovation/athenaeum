@@ -48,7 +48,8 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.storage import page_changes, paths
+from athenaeum import page_changes
+from athenaeum.storage import paths
 from athenaeum.storage.backend import (
     BackendError,
     BackendKeyError,

@@ -29,7 +29,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import page_changes, storage
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.layout_migrate import link_target, linked_wiki_message
 from athenaeum.storage import local
@@ -747,7 +747,7 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
 
     Wraps every command in ``cli.main``, so none needs a call of its own, and one that
     returns early or fails half way is covered too. The storage engines say whether a
-    page changed (:mod:`athenaeum.storage.page_changes`); a command that changed none
+    page changed (:mod:`athenaeum.page_changes`); a command that changed none
     costs nothing. ``ingest`` is also the pass that repairs: it looks, with one
     ``stat``, whether an earlier refresh is still owed.
 
@@ -758,7 +758,7 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
     given = getattr(args, "cache_dir", None)
     cache_dir = resolve_cache_dir(Path(given) if given else None)
     serves = args.command in _SERVERS
-    with storage.recording_page_changes(lambda: index_refresh_owed.record(cache_dir), every=serves):
+    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir), every=serves):
         try:
             yield
         except KeyboardInterrupt:
@@ -776,7 +776,7 @@ def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
     from athenaeum import index_refresh_owed
 
     root = _command_root(args)
-    if not storage.page_change_pending() and not (
+    if not page_changes.pending() and not (
         _is_repairing_pass(args, root) and index_refresh_owed.owed(cache_dir)
     ):
         return

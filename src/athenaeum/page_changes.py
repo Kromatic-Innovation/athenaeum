@@ -8,7 +8,7 @@ do nothing.
 The state is the process's, not the context's: a compile writes from worker threads,
 which do not inherit a context variable.
 
-Layering: part of the storage package; imports nothing from it.
+Layering: L0 leaf; imports nothing of athenaeum.
 """
 
 from __future__ import annotations

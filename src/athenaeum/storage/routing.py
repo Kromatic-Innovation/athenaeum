@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import athenaeum.storage.registry as _registry
+from athenaeum import page_changes
 from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import (
     HISTORY_VALUES,
@@ -87,7 +88,7 @@ from athenaeum.config import (
     resolve_storage_mapping,
     resolve_storage_routes,
 )
-from athenaeum.storage import load_config, local, page_changes, paths
+from athenaeum.storage import load_config, local, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.storage.filestore import (
     FilesystemStore,

@@ -341,9 +341,6 @@ __all__ = [
     "flush_counts",
     "holding_ledger_lock",
     "is_own_read",
-    "page_change_pending",
-    "page_changes_settled",
-    "recording_page_changes",
 ]
 
 
@@ -405,9 +402,6 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "countable_read": ("athenaeum.storage.ledger_bounds", "countable"),
     "defer_archive": ("athenaeum.storage.ledger_bounds", "defer_archive"),
     "flush_on_sigterm": ("athenaeum.storage.ledger_bounds", "flush_on_sigterm"),
-    "page_change_pending": ("athenaeum.storage.page_changes", "pending"),
-    "page_changes_settled": ("athenaeum.storage.page_changes", "settled"),
-    "recording_page_changes": ("athenaeum.storage.page_changes", "recording"),
     "held_lock": ("athenaeum.storage.ledger_bounds", "held"),
     "holds_lock": ("athenaeum.storage.ledger_bounds", "holds"),
     "flush_counts": ("athenaeum.storage.ledger_bounds", "flush"),
@@ -671,8 +665,6 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.local")
     if name == "paths":
         return importlib.import_module("athenaeum.storage.paths")
-    if name == "page_changes":
-        return importlib.import_module("athenaeum.storage.page_changes")
     if name == "raw_hold":
         return importlib.import_module("athenaeum.storage.raw_hold")
     if name in _FACADE_NAMES:

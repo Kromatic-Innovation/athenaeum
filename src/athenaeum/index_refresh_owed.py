@@ -13,7 +13,8 @@ The mark lives at ``<cache_dir>/index-refresh-owed.json``, beside the index. It 
 advisory: ``run``, ``session-end`` and ``reindex`` compare the index with the pages
 themselves and need no mark.
 
-Layering: L2 leaf. Imports :mod:`athenaeum.storage` and :mod:`athenaeum.clock` only.
+Layering: L2 leaf. Imports :mod:`athenaeum.storage`, :mod:`athenaeum.clock` and
+:mod:`athenaeum.page_changes` only.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ import logging
 import uuid
 from pathlib import Path
 
+from athenaeum import page_changes
 from athenaeum.clock import now_iso
-from athenaeum.storage import ANY, local, page_changes_settled
+from athenaeum.storage import ANY, local
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +65,7 @@ def settle(cache_dir: Path, seen: str | None) -> None:
 
     A mark that changed since *seen* belongs to a later change and stays.
     """
-    page_changes_settled()
+    page_changes.settled()
     if seen is None or current(cache_dir) != seen:
         return
     try:
