@@ -7,8 +7,10 @@ has it, and lets go when its stdin closes (or is killed); the parent waits for t
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -24,6 +26,7 @@ from athenaeum.storage import backend as b
 from athenaeum.storage import lease as lease_mod
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import Key, LeaseHeldError, LeaseLostError
+from athenaeum.storage.backends.files import FilesBackend
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.facade import open_store
 from athenaeum.storage.runlock import LockHeld, RunLock
@@ -760,3 +763,374 @@ def test_the_files_backend_reports_the_spelling_it_stores(tmp_path: Path) -> Non
     backend.put(Key("pages", "people/Ada.md"), b"x", expect=None)
     meta = backend.stat(Key("pages", "people/ada.md"))
     assert meta is not None and meta.key == Key("pages", "people/Ada.md")
+
+
+# -- a live holder keeps its lease (athenaeum#4473) ------------------------------------------
+
+
+def _ahead(seconds: float) -> Callable[[], float]:
+    """A clock *seconds* ahead: whatever another process wrote is that much older."""
+    return lambda: time.time() + seconds
+
+
+_FAR = _ahead(10 * 86400)  # past every TTL and the grace
+
+_STORE_CHILD = textwrap.dedent(
+    """
+    import sys, time
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import lease as lease_mod
+    from athenaeum.storage.backends.files import FilesBackend
+    from athenaeum.storage.facade import open_store
+
+    mode = sys.argv[3]
+    real_put = FilesBackend.put
+
+    def wait():
+        print("held", flush=True)
+        sys.stdin.read()
+
+    def paused_put(self, key, data, **kw):
+        if key.name == "lease/run":
+            FilesBackend.put = real_put
+            wait()
+        return real_put(self, key, data, **kw)
+
+    def failing_put(self, key, data, **kw):
+        raise OSError("disk full")
+
+    store = open_store({"storage": {"history": "none"}}, sys.argv[1], cache_dir=sys.argv[2])
+    if mode == "no-flock":
+        lease_mod.fcntl = None
+    if mode == "paused-before-write":
+        FilesBackend.put = paused_put
+    with acting_as(Caller.system("cli")):
+        clock = (lambda: time.time() - 86400) if mode == "expired" else None
+        handle = store.lease("run", clock=clock)
+        if mode == "paused-before-write":
+            sys.exit(0)
+        if mode == "failed-release":
+            FilesBackend.put = failing_put
+            handle.release()
+        wait()
+    """
+)
+
+
+def _child(tmp_path: Path, mode: str) -> Any:
+    args = (str(tmp_path / "knowledge"), str(tmp_path / "cache"), mode)
+    return child_holding(_STORE_CHILD, *args)
+
+
+def _ask(tmp_path: Path, clock: Callable[[], float] | None = None) -> lease_mod.LeaseHandle:
+    backend = lease_mod.backend_for_root(tmp_path / "knowledge")
+    return lease_mod.acquire(backend, "run", scope="asker", renew=False, clock=clock or time.time)
+
+
+def _record(tmp_path: Path) -> tuple[str, int, float]:
+    backend = lease_mod.backend_for_root(tmp_path / "knowledge")
+    found = b._read_lease(backend, lease_mod.lease_key("run"))
+    assert found is not None
+    return b._lease_fields(found[1])
+
+
+def _write_record(tmp_path: Path, holder: str, expires: float) -> None:
+    backend = lease_mod.backend_for_root(tmp_path / "knowledge")
+    backend.put(lease_mod.lease_key("run"), b._lease_body(holder, 7, expires))
+
+
+def _named(pid: int, marker: str, identity: str | None = None) -> str:
+    identity = identity or lease_mod.local_identity()
+    return f"lease:{socket.gethostname()}:{pid}:deadbeef{marker}@{identity}"
+
+
+def _lock_of(tmp_path: Path) -> Path:
+    path = lease_mod._lock_path(lease_mod.backend_for_root(tmp_path / "knowledge"), "run")
+    assert path is not None
+    return path
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Iterator[Path]:
+    facade(tmp_path)
+    yield tmp_path / "knowledge"
+    lease_mod._forget_holds_after_fork()  # close the locks of holds a test left
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="POSIX only")
+@pytest.mark.parametrize("stopped", [False, True])
+def test_an_expired_record_of_a_live_holder_is_refused(
+    tmp_path: Path, root: Path, stopped: bool
+) -> None:
+    with _child(tmp_path, "expired") as child:
+        if stopped:
+            child.send_signal(signal.SIGSTOP)
+        try:
+            assert _record(tmp_path)[2] < time.time()
+            with pytest.raises(LeaseHeldError) as refused:
+                _ask(tmp_path, _FAR)
+            assert refused.value.holder == _record(tmp_path)[0]
+            with pytest.raises(LockHeld):
+                RunLock(root).acquire()
+        finally:
+            child.send_signal(signal.SIGCONT)
+    _ask(tmp_path).release()
+
+
+def test_an_expired_record_of_a_live_runlock_holder_is_refused(tmp_path: Path, root: Path) -> None:
+    with child_holding(_RUNLOCK_CHILD, str(root)):
+        with pytest.raises(LeaseHeldError):
+            _ask(tmp_path, _FAR)
+    _ask(tmp_path).release()
+
+
+def test_a_killed_holder_does_not_block_even_as_a_zombie(tmp_path: Path, root: Path) -> None:
+    with _child(tmp_path, "hold") as child:
+        holder, fence, expires = _record(tmp_path)
+        assert expires > time.time()
+        child.kill()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # dead, not reaped
+        os.kill(child.pid, 0)  # the pid still answers
+        taken = _ask(tmp_path)
+        assert taken.fence == fence + 1
+        taken.release()
+
+
+def test_a_pid_that_now_belongs_to_another_process_does_not_block(
+    tmp_path: Path, root: Path
+) -> None:
+    for expires in (time.time() + 600, time.time() - 1):
+        _write_record(tmp_path, _named(os.getppid(), "k"), expires)
+        _ask(tmp_path).release()
+
+
+def test_a_record_of_another_machine_is_not_taken_early_and_not_graced_late(
+    tmp_path: Path, root: Path
+) -> None:
+    other = _named(os.getpid(), "k", "another-boot.pid-1")
+    _write_record(tmp_path, other, time.time() + 600)
+    with pytest.raises(LeaseHeldError):
+        _ask(tmp_path)
+    for marker in ("k", "n"):
+        _write_record(tmp_path, _named(os.getpid(), marker, "another-boot.pid-1"), time.time() - 1)
+        _ask(tmp_path).release()
+
+
+@pytest.mark.parametrize("why", ["holder-has-no-lock", "our-flock-fails", "identity-unreadable"])
+def test_when_it_cannot_look_an_expired_record_is_refused_until_the_grace_is_over(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    expires = time.time()
+    marker = "n" if why != "our-flock-fails" else "k"
+    _write_record(tmp_path, _named(os.getppid(), marker), expires)
+    if why == "our-flock-fails":
+        real = lease_mod.fcntl.flock
+
+        def refuse(fd: int, op: int) -> None:
+            if op & lease_mod.fcntl.LOCK_NB:  # the lease's; the backend's own lock blocks
+                raise OSError(errno.ENOLCK, "no locks here")
+            real(fd, op)
+
+        monkeypatch.setattr(lease_mod.fcntl, "flock", refuse)
+    if why == "identity-unreadable":
+        monkeypatch.setattr(lease_mod, "local_identity", lambda: None)
+    grace = lease_mod.UNPROVEN_GRACE_SECONDS
+    with pytest.raises(LeaseHeldError):
+        _ask(tmp_path, lambda: expires + grace - 1)
+    taken = _ask(tmp_path, lambda: expires + grace)
+    assert taken.holder.split("@")[0].endswith("n" if why == "our-flock-fails" else "k")
+
+
+def test_a_live_holder_without_a_kernel_lock_says_so_and_gets_the_grace(
+    tmp_path: Path, root: Path
+) -> None:
+    with _child(tmp_path, "no-flock"):
+        holder, _, _ = _record(tmp_path)
+        assert holder.split("@")[0].endswith("n")
+        with pytest.raises(LeaseHeldError):
+            _ask(tmp_path, _ahead(1000))  # expired (15 min), inside the grace
+
+
+def test_a_holder_paused_before_its_write_already_excludes(tmp_path: Path, root: Path) -> None:
+    with _child(tmp_path, "paused-before-write"):
+        with pytest.raises(LeaseHeldError):
+            _ask(tmp_path)
+
+
+class _InterposedBackend(FilesBackend):
+    """Lands another holder's record between the caller's read and its write."""
+
+    land: bytes | None = None
+
+    def put(self, key: Key, data: bytes, **kw: Any) -> str:
+        if self.land is not None:
+            body, self.land = self.land, None
+            super().put(key, body)
+        return super().put(key, data, **kw)
+
+
+def _interposed(tmp_path: Path) -> _InterposedBackend:
+    return _InterposedBackend(tmp_path / "kb", lease_mod.with_journal({}))
+
+
+def test_a_record_that_lands_expired_before_the_write_is_decided_on_again(
+    tmp_path: Path,
+) -> None:
+    backend = _interposed(tmp_path)
+    key = lease_mod.lease_key("run")
+    backend.put(key, b._lease_body("", 1, 0.0))
+    live = _named(os.getppid(), "n")
+    backend.land = b._lease_body(live, 5, time.time() - 1)
+    with pytest.raises(LeaseHeldError):
+        lease_mod.acquire(backend, "run", scope="interposed", renew=False)
+    assert live.encode() in backend.read(key)
+    assert not lease_mod._lock_is_held(lease_mod._lock_path(backend, "run"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("fence", [1, 9])
+def test_a_renewal_never_writes_over_a_record_that_changed_under_it(
+    tmp_path: Path, fence: int
+) -> None:
+    backend = _interposed(tmp_path)
+    handle = lease_mod.acquire(backend, "run", scope=f"cas-{tmp_path}", renew=False)
+    other = b._lease_body("lease:other-host:1:feedface", fence, time.time() + 600)
+    backend.land = other
+    with pytest.raises(LeaseLostError):
+        handle.renew()
+    assert handle.lost and backend.read(lease_mod.lease_key("run")) == other
+    handle.release()
+    assert backend.read(lease_mod.lease_key("run")) == other
+
+
+def test_a_late_renewal_is_lost_revives_nothing_and_keeps_the_lock(
+    tmp_path: Path, root: Path
+) -> None:
+    clock = FakeClock(time.time())
+    handle = _ask(tmp_path, clock)
+    before = _record(tmp_path)
+    clock.t += lease_mod.DEFAULT_TTL_SECONDS + 1
+    with pytest.raises(LeaseLostError):
+        handle.renew()
+    assert handle.lost and _record(tmp_path) == before
+    assert _other_process_runlock(root) == "LOCKHELD"
+    handle.release()
+    assert _other_process_runlock(root) == "ACQUIRED"
+
+
+def test_after_a_failed_release_another_process_takes_the_lease_at_once(
+    tmp_path: Path, root: Path
+) -> None:
+    with _child(tmp_path, "failed-release") as child:
+        holder, fence, expires = _record(tmp_path)
+        assert f":{child.pid}:" in holder and expires > time.time()
+        taken = _ask(tmp_path)
+        assert taken.fence == fence + 1 and child.poll() is None
+
+
+def test_force_goes_on_without_the_lock_of_a_live_holder(tmp_path: Path, root: Path) -> None:
+    with _child(tmp_path, "expired"):
+        lock = RunLock(root, force=True)
+        lock.acquire()
+        try:
+            assert _record(tmp_path)[0].split("@")[0].endswith("n")
+            assert not lock.lost
+        finally:
+            lock.release()
+
+
+def test_a_superseding_hold_takes_the_lock_over(tmp_path: Path, root: Path) -> None:
+    first = RunLock(root)
+    first.acquire()
+    second = RunLock(root, force=True)
+    second.acquire()
+    assert _record(tmp_path)[0].split("@")[0].endswith("k")
+    first.release()
+    assert lease_mod._lock_is_held(_lock_of(tmp_path))
+    second.release()
+    assert not lease_mod._lock_is_held(_lock_of(tmp_path))
+
+
+@pytest.mark.parametrize("where", ["old", "new"])
+def test_the_journal_does_not_move_from_under_a_live_holder_of_an_expired_record(
+    tmp_path: Path, root: Path, where: str
+) -> None:
+    new = root / ".git" / "athenaeum" / "journal"
+    if where == "old":
+        with _child(tmp_path, "expired"):
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            with pytest.raises(lease_mod.JournalTransitionRefused):
+                lease_mod.backend_for_root(root)
+    else:
+        _write_record(tmp_path, "lease:other-host:1:feedface", time.time() - 1)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        fd, _ = lease_mod._try_lock(lease_mod._lock_file(new, "run"))
+        with pytest.raises(lease_mod.JournalTransitionRefused):
+            lease_mod.backend_for_root(root)
+        lease_mod._close_lock(fd)
+    lease_mod.backend_for_root(root)  # the holder let go: it moves
+    assert (new / "lease" / "run").is_file()
+
+
+def test_a_forked_child_does_not_keep_its_parents_lock(tmp_path: Path, root: Path) -> None:
+    handle = _ask(tmp_path)
+    ready_r, ready_w = os.pipe()
+    done_r, done_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - the child
+        os.close(done_w)
+        os.write(ready_w, b"x")
+        os.read(done_r, 1)
+        os._exit(0)
+    try:
+        assert os.read(ready_r, 1) == b"x"
+        assert lease_mod._lock_is_held(_lock_of(tmp_path))  # the child did not unlock it
+        handle.release()
+        assert not lease_mod._lock_is_held(_lock_of(tmp_path))  # nor keeps it alive
+    finally:
+        os.close(done_w)
+        os.waitpid(pid, 0)
+        for fd in (ready_r, ready_w, done_r):
+            os.close(fd)
+
+
+def test_the_identity_is_read_without_a_path_and_a_failure_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As on macOS under cron: no ``/proc``, and no ``PATH`` to find ``sysctl`` in."""
+    works = False
+
+    def run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        if not works or not os.path.isabs(kw["executable"]):  # nothing is found by name
+            raise FileNotFoundError(kw["executable"])
+        return subprocess.CompletedProcess(argv, 0, stdout="boot-from-sysctl\n")
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(lease_mod, "_BOOT_ID", tmp_path / "absent")
+    monkeypatch.setattr(lease_mod, "_identity", None)
+    monkeypatch.setattr(lease_mod.subprocess, "run", run)
+    assert lease_mod.local_identity() is None
+    works = True
+    identity = lease_mod.local_identity()
+    assert identity is not None and identity.startswith("boot-from-sysctl")
+
+
+def test_every_renewal_records_when_it_happened(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    clock = FakeClock(time.time())  # frozen: no stall can let the record run out
+    handle = store.lease("run", ttl=0.6, clock=clock)
+    try:
+        for renew in (handle.renew, lambda: None):  # by hand, then by the thread
+            with lease_mod._TABLE_LOCK:
+                handle._hold.last_renewed = -1.0
+                renew()
+            _wait_for(lambda: handle._hold.last_renewed >= 0, "the renewal's time")
+    finally:
+        handle.release()
+
+
+def test_a_lock_file_name_is_one_safe_leaf(tmp_path: Path) -> None:
+    for name in ("run", "a/b", "a%2Fb", "x" * 400):
+        path = lease_mod._lock_file(tmp_path / "journal", name)
+        assert path.parent == tmp_path / "lease-locks"
+        assert len(path.name.encode()) <= 255
+    assert lease_mod._lock_file(tmp_path, "a/b") != lease_mod._lock_file(tmp_path, "a%2Fb")
