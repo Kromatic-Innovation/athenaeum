@@ -118,6 +118,7 @@ from athenaeum.models import (
     RawFile,
     TokenUsage,
     WikiEntity,
+    parse_access,
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
@@ -146,6 +147,7 @@ from athenaeum.relevance_classify import gate_classified_entities, gate_update_a
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content, load_relevance_policy
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.screening import keep_note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.spend import BATCH_RETENTION_DAYS
 from athenaeum.spend_settings import resolve_spend_ledger_enabled
@@ -848,6 +850,8 @@ class _FileState:
     """Per-raw-file bookkeeping across the batch phases."""
 
     raw: RawFile
+    #: The note's own ``access:`` level, read before its text is flagged.
+    note_access: str = ""
     matched: list[tuple[str, str, Path]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     actions: list[EntityAction] = field(default_factory=list)
@@ -1022,6 +1026,11 @@ class _ResumedWork:
 #: misread; an unknown version is ignored (the handle then retires uncollected
 #: and its refs are re-claimed from scratch, which is safe — never silent).
 WORK_DOC_VERSION = 1
+
+
+def _note_access(raw: RawFile) -> str:
+    """The ``access:`` level *raw* carries, or ``""``."""
+    return parse_access(parse_frontmatter(raw.content)[0])
 
 
 def _action_to_json(action: EntityAction) -> dict[str, Any]:
@@ -1641,6 +1650,7 @@ def process_batch_run(
             # compile_file.process_one (see the longer comment there for the
             # disk-vs-downstream-wiki persistence distinction). Mutates
             # only this in-memory RawFile's cached content.
+            st.note_access = _note_access(raw)
             raw._content = flag_self_resolving_claims(raw.content)
 
             # Empty content short-circuits without an API call, exactly
@@ -2050,6 +2060,8 @@ def process_batch_run(
             _owner_uid = st.hint_set.owner_uid
             classified = restrict_to_owner(classified, _owner_uid, st.raw.ref)
             st.matched = [m for m in st.matched if m[1] == _owner_uid]
+        # Same rule as ``compile_file.process_one`` (athenaeum#320 §5).
+        keep_note_access(classified, st.note_access)
         # Issue athenaeum#680: never mint a wiki entity from a filename/path (a code
         # artifact) — the repo is the source of truth for its own code, so a
         # memory of it is stale by construction. Dropped at creation, on the
@@ -3470,6 +3482,7 @@ def _states_for_classify_handle(
         # Same in-memory guard the submitting run applied before assembling
         # the request, so the observations this file contributes are the same
         # bytes either transport would have produced.
+        st.note_access = _note_access(raw)
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
         st.t2_id = custom_id
@@ -3534,6 +3547,8 @@ def _states_for_write_handle(
                 if action is None:
                     st.retain_raw = True
                     continue
+                # The document may be from a run that did not record the note's level.
+                keep_note_access([action], _note_access(raw))
                 st.create_ids.append((cid, action))
         merges = entry.get("merges")
         if isinstance(merges, dict):
