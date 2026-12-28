@@ -4253,6 +4253,17 @@ class StorageFacade:
         loc = self._locations.get(location)
         return loc is not None and bool(getattr(loc.backend.capabilities, "history", False))
 
+    def migrate_legacy_ledger(self, name: str, new_path: Path) -> None:
+        """Move the machine-local ledger *name* left in this store's wiki to *new_path*.
+
+        A no-op unless a populated file of that name is still there. The move goes
+        through a directory view under the open store, so the authorizer sees it. See
+        :func:`athenaeum.storage.legacy_ledger.migrate_legacy_ledger`.
+        """
+        from athenaeum.storage.legacy_ledger import migrate_legacy_ledger
+
+        migrate_legacy_ledger(self.directory("wiki") / name, new_path, open_store=facade_for)
+
     def release_all_leases(self) -> None:
         """Drop every repository sync lease this process holds (the end of a run)."""
         from athenaeum.storage.sync_lease import release_all_leases

@@ -15,7 +15,7 @@ it.
 
 Linkage (settled design, fable 2026-07-23 — see the issue): a merge lists its
 supporting sources verbatim in
-:data:`athenaeum.provenance.build_merge_provenance_record`'s ``source_paths``
+:data:`athenaeum.merge_provenance.build_merge_provenance_record`'s ``source_paths``
 (whatever string shape :class:`athenaeum.pending_merges.PendingMerge.sources`
 carried). A supersession retracts an observation by its ``obs_id``
 (:class:`athenaeum.pii.Supersession.retracts`). "A merge lists the retracted
@@ -52,8 +52,8 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.pii import read_supersessions
-from athenaeum.provenance import read_merge_provenance
 
 log = logging.getLogger(__name__)
 

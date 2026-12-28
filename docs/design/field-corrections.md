@@ -444,7 +444,7 @@ with counts by disposition plus per-record references (the record's ordinal in t
 for everything that was not `applied`/`noop`/`discarded` (`non_trivial_refs`), the raised
 ones (`raised_tier_refs`), and a `withheld` list holding `{ref, stored}` for each record
 rejected by the allowlist, where `stored` is `vault` or `nowhere` — never the value. Same
-append-only-JSONL discipline as `provenance.MERGE_PROVENANCE_FILENAME`. Lines written by
+append-only-JSONL discipline as `merge_provenance.MERGE_PROVENANCE_FILENAME`. Lines written by
 earlier versions used `non_trivial_correction_ids`, `raised_tier_correction_ids` and
 `redacted_correction_payloads`; they are not rewritten, and the last may hold rejected
 values in plain text.

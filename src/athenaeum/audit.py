@@ -1312,7 +1312,8 @@ def build_audit_report(
     )
     report.scanned = len(candidates)
 
-    from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
+    from athenaeum.relevance_policy import RelevancePolicyError
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     try:
         policy = load_relevance_policy(store, location=location)

@@ -1224,7 +1224,7 @@ class TestResolveMergeAttachAsSubpage:
 
     def test_records_the_verdict_on_the_merge_provenance_ledger(self, tmp_path: Path) -> None:
         """AC7: the merge-provenance ledger records the attach verdict."""
-        from athenaeum.provenance import read_merge_provenance
+        from athenaeum.merge_provenance import read_merge_provenance
 
         merges, _target, _child, merge_id = _queue_attach_proposal(tmp_path)
 

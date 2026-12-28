@@ -59,6 +59,7 @@ audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
 audit_settings,wa1-config
 authority,wb27-cli-ledgers
+authority_pages,wb27-cli-ledgers
 auto_apply,wb29-uncovered-modules
 auto_apply_proposals,wb27-cli-ledgers
 axiom_governance,wb27-cli-ledgers
@@ -129,6 +130,7 @@ fold_bodies,wb29-uncovered-modules
 fold_graph_lint,wb11-fold-repair
 fold_migrate,wb29-uncovered-modules
 fold_target_repair,wb11-fold-repair
+frontmatter_stamp,wb14-intake
 hook_status,wb25-ops-host
 identity_resolution,wb22-subjects-owner
 index_rebuild_marker,wb16-search-index
@@ -148,6 +150,7 @@ measurement_docs,wb24-metrics
 memory_class_backfill,wb05-mcp-memory
 memory_discovery,wb05-mcp-memory
 merge,wb10-merge-dedupe
+merge_provenance,wb10-merge-dedupe
 merge_resolution,wb04-pending-merges
 merge_settings,wa1-config
 merge_type_gate,wb10-merge-dedupe
@@ -218,6 +221,7 @@ relatedness,wb22-subjects-owner
 relevance_classify,wb18-relevance-rules
 relevance_policy,wb18-relevance-rules
 relevance_policy_edit,wb18-relevance-rules
+relevance_policy_file,wb18-relevance-rules
 remember,wb05-mcp-memory
 repair,wb11-fold-repair
 resolution_claims,wb07-decisions-verdicts

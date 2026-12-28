@@ -116,7 +116,9 @@ LABEL_LINE = re.compile(r"""\A\s*["']?athenaeum_source["']?\s*:""")
 
 #: ``StorageFacade`` public methods that read or write no content: they return a handle
 #: (``history``, ``sync``, ``repository``, ``content_reader``, ``directory`` -- each call on
-#: the handle passes the authorizer), a path or flag, or a registry.
+#: the handle passes the authorizer), a path or flag, or a registry. ``migrate_legacy_ledger``
+#: does its one move through a directory view of an open store, so the view passes the
+#: authorizer; it answers with nothing (athenaeum#3353).
 FACADE_NON_CONTENT_METHODS = frozenset(
     {
         "capabilities",
@@ -129,6 +131,7 @@ FACADE_NON_CONTENT_METHODS = frozenset(
         "legacy",
         "location_for",
         "locations",
+        "migrate_legacy_ledger",
         "policy",
         "ref_for_path",
         "register_cache_invalidator",

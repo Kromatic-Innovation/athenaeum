@@ -71,6 +71,7 @@ from athenaeum.fold_bodies import (
 from athenaeum.fold_bodies import (
     stub_meta as _fold_stub_meta,
 )
+from athenaeum.merge_provenance import record_merge_provenance
 from athenaeum.models import (
     UnreadableFrontmatterError,
     alias_key,
@@ -110,7 +111,6 @@ from athenaeum.pending_merges import (
     write_or_replan,
     write_text,
 )
-from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -2165,7 +2165,7 @@ def resolve_merge(
               touches nothing else and is unaffected.
 
             Either way, on success a provenance record is appended (see
-            :func:`athenaeum.provenance.record_merge_provenance`) naming
+            :func:`athenaeum.merge_provenance.record_merge_provenance`) naming
             the canonical slug, source paths, merge id, and write_kind.
             The source memories are NOT archived/deleted for
             ``create-merged`` — the human reviews the wiki write before any

@@ -26,10 +26,10 @@ from athenaeum import (
     entity_rename,
     erasure,
     fingerprint,
+    merge_provenance,
     page_recompile_plan,
     pii,
     pii_attribution,
-    provenance,
     quarantine,
     raise_acceptance_ledger,
     raise_ledger,
@@ -282,7 +282,7 @@ AT_PATH: dict[str, tuple[Callable[[str], dict[str, Any]], Reader]] = {
             s, log_path=p
         ),
         "axiom": lambda s, p: axiom_governance.read_axiom_ledger(s, ledger_path=p),
-        "merge-provenance": lambda s, p: provenance.read_merge_provenance(
+        "merge-provenance": lambda s, p: merge_provenance.read_merge_provenance(
             p.parent, provenance_path=p
         ),
         "recompile": lambda s, p: page_recompile_plan.read_page_recompile_ledger(s, ledger_path=p),

@@ -2376,7 +2376,7 @@ class TestWidenQuestionAnswerPath:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.answers import parse_pending_questions
-        from athenaeum.provenance import read_merge_provenance
+        from athenaeum.merge_provenance import read_merge_provenance
 
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         wiki, raw, target, mid = self._setup(tmp_path)
