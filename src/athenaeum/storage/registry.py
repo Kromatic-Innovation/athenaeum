@@ -3107,6 +3107,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="index-refresh-owed",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="index_refresh_owed.py MARK_NAME",
+        face="local",
+        kind="index_refresh_owed",
+        anchor="cache",
+        path="index-refresh-owed.json",
+        private=True,
+        owners=(
+            "index_refresh_owed.py:MARK_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="full-compile-stamp",
         persistence_class="derived",
         operational_scope=None,

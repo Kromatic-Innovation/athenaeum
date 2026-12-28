@@ -128,6 +128,7 @@ except ImportError:  # pragma: no cover - non-POSIX (Windows)
     fcntl = None  # type: ignore[assignment]
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import page_changes
 from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
 from athenaeum.storage.backends.gitexec import GitTimeoutError, run_git
 from athenaeum.storage.paths import PathRefused, append_turn, is_within_path, line_break
@@ -1263,6 +1264,7 @@ class FilesystemStore:
                 f"put({key.surface}:{key.key}, expect={expect!r}) refused: "
                 f"current version is {current!r}"
             )
+        page_changes.note(path.name)
         atomic_write_text(path, data.decode("utf-8"))
         new_version = self._version_for(path)
         if new_version is None:  # pragma: no cover - defensive, atomic_write_text just wrote it
@@ -1295,6 +1297,7 @@ class FilesystemStore:
                 f"delete({key.surface}:{key.key}, expect={expect!r}) refused: "
                 f"current version is {current!r}"
             )
+        page_changes.note(path.name)
         path.unlink()
         return True
 
@@ -1317,6 +1320,8 @@ class FilesystemStore:
         if dst_path.exists():
             raise StoreConflictError(f"move destination {dst.surface}:{dst.key} already exists")
         dst_path.parent.mkdir(parents=True, exist_ok=True)
+        page_changes.note(src_path.name)
+        page_changes.note(dst_path.name)
         os.replace(src_path, dst_path)
 
     # -- recoverability / concurrency / lifecycle ------------------------

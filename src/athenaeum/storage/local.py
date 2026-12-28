@@ -796,6 +796,9 @@ register_kind(
 register_kind(
     "full_rebuild_marker", private=True, relpath="full-rebuild-required.json", apis=("state",)
 )
+register_kind(
+    "index_refresh_owed", private=True, relpath="index-refresh-owed.json", apis=("state",)
+)
 # Private: its writer (``push_state`` via ``atomic_write_text``/mkstemp) created the file
 # ``0600``, and file modes never loosen (Kromatic-Innovation/athenaeum#3264,
 # epic Kromatic-Innovation/athenaeum#3221).

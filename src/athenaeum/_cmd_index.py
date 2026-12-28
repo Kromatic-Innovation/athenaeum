@@ -1143,7 +1143,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
             # this run wrote is recallable without another command. Inside the
             # lock, as `run` does it; a dry run writes no index.
-            refresh_index_after_run(store, args.cache_dir)
+            refresh_index_after_run(
+                store, args.cache_dir, command="ingest", only_update=True
+            )
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

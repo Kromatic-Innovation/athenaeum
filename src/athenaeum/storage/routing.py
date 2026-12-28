@@ -87,7 +87,7 @@ from athenaeum.config import (
     resolve_storage_mapping,
     resolve_storage_routes,
 )
-from athenaeum.storage import load_config, local, paths
+from athenaeum.storage import load_config, local, page_changes, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.storage.filestore import (
     FilesystemStore,
@@ -2868,5 +2868,6 @@ def write_raw_intake(target_dir: Path, content: str) -> Path:
             f"after {_RAW_INTAKE_FILENAME_RETRIES} attempts"
         )
 
+    page_changes.note(filepath.name)
     atomic_write_text(filepath, content)
     return filepath

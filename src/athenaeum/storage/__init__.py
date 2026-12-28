@@ -665,6 +665,8 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.local")
     if name == "paths":
         return importlib.import_module("athenaeum.storage.paths")
+    if name == "page_changes":
+        return importlib.import_module("athenaeum.storage.page_changes")
     if name == "raw_hold":
         return importlib.import_module("athenaeum.storage.raw_hold")
     if name in _FACADE_NAMES:

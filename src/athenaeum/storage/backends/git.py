@@ -48,7 +48,7 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.storage import paths
+from athenaeum.storage import page_changes, paths
 from athenaeum.storage.backend import (
     BackendError,
     BackendKeyError,
@@ -325,6 +325,7 @@ def restore_repo(repo: Path, sha: str) -> None:
 
     Ignored files are left alone. Raises ``subprocess.CalledProcessError`` on failure.
     """
+    page_changes.note_tree()
     run_git(repo, "reset", "--hard", sha)
     run_git(repo, "clean", "-fd")
 
@@ -609,6 +610,7 @@ def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
         # Checked out: advance branch, index and working tree together. A
         # fast-forward cannot leave a conflict marker, and git refuses it rather
         # than overwrite a local change.
+        page_changes.note_tree()
         _git_out(repo, "merge", "--ff-only", "--quiet", new)
     else:
         _git_out(repo, "update-ref", f"refs/heads/{branch}", new, old)
@@ -752,6 +754,7 @@ def pull_branch(
         argv.append(_checked_remote(remote))
         if branch is not None:
             argv.append(_checked_branch(branch))
+    page_changes.note_tree()
     result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
     detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
     return PullResult(result.returncode == 0, result.returncode, detail)
@@ -2173,6 +2176,7 @@ class Repository:
                 + ", ".join(sorted(held))
             )
         specs = [_literal(rel) for rel in rels]
+        page_changes.note_tree()
         run_git(self.root, "rm", "--quiet", "--", *specs)
         try:
             run_git(self.root, "commit", "-q", "-m", message, "--", *specs)
@@ -2222,6 +2226,7 @@ class Repository:
             for directory in reversed(missing):
                 directory.mkdir()
                 made.append(directory)
+            page_changes.note_tree()
             run_git(self.root, "mv", "--", src_rel, dst_rel)  # plain paths: mv takes no magic
             moved = True
             if message is not None:

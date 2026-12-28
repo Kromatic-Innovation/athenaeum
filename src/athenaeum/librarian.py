@@ -16212,6 +16212,14 @@ def session_end(
         )
         if full_rebuild_deferred is not None:
             gate_open = False
+            # The rebuild marker carries it from here, not the refresh every
+            # command that changed a page owes.
+            from athenaeum import index_refresh_owed
+
+            index_refresh_owed.settle(
+                _resolve_cache_dir(cache_dir),
+                index_refresh_owed.current(_resolve_cache_dir(cache_dir)),
+            )
             if _search.index_reuse_state(cache_dir, config=config, backend=backend)[1] == "vector":
                 # Only the vector rebuild is too slow for a session end. Outside
                 # the rebuild tracking, so the marker still stands (athenaeum#4418).

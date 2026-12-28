@@ -144,7 +144,7 @@ from typing import Any, Protocol
 import athenaeum.storage.registry as _registry
 from athenaeum.request_context import current_caller
 from athenaeum.storage import backend as _backend
-from athenaeum.storage import local, paths
+from athenaeum.storage import local, page_changes, paths
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,
@@ -932,6 +932,7 @@ class _Disk:
                 st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
                 if not (stat_mod.S_ISREG(st.st_mode) or stat_mod.S_ISLNK(st.st_mode)):
                     return False  # a directory (or a device) is never removed
+                page_changes.note(leaf)
                 os.unlink(leaf, dir_fd=parent_fd)
             except (FileNotFoundError, NotADirectoryError):
                 return False
@@ -960,6 +961,8 @@ class _Disk:
                     raise NotFoundError(f"move source {src!r} does not exist")
                 if stat_mod.S_ISDIR(target.st_mode):
                     raise ConflictError(f"move destination {dst!r} is a directory")
+                page_changes.note(s[1])
+                page_changes.note(d[1])
                 os.rename(s[1], d[1], src_dir_fd=s[0], dst_dir_fd=d[0])
                 _fsync_quiet(d[0])
                 _fsync_quiet(s[0])

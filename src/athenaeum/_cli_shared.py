@@ -21,9 +21,10 @@ call sites (``_add_lock_args(run_parser)`` etc.) keep working unchanged.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -326,9 +327,7 @@ def _positive_int(value: str) -> int:
     try:
         ivalue = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"invalid positive int value: {value!r}"
-        ) from None
+        raise argparse.ArgumentTypeError(f"invalid positive int value: {value!r}") from None
     if ivalue <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive integer (got {value!r})")
     return ivalue
@@ -580,11 +579,13 @@ def refresh_index_after_run(
     cache_dir: Path | None,
     *,
     wiki: Path | None = None,
+    command: str = "run",
+    only_update: bool = False,
 ) -> None:
-    """Bring the search index up to date with what ``run`` just changed.
+    """Bring the search index up to date with what a command just changed.
 
-    Shared by ``athenaeum run`` and ``athenaeum ingest`` (athenaeum#3223), so a
-    page either command wrote is recallable straight away.
+    The one step behind every command that changes pages or notes: ``athenaeum run``
+    calls it with the defaults, and :func:`refreshing_index` for all the others.
 
     Issue athenaeum#3090: ``run`` writes wiki pages and deletes compiled raw
     notes, so without this a later ``recall`` sees the pre-run index (a ghost
@@ -592,29 +593,60 @@ def refresh_index_after_run(
     ``session-end``. Uses the same incremental :func:`reindex` ``session-end``
     uses, gated on the same cheap manifest diff so an unchanged corpus costs
     no embedding work. A failure here is reported on stderr but never changes
-    the compile's exit code: the compile succeeded or failed on its own terms.
+    the command's exit code: the command succeeded or failed on its own terms.
 
     *wiki* is the wiki folder the command compiled into when the caller named one
     (``--wiki-root``); it is handed to the reindex as given, as before, so a wiki
     other than the store's default one is the one indexed. ``None`` means the
     store's own wiki.
+
+    With *only_update* the vector index is never rebuilt in full, however it was left:
+    embedding every page can take an hour, which only ``run`` and ``reindex`` may
+    spend. The FTS5 index is refreshed all the same, and stderr says what is missing.
     """
+    from athenaeum import index_refresh_owed
     from athenaeum.librarian import reindex
-    from athenaeum.search import refresh_exact_name_index, reindex_would_change
+    from athenaeum.search import (
+        IndexBusy,
+        index_is_of_another_wiki,
+        refresh_exact_name_index,
+        reindex_would_change,
+        undo_killed_commit,
+    )
     from athenaeum.storage import load_config, location_of
 
+    resolved = resolve_cache_dir(cache_dir)
     try:
+        seen = index_refresh_owed.current(resolved)
         config = load_config(store.directory())
         location = None if wiki is None else location_of(store, wiki, "wiki")
+        if only_update and index_is_of_another_wiki(store, resolved, location):
+            # One cache, two knowledge folders: a command on the second must not replace
+            # the index the first one's searches read.
+            print(
+                f"note: {command} did not refresh the search index in {resolved}: it belongs "
+                "to another wiki folder. `athenaeum reindex` replaces it.",
+                file=sys.stderr,
+            )
+            index_refresh_owed.settle(resolved, seen)
+            return
+        # Else an index that only a killed commit made unreadable reads as unusable.
+        undo_killed_commit(resolved)
         pending = reindex_would_change(
             store, wiki_location=location, cache_dir=cache_dir, config=config, backend=None
         )
         if not pending:
+            index_refresh_owed.settle(resolved, seen)
             return
         if getattr(pending, "only_fts5", False):
-            refresh_exact_name_index(
-                store, resolve_cache_dir(cache_dir), config=config, wiki_location=location
-            )
+            if not isinstance(
+                refresh_exact_name_index(store, resolved, config=config, wiki_location=location),
+                Exception,
+            ):
+                index_refresh_owed.settle(resolved, seen)
+            return
+        if only_update:
+            _update_index(store, resolved, config, location, seen, command)
             return
         reindex(
             store,
@@ -622,6 +654,12 @@ def refresh_index_after_run(
             cache_dir=cache_dir,
             config=config,
             incremental=True,
+        )
+    except IndexBusy as exc:
+        print(
+            f"WARNING: {command} finished but the search index was not refreshed: {exc}. "
+            "The next `athenaeum ingest` or `athenaeum run` refreshes it.",
+            file=sys.stderr,
         )
     # Deliberately broad (athenaeum#3124). The refresh reaches the config
     # loader, the manifest diff, the embedding backend and its on-disk index,
@@ -634,10 +672,147 @@ def refresh_index_after_run(
     # caught.
     except Exception as exc:  # noqa: BLE001 - never mask the compile's result
         print(
-            f"WARNING: run finished but the search index refresh failed "
+            f"WARNING: {command} finished but the search index refresh failed "
             f"({type(exc).__name__}: {exc}); run `athenaeum reindex`.",
             file=sys.stderr,
         )
+
+
+def _update_index(
+    store: storage.StorageFacade,
+    cache_dir: Path,
+    config: dict[str, Any],
+    location: str | None,
+    seen: str | None,
+    command: str,
+) -> None:
+    """The refresh of :func:`refresh_index_after_run` that never embeds the whole corpus."""
+    from athenaeum import index_rebuild_marker, index_refresh_owed
+    from athenaeum.search import (
+        FullRebuildNeeded,
+        index_reuse_state,
+        refresh_exact_name_index,
+        refresh_search_indexes,
+    )
+
+    local.ensure_cache_root(cache_dir)
+    _cache, backend, stored, reason = index_reuse_state(cache_dir, config=config, backend=None)
+    if backend == "vector":
+        if stored is None:
+            reason = "it was never built"
+        elif reason is None:
+            marker = index_rebuild_marker.read_marker(cache_dir)
+            if marker is not None and marker.attempt_started_at is not None:
+                reason = "an earlier full rebuild did not finish"
+        if reason is not None:
+            built = refresh_exact_name_index(
+                store, cache_dir, config=config, wiki_location=location
+            )
+            if isinstance(built, Exception):
+                return  # logged there; the mark stays
+    if backend != "vector" or reason is None:
+        try:
+            refresh_search_indexes(
+                store,
+                cache_dir,
+                config=config,
+                wiki_location=location,
+                lock_wait=INDEX_LOCK_WAIT_SEC,
+                only_update=True,
+            )
+            return
+        except FullRebuildNeeded as exc:
+            reason = str(exc)
+    print(
+        f"note: {command} did not refresh the vector index: it needs a full build "
+        f"({reason}). `athenaeum run` or `athenaeum reindex` does one; until then searches "
+        "by meaning use what is there.",
+        file=sys.stderr,
+    )
+    index_refresh_owed.settle(cache_dir, seen)
+
+
+#: Seconds a refresh waits for another build of the same index before it leaves the work
+#: to the next pass.
+INDEX_LOCK_WAIT_SEC = 10.0
+
+#: Commands that do not refresh when they end: a server answers for hours, and its tools
+#: refresh what they write.
+_SERVERS = frozenset({"serve", "viewer", "demo"})
+
+
+@contextlib.contextmanager
+def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
+    """Run one command, then refresh the search index if it changed a page or a note.
+
+    Wraps every command in ``cli.main``, so none needs a call of its own, and one that
+    returns early or fails half way is covered too. The storage engines say whether a
+    page changed (:mod:`athenaeum.storage.page_changes`); a command that changed none
+    costs nothing. ``ingest`` is also the pass that repairs: it looks, with one
+    ``stat``, whether an earlier refresh is still owed.
+
+    The command has released the run lock by now, so nothing waits for the refresh.
+    """
+    from athenaeum import index_refresh_owed
+    from athenaeum.storage import page_changes
+
+    if args.command in _SERVERS:
+        yield
+        return
+    given = getattr(args, "cache_dir", None)
+    cache_dir = resolve_cache_dir(Path(given) if given else None)
+    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir)):
+        try:
+            yield
+        except KeyboardInterrupt:
+            raise  # the mark is left for the next pass
+        except BaseException:
+            _refresh_if_owed(args, cache_dir)
+            raise
+        _refresh_if_owed(args, cache_dir)
+
+
+def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
+    from athenaeum import index_refresh_owed
+    from athenaeum.storage import page_changes
+
+    root = _command_root(args)
+    if not page_changes.pending() and not (
+        _is_repairing_pass(args, root) and index_refresh_owed.owed(cache_dir)
+    ):
+        return
+    if not local.probe(root / "wiki").is_dir:
+        return
+    try:
+        store = storage.facade_for(root)
+    except Exception as exc:  # noqa: BLE001 - the command's own result stands
+        print(
+            f"WARNING: {args.command} finished but the search index was not refreshed "
+            f"({type(exc).__name__}); run `athenaeum reindex`.",
+            file=sys.stderr,
+        )
+        return
+    refresh_index_after_run(store, cache_dir, command=args.command, only_update=True)
+
+
+def _command_root(args: argparse.Namespace) -> Path:
+    """The knowledge folder the command worked on."""
+    for name in ("knowledge_root", "path"):
+        given = getattr(args, name, None)
+        if isinstance(given, Path):
+            return given
+    wiki = getattr(args, "wiki_root", None)
+    if isinstance(wiki, Path):
+        return wiki.expanduser().absolute().parent
+    return DEFAULT_KNOWLEDGE_ROOT
+
+
+def _is_repairing_pass(args: argparse.Namespace, root: Path) -> bool:
+    if args.command != "ingest" or args.dry_run or getattr(args, "evaluate_only", False):
+        return False
+    from athenaeum.quiesce import read_quiesce_state
+
+    return read_quiesce_state(root) is None
 
 
 def add_path_json_args(parser: argparse.ArgumentParser) -> None:
