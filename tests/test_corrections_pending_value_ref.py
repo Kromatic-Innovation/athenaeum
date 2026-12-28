@@ -278,7 +278,13 @@ def test_remove_record_entry_is_idempotent_and_reports_a_change(tmp_path: Path) 
     cfg = _config()
     _escalate(tmp_path, cfg)
     (ref,) = _entries(tmp_path)
-    kwargs = {"uid": UID, "field": "current_title", "section": "pending_corrections"}
+    kwargs = {
+        "uid": UID,
+        "field": "current_title",
+        "section": "pending_corrections",
+        "record_placement": pii.record_placement,
+        "delete_record_section": pii.delete_record_section,
+    }
     store = root_store(tmp_path)
     assert storage.remove_record_entry(store, cfg, key=ref, **kwargs) is True
     assert _entries(tmp_path) == {}

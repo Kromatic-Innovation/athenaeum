@@ -149,7 +149,7 @@ class TestParsePendingQuestions:
         # byte-identical malformed-block fixture can't mask this assertion
         # (mirrors the existing reset idiom for
         # ``wiki_dedupe._WIKI_FALLBACK_WARNED`` /
-        # ``search._EMBED_TEXTS_NONE_WARNED``).
+        # ``embedding._EMBED_TEXTS_NONE_WARNED``).
         monkeypatch.setattr(answers_module, "_MALFORMED_BLOCK_WARNED", set())
 
         content = (

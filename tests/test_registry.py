@@ -100,7 +100,7 @@ def test_handles_roundtrip_through_tier0_passthrough(
 ) -> None:
     """The keys must survive tier0 passthrough (the reason they live on the
     entity page). Regression guard for the Tier 2/3 allowlist dropping them."""
-    from athenaeum.librarian import tier0_passthrough
+    from athenaeum.intake import tier0_passthrough
     from athenaeum.models import RawFile
 
     wiki = tmp_path / "wiki"
@@ -199,7 +199,7 @@ def _run_seed(wiki: Path, raw: "RawFile", content_reader):  # noqa: F821
     """
     from unittest.mock import MagicMock
 
-    from athenaeum.librarian import process_one
+    from athenaeum.compile_file import process_one
 
     client = MagicMock()
     client.messages.create.side_effect = AssertionError(

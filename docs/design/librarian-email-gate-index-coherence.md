@@ -13,7 +13,7 @@ classification, with an `excluded_index` but no `entity_index` and no
 `cache_dir`. Every such call therefore builds a brand-new
 `athenaeum.models.EntityIndex` — a full frontmatter parse of every `wiki/*.md`
 page (~6s on a 26k-page corpus) — even though both call sites
-(`librarian.process_one`, `batch.process_batch_run`) already hold exactly the
+(`compile_file.process_one`, `batch.process_batch_run`) already hold exactly the
 run's own `EntityIndex` as their `index` parameter, and already thread it to
 sibling calls in the same scope (`pii_attribution.build_attribution_context`).
 This is a write path: the librarian creates and edits wiki pages in the same
@@ -166,7 +166,7 @@ current compile transports either (confirmed: the one operator command that
 renames a uid-bearing page, `athenaeum storage migrate-pii
 --rename-name-email`, is a separate CLI invocation — a different process,
 with no run-scoped `index` object at all — never interleaved with
-`librarian.process_one` / `batch.process_batch_run`'s own compile loop).
+`compile_file.process_one` / `batch.process_batch_run`'s own compile loop).
 This is recorded as a reason to prefer the run-scoped index over the
 filename/cache shape at this call site, not as a claim that the duplicate-uid
 case is impossible in general.

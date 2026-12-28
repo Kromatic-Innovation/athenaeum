@@ -535,13 +535,13 @@ def cmd_claims(args: argparse.Namespace) -> int:
     distinct entities. Degrades gracefully to an empty report when no
     embedding backend is available.
     """
+    from athenaeum.embedding import embed_texts
     from athenaeum.recurring_claims import (
         DEFAULT_THRESHOLD,
         extract_claim_occurrences,
         group_recurring_claims,
         render_report,
     )
-    from athenaeum.search import embed_texts
 
     if not args.find:
         print("usage: athenaeum claims --find ...", file=sys.stderr)

@@ -701,7 +701,7 @@ def cluster_auto_memory_files(
             supplied, the chromadb lookup + hashing-trick fallback in
             :func:`_resolve_embeddings` is skipped entirely and this map is
             used as-is — the caller owns embedding resolution (e.g. a
-            direct :func:`athenaeum.search.embed_texts` call keyed by
+            direct :func:`athenaeum.embedding.embed_texts` call keyed by
             wiki-page path, where the raw-intake extra-root id scheme
             doesn't apply). ``None`` (the default) preserves the original
             chromadb-then-fallback behavior byte-for-byte.

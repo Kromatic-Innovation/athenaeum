@@ -9,7 +9,7 @@
 # resolved is re-extracted. `merge/cases.yaml` grades the SHAPE of a merge
 # once a merge has been decided. Neither runs against a materialized wiki, so
 # neither can grade the routing decision itself. This set does: every case
-# runs `athenaeum.librarian.process_one` against a real corpus tree
+# runs `athenaeum.compile_file.process_one` against a real corpus tree
 # (`tests/evals/corpus.build_corpus("core")`) with the `wiki_pages` below
 # overlaid, and grades the wiki DELTA (see `tests/evals/attachment.py`).
 #

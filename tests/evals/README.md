@@ -231,7 +231,7 @@ Person-hint is additionally at 80/80 (100%) across every dispatch since
 the issue athenaeum#2043 fix, so on the evidence it currently needs nothing.
 
 They are also the only layers that run the WHOLE tier chain
-(`librarian.process_one`) against a materialized wiki rather than one tier in
+(`compile_file.process_one`) against a materialized wiki rather than one tier in
 isolation, which is why neither has a single model in the main table.
 
 The two are not variants of each other. Attachment passes **no**

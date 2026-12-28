@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.config import _REMOVED_CONFIG_KEYS, find_removed_config_keys
 from athenaeum.corrections import process_correction_record
 from athenaeum.storage import content_reader_for, facade_for
@@ -128,7 +128,7 @@ def scenario(tmp_path: Path, cfg: dict[str, Any], content_reader) -> dict[str, A
     out: dict[str, Any] = {"reads": {}, "writes": {}}
     root = _fixture_root(tmp_path / "reads")
     for uid, page_type in ((UID, "person"), ("acme", "vendor")):
-        surface = pii.surface_class_for_page_class(page_type, cfg)
+        surface = storage.surface_class_for_page_class(page_type, cfg)
         for include in (True, False):
             read = pii.read_entity(
                 facade_for(root, cfg), cfg, uid, surface_class=surface,
@@ -232,7 +232,7 @@ def test_records_written_by_the_previous_release_are_read_without_migration(
     root = _fixture_root(tmp_path)
     before = _tree(root)
     cfg = _pasted(OLD)
-    surface = pii.surface_class_for_page_class("person", cfg)
+    surface = storage.surface_class_for_page_class("person", cfg)
     read = pii.read_entity(
         facade_for(root, cfg), cfg, UID, surface_class=surface,
         include_excluded=True, reader=content_reader_for(root, cfg),

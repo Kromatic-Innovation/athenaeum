@@ -201,11 +201,11 @@ src/athenaeum/contact_surface_lint.py::run_contact_surface_lint
 # acts on the decay classifier's verdict
 src/athenaeum/decay_bucket.py::stamp_decay_bucket
 # the orchestration decision: which tier calls are made for a file, and when a model call is skipped entirely (the R5 class the Attachment and Person-hint eval layers exercise end to end)
-src/athenaeum/librarian.py::process_one
+src/athenaeum/compile_file.py::process_one
 # the same decision for the batched run
 src/athenaeum/batch.py::process_batch_run
 # acts on tier-3 model output
-src/athenaeum/librarian.py::_apply_tier3_results
+src/athenaeum/compile_file.py::_apply_tier3_results
 # decides which open questions are re-asked
 src/athenaeum/librarian.py::_run_reresolve_pass
 # the pre-tier screen that skips a model call
@@ -305,9 +305,9 @@ src/athenaeum/search.py::_DEFAULT_RRF_K
 # the hybrid candidate count
 src/athenaeum/search.py::_DEFAULT_HYBRID_K
 # the HNSW search width — exactly the knob athenaeum#2036 changed under a free-text exemption
-src/athenaeum/search.py::_get_ef
+src/athenaeum/embedding.py::_get_ef
 # the embedding call itself
-src/athenaeum/search.py::embed_texts
+src/athenaeum/embedding.py::embed_texts
 # keyword scoring
 src/athenaeum/search.py::score_keyword_page
 # how a query is tokenized before scoring

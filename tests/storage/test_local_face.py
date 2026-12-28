@@ -498,7 +498,7 @@ def test_importing_local_does_not_load_config_or_other_athenaeum_modules():
     code = (
         "import sys; import athenaeum.storage.local;"
         "print(sorted(m for m in sys.modules if m.startswith('athenaeum.') and m not in "
-        "('athenaeum.clock','athenaeum.storage','athenaeum.storage.local','athenaeum.storage.backend','athenaeum.storage.paths')))"
+        "('athenaeum._rights_port','athenaeum.clock','athenaeum.storage','athenaeum.storage.local','athenaeum.storage.backend','athenaeum.storage.paths')))"
     )
     done = local.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     loaded = json.loads(done.stdout.replace("'", '"'))

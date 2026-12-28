@@ -42,7 +42,7 @@ provider. The egress argument is the load-bearing one: a post-hoc sweep over
 the already-written wiki cannot prevent a value having already been sent to
 an LLM provider, because by the time such a sweep runs the value has already
 left the host. Only compile-boundary screening closes that. **Verified in
-the spike:** a single hook at the top of `librarian.process_one` — before
+the spike:** a single hook at the top of `compile_file.process_one` — before
 `tier0_passthrough`, `tier1_programmatic_match`, and both LLM exposures
 (Tier 2's classify prompt, Tier 3's `raw.content[:2000]` fallback
 observation) — sits upstream of every one of the four tiers, because all
@@ -55,7 +55,7 @@ structurally sufficient for AC6 — see §6.
 
 ## 1. AC1 — where the filter runs, the pointer format, raw retention, and composition with athenaeum#910 / field-corrections.md §7.1
 
-**Where it runs.** A single hook at the top of `librarian.process_one`,
+**Where it runs.** A single hook at the top of `compile_file.process_one`,
 before Tier 0's passthrough write and before Tier 1/2/3 read `raw.content`
 at all. Scoped to the raw file's **body only**, never its frontmatter
 block — see §6 for why splicing a pointer into YAML is unsafe and how the
@@ -623,7 +623,7 @@ gating these filings):
   resolvable, never raises with content in the message) for a malformed
   identifier, a path-traversal attempt, a class/record mismatch, or a
   missing record — each an explicit test.
-- **athenaeum#1025 — Slice 4: wire into `librarian.process_one`.** Blocked
+- **athenaeum#1025 — Slice 4: wire into `compile_file.process_one`.** Blocked
   by athenaeum#1023 and athenaeum#1024. The actual raw-sweep hook (§0/§4):
   insert before Tier 0's passthrough write, scoped to body text only.
   Integration tests proving redaction happens before `tier0_passthrough`

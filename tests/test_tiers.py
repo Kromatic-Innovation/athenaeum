@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import pii_attribution
-from athenaeum.librarian import _apply_tier3_results
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.models import (
     EntityAction,
     EscalationItem,
@@ -4685,7 +4685,7 @@ class TestTier3PrincipledEscalationIsAnswerable:
 
 class TestTier3Write:
     """Integration test for tier3_derive_actions + the librarian's flush
-    (``librarian._apply_tier3_results``, the flush path the librarian
+    (``compile_file._apply_tier3_results``, the flush path the librarian
     actually uses) with mocked LLM calls."""
 
     def test_create_and_update_actions(self, wiki_dir: Path, content_reader, store: Any) -> None:
@@ -5183,7 +5183,7 @@ def _make_audit_hook(
     now: Any = None,
 ) -> Any:
     """Build a ``tier3_derive_actions``-shaped ``audit_hook`` closure —
-    mirrors :func:`athenaeum.librarian.process_one`'s own ``_audit_hook``,
+    mirrors :func:`athenaeum.compile_file.process_one`'s own ``_audit_hook``,
     the real production wiring (a closure so ``tiers.py`` never imports
     ``athenaeum.audit_on_touch`` directly — see ``tier3_derive_actions``'s
     own docstring for why)."""

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.compile_file import process_one
 from athenaeum.config import VALID_DROP_ACTIONS, resolve_drop_action, resolve_drop_log
 from athenaeum.drops import (
     DROP_EXCERPT_MAX_CHARS,
@@ -30,7 +31,6 @@ from athenaeum.drops import (
     restore_drop,
     safe_excerpt,
 )
-from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
 from athenaeum.storage import facade_for, purge_undo, read_undo
 from athenaeum.storage.facade import StorageFacade, open_store

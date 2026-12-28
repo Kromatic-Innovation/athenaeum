@@ -1533,7 +1533,7 @@ class TestClaims:
         # Inject a deterministic offline embedder so the run never touches
         # chromadb / MiniLM (C7). The handler imports embed_texts at call
         # time, so patching the module attribute is sufficient.
-        monkeypatch.setattr("athenaeum.search.embed_texts", _deterministic_embed)
+        monkeypatch.setattr("athenaeum.embedding.embed_texts", _deterministic_embed)
         knowledge = _claims_knowledge(tmp_path)
 
         rc = main(["claims", "--find", "--path", str(knowledge)])
@@ -1552,7 +1552,7 @@ class TestClaims:
     ) -> None:
         import yaml
 
-        monkeypatch.setattr("athenaeum.search.embed_texts", _deterministic_embed)
+        monkeypatch.setattr("athenaeum.embedding.embed_texts", _deterministic_embed)
         knowledge = _claims_knowledge(tmp_path)
 
         rc = main(["claims", "--find", "--path", str(knowledge), "--threshold", "0.99"])

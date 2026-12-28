@@ -5,7 +5,7 @@
 DECLARES (slice 2). Most facts declare no category, so a ``never`` rule is only
 enforceable once Tier-2 classify has said what a fact is about. This module is
 that second, post-classify gate. Like slice 2's gate it is ONE decision both
-pipeline transports call (``librarian.process_one`` and
+pipeline transports call (``compile_file.process_one`` and
 ``batch.process_batch_run``), so they cannot drift.
 
 Two gates, both free of I/O except the escalation call:

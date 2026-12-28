@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Person-hint live-API eval — issue athenaeum#1867.
 
-Runs :func:`athenaeum.librarian.process_one` — the whole tier chain, against a
+Runs :func:`athenaeum.compile_file.process_one` — the whole tier chain, against a
 real materialized wiki, **with the person registry enabled** — once per case in
 ``tests/evals/data/person_hint/cases.yaml``, and grades what each named
 person's page gained.
@@ -62,8 +62,8 @@ from typing import Any
 import pytest
 import yaml
 
+from athenaeum.compile_file import process_one
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
-from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.tiers import DEFAULT_WRITE_MODEL

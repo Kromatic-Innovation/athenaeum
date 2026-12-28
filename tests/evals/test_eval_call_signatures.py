@@ -409,7 +409,7 @@ def test_eval_tests_pass_a_store_where_one_is_expected() -> None:
     ],
 )
 def test_store_check_tells_a_path_from_a_store(source: str, flagged: bool) -> None:
-    from athenaeum.librarian import process_one
+    from athenaeum.compile_file import process_one
 
     checked, problems = _store_problems(
         "sample", ast.parse(source), {"process_one": process_one}

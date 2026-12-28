@@ -33,19 +33,18 @@ corpus, or any failure writing a record. Its message carries non-secret metadata
 only (ref, class, span, exception type). A discarded class (``to: []``) writes no
 record; its value is replaced by the fixed discard marker.
 
-Layering: the storage seam. It resolves :mod:`athenaeum.sensitivity` by name at call
-time (that module imports the storage package), and it must not import
-:mod:`athenaeum.sensitivity_routing`.
+Layering: the storage seam. It must not import :mod:`athenaeum.sensitivity_routing`,
+which imports this package.
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib
 import os
 from pathlib import Path
 from typing import Any
 
+from athenaeum import sensitivity
 from athenaeum.config import StorageConfigError, resolve_sensitivity_routing
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage.markers import (
@@ -68,6 +67,7 @@ from athenaeum.storage.routing import (
     note_discard,
     route_for,
     route_for_sensitivity_class,
+    write_raw_intake,
 )
 from athenaeum.storage.vault_records import MAX_ID_PROBES, free_or_matching_record_id
 from athenaeum.storage.wiki_dir import dir_view
@@ -78,13 +78,9 @@ __all__ = [
     "refuse_unrouted_value_classes",
     "screen_note_for_intake",
     "screen_raw_for_read",
+    "vault_root_for_class",
+    "write_raw_intake_screened",
 ]
-
-
-def _sensitivity() -> Any:
-    # athenaeum.sensitivity imports the storage package (through pii), so it is resolved
-    # at call time rather than at import.
-    return importlib.import_module("athenaeum.sensitivity")
 
 
 def _class_decision(sensitivity_class: str, config: dict[str, Any] | None) -> RouteDecision:
@@ -113,7 +109,6 @@ def refuse_unrouted_value_classes(config: dict[str, Any] | None) -> None:
     ``storage.mapping`` entry). Raises :class:`SensitivityRoutingError` naming the
     rule to write. A class with no recogniser can match nothing and is not checked.
     """
-    sensitivity = _sensitivity()
     try:
         routing_cfg = resolve_sensitivity_routing(config)
         if not routing_cfg.get("enabled", False):
@@ -129,7 +124,7 @@ def refuse_unrouted_value_classes(config: dict[str, Any] | None) -> None:
         _class_decision(name, config)
 
 
-def _vault_root_for_class(
+def vault_root_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
     knowledge_root: Path,
@@ -248,7 +243,7 @@ def _route_one(
         note_discard(decision.rule)
         return discard_marker(sensitivity_class)
     record_id = record_id_for(raw_ref, sensitivity_class, start, end)
-    vault = _vault_root_for_class(sensitivity_class, config, knowledge_root)
+    vault = vault_root_for_class(sensitivity_class, config, knowledge_root)
     if probe_collisions:
         record_id = _collision_free_record_id(record_id, value=value, vault=vault)
     rendered = render_vault_record(
@@ -278,7 +273,6 @@ def _route_values(
     deterministically (the intake call site, athenaeum#3175). Returns *text*
     unchanged with routing off or nothing routable matched.
     """
-    sensitivity = _sensitivity()
     try:
         routing_cfg = resolve_sensitivity_routing(config)
     except ValueError as exc:
@@ -371,7 +365,7 @@ def screen_raw_for_read(
 ) -> tuple[dict[str, Any], str]:
     """The compile run's first read of a raw: route free-text values, drop discarded fields.
 
-    The one call both transports (``librarian.process_one`` and the batch transport)
+    The one call both transports (``compile_file.process_one`` and the batch transport)
     make before any tier reads ``raw.content`` (athenaeum#3168). It changes only the
     in-memory ``raw``, never the file, so a raw an outside program dropped and nobody
     adopted reaches the model with its values pointered (athenaeum#3523):
@@ -433,7 +427,6 @@ def _derived_intake_ref(
     so it cannot be a guessable digest of a low-entropy value. Two notes that differ
     only in the value share a ref, which ``probe_collisions`` handles.
     """
-    sensitivity = _sensitivity()
     try:
         spans = sorted(
             m.match.span
@@ -551,3 +544,32 @@ def screen_note_for_intake(
             continue
         new_meta[key] = value
     return render_frontmatter(new_meta) + "\n" + redacted_body
+
+
+def write_raw_intake_screened(
+    target_dir: Path,
+    content: str,
+    *,
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    raw_ref: str | None = None,
+) -> Path:
+    """Screen *content*, then persist it as one raw-intake file (athenaeum#3175).
+
+    The entry point intake code uses for content that is not yet screened: any
+    value a ``storage.routes`` / ``sensitivity`` rule routes goes to its vault
+    first and the note carries a pointer; a discarded value is replaced by the
+    fixed marker (or the field is dropped). Only then is the raw note written
+    through :func:`write_raw_intake`. A failed vault write raises
+    :class:`SensitivityRoutingError` and writes
+    nothing. *raw_ref* is a stable reference to the note (the same value on a
+    retry), used to derive the deterministic vault record ids.
+
+    With no rule that applies the bytes written are exactly those
+    :func:`write_raw_intake` would write. :func:`write_raw_intake` stays for
+    content that was already screened.
+    """
+    screened = screen_note_for_intake(
+        content, raw_ref=raw_ref, config=config, knowledge_root=knowledge_root
+    )
+    return write_raw_intake(target_dir, screened)

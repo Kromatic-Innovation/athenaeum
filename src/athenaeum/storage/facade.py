@@ -27,7 +27,6 @@ import dataclasses
 import errno
 import fcntl
 import hashlib
-import importlib
 import itertools
 import json
 import logging
@@ -673,8 +672,9 @@ def open_store(
             stamper_factory = current_stamper_factory()
             stamper = stamper_factory(config, root) if stamper_factory is not None else NoStamper()
         if classifier is None and _screen.routing_enabled(config):
-            routing = importlib.import_module("athenaeum.sensitivity_routing")
-            classifier = routing.SensitivityClassifier(config)
+            from athenaeum import sensitivity_routing
+
+            classifier = cast(Classifier, sensitivity_routing.SensitivityClassifier(config))
         store = StorageFacade(
             config=config,
             knowledge_root=root,
@@ -2562,9 +2562,10 @@ class StorageFacade:
         unrestricted = self._class_read_policy_unrestricted or (
             caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
         )
-        routing = importlib.import_module("athenaeum.sensitivity_routing")
+        from athenaeum import sensitivity_routing
+
         return bool(
-            routing.class_read_authorized(
+            sensitivity_routing.class_read_authorized(
                 sensitivity_class, self._config, unrestricted=unrestricted
             )
         )

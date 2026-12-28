@@ -82,9 +82,9 @@ from athenaeum.storage.markers import record_id_for as _record_id_for
 from athenaeum.storage.markers import (
     render_vault_record as render_vault_record,
 )
+from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME
 from athenaeum.storage.routing import (
     EXCLUDED,
-    STORE_RAW_DIRNAME,
     RemovedRoutingKeysError,
     StorageAdapter,
     available_adapters,

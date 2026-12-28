@@ -10,7 +10,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import search, tier0_marks
+from athenaeum import embedding, tier0_marks
 from athenaeum.librarian import run
 from athenaeum.storage import ReadOnlySurfaceError
 from tests.test_batch_mode import (
@@ -41,8 +41,8 @@ _PAGES = {"zq000001": "Thornhollow", "zq000002": "Vantor Mills", "zq000003": "Ok
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setattr(search, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
 
 
 def _run(

@@ -51,9 +51,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import contact_patterns, pii, pii_attribution
+from athenaeum.compile_file import process_one
 from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
-from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
 from tests.store_support import queue_store, wiki_index, wiki_store
 
@@ -306,7 +306,7 @@ class TestWritePrimitive:
 
 
 # ---------------------------------------------------------------------------
-# AC1 / AC3 -- end to end through athenaeum.librarian.process_one
+# AC1 / AC3 -- end to end through athenaeum.compile_file.process_one
 # ---------------------------------------------------------------------------
 
 
@@ -332,7 +332,7 @@ def _compile(
     raw = _raw(knowledge / "raw" / "voltaire", note, content_reader=content_reader)
 
     monkeypatch.setattr(
-        "athenaeum.librarian.tier2_classify",
+        "athenaeum.compile_file.tier2_classify",
         lambda *_a, **_k: list(classified),
     )
 

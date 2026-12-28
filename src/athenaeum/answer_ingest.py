@@ -249,7 +249,7 @@ def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
     )
 
 # Issue athenaeum#2705: a `classification_failed` notice (raised by the
-# athenaeum#1126 address gate in `librarian.process_one` /
+# athenaeum#1126 address gate in `compile_file.process_one` /
 # `batch.process_batch_run`) is raised AGAINST a raw note the librarian goes
 # on to consume and remove on its normal schedule -- usually long before a
 # human answers. Its answer is a ruling about WHICH entity the parked

@@ -93,6 +93,7 @@ from athenaeum.storage import (
     has_repository,
     is_vault_record_name,
     local,
+    rules_configured,
 )
 
 if TYPE_CHECKING:
@@ -2633,7 +2634,7 @@ def check_raw_values_in_history(
     holds. Reads each tracked raw file as committed at ``HEAD``; a value that an
     earlier commit held and a later one removed is not listed. Read-only.
     """
-    from athenaeum.raw_screening import committed_raw_with_values, rules_configured
+    from athenaeum.raw_screening import committed_raw_with_values
 
     if not rules_configured(config):
         return CheckResult(

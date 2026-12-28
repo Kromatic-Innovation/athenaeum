@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
-from athenaeum import raw_screening, sensitivity_routing
+from athenaeum import raw_screening, sensitivity_routing, storage
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import facade_for, local
+from athenaeum.storage import facade_for, local, raw_hold
 from athenaeum.storage import screen as screen_mod
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import ANY, ConflictError, Key
@@ -571,6 +571,7 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
     tmp_path: Path, owner: Any
 ) -> None:
     from athenaeum import off_corpus
+    from athenaeum.search import build_fts5_index, build_vector_index
 
     def cfg(root: Path) -> dict[str, Any]:
         return {
@@ -614,7 +615,13 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
         kstore = store or facade_for(kb, c)
         off_corpus.append_verdict_off_corpus(c, kstore, entry, at="2026-02-03", store=store)
         assert off_corpus.erase_off_corpus_record(
-            c, kstore, base / "cache", "notes/a.md", store=store
+            c,
+            kstore,
+            base / "cache",
+            "notes/a.md",
+            build_fts5_index=build_fts5_index,
+            build_vector_index=build_vector_index,
+            store=store,
         )
         seen[mode] = {
             str(p.relative_to(archive)): p.read_bytes() for p in archive.rglob("*") if p.is_file()
@@ -639,11 +646,11 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
     ],
 )
 def test_the_screen_and_the_legacy_hold_agree_on_what_is_configured(cfg: Any) -> None:
-    assert screen_mod.rules_configured(cfg) == raw_screening.rules_configured(cfg)
-    assert screen_mod.hold_requested(cfg) == raw_screening.hold_requested(cfg)
-    assert screen_mod.hold_active(cfg) == raw_screening.hold_active(cfg)
+    assert screen_mod.rules_configured(cfg) == storage.rules_configured(cfg)
+    assert screen_mod.hold_requested(cfg) == storage.hold_requested(cfg)
+    assert screen_mod.hold_active(cfg) == storage.hold_active(cfg)
     assert screen_mod.whole_page_types(cfg) == raw_screening.whole_page_types(cfg)
-    assert screen_mod.out_of_scope_sources(cfg) == raw_screening._out_of_scope_sources(cfg)
+    assert screen_mod.out_of_scope_sources(cfg) == raw_hold.out_of_scope_sources(cfg)
     meta = {"type": "contact"}
     whole = screen_mod.whole_page_types(cfg)
     assert screen_mod.needs_processing(meta, whole) == raw_screening._needs_processing(meta, whole)

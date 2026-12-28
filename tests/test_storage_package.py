@@ -112,11 +112,15 @@ FORMER_NAMES: tuple[str, ...] = (
 )
 
 
+#: Former names whose definition has since moved out of ``routing``.
+MOVED_SINCE: dict[str, str] = {"write_raw_intake_screened": "value_routing"}
+
+
 @pytest.mark.parametrize("name", FORMER_NAMES)
 def test_every_former_name_still_imports_from_the_package(name: str) -> None:
     package = importlib.import_module("athenaeum.storage")
-    routing = importlib.import_module("athenaeum.storage.routing")
-    assert getattr(package, name) is getattr(routing, name)
+    home = importlib.import_module(f"athenaeum.storage.{MOVED_SINCE.get(name, 'routing')}")
+    assert getattr(package, name) is getattr(home, name)
 
 
 def test_every_public_routing_name_is_served_by_the_package() -> None:

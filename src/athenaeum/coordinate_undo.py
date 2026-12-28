@@ -848,7 +848,8 @@ def challenge_answer(
         also_stale = {
             pair: f"decided on a value of the challenged answer {answer_id!r}"
             for pair in reopen - pairs
-            if _follows_the_pages(current[pair])
+            # A relation goes with its value, but what separates its pages by itself stays.
+            if _follows_the_pages(current[pair]) and not run._stands(current[pair])
         }
         pairs |= set(also_stale) | {
             str(row.get("pair") or "")

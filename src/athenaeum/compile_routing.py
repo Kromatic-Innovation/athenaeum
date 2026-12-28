@@ -29,7 +29,7 @@ Two separable problems, and this module is both halves:
    problem 1 above is the surviving, unaffected mechanism.
 
 **Why a separate module rather than a helper inside the librarian.** The
-synchronous transport (``librarian._apply_tier3_results``) and the Batch API
+synchronous transport (``compile_file._apply_tier3_results``) and the Batch API
 transport (``batch.process_batch_run``) each have their own Tier-3 write
 boundary, and ``batch.py``'s own comment states the standing contract
 between them:
@@ -257,7 +257,7 @@ def resolved_correspondent_uid(
     """The uid *raw*'s named correspondent resolves to, or ``""``.
 
     The whole read half of the guard in one call, shared by BOTH Tier-3 write
-    boundaries (``librarian._apply_tier3_results`` and
+    boundaries (``compile_file._apply_tier3_results`` and
     ``batch.process_batch_run``) so the two transports cannot drift — see this
     module's docstring for why that contract is load-bearing.
 

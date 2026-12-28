@@ -14,7 +14,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import search, tiers
+from athenaeum import embedding, tiers
 from athenaeum.librarian import run
 from athenaeum.models import EntityAction
 from tests.test_batch_mode import (
@@ -32,8 +32,8 @@ _FILLER = "\n\n".join(f"Paragraph {i} about other things entirely. " * 4 for i i
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setattr(search, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
 
 
 def _merge_requests(

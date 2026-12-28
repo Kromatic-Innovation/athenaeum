@@ -93,6 +93,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from athenaeum._rights_port import install_store_rights
+
 # Issue athenaeum#1899 -- the one piece of behaviour this file carries, because
 # it only works if it runs before anything imports onnxruntime, and every
 # athenaeum submodule import executes this package root first. onnxruntime's
@@ -105,6 +107,19 @@ from typing import TYPE_CHECKING, Any
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 del os  # keep `dir(athenaeum)` to the advertised surface
 
+
+def _store_rights_provider() -> Any:
+    # Storage asks for the declared rights of a store but must not import the access
+    # seam, so the root joins the two through :mod:`athenaeum._rights_port`. Nothing is
+    # imported until a check asks.
+    from athenaeum import store_rights
+
+    return store_rights
+
+
+install_store_rights(_store_rights_provider)
+del install_store_rights  # keep `dir(athenaeum)` to the advertised surface
+
 if TYPE_CHECKING:
     # Re-stated for type checkers and IDEs only: these names resolve at runtime
     # through ``__getattr__`` below, but a static reader cannot follow that, and
@@ -114,13 +129,13 @@ if TYPE_CHECKING:
         deliverability_for_page,
         join_identifier,
     )
+    from athenaeum.compile_file import process_one
     from athenaeum.init import init_knowledge_dir
     from athenaeum.librarian import (
         IngestResult,
         SessionEndResult,
         discover_raw_files,
         ingest,
-        process_one,
         reindex,
         run,
         session_end,
@@ -242,6 +257,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Deliverability": "athenaeum.bounce_join",
     "deliverability_for_page": "athenaeum.bounce_join",
     "join_identifier": "athenaeum.bounce_join",
+    # athenaeum.compile_file
+    "process_one": "athenaeum.compile_file",
     # athenaeum.init
     "init_knowledge_dir": "athenaeum.init",
     # athenaeum.librarian
@@ -249,7 +266,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SessionEndResult": "athenaeum.librarian",
     "discover_raw_files": "athenaeum.librarian",
     "ingest": "athenaeum.librarian",
-    "process_one": "athenaeum.librarian",
     "rebuild_index": "athenaeum.wiki_index",
     "reindex": "athenaeum.librarian",
     "run": "athenaeum.librarian",

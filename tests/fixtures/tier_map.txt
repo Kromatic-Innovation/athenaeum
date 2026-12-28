@@ -90,6 +90,7 @@ _cmd_viewer 8 surfaces
 _cmd_writers 8 surfaces
 _lint 0 foundation
 _retry 3 provider
+_rights_port 0 foundation
 _yesno_worker 3 provider
 access 3 access
 access.acts 3 access
@@ -161,6 +162,7 @@ clusters 6 routines
 codex_adapter 8 surfaces
 comparator 6 routines
 comparator_answers 6 routines
+compile_file 6 routines
 compile_io 4 records
 compile_routing 6 routines
 compiled_exempt 2 policy
@@ -207,6 +209,7 @@ drain 7 orchestration
 drain_advisor 6 routines
 drops 4 records
 drops_migrate 6 routines
+embedding 3 provider
 entity_index_cache 4 records
 entity_rename 6 routines
 entity_resolution 6 routines
@@ -415,6 +418,7 @@ storage.off_corpus_route 3 storage
 storage.paths 0 foundation
 storage.place 3 storage
 storage.placement 3 storage
+storage.raw_hold 3 storage
 storage.registry 3 storage
 storage.routing 3 storage
 storage.runlock 3 storage

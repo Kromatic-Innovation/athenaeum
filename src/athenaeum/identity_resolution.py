@@ -464,7 +464,7 @@ def _assemble_contact_values(
     """``(contact_values, redactions)`` for a page that survived both Layer-C drops.
 
     Reuses the athenaeum#883/#885 seam exactly (D6): the page class maps to a
-    SURFACE class (:func:`athenaeum.pii.surface_class_for_page_class`), gated
+    SURFACE class (:func:`athenaeum.storage.surface_class_for_page_class`), gated
     by :func:`athenaeum.storage.is_excluded` so a class whose surface is the
     ordinary wiki adapter is never scanned as though it were the excluded
     store, then :func:`athenaeum.pii.assemble_excluded_read` — never
@@ -496,7 +496,7 @@ def _assemble_contact_values(
     from athenaeum import pii
     from athenaeum.storage import is_excluded
 
-    surface_class = pii.surface_class_for_page_class(page_type, config)
+    surface_class = storage.surface_class_for_page_class(page_type, config)
     if not surface_class or not is_excluded(surface_class, config):
         return (), ()
 
@@ -710,11 +710,10 @@ def _finish(
     # holds read on the vault the page's record lives in, before the record is
     # looked up for values. A refusal is the ``with_pii=False`` read.
     if with_pii and vault_read_allowed is not None:
-        from athenaeum import pii as _pii
         from athenaeum.storage import surface_read_permitted
 
         if not surface_read_permitted(
-            vault_read_allowed, _pii.surface_class_for_page_class(page_type, config), config
+            vault_read_allowed, storage.surface_class_for_page_class(page_type, config), config
         ):
             with_pii = False
 
@@ -839,10 +838,9 @@ def excluded_record_roots(
 
     Empty when the records are the pages themselves.
     """
-    from athenaeum import pii
 
     surfaces = [
-        pii.surface_class_for_page_class("person", config),
+        storage.surface_class_for_page_class("person", config),
         *storage.resolve_storage_mapping(config),
         *storage.configured_excluded_read_mapping(config).values(),
     ]
@@ -1344,7 +1342,7 @@ def resolve_person_mention(
     cost paid once per run, mirroring *entity_index* itself). ``None`` (the
     default) builds one from :func:`athenaeum.config.resolve_person_registry_root`
     — the root is the parent of the store's wiki (at *location*), matching the convention
-    :func:`athenaeum.librarian.process_one` already uses for
+    :func:`athenaeum.compile_file.process_one` already uses for
     ``screen_raw_for_read``.
 
     Returns the matched :class:`~athenaeum.person_registry.PersonRegistryEntry`,

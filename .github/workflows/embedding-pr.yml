@@ -16,6 +16,7 @@ name: Embedding Regression Guard
 # Path filter — one line per path, and every file that currently carries
 # `@pytest.mark.embedding` is covered:
 #   - src/athenaeum/search.py                     the athenaeum#1603 fix target: real-model retrieval ranking lives here
+#   - src/athenaeum/embedding.py                  loads and calls the model for every text embedded outside the index
 #   - src/athenaeum/delta.py                       feeds delta-compile-equivalence's real-model clustering assertions
 #   - pyproject.toml                               pins the `[vector]` extra (chromadb/numpy) the real embedder depends on
 #   - tests/test_search.py                         carries @pytest.mark.embedding (TestExactTitleRanking, the athenaeum#1603 guard)
@@ -56,6 +57,7 @@ on:
     branches: [develop]
     paths:
       - 'src/athenaeum/search.py'
+      - 'src/athenaeum/embedding.py'
       - 'src/athenaeum/delta.py'
       - 'pyproject.toml'
       - 'tests/test_search.py'
@@ -67,6 +69,7 @@ on:
     branches: [develop]
     paths:
       - 'src/athenaeum/search.py'
+      - 'src/athenaeum/embedding.py'
       - 'src/athenaeum/delta.py'
       - 'pyproject.toml'
       - 'tests/test_search.py'

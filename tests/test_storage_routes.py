@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.init import write_default_config
 from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
@@ -22,7 +22,7 @@ from athenaeum.storage import (
     routed_storage_mapping,
     surface_root_for_class,
 )
-from athenaeum.storage.value_routing import _vault_root_for_class
+from athenaeum.storage.value_routing import vault_root_for_class
 
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
@@ -194,7 +194,7 @@ def test_routes_read_and_write_the_fixture(tmp_path: Path) -> None:
     assert route_for("person", "phones", config=ROUTES).targets == ()
     assert route_for("recipe", config=ROUTES).targets == ("shared",)
     assert page_write_root_for_class("recipe", ROUTES, root) == root / "shared"
-    surface = pii.surface_class_for_page_class("person", ROUTES)
+    surface = storage.surface_class_for_page_class("person", ROUTES)
     assert surface_root_for_class(surface, ROUTES, root) == root / "vault"
     read = pii.read_entity(
         facade_for(root, ROUTES), ROUTES, UID, surface_class=surface,
@@ -217,14 +217,14 @@ def test_routes_read_and_write_the_fixture(tmp_path: Path) -> None:
 def test_sensitivity_class_rule_replaces_the_per_class_lookup(tmp_path: Path) -> None:
     cfg = _cfg([_rule(sensitivity_class="secret")])
     expected = tmp_path / "vault" / "sensitivity" / "secret"
-    assert _vault_root_for_class("secret", cfg, tmp_path) == expected
+    assert vault_root_for_class("secret", cfg, tmp_path) == expected
     # No rule: refused (athenaeum#3168), no longer the built-in excluded location.
     with pytest.raises(SensitivityRoutingError, match="no storage.routes rule"):
-        _vault_root_for_class("other", cfg, tmp_path)
+        vault_root_for_class("other", cfg, tmp_path)
     # An in-corpus target still fails closed.
     bad = _cfg([{"sensitivity_class": "secret", "to": ["shared"]}])
     with pytest.raises(SensitivityRoutingError):
-        _vault_root_for_class("secret", bad, tmp_path)
+        vault_root_for_class("secret", bad, tmp_path)
 
 
 # --- init -------------------------------------------------------------------------

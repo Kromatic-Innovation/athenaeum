@@ -25,7 +25,7 @@ surface into a separate, consult-only registry:
   match no longer writes anything itself (issue athenaeum#1866 removed
   ``athenaeum.intake.attribute_person_observation``, the deterministic
   whole-file claim it used to make). It becomes a bounded HINT
-  (``athenaeum.librarian.process_one``'s tier-0 block) the tier-2 classifier
+  (``athenaeum.compile_file.process_one``'s tier-0 block) the tier-2 classifier
   decides whether to act on, and tier-3 ``tier3_merge`` verifies before
   writing.
 - The ``person_registry=`` keyword on :func:`athenaeum.intake.tier0_passthrough`

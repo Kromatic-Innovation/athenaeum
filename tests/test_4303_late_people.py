@@ -12,7 +12,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import batch, search, spend, tiers
+from athenaeum import batch, embedding, spend, tiers
 from athenaeum.librarian import run
 from athenaeum.models import ClassifiedEntity
 from athenaeum.person_hints import cap_hint_claims
@@ -35,8 +35,8 @@ _FILLER = "\n\n".join(f"Item {i}: nothing settled on this one yet. " * 3 for i i
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setattr(search, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
 
 
 def _run(

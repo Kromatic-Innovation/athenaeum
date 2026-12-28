@@ -108,6 +108,14 @@ __all__ = [
     "load_schema_list",
     "local",
     "location_for_class",
+    "surface_class_for_page_class",
+    "resolve_excluded_fields",
+    "rule_target_names",
+    "rules_configured",
+    "hold_requested",
+    "hold_active",
+    "raw_hold_for",
+    "raw_hold",
     "note_discard",
     "note_vault_page",
     "open_history_store",
@@ -449,6 +457,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "refuse_unrouted_value_classes",
             "screen_note_for_intake",
             "screen_raw_for_read",
+            "write_raw_intake_screened",
         ),
         ("athenaeum.storage.value_routing", ""),
     ),
@@ -656,6 +665,8 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.local")
     if name == "paths":
         return importlib.import_module("athenaeum.storage.paths")
+    if name == "raw_hold":
+        return importlib.import_module("athenaeum.storage.raw_hold")
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
         return getattr(importlib.import_module(module), attr or name)

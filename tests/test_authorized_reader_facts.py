@@ -41,7 +41,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.recall_service import recall_search
 from athenaeum.storage import content_reader_for
 from tests.store_support import wiki_store
@@ -69,7 +69,7 @@ EXCLUDED_CONFIG: dict[str, object] = {
 }
 
 #: The surface class the `person` route reads its record under.
-ROUTED_SURFACE = pii.surface_class_for_page_class("person", EXCLUDED_CONFIG)
+ROUTED_SURFACE = storage.surface_class_for_page_class("person", EXCLUDED_CONFIG)
 
 
 def _write_page(wiki_root: Path, uid: str, *, name: str, extra_frontmatter: str = "") -> Path:

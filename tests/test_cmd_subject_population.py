@@ -3,7 +3,7 @@
 
 CLI-level coverage for :mod:`athenaeum._cmd_subject_population`, over the
 real ``main()`` dispatch. Every LLM-adjacent seam
-(``athenaeum.provider.build_llm_client`` / ``athenaeum.search.embed_texts`` /
+(``athenaeum.provider.build_llm_client`` / ``athenaeum.embedding.embed_texts`` /
 ``athenaeum.tiers._tier2_confirm_same_subject``) is patched with a stub, per
 this repo's standing "tests must inject a stub, never rely on real
 chromadb/claude-cli" contract (mirrors ``tests/test_subject_population.py``).
@@ -78,12 +78,12 @@ def _stub_client(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _stub_embed(monkeypatch: pytest.MonkeyPatch, vector: "list[float] | None" = None) -> None:
-    import athenaeum.search as search_mod
+    from athenaeum import embedding
 
     if vector is None:
-        monkeypatch.setattr(search_mod, "embed_texts", lambda texts: None)
+        monkeypatch.setattr(embedding, "embed_texts", lambda texts: None)
     else:
-        monkeypatch.setattr(search_mod, "embed_texts", lambda texts: [list(vector) for _ in texts])
+        monkeypatch.setattr(embedding, "embed_texts", lambda texts: [list(vector) for _ in texts])
 
 
 class TestDryRunDefault:
@@ -169,7 +169,7 @@ class TestProviderGate:
         monkeypatch.setenv("ATHENAEUM_CLASSIFY_LLM_PROVIDER", "api")
 
         import athenaeum.provider as provider_mod
-        import athenaeum.search as search_mod
+        from athenaeum import embedding
 
         def _boom_client(*args: object, **kwargs: object) -> None:
             raise AssertionError("must never construct an LLM client")
@@ -178,7 +178,7 @@ class TestProviderGate:
             raise AssertionError("must never call the embedder")
 
         monkeypatch.setattr(provider_mod, "build_llm_client", _boom_client)
-        monkeypatch.setattr(search_mod, "embed_texts", _boom_embed)
+        monkeypatch.setattr(embedding, "embed_texts", _boom_embed)
 
         report_path = tmp_path / "report.jsonl"
         rc = main(

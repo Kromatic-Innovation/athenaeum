@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The shared UTC-ISO timestamp renderer, :func:`now_iso`.
+"""The shared UTC-ISO timestamp renderer, :func:`now_iso`, and the step timer.
 
 Moved here verbatim from the file store module (athenaeum#3231): 63 modules
 used it and most do no storage work, so importing it from the store module
-tied them to storage for a clock.
+tied them to storage for a clock. The step timer (:func:`phase_clock`,
+:func:`log_step_done`, :func:`log_slow_step`) came from the librarian, which shares it
+with the per-file compile (athenaeum#3349).
 
 Layering: tier 0 foundation. Standard library only.
 """
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 
 def now_iso(when: datetime | None = None) -> str:
@@ -82,3 +88,25 @@ def parse_ts_utc(raw: Any) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def phase_clock() -> tuple[float, float]:
+    """A ``(wall, cpu)`` start mark for :func:`log_step_done` and ``librarian.log_phase_done``."""
+    return time.monotonic(), time.process_time()
+
+
+def log_step_done(name: str, start: tuple[float, float]) -> tuple[float, float]:
+    """Log how long one step took and return the mark the next one starts at."""
+    log.info(
+        "step %s done: wall=%.1fs cpu=%.1fs",
+        name,
+        time.monotonic() - start[0],
+        time.process_time() - start[1],
+    )
+    return phase_clock()
+
+
+def log_slow_step(name: str, start: tuple[float, float]) -> None:
+    """Name a per-file step only when it took long, as the first one does."""
+    if time.monotonic() - start[0] >= 1.0:
+        log_step_done(name, start)

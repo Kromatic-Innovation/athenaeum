@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Intake-attachment (routing) live-API eval — issue athenaeum#1580.
 
-Runs :func:`athenaeum.librarian.process_one` — the whole tier chain, against a
+Runs :func:`athenaeum.compile_file.process_one` — the whole tier chain, against a
 REAL materialized wiki — once per case in ``tests/evals/data/attachment/
 cases.yaml``, and grades where the source landed.
 
@@ -125,8 +125,8 @@ from typing import Any
 import pytest
 import yaml
 
+from athenaeum.compile_file import process_one
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
-from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.attachment import (

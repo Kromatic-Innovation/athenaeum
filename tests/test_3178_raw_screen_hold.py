@@ -16,10 +16,16 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import raw_screening, sensitivity
+from athenaeum import raw_screening, sensitivity, storage
 from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, Resolved, load_config, open_store
+from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
+    Resolved,
+    load_config,
+    open_store,
+    raw_hold,
+)
 from tests.conftest import copy_git_tree, disable_git_background_work
 from tests.store_support import unopened_store
 from tests.test_batch_mode import (
@@ -98,7 +104,7 @@ def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
     monkeypatch.setenv("ATHENAEUM_CLAUDE_CLI_BIN", str(stub))
     monkeypatch.setattr(raw_screening, "_EMITTED", set())
-    monkeypatch.setattr(raw_screening, "_EXTRA_RAW_ROOTS", {})
+    monkeypatch.setattr(raw_hold, "EXTRA_RAW_ROOTS", {})
     # The hold is registered per knowledge root, process-wide: drop what a test leaves.
     from athenaeum.storage.backends import git as git_backend
 
@@ -183,13 +189,13 @@ def test_a_non_boolean_setting_fails_the_run(tmp_path: Path) -> None:
 
 
 def test_hold_takes_effect_only_with_a_rule() -> None:
-    assert raw_screening.hold_active({}) is False
-    assert raw_screening.hold_active({"librarian": {"hold_unscreened_raw": True}}) is False
-    assert raw_screening.hold_active({"sensitivity": {"routing": {"enabled": True}}}) is True
+    assert storage.hold_active({}) is False
+    assert storage.hold_active({"librarian": {"hold_unscreened_raw": True}}) is False
+    assert storage.hold_active({"sensitivity": {"routing": {"enabled": True}}}) is True
     only_route = {"storage": {"routes": []}}
-    assert raw_screening.rules_configured(only_route) is False
-    assert raw_screening.hold_active(_cfg(Path("v"))) is True
-    assert raw_screening.hold_active(_cfg(Path("v"), hold=False)) is False
+    assert storage.rules_configured(only_route) is False
+    assert storage.hold_active(_cfg(Path("v"))) is True
+    assert storage.hold_active(_cfg(Path("v"), hold=False)) is False
 
 
 # ---------------------------------------------------------------------------

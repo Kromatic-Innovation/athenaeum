@@ -37,9 +37,21 @@ from typing import Any
 import pytest
 
 from athenaeum import off_corpus
-from athenaeum.search import build_fts5_index
+from athenaeum.search import (
+    DegradedIndexError,
+    build_fts5_index,
+    build_vector_index,
+    get_backend,
+)
 from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from tests.conftest import init_git_repo
+
+#: The index functions a command passes to the off-corpus module (athenaeum#3345).
+_BUILDERS: dict[str, Any] = {
+    "build_fts5_index": build_fts5_index,
+    "build_vector_index": build_vector_index,
+}
+_QUERY: dict[str, Any] = {"get_backend": get_backend, "degraded_error": DegradedIndexError}
 
 
 def _kstore(root: Path, config: dict | None = None) -> Any:
@@ -204,7 +216,7 @@ class TestIndexableModeAndFederatedRecall:
 
         build_fts5_index(_wiki_store(wiki_root, config), cache_dir, config=config)
         counts = off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root, config), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir, **_BUILDERS
         )
         assert counts is not None
         assert counts["fts5"] == 1
@@ -276,7 +288,7 @@ class TestErasureDelete:
 
         build_fts5_index(_wiki_store(wiki_root, config), cache_dir, config=config)
         off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root, config), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir, **_BUILDERS
         )
 
         before = recall_search(
@@ -289,7 +301,11 @@ class TestErasureDelete:
         assert "Quixoticgadgets Erasure Claim" in before
 
         deleted = off_corpus.erase_off_corpus_record(
-            config, _kstore(scratch_knowledge_root, config), cache_dir, "erasure-claim-two.md"
+            config,
+            _kstore(scratch_knowledge_root, config),
+            cache_dir,
+            "erasure-claim-two.md",
+            **_BUILDERS,
         )
         assert deleted is True
 
@@ -316,33 +332,36 @@ class TestErasureDelete:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
         deleted = off_corpus.erase_off_corpus_record(
-            config, _kstore(scratch_knowledge_root, config), cache_dir, "never-existed.md"
+            config,
+            _kstore(scratch_knowledge_root, config),
+            cache_dir,
+            "never-existed.md",
+            **_BUILDERS,
         )
         assert deleted is False
 
     def test_erasure_without_configuration_raises(self, tmp_path: Path) -> None:
         with pytest.raises(off_corpus.OffCorpusConfigError):
-            off_corpus.erase_off_corpus_record(None, _kstore(tmp_path), tmp_path / "cache", "x.md")
+            off_corpus.erase_off_corpus_record(
+                None, _kstore(tmp_path), tmp_path / "cache", "x.md", **_BUILDERS
+            )
 
 
 class TestBuildOffCorpusIndexVectorFallback:
     """issue athenaeum#1280 finding A: ``build_off_corpus_index``'s ``except
     ImportError:`` around the vector-index build (the ``athenaeum[vector]``
     extra not installed) shipped with zero assertions. Simulates the
-    condition with a monkeypatch (the extra genuinely IS installed in this
-    dev venv, so this cannot be reached by omitting it) rather than treating
+    condition by passing in a builder that raises (the extra genuinely IS
+    installed in this dev venv, so this cannot be reached by omitting it) rather than treating
     it as untestable."""
 
     def test_vector_backend_import_error_skips_vector_shard_only(
         self,
-        monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
         scratch_knowledge_root: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         import logging
-
-        import athenaeum.search as search_mod
 
         off_corpus_dir = tmp_path / "off-corpus-store"
         off_corpus_dir.mkdir()
@@ -358,15 +377,13 @@ class TestBuildOffCorpusIndexVectorFallback:
         def _raise_import_error(*_args: object, **_kwargs: object) -> int:
             raise ImportError("simulated: athenaeum[vector] not installed")
 
-        # build_off_corpus_index does ``from athenaeum.search import
-        # build_fts5_index, build_vector_index`` at CALL time (function-local
-        # import) -- patching the source attribute is what a deferred import
-        # picks up.
-        monkeypatch.setattr(search_mod, "build_vector_index", _raise_import_error)
-
         with caplog.at_level(logging.INFO, logger="athenaeum.off_corpus"):
             counts = off_corpus.build_off_corpus_index(
-                config, _kstore(scratch_knowledge_root, config), cache_dir
+                config,
+                _kstore(scratch_knowledge_root, config),
+                cache_dir,
+                build_fts5_index=build_fts5_index,
+                build_vector_index=_raise_import_error,
             )
 
         # Never raises, never returns None (that would mean "disabled",
@@ -403,7 +420,7 @@ class TestQueryOffCorpusUnknownBackend:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
         off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root, config), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir, **_BUILDERS
         )
 
         result = off_corpus.query_off_corpus(
@@ -413,6 +430,7 @@ class TestQueryOffCorpusUnknownBackend:
             "Zephyrwidgets",
             backend_name="not-a-real-backend",
             top_k=5,
+            **_QUERY,
         )
 
         # None means "off-corpus disabled" -- this is NOT that; the
@@ -439,7 +457,7 @@ class TestQueryOffCorpusUnknownBackend:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
         off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root, config), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir, **_BUILDERS
         )
 
         result = off_corpus.query_off_corpus(
@@ -449,6 +467,7 @@ class TestQueryOffCorpusUnknownBackend:
             "Zephyrwidgets",
             backend_name="fts5",
             top_k=5,
+            **_QUERY,
         )
         assert result is not None
         hits, _root = result
@@ -527,7 +546,7 @@ class TestStoreWithoutTheOffCorpusSurface:
         config, off_corpus_dir = self._setup(tmp_path)
         with pytest.raises(off_corpus.OffCorpusConfigError, match="off-corpus surface"):
             off_corpus.build_off_corpus_index(
-                config, _kstore(scratch_knowledge_root), tmp_path / "cache"
+                config, _kstore(scratch_knowledge_root), tmp_path / "cache", **_BUILDERS
             )
         assert not off_corpus.off_corpus_cache_dir(tmp_path / "cache").exists()
 
@@ -535,7 +554,7 @@ class TestStoreWithoutTheOffCorpusSurface:
         config, off_corpus_dir = self._setup(tmp_path)
         cache_dir = tmp_path / "cache"
         off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root, config), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir, **_BUILDERS
         )
         result = off_corpus.query_off_corpus(
             config,
@@ -544,6 +563,7 @@ class TestStoreWithoutTheOffCorpusSurface:
             "Zephyrwidgets",
             backend_name="fts5",
             top_k=5,
+            **_QUERY,
         )
         assert result is not None
         hits, root = result
@@ -557,9 +577,9 @@ class TestStoreWithoutTheOffCorpusSurface:
         config, off_corpus_dir = self._setup(tmp_path)
         cache_dir = tmp_path / "cache"
         store = _kstore(scratch_knowledge_root, config)
-        off_corpus.build_off_corpus_index(config, store, cache_dir)
+        off_corpus.build_off_corpus_index(config, store, cache_dir, **_BUILDERS)
         result = off_corpus.query_off_corpus(
-            config, store, cache_dir, "Zephyrwidgets", backend_name="fts5", top_k=5
+            config, store, cache_dir, "Zephyrwidgets", backend_name="fts5", top_k=5, **_QUERY
         )
         assert result is not None
         assert [h[0] for h in result[0]] == ["erasure-claim-one.md"]
@@ -570,6 +590,10 @@ class TestStoreWithoutTheOffCorpusSurface:
         config, off_corpus_dir = self._setup(tmp_path)
         with pytest.raises(off_corpus.OffCorpusConfigError, match="off-corpus surface"):
             off_corpus.erase_off_corpus_record(
-                config, _kstore(scratch_knowledge_root), tmp_path / "cache", "erasure-claim-one.md"
+                config,
+                _kstore(scratch_knowledge_root),
+                tmp_path / "cache",
+                "erasure-claim-one.md",
+                **_BUILDERS,
             )
         assert (off_corpus_dir / "erasure-claim-one.md").is_file()

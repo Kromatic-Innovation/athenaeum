@@ -199,7 +199,7 @@ _ANY_H2_RE = re.compile(r"^## ")
 # Issue athenaeum#2516: one-shot-per-distinct-block WARNING dedup for
 # `parse_block`'s malformed-header message — module-level so it persists
 # across every parse within one process (mirrors the warn-once convention in
-# `wiki_dedupe._WIKI_FALLBACK_WARNED` / `search._EMBED_TEXTS_NONE_WARNED`,
+# `wiki_dedupe._WIKI_FALLBACK_WARNED` / `embedding._EMBED_TEXTS_NONE_WARNED`,
 # generalized here to a *set* of content hashes rather than a single bool
 # flag, since each distinct malformed block must still warn once on its own).
 # Tests reset it the same way those siblings do: `monkeypatch.setattr(

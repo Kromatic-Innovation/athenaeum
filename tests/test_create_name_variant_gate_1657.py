@@ -32,7 +32,7 @@ One test class per acceptance criterion (issue athenaeum#1657's own numbering):
   fold decision lands as a real page update with no new page minted, on
   both transports.
 
-The embedder (:func:`athenaeum.search.embed_texts`) is stubbed to ``None`` in
+The embedder (:func:`athenaeum.embedding.embed_texts`) is stubbed to ``None`` in
 every test that supplies both an ``index`` and an ``entity_type`` on a create
 whose name does NOT exactly collide — the SAME "tests MUST inject a stub
 embedder" convention ``tests/test_1615_similarity_wiring.py`` established —
@@ -487,7 +487,7 @@ class TestSyncTransportWiring:
     def test_variant_create_folds_into_matched_page_no_new_page(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_over
     ) -> None:
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -514,7 +514,7 @@ class TestSyncTransportWiring:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
         monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", lambda *_a, **_k: None)
 
         def _fake_tier3_merge(action, existing_body, source_ref, client, **_kwargs):

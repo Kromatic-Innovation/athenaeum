@@ -16,13 +16,10 @@ from typing import Any
 
 import pytest
 
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.compile_io import write_page_text
 from athenaeum.dedupe import find_duplicate_persons, merge_duplicate_persons
-from athenaeum.librarian import (
-    ProcessingResult,
-    _apply_tier3_results,
-)
-from athenaeum.models import RawFile
+from athenaeum.models import ProcessingResult, RawFile
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage.facade import StorageFacade, open_store

@@ -339,7 +339,7 @@ def tier0_bounce_mark(
     same ``remember()`` call every other fact uses. No new intake schema, no
     ``type:`` field, no dedicated code path: this is just one more
     decline-or-apply branch in the SAME tier dispatch every raw file already
-    goes through in :func:`~athenaeum.librarian.process_one`, mirroring
+    goes through in :func:`~athenaeum.compile_file.process_one`, mirroring
     :func:`tier0_handle_upsert`'s shape (deterministic, eligibility-gated, ``None`` falls through to
     Tier 1/2/3 with today's behaviour intact).
 
@@ -1014,7 +1014,7 @@ def record_correspondent_contact(
 
     *knowledge_store* is the store of the knowledge root the wiki sits in, which the
     correspondent lookup and the attribution check read the contacts surface through;
-    ``librarian._apply_tier3_results`` passes the store it runs under. ``None`` reads it
+    ``compile_file._apply_tier3_results`` passes the store it runs under. ``None`` reads it
     through *store*, which is then the knowledge root (athenaeum#3919).
     """
     if raw is None:
@@ -1109,9 +1109,16 @@ def record_correspondent_contact(
     # parked suspect, nothing derived from the address. The page is unchanged.
     # A routing misconfiguration is not caught here: a refusal from the store
     # propagates, never read as "no rule" (athenaeum#3526).
+    from athenaeum import pii as _pii
+
     try:
         contacts_dest = _storage.field_destination(
-            identity_store, config, uid=entity.uid, field="emails", page_type=entity.type
+            identity_store,
+            config,
+            uid=entity.uid,
+            field="emails",
+            page_type=entity.type,
+            entity_page_type=_pii.entity_page_type,
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)

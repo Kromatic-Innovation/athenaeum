@@ -41,8 +41,8 @@ The write helpers go through the directory view of the destination's root:
 
 from __future__ import annotations
 
-import importlib
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,7 @@ from athenaeum.storage.routing import (
     available_adapters,
     placement_for,
     resolve_adapter_for_class,
+    rule_target_names,
     vault_for_path,
 )
 from athenaeum.storage.wiki_dir import dir_view
@@ -252,6 +253,7 @@ def field_destination(
     uid: str,
     field: str,
     page_type: str | None = None,
+    entity_page_type: Callable[[StorageFacade, dict[str, Any] | None, str], str | None],
 ) -> Destination | None:
     """Where *field* of the entity *uid* goes; ``None`` when it stays on the page.
 
@@ -261,11 +263,15 @@ def field_destination(
     *page_type* is the page type of the entity the caller writes for. It is used only
     when *uid* has no page yet; the uid's own page wins when one exists.
 
+    *entity_page_type* answers the page type of a uid's own page; pass
+    :func:`athenaeum.pii.entity_page_type`. It resolves a uid through the entity
+    index, which is above this package, so the caller hands it in.
+
     Raises:
         DiscardedPlacement: a rule stores the field nowhere.
         PlacementConflictError: two settings place the same thing apart.
     """
-    resolved_type = _page_type_of(store, config, uid) or page_type
+    resolved_type = _page_type_of(store, config, uid, entity_page_type) or page_type
     placed = placement_for(config, page_type=resolved_type, field=field)
     if placed.stays_on_page:
         return None
@@ -291,22 +297,23 @@ def value_class_destination(
         return None
     if placed.location is None:
         raise DiscardedPlacement(placed.rule, f"value class {value_class!r}")
-    value_routing = importlib.import_module("athenaeum.storage.value_routing")
-    root = value_routing._vault_root_for_class(value_class, config, _knowledge_path(store))
+    from athenaeum.storage.value_routing import vault_root_for_class
+
+    root = vault_root_for_class(value_class, config, _knowledge_path(store))
     return _issue(placed.location, root)
 
 
 def _page_type_of(
-    store: StorageFacade | None, config: dict[str, Any] | None, uid: str
+    store: StorageFacade | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    entity_page_type: Callable[[StorageFacade, dict[str, Any] | None, str], str | None],
 ) -> str | None:
     """The ``type:`` of *uid*'s page, ``None`` when there is no page (or no type)."""
-    # The module that resolves a uid to its page imports this package, so it is reached
-    # through the resolver in routing that already names it (the import graph is acyclic).
-    entity = importlib.import_module("athenaeum.storage.routing")._field_policy()
     if store is None:
         raise TypeError("a store is required to read a page type (athenaeum#3919)")
     facade = as_store(store)
-    return entity.entity_page_type(facade, config, uid) or None
+    return entity_page_type(facade, config, uid) or None
 
 
 def remove_record_entry(
@@ -317,6 +324,8 @@ def remove_record_entry(
     field: str,
     section: str,
     key: str,
+    record_placement: Callable[..., Any],
+    delete_record_section: Callable[..., bool],
 ) -> bool:
     """Remove the entry *key* of *section* from *uid*'s record, wherever the store keeps it.
 
@@ -329,16 +338,16 @@ def remove_record_entry(
     Idempotent: a location with no such record or entry is left as it is. Returns
     ``True`` when any location changed. A location whose root is not reachable raises
     :class:`athenaeum.storage.StorageTargetError` naming it.
+
+    The record format and the placement answer belong to the module that writes the
+    records, which is above this package: pass :func:`athenaeum.pii.record_placement`
+    and :func:`athenaeum.pii.delete_record_section`.
     """
-    # The record format and the placement answer belong to the module that writes the
-    # records. It imports this package, so it is reached through the resolver in routing
-    # that already names it, as :func:`_page_type_of` does (the import graph is acyclic).
-    records = importlib.import_module("athenaeum.storage.routing")._field_policy()
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     facade = as_store(store)
     knowledge_path = facade.directory()
-    placed = records.record_placement(
+    placed = record_placement(
         facade, config, uid, field=field, reader=facade.content_reader()
     )
     if placed.kind == "vault":
@@ -346,12 +355,12 @@ def remove_record_entry(
     else:
         names = [
             name
-            for name in sorted(records._rule_target_names(config))
+            for name in sorted(rule_target_names(config))
             if probe(_adapter_root(name, config, knowledge_path)).is_dir
         ]
     changed = False
     for name in names:
-        changed |= records.delete_record_section(
+        changed |= delete_record_section(
             facade, config, uid, section, key, targets=(name,)
         )
     return changed

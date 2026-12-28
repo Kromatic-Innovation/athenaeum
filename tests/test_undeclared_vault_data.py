@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.cli import main
 from athenaeum.doctor import check_undeclared_vault_data
 from athenaeum.mcp_server import UNDECLARED_VAULT_NOTICE_KEY, _with_undeclared_vault_notice
@@ -131,7 +131,7 @@ def _pasted(config: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 def _read(root: Path, config: dict[str, Any], include: bool) -> tuple[list, list]:
-    surface = pii.surface_class_for_page_class("person", config)
+    surface = storage.surface_class_for_page_class("person", config)
     read = pii.read_entity(
         _store(root, config), config, "person-ann", surface_class=surface, include_excluded=include,
         reader=content_reader_for(root, config)
@@ -146,11 +146,14 @@ def _read(root: Path, config: dict[str, Any], include: bool) -> tuple[list, list
 class TestNoBuiltInList:
     def test_pii_class_without_a_declaration_has_no_fields(self) -> None:
         assert (
-            pii.resolve_excluded_fields("pii", OLD_PII_CONFIG, {"emails": ["a@example.org"]}) == ()
+            storage.resolve_excluded_fields(
+                "pii", OLD_PII_CONFIG, {"emails": ["a@example.org"]}
+            )
+            == ()
         )
 
     def test_unlisted_class_no_longer_takes_every_field(self) -> None:
-        assert pii.resolve_excluded_fields("vendor", None, {"account": ["x"], "uid": "v"}) == ()
+        assert storage.resolve_excluded_fields("vendor", None, {"account": ["x"], "uid": "v"}) == ()
 
     def test_only_declared_fields_are_routed(self) -> None:
         config = {
@@ -159,8 +162,8 @@ class TestNoBuiltInList:
                 "routes": [{"page_type": "person", "fields": ["phones"], "to": ["excluded"]}],
             }
         }
-        surface = pii.surface_class_for_page_class("person", config)
-        assert pii.resolve_excluded_fields(surface, config, None) == ("phones",)
+        surface = storage.surface_class_for_page_class("person", config)
+        assert storage.resolve_excluded_fields(surface, config, None) == ("phones",)
         assert route_for("person", "emails", config=config).targets == ()
         assert route_for("person", "phones", config=config).targets == ("excluded",)
 
@@ -371,8 +374,8 @@ class TestRefusalMessage:
         pasted = _pasted(config, suggested_routes_text(routes))
         del pasted["storage"]["mapping"]["vendor"]
         assert undeclared_vault_mappings(pasted) == ()
-        assert pii.resolve_excluded_fields(
-            pii.surface_class_for_page_class("vendor", pasted), pasted, None
+        assert storage.resolve_excluded_fields(
+            storage.surface_class_for_page_class("vendor", pasted), pasted, None
         ) == ("account", "iban", "sort_code")
         assert route_for("vendor", config=pasted).targets == ("vendor-vault",)
 
@@ -409,7 +412,7 @@ class TestPastingReproducesThePreviousRelease:
         assert pii.contacts_surface_root(_store(root, pasted), pasted) == root / "excluded"
         assert (
             pii.excluded_surface_root(
-                pii.surface_class_for_page_class("person", pasted), _store(root, pasted), pasted
+                storage.surface_class_for_page_class("person", pasted), _store(root, pasted), pasted
             )
             == root / "excluded"
         )

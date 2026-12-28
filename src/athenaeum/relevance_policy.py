@@ -69,7 +69,7 @@ file line. :func:`policy_hash_token` never raises (the run summary must not
 fail on a bad file): it reports ``invalid`` instead.
 
 Enforcement (athenaeum#2644, slice 2): :func:`gate_raw_content` is the ONE
-deterministic pre-tier decision. ``librarian.process_one``,
+deterministic pre-tier decision. ``compile_file.process_one``,
 ``batch.process_batch_run`` and the auto-memory phase all call it, so the two
 pipeline transports cannot drift. It reads only DECLARED metadata (frontmatter
 ``type`` / ``tags`` / ``uid``), never the body and never an LLM. A fact is

@@ -144,6 +144,7 @@ import yaml
 from athenaeum.answers import raise_pending_question
 from athenaeum.cluster_comparator import auto_memory_root
 from athenaeum.dimensions import UNDETERMINABLE_SUBJECT
+from athenaeum.embedding import embed_texts
 from athenaeum.entity_resolution import (
     DEFAULT_TOP_K,
     Ambiguous,
@@ -156,7 +157,6 @@ from athenaeum.entity_resolution import (
     resolve_same_subject,
 )
 from athenaeum.models import _FM_RE, AutoMemoryFile, parse_frontmatter, render_frontmatter
-from athenaeum.search import embed_texts
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
