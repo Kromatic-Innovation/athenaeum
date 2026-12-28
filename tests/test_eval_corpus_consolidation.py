@@ -47,6 +47,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
 from athenaeum.name_structure import (
     QUALIFIED_NAME_CONFIDENCE,
@@ -56,7 +57,7 @@ from athenaeum.name_structure import (
     scan_qualified_name_splits,
     split_qualifier,
 )
-from athenaeum.pending_merges import list_pending_merges, resolve_merge
+from athenaeum.pending_merges import list_pending_merges
 from athenaeum.search import get_backend
 from tests.conftest import init_git_repo
 from tests.evals.corpus import build_corpus, load_redundant_clusters

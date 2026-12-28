@@ -13,11 +13,11 @@ correctly: it sets `name:`, appends the previous name to `aliases:`
 
 **Reuse, not reimplementation.** The alias-union and inbound-wikilink-rewrite
 mechanics are IDENTICAL to what the fold ("fold-into-existing" merge write
-path, :mod:`athenaeum.pending_merges`) already does when it folds a source
-page's slug into a canonical page — :func:`athenaeum.pending_merges.
-_add_aliases_to_frontmatter` and :func:`athenaeum.pending_merges.
-_rewrite_inbound_wikilinks` are imported and called directly (the same
-cross-module private-helper reuse :mod:`athenaeum.storage_migrate` already
+path, :mod:`athenaeum.merge_resolution`) already does when it folds a source
+page's slug into a canonical page — :func:`athenaeum.merge_resolution.
+add_aliases_to_frontmatter` and :func:`athenaeum.merge_resolution.
+rewrite_inbound_wikilinks` are imported and called directly (the same
+cross-module helper reuse :mod:`athenaeum.storage_migrate` already
 does for its own name-is-an-email rename path — see that module's
 ``apply_name_email_rename`` for the precedent this mirrors).
 
@@ -38,11 +38,11 @@ compile-does-not-revert case exercises :func:`athenaeum.librarian.
 tier0_handle_upsert` (a real, deterministic, LLM-free compile path) against
 a renamed page as the regression guard for this invariant.
 
-Layering: L4 domain/pipeline (same tier as :mod:`athenaeum.pending_merges`,
+Layering: L4 domain/pipeline (same tier as :mod:`athenaeum.merge_resolution`,
 :mod:`athenaeum.retire_pages`, :mod:`athenaeum.storage_migrate` — all of
 which this module is a sibling of). Imports :mod:`athenaeum.models` (L1),
 :mod:`athenaeum.storage` (the page and ledger writes),
-:mod:`athenaeum.entity_index_cache` (L2), and :mod:`athenaeum.pending_merges`
+:mod:`athenaeum.entity_index_cache` (L2), and :mod:`athenaeum.merge_resolution`
 (L4, same-layer — same-layer imports are allowed; see
 ``tests/test_layer_boundary.py`` and :mod:`athenaeum.retire_pages`'s own
 docstring for the precedent).
@@ -297,12 +297,12 @@ def _rewrite_page(
     meta: dict[str, Any], body: str, old_name: str, new_name: str
 ) -> tuple[list[str], str]:
     """``(aliases to add, rewritten page text)`` for renaming a page from *old_name*."""
-    from athenaeum.pending_merges import _add_aliases_to_frontmatter
+    from athenaeum.merge_resolution import add_aliases_to_frontmatter
 
     new_meta = dict(meta)
     new_meta["name"] = new_name
     aliases_to_add = [old_name] if old_name else []
-    new_meta = _add_aliases_to_frontmatter(new_meta, aliases_to_add)
+    new_meta = add_aliases_to_frontmatter(new_meta, aliases_to_add)
     return aliases_to_add, render_frontmatter(new_meta) + body
 
 
@@ -425,9 +425,9 @@ def apply_rename(
     links_rewritten = 0
     link_details: list[dict[str, str]] = []
     if preview.reslug and preview.new_slug != preview.old_slug:
-        from athenaeum.pending_merges import _rewrite_inbound_wikilinks
+        from athenaeum.merge_resolution import rewrite_inbound_wikilinks
 
-        links_rewritten = _rewrite_inbound_wikilinks(
+        links_rewritten = rewrite_inbound_wikilinks(
             store,
             [preview.old_slug],
             preview.new_slug,

@@ -110,7 +110,7 @@ recovered via ``item["payload"]["members"]``
 free text. For each named pair/dimension, this researcher reads BOTH
 sides' CURRENT frontmatter coordinate value
 (:func:`athenaeum.dimensions.coordinate_value` — the exact raw-value
-reader :func:`athenaeum.pending_merges._write_coordinate` round-trips
+reader :func:`athenaeum.merge_resolution.write_coordinate` round-trips
 against). If every named dimension already has a value on BOTH named
 pages, it resupplies those same, already-asserted values back through
 :func:`submit_answer`'s ``coordinate`` applier
