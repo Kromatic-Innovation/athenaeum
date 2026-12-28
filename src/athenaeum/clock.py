@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -88,6 +88,20 @@ def parse_ts_utc(raw: Any) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+#: How far ahead of the clock a stored time may be and still count as "just now".
+CLOCK_DRIFT = timedelta(minutes=5)
+
+
+def stamp_is_ahead(elapsed: timedelta) -> bool:
+    """Whether the time *elapsed* since a stored moment says the moment has not come yet.
+
+    The clock was wrong then or is wrong now, so nobody knows how long ago it was. A
+    caller that waits for some time to pass must not wait for that date: it treats the
+    wait as over. Up to :data:`CLOCK_DRIFT` is ordinary drift and reads as no time.
+    """
+    return elapsed < -CLOCK_DRIFT
 
 
 def phase_clock() -> tuple[float, float]:

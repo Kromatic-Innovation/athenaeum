@@ -27,6 +27,7 @@ and ``status.py`` (reader) import at top level.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -84,6 +85,35 @@ _RETIRED_VALUE_ERROR_DETAIL_PREFIX = "response_text: no text block found"
 _RETIRED_VALUE_ERROR_BEFORE = "2026-10-24"
 
 
+#: What the file system answers when the machine, not the note, stops a write: no space,
+#: over quota, read-only, no permission, an I/O error.
+_MACHINE_ERRNOS = frozenset(
+    {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM, errno.EIO}
+)
+
+#: How ``str()`` of an ``OSError`` that carries an ``errno`` starts.
+_ERRNO_DETAIL = re.compile(r"\[Errno (\d+)\]")
+_OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
+
+
+def is_machine_failure(exc: BaseException) -> bool:
+    """Whether *exc* is the file system refusing, which is no fault of the note.
+
+    Only an ``errno`` says so. A refusal of the store itself (``AccessDenied`` without
+    one) and a name that is too long are about the note, and still count.
+    """
+    return isinstance(exc, OSError) and exc.errno in _MACHINE_ERRNOS
+
+
+def _names_machine_failure(entry: dict[str, Any]) -> bool:
+    found = _ERRNO_DETAIL.match(str(entry.get("last_error_detail") or ""))
+    return (
+        entry.get("last_error") in _OS_ERROR_NAMES
+        and found is not None
+        and int(found[1]) in _MACHINE_ERRNOS
+    )
+
+
 def _is_retired_entry(entry: dict[str, Any]) -> bool:
     if entry.get("last_error") in _RETIRED_LAST_ERRORS:
         return True
@@ -93,6 +123,10 @@ def _is_retired_entry(entry: dict[str, Any]) -> bool:
     if not entry.get("counted_access_error") and names_model_access_error(
         str(entry.get("last_error", "")).removeprefix("BatchRequestError:"), str(detail or "")
     ):
+        return True
+    # An earlier version counted a full or closed disk against the note. This version
+    # marks its own such entries, as a wait or as a try that wrote part of its pages.
+    if not entry.keys() & {"waits", "wrote_pages"} and _names_machine_failure(entry):
         return True
     return (
         entry.get("last_error") == "ValueError"
@@ -480,6 +514,20 @@ def record_model_access_failure(
     if not isinstance(entry, dict) or entry.get("hash") != content_hash:
         entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
     entry["no_model"] = {"at": at, "error": error, "detail": detail}
+
+
+def machine_failures(
+    ledger: dict[str, dict[str, Any]], raw_files: list[Any]
+) -> list[dict[str, Any]]:
+    """The entries of notes in *raw_files* that the machine, not the note, kept from
+    compiling at the last try; the newest first."""
+    pending = {raw.ref for raw in raw_files}
+    found = [
+        entry
+        for ref, entry in ledger.items()
+        if ref in pending and "waits" in entry and _names_machine_failure(entry)
+    ]
+    return sorted(found, key=lambda entry: str(entry.get("last_failed", "")), reverse=True)
 
 
 def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:

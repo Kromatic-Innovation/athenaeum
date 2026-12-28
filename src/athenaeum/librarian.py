@@ -115,7 +115,7 @@ from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.authority import load_authority_manifest
-from athenaeum.clock import log_step_done, now_iso, phase_clock
+from athenaeum.clock import log_step_done, now_iso, phase_clock, stamp_is_ahead
 from athenaeum.clusters import (
     EMBEDDER_CHROMADB_DEFAULT,
     EMBEDDER_FALLBACK_HASHING,
@@ -2693,12 +2693,10 @@ def _stuck_backoff_ends(
         )
     except ValueError:
         return None
-    elapsed = (now - last_failed_at).total_seconds()
-    # athenaeum#4222: no batch wait is longer than the cap, so a longer one means
-    # the clock moved backwards: due now (as BatchHandle.backing_off).
-    if "waits" in entry and window - elapsed > batch_state.BACKOFF_CAP_SECONDS:
-        return None
-    if elapsed >= window:
+    since = now - last_failed_at
+    # A failure in the future means the clock moved backwards: due now, not at that
+    # date (as BatchHandle.backing_off).
+    if stamp_is_ahead(since) or since.total_seconds() >= window:
         return None
     try:
         return last_failed_at + timedelta(seconds=window)
@@ -2932,6 +2930,7 @@ def _record_stuck_failure(
     entry["failures"] = int(entry.get("failures", 0)) + 1
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
+    entry.pop("wrote_pages", None)
     # athenaeum#4375: only an earlier version's entry may be released on load.
     if names_model_access_error(
         error.removeprefix(_BATCH_REQUEST_ERROR), error_detail or ""
@@ -2954,6 +2953,104 @@ def _record_stuck_failure(
         entry["escalated"] = True
         return entry
     return None
+
+
+def _record_machine_failure(
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+    exc: BaseException,
+    *,
+    threshold: int,
+    now: datetime | None,
+) -> dict[str, Any] | None:
+    """Record that the machine refused a write while *raw* compiled.
+
+    Nothing is counted toward the limit; the note waits as after a batch request error,
+    longer each time and one day at most. A try that had already written some of the
+    note's pages does count: the next one merges the note into them again, so it must
+    not go on for ever. Returns what :func:`_record_stuck_failure` does.
+    """
+    entry = ledger.get(raw.ref)
+    earlier = (
+        entry
+        if isinstance(entry, dict) and entry.get("hash") == _stuck_content_hash(raw)
+        else {}
+    )
+    failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+    wrote = bool(getattr(exc, "athenaeum_pages_written", 0))
+    crossed = _record_stuck_failure(
+        ledger,
+        raw,
+        error=type(exc).__name__,
+        action=getattr(exc, "athenaeum_failing_action", None),
+        threshold=threshold if wrote else sys.maxsize,
+        now=now,
+        error_detail=stuck_ledger_mod.error_detail(exc),
+    )
+    if wrote:
+        ledger[raw.ref]["wrote_pages"] = True
+    else:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    return crossed
+
+
+#: The file :func:`_wiki_refuses_write` writes and removes, and its size: more than a page.
+_WRITE_CHECK_NAME = "_write_check.tmp"
+_WRITE_CHECK_BYTES = 65536
+
+
+def _wiki_refuses_write(ctx: "RunContext") -> OSError | None:
+    """What the machine answers to a write in the main wiki folder; ``None`` if it takes one.
+
+    A refusal that is not the machine's (the store's own) is left to the run to meet.
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    folder = _storage.dir_view(ctx.wiki_root)
+    if not folder.present():
+        return None
+    try:
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            try:
+                folder.files.put(_WRITE_CHECK_NAME, b" " * _WRITE_CHECK_BYTES)
+            finally:
+                folder.files.delete(_WRITE_CHECK_NAME)
+    except OSError as exc:
+        return exc if stuck_ledger_mod.is_machine_failure(exc) else None
+    except (ValueError, _storage_local.LocalRefusal):
+        return None
+    return None
+
+
+def _stop_for_machine(ctx: "RunContext", refused: OSError, left: Sequence[Any]) -> None:
+    """End the pass: the wiki folder takes no write, so no other note could be compiled."""
+    ctx.machine_stop = stuck_ledger_mod.error_detail(refused)
+    ctx.entity_exit_reason = "machine-failure"
+    log.error(
+        "librarian-machine-failure: this machine refuses to write in the wiki folder (%s); "
+        "stopping, %d more file(s) not tried. No file is held for it: the next run tries "
+        "them again",
+        ctx.machine_stop,
+        len(left),
+    )
+    for raw in left:
+        ctx.deferred_refs.append(raw.ref)
+        ctx.note_outcome(raw, "deferred", "machine-failure")
+
+
+@contextlib.contextmanager
+def _writes_after_machine_stop(ctx: "RunContext", what: str) -> Iterator[None]:
+    """Once the machine has stopped the pass, only log that *what* could not be written.
+
+    The disk that took no page may take no list either. Nothing is lost by that: the
+    notes are still in place and the next run tries them.
+    """
+    try:
+        yield
+    except (OSError, _storage.HistoryError) as exc:
+        if ctx.machine_stop is None:
+            raise
+        log.warning("librarian: %s could not be written: %s", what, exc)
 
 
 #: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.
@@ -3958,10 +4055,11 @@ def _write_deferred_manifest(
     ``reason`` (issue athenaeum#396) selects the header wording: ``"budget"`` (the
     athenaeum#220 API-call-COUNT-budget trip), ``"deadline"`` (the wall-clock
     deadline trip), ``"entity-share"`` (issue athenaeum#440 — the entity phase
-    yielded the rest of the window to the downstream C4 detector), or
-    ``"spend-ceiling"`` (issue athenaeum#1135 — a metered-dollar or
-    subscription-token :func:`athenaeum.spend.ceiling_tripped` breach,
-    distinct from the plain call-count budget above). The rest of the
+    yielded the rest of the window to the downstream C4 detector),
+    ``"machine-failure"`` (the disk took no write), or ``"spend-ceiling"``
+    (issue athenaeum#1135 — a metered-dollar or subscription-token
+    :func:`athenaeum.spend.ceiling_tripped` breach, distinct from the plain
+    call-count budget above). The rest of the
     manifest — the counts and the deferred-file list — is identical either
     way; only the explanatory header differs.
     """
@@ -3992,6 +4090,17 @@ def _write_deferred_manifest(
             "The raw files below were NOT processed this run; they remain on",
             "disk and the next run picks them up automatically. This file is",
             "overwritten on every tripped run and removed by the next clean run.",
+        ]
+    elif reason == "machine-failure":
+        header = [
+            "# Deferred work — this machine refused a write",
+            "",
+            "The last librarian run stopped early because a page could not be",
+            "written: the disk is full or read-only, or the folder is closed to",
+            "writing. The raw files below were NOT tried; they remain on disk, none",
+            "is held for it, and the next run picks them up automatically. This",
+            "file is overwritten on every tripped run and removed by the next",
+            "clean run.",
         ]
     elif reason == "spend-ceiling":
         header = [
@@ -4680,6 +4789,9 @@ class RunContext:
     # is separately greppable from an ordinary call-count budget trip — the
     # two used to be folded into one indistinguishable "budget" label.
     spend_ceiling_tripped: bool = False
+    #: Why the wiki folder takes no write (disk full, read-only, folder closed), or
+    #: ``None``. The run stopped there and no later phase starts.
+    machine_stop: str | None = None
     # Issue athenaeum#1135: the entity phase's own exit-reason token, mirroring the
     # ``reason=`` field it writes into ``ctx.run_profile`` (see
     # ``_run_entity_tier_phase``) -- stored here (rather than only inline in
@@ -10812,6 +10924,22 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # outside the tier-3 action loop.
                             if ctx.dry_run:
                                 pass
+                            elif stuck_ledger_mod.is_machine_failure(exc):
+                                _crossed = _record_machine_failure(
+                                    stuck_ledger,
+                                    raw,
+                                    exc,
+                                    threshold=stuck_threshold,
+                                    now=ctx.now,
+                                )
+                                if _crossed is not None:
+                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                # One page, or another disk, may be all that is closed:
+                                # stop only when the wiki folder takes no write either.
+                                _refused = _wiki_refuses_write(ctx)
+                                if _refused is not None:
+                                    _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
+                                    break
                             elif (
                                 is_model_access_error(exc)
                                 and ctx.usage.api_calls == _calls_before_file
@@ -11163,29 +11291,32 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # run's git snapshot exactly like the deferred manifest.
                     if not ctx.dry_run:
                         _qwiki = _wiki_res(ctx)
-                        _write_quarantine_candidates(
-                            _qwiki.store,
-                            quarantine_candidates,
-                            config=ctx.config,
-                            location=_qwiki.location,
-                        )
+                        with _writes_after_machine_stop(ctx, "the over-limit list"):
+                            _write_quarantine_candidates(
+                                _qwiki.store,
+                                quarantine_candidates,
+                                config=ctx.config,
+                                location=_qwiki.location,
+                            )
                         if ledger_wiki is None:
                             ledger_wiki = _wiki_res(ctx)  # raises, as the write always did
-                        _write_stuck_ledger(
-                            ledger_wiki.store,
-                            stuck_ledger,
-                            config=ctx.config,
-                            location=ledger_wiki.location,
-                        )
+                        with _writes_after_machine_stop(ctx, "the list of failed notes"):
+                            _write_stuck_ledger(
+                                ledger_wiki.store,
+                                stuck_ledger,
+                                config=ctx.config,
+                                location=ledger_wiki.location,
+                            )
                         # Issue athenaeum#2363 addendum: persist the
                         # window-holdout ledger alongside, same cross-run
                         # durability contract as the stuck ledger above.
-                        _write_never_ingest_holdouts(
-                            ledger_wiki.store,
-                            ni_holdout_ledger,
-                            config=ctx.config,
-                            location=ledger_wiki.location,
-                        )
+                        with _writes_after_machine_stop(ctx, "the never-ingest list"):
+                            _write_never_ingest_holdouts(
+                                ledger_wiki.store,
+                                ni_holdout_ledger,
+                                config=ctx.config,
+                                location=ledger_wiki.location,
+                            )
                     # Issue athenaeum#2609: the pointer the run summary's
                     # `drops=N` token cannot itself carry (that line is a
                     # strict key=value grep target) -- named here once, after
@@ -11211,7 +11342,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # Issue athenaeum#396: the entity loop defers remaining intake
                     # for either reason; label the manifest + summary with
                     # the actual trigger.
-                    if ctx.deadline_tripped:
+                    if ctx.machine_stop is not None:
+                        degraded_reason = "this machine refuses the write"
+                        manifest_reason = "machine-failure"
+                    elif ctx.deadline_tripped:
                         degraded_reason = "wall-clock deadline exceeded"
                         manifest_reason = "deadline"
                     elif ctx.entity_budget_tripped:
@@ -11244,21 +11378,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # sees only its named files, so writing it would overwrite
                     # the real backlog record; its deferrals ride
                     # ``file_outcomes`` instead.
-                    manifest_path = (
-                        None
-                        if ctx.targeted or _raw_folder(ctx) is not None
-                        else _write_deferred_manifest(
-                            _wiki_res(ctx).store,
-                            ctx.deferred_refs,
-                            api_calls=ctx.usage.api_calls,
-                            budget=ctx.max_api_calls,
-                            beyond_window=ctx.beyond_window,
-                            failed_refs=ctx.failed_files,
-                            reason=manifest_reason,
-                            config=ctx.config,
-                            location=_wiki_res(ctx).location,
-                        )
-                    )
+                    manifest_path = None
+                    if not ctx.targeted and _raw_folder(ctx) is None:
+                        with _writes_after_machine_stop(ctx, "the list of deferred notes"):
+                            manifest_path = _write_deferred_manifest(
+                                _wiki_res(ctx).store,
+                                ctx.deferred_refs,
+                                api_calls=ctx.usage.api_calls,
+                                budget=ctx.max_api_calls,
+                                beyond_window=ctx.beyond_window,
+                                failed_refs=ctx.failed_files,
+                                reason=manifest_reason,
+                                config=ctx.config,
+                                location=_wiki_res(ctx).location,
+                            )
                     log.warning(
                         "Done (DEGRADED — %s): %d created, %d updated, "
                         "%d escalated, %d skipped, %d failed, %d deferred (manifest: %s)",
@@ -11305,7 +11438,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 # the finalize section below so they reflect the WHOLE run.
                 if not ctx.dry_run and (ctx.total_created > 0 or ctx.total_updated > 0):
                     _rwiki = _wiki_res(ctx)
-                    rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
+                    with _writes_after_machine_stop(ctx, "the wiki index page"):
+                        rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
 
                 if not ctx.dry_run:
                     _processed_n = max(
@@ -11324,7 +11458,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # not the only one missing the count.
                         f"{ctx.total_uid_bound}B)"
                     )
-                    open_history_store(ctx.config, ctx.knowledge_root).snapshot(msg)
+                    with _writes_after_machine_stop(ctx, "the commit of this pass"):
+                        open_history_store(ctx.config, ctx.knowledge_root).snapshot(msg)
             finally:
                 ctx.interrupt_commit = False
 
@@ -11377,7 +11512,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # Names the failure's exception class (``ctx.entity_last_failure_class``,
         # set alongside ``ctx.failed_files`` in the per-file except blocks
         # above) so the reason itself answers "failed how", not just "failed".
-        if ctx.batch_deadline_tripped and ctx.deadline_tripped:
+        if ctx.machine_stop is not None:
+            _entity_exit_reason = "machine-failure"
+        elif ctx.batch_deadline_tripped and ctx.deadline_tripped:
             _entity_exit_reason = "deadline"  # athenaeum#4159
         elif ctx.in_flight_refs:
             _entity_exit_reason = "batch-in-flight"
@@ -12342,11 +12479,9 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                 if stamp is None:
                     full_compile_due = True
                 else:
-                    stamp_at = datetime.strptime(
-                        stamp["at"], "%Y-%m-%dT%H:%M:%SZ"
-                    ).replace(tzinfo=timezone.utc)
-                    age_days = (run_now - stamp_at).total_seconds() / 86400.0
-                    full_compile_due = age_days >= full_compile_every_days
+                    full_compile_due = _full_compile_is_due(
+                        stamp, now=run_now, every_days=full_compile_every_days
+                    )
             except Exception as exc:  # noqa: BLE001 — must not break the run
                 log.warning(
                     "full-compile stamp read failed (non-fatal, forcing "
@@ -13472,6 +13607,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         )
         return 1
 
+    if ctx.machine_stop is not None:  # stopped before any file was tried
+        return 1
+
     # athenaeum#4190: a cut name check left files for a later run, with progress.
     if ctx.name_fill_progress is not None:
         log.warning(
@@ -14284,6 +14422,14 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
+    # Before anything is paid for, and before a batch's paid answers are taken in: a
+    # folder that takes no write would lose both.
+    if not dry_run:
+        _refused = _wiki_refuses_write(ctx)
+        if _refused is not None:
+            _stop_for_machine(ctx, _refused, ())
+            return _timed_phase(ctx, "finalize", _run_finalize_phase)
+
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
@@ -14292,6 +14438,10 @@ def _run_pipeline(
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
     # detect, retire, athenaeum#188 reresolve) — skipped entirely if the entity loop
     # already tripped the wall-clock deadline.
+    # A disk that takes no write would waste whatever a later phase pays a model for.
+    if ctx.machine_stop is not None:
+        return _timed_phase(ctx, "finalize", _run_finalize_phase)
+
     if not ctx.deadline_tripped and not narrow:
         _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
@@ -15068,6 +15218,14 @@ def _auto_memory_changed_paths(
         if rel not in current:
             changed.add(resolved_path(knowledge_root / rel))
     return changed
+
+
+def _full_compile_is_due(stamp: dict[str, Any], *, now: datetime, every_days: float) -> bool:
+    """Whether the whole-corpus compile *stamp* records is *every_days* old, or was
+    stamped while the clock was ahead."""
+    at = datetime.strptime(stamp["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    age = now - at
+    return stamp_is_ahead(age) or age.total_seconds() / 86400.0 >= every_days
 
 
 def _load_full_compile_stamp(path: Path) -> dict[str, Any] | None:

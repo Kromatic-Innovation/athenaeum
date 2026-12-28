@@ -15,7 +15,7 @@ import functools
 import inspect
 import logging
 from pathlib import Path
-from typing import Any, Callable, ParamSpec, TypeVar
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 from athenaeum import pii_attribution
 from athenaeum import storage as _storage
@@ -159,7 +159,25 @@ def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     return wrapper
 
 
+def _tell_pages_written(
+    apply: Callable[Concatenate[ProcessingResult, _P], None],
+) -> Callable[Concatenate[ProcessingResult, _P], None]:
+    """An ``OSError`` out of *apply* says how many pages were written before it: a retry
+    merges the note into those pages a second time."""
+
+    @functools.wraps(apply)
+    def told(result: ProcessingResult, /, *args: _P.args, **kwargs: _P.kwargs) -> None:
+        try:
+            apply(result, *args, **kwargs)
+        except OSError as exc:
+            exc.athenaeum_pages_written = result.pages_written  # type: ignore[attr-defined]
+            raise
+
+    return told
+
+
 @_under_call_config
+@_tell_pages_written
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -380,6 +398,7 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             continue
         write_page_text(_update_path, _update_content)
+        result.pages_written += 1
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
 
@@ -531,6 +550,7 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             continue
         write_page_text(page_path, rendered)
+        result.pages_written += 1
         if _create_vault is None:
             index.register(entity, root=_create_root)
         else:
