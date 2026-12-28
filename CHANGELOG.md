@@ -105,6 +105,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
+- `athenaeum dedupe persons --apply` no longer takes hours on a large wiki. It read every page again for each pair to repoint the links; it now merges all pairs of the report and then repoints the links in one pass. The pages come out the same. A run that is stopped before that pass leaves links to pages it already merged; apply the same report again to finish them, as before. A page that keeps changing during the pass is named as an error and no longer stops the links on the pages after it. A dry run of `dedupe.merge_duplicate_persons` counts the same `references_rewritten` as the real run (athenaeum#4441).
 
 ## [0.38.0] - 2026-12-27
 
