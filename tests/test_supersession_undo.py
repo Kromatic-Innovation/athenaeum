@@ -31,6 +31,7 @@ from athenaeum.storage.runlock import RunLock
 from athenaeum.supersession import read_supersession_records
 from athenaeum.verdict_effects import apply_verdict_effect
 from athenaeum.verdicts import lookup_pair
+from tests.conftest import init_git_repo
 from tests.coordinate_undo_support import (
     PAIR,
     conflicting_client,
@@ -396,3 +397,26 @@ def test_the_ledger_holds_no_other_value_of_a_page(store: Any, tmp_path: Path) -
     assert set(row["lifted"]) == {"page-a", "page-b"}
     assert [f["field"] for f in row["lifted"]["page-b"]] == ["status", "contradictions_detected"]
     assert "kite" not in json.dumps(row) and "heron" not in json.dumps(row)
+
+
+# -- The same check for a fold ----------------------------------------------------------------
+
+
+def test_undoing_an_approved_fold_restores_the_pages_and_their_flags(
+    store: Any, tmp_path: Path
+) -> None:
+    a, b = two_pages(store, SAME, SAME)
+    other = store.directory("wiki") / "other.md"
+    write_page(other, "See [[page-b]].\n", uid="d" * 16)
+    for path in (a, b):
+        edit(path, status="contradiction-flagged", contradictions_detected=True)
+    init_git_repo(tmp_path)
+    page_a, page_b = page_from_path(a), page_from_path(b)
+    outcome = CompareOutcome(verdict="duplicate", comparator_version="v1.gate2")
+    apply_verdict_effect(page_a, page_b, outcome, store=store, path_a=a, path_b=b, config=None)
+    before = texts(a, b, other)
+    rule(store, tmp_path, "approve")
+    assert "folded" in {meta_of(a).get("status"), meta_of(b).get("status")}
+    gone = a if meta_of(a).get("status") == "folded" else b
+    assert unfold(tmp_path, gone.stem) == 0
+    assert texts(a, b, other) == before

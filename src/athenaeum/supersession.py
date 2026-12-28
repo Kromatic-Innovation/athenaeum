@@ -450,9 +450,10 @@ def decide_supersession(
 
     Pure / read-only: the only I/O is reading
     :func:`read_supersession_records` under *store* to count prior
-    ``applied`` events for the two rate limits (AC10), and only when route
-    (a) is structurally in play. Never writes -- see module docstring,
-    "Ledger write ownership."
+    ``applied`` events for the two rate limits (AC10), only when route
+    (a) is structurally in play, and once more to see whether somebody took
+    this pair's supersession back, only when everything else allows it. Never
+    writes -- see module docstring, "Ledger write ownership."
 
     Returns :class:`SupersessionDecision` with ``action ==
     SUPERSESSION_APPLIED`` only when every name in
