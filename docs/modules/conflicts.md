@@ -87,11 +87,17 @@ later, in which case supersession applies instead of precedence.
   confidence is not a lever on this verdict. With the default configuration a resolver
   proposal to fold two pages into one lands in the human queue.
 
-  **The exception is T2.** When `reasoning_tier_t2_auto_apply_enabled` is on (off by
-  default), a safe-class approve writes the pending-merge block and then immediately
+  There are two exceptions, both off by default.
+
+  **The first is T2.** When `reasoning_tier_t2_auto_apply_enabled` is on, a safe-class approve writes the pending-merge block and then immediately
   resolves it `approve` with `auto_applied=True`. The block passes *through* the queue file
   rather than waiting in it, and no human sees it. That is the escape hatch — it is why the
   setting is opt-in and separate from T1's.
+
+  **The second is the triage lane.** When `triage.auto_settle` lists `merge`, `athenaeum
+  triage run` may approve a small fold into an existing page, while the page reader's
+  measured agreement with your own answers meets the bar. See
+  [Approving small merges without you](../guides/decisions.md#approving-small-merges-without-you).
 - **Per-action confidence floors gate every other auto-apply verdict**, not one global
   threshold: `not_a_conflict` needs `>= 0.75`; `keep_a`/`keep_b`/`deprecate_both` need
   `>= 0.90`; `forget_a`/`forget_b` need `>= 0.95`. Below its floor, a verdict falls through

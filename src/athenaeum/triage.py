@@ -10,7 +10,7 @@ each item with a ``routing`` tag (:data:`athenaeum.decision_framing.
 ROUTING_AUTHORITY` vs :data:`~athenaeum.decision_framing.ROUTING_COMPETENCE`)
 and a published ``response_schema``. This module is the first thing that
 actually ACTS on that queue on an operator's behalf: :func:`run_triage`
-walks every pending item and, for each one, does exactly one of two things —
+walks every pending item and treats it by its routing —
 
 1. **Authority items are PREPARED, never answered.** Routing is permission,
    not knowledge (:mod:`athenaeum.decision_framing`'s own framing) — a
@@ -24,12 +24,16 @@ walks every pending item and, for each one, does exactly one of two things —
    item's own context must not move this gate at all, because the gate
    never reads untrusted content in the first place — see "Prompt-injection
    hardening" below).
-2. **Competence items are offered to a pluggable researcher.** Only
-   ``question``/``coordinate``-type items are offered (see "Why only these
-   two types" below). A :data:`TriageResearcher` callable either resolves
-   the item (returns a :class:`TriageResolution`) or declines (returns
-   ``None``, or a :class:`TriageDecline`, see below). A resolved item is submitted
-   through :func:`submit_answer` —
+2. **Competence items are offered to a pluggable researcher.** Two are
+   shipped: :func:`coordinate_request_researcher`, the default, which calls
+   no model, and the page reader of :mod:`athenaeum.triage_researcher`, which
+   reads the pages with a model and is off by default. ``question``,
+   ``coordinate`` and ``merge`` items are offered (:data:`RECOMMENDABLE`);
+   ``audit`` items are not. A :data:`TriageResearcher` callable resolves the
+   item (returns a :class:`TriageResolution`), recommends an answer (a
+   :class:`TriageRecommendation`, see below) or declines (returns ``None``,
+   or a :class:`TriageDecline`). A resolved item that passes the checks below
+   is submitted through :func:`submit_answer` —
    the SAME validate-then-write sequence :mod:`athenaeum._cmd_decisions`'s
    ``answer`` subcommand uses (:func:`athenaeum.decision_framing.answerable_as`,
    :func:`~athenaeum.decision_framing.validate_answer`,
@@ -79,13 +83,11 @@ whose ``conflict_type`` is ``duplicate`` (a fold). For a ``merge`` item it submi
 ``approve`` only, under the conditions above and
 :func:`athenaeum.triage_merge_safety.settle_refusal` (athenaeum#4362); a rejection
 or any other answer to one stays a recommendation. This says nothing about what an
-answer it does submit leads to: a ``coordinate`` answer re-runs the comparator, and a widen answer
-completes a fold a human had already approved.
+answer it does submit leads to: a ``coordinate`` answer re-runs the comparator.
 
-**Why only `question`/`coordinate` are answered, and why the shipped
-researcher only ever resolves the latter.** ``merge`` and ``audit`` are also
-competence-routed and answerable, but both are deliberately EXCLUDED from
-absorption:
+**What a resolution may answer.** Only a ``coordinate`` item, in effect.
+``merge`` and ``audit`` are also competence-routed and answerable, but both
+are deliberately EXCLUDED from absorption:
 
 - ``merge`` — a :class:`TriageResolution` of one is refused; the approval of a
   small merge above is the only exception. Answering approve/reject on a merge
@@ -99,17 +101,15 @@ absorption:
 ``question`` (a detector- or agent-raised free-text escalation) and
 ``coordinate`` (issue athenaeum#1993's structured "supply a separator-
 dimension coordinate" item, split out of the generic ``question`` type
-after this module first shipped — see "Catch-up note" below) are both
-left in :data:`RESEARCHABLE_DECISION_TYPES` because both are, in
-principle, things a research step could resolve. The SHIPPED default
-researcher (:func:`coordinate_request_researcher`) only ever resolves
-``coordinate`` items: a ``question``'s payload is free text with no
-structural contract a deterministic reader can safely act on, so the
-default researcher declines every ``question`` item unconditionally. The
-type stays in the researchable set anyway — a future, more capable
-researcher plugged in via :data:`TriageResearcher` is free to attempt one;
-nothing about this module's routing/sampling mechanics needs to change for
-that to happen.
+after this module first shipped — see "Catch-up note" below) are both in
+:data:`RESEARCHABLE_DECISION_TYPES`. The default researcher
+(:func:`coordinate_request_researcher`) only ever resolves ``coordinate``
+items: a ``question``'s payload is free text with no structural contract a
+deterministic reader can safely act on, so it leaves every ``question`` item.
+The page reader recommends on a ``question`` and never resolves one. A
+resolution of one by any other researcher has to pass the check of
+:class:`_Settling`, and no ``question`` kind can be listed in
+``triage.auto_settle``, so it is refused (athenaeum#4361).
 
 **The default researcher (:func:`coordinate_request_researcher`) is
 deterministic — no LLM call, and it never reads a page BODY at all.** A
@@ -386,18 +386,16 @@ DETERMINISTIC_REF = "coordinate-resupply"
 #: athenaeum#2530), with ``answerer.kind: agent``.
 TRIAGE_ANSWERER_ID = "athenaeum-triage"
 
-#: Decision ``type``s the default researcher is OFFERED — see module
-#: docstring, "Why only `question`/`coordinate`". A FUTURE researcher
-#: plugged in via :data:`TriageResearcher` is free to decline just as
-#: easily as the default one; this constant only bounds what
-#: :func:`run_triage` ever calls a researcher FOR, so a misconfigured/
-#: future researcher can never be asked to adjudicate a merge or an audit
-#: sample by construction.
+#: Decision ``type``s a :class:`TriageResolution` is considered for — see
+#: module docstring, "What a resolution may answer". One of any other type is
+#: refused, whichever researcher returns it. What a researcher is offered is
+#: :data:`RECOMMENDABLE`.
 RESEARCHABLE_DECISION_TYPES: frozenset[str] = frozenset({"question", "coordinate"})
 
 #: Decision ``type``s a researcher may RECOMMEND on. A recommendation is never
-#: submitted, so this adds ``merge`` without widening
-#: :data:`RESEARCHABLE_DECISION_TYPES`, the set that may be answered.
+#: submitted as such, so this adds ``merge`` without widening
+#: :data:`RESEARCHABLE_DECISION_TYPES`; what may be submitted without a person
+#: is decided by :class:`_Settling` alone.
 RECOMMENDABLE: frozenset[str] = RESEARCHABLE_DECISION_TYPES | {"merge"}
 
 #: Decision types whose submitted ``verdict`` is a machine-readable

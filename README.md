@@ -197,7 +197,9 @@ install and set to `active` can decide field corrections differently.
 picks a side on every ambiguity will eventually pick the wrong one, and nobody will know to
 check. Conflicts the pipeline can't settle land in a durable decisions queue you can list,
 answer, and audit — `athenaeum decisions list` shows the one queue for every pending item (questions,
-merge proposals, and more). → [guides/decisions](docs/guides/decisions.md)
+merge proposals, and more). An opt-in model can read the pages and recommend an answer. It
+settles nothing by itself unless you also allow that, for two narrow, reversible kinds of item, and only
+while it matches your own past answers. → [guides/decisions](docs/guides/decisions.md)
 
 **Recall is scoped, and fails closed.** A scheduled agent that needs operational context
 must not be able to reach PII or client-confidential pages — and "visible unless labeled
@@ -322,7 +324,8 @@ Stated plainly, because you will hit these:
 - **Storage is markdown on disk.** The storage-adapter seam exists, but no database-backed
   wiki ships in-tree today.
 - **Reasoning-tier screening is off by default.** The T2 tier can auto-apply a merge with
-  no human review, so it stays opt-in.
+  no human review, so it stays opt-in. So does letting `athenaeum triage run`
+  [settle an item without you](docs/guides/decisions.md#letting-triage-settle-an-item-without-you).
 - **Undo is short; the storage medium keeps the backup.** Athenaeum copies what a merge or
   a removal replaces into a local undo area and purges it after the undo window
   (`librarian.undo_window_days`, 7 days by default). After that, recovery is through your
