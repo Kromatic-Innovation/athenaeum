@@ -26,12 +26,14 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
 from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
+    resolve_dimensions,
 )
 from athenaeum.killswitch import DisabledError
 from athenaeum.merge import RunDeadlineExceeded
@@ -159,7 +161,7 @@ def configured_version(config: dict[str, Any] | None = None) -> str:
         "max_tokens": _max_tokens(config),
         "max_sources": resolve_decisions_max_sources_per_merge(config),
         "max_item_tokens": resolve_decisions_max_item_context_tokens(config),
-        "dimensions": (config or {}).get("dimensions"),
+        "dimensions": [asdict(d) for d in resolve_dimensions(config)],
     }
     text = json.dumps(shape, sort_keys=True, default=str)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]

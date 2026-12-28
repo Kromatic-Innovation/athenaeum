@@ -287,7 +287,7 @@ def _print_agreement(figures: dict[str, Any]) -> None:
             "cannot be traced to a kind, so no bar is met"
         )
     if figures["rows_of_other_versions"]:
-        print(f"  {figures['rows_of_other_versions']} row(s) of another model or prompt")
+        print(f"  {figures['rows_of_other_versions']} row(s) of another version")
     if figures["damaged_lines"]:
         print(
             f"  {figures['damaged_lines']} ledger line(s) cannot be read; no bar is met "

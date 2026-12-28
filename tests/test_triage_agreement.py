@@ -22,9 +22,11 @@ import pytest
 from athenaeum import cli, spend, storage, triage_measure, triage_researcher
 from athenaeum.answers import parse_pending_questions_text
 from athenaeum.calibration import record_audit_review, sample_triage_decision
+from athenaeum.config import resolve_dimensions
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.pending_merges import parse_pending_merges_text
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config
 from athenaeum.triage import run_triage
 from athenaeum.triage_agreement import (
@@ -707,11 +709,13 @@ def test_a_snapshot_whose_folder_is_a_link_out_of_it_is_refused(
 
 
 def test_nothing_can_be_written_through_a_snapshot(root: Path, live: Any) -> None:
+    """Not even by the store's owner, who may write anywhere else."""
     merge(root, live)
     copy = snap(root)
     (copy / "athenaeum.yaml").unlink(missing_ok=True)
     before = tree(copy)
-    with open_snapshot(copy, live) as snapshot:
+    owner = RequestContext.system("cli")
+    with storage.acting_as(owner), open_snapshot(copy, live) as snapshot:
         with pytest.raises(storage.AccessDenied):
             append_agreement(snapshot, row(1))
         with pytest.raises(storage.AccessDenied):
@@ -1673,6 +1677,10 @@ def test_prompt_and_config_settings_are_part_of_the_version(
         version({"max_tokens": {"triage": 99}}),
         version({"dimensions": [{"name": "repo", "kind": "enum", "values": ["a"]}]}),
     }
+    kernel = resolve_dimensions(None)
+    with monkeypatch.context() as patched:  # the built-in dimensions count too
+        patched.setattr(triage_researcher, "resolve_dimensions", lambda config: list(kernel)[1:])
+        assert version() not in seen
     assert len(seen) == 4 and version({"triage": {"max_items_per_run": 1}}) in seen
     monkeypatch.setattr(triage_researcher, "TRIAGE_SYSTEM", "Another prompt.")
     assert version() not in seen
