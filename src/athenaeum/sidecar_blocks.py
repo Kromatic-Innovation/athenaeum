@@ -214,7 +214,9 @@ def split_blocks(
                 if current:
                     current.append(line)
                 continue
-            if recovery_re.match(line):
+            if recovery_re.match(line) and not (
+                current and is_body and is_body(lines, index, current)
+            ):
                 # A canonical header appearing while a fence is still "open"
                 # means a prior block's fence was left unclosed (malformed
                 # input). Recover the boundary here instead of silently

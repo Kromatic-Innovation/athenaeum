@@ -709,7 +709,8 @@ def _is_answer_text(lines: list[str], index: int, block: list[str]) -> bool:
 
     A ``---`` divides questions only when a question follows it, or nothing does.
     A heading typed directly under the checkbox, above the question's own fields,
-    belongs to the answer: no writer puts one there.
+    belongs to the answer: no writer puts one there. So does a question's header
+    pasted there, which has no checkbox below it.
     """
     at = index
     if lines[index].strip() == "---":
@@ -720,14 +721,15 @@ def _is_answer_text(lines: list[str], index: int, block: list[str]) -> bool:
             return False
         if not _ANY_H2_RE.match(lines[at]):
             return True
-    if _HEADER_RE.match(lines[at]):
+    parses = _HEADER_RE.match(lines[at]) is not None
+    if parses and at != index:
         return False
     end = next((i for i in range(at + 1, len(lines)) if _ANY_H2_RE.match(lines[i])), len(lines))
     piece = lines[at:end]
     if (
         _HEADER_RE.match(block[0])
         and _opens_with_checkbox(block)
-        and not _is_damaged_question(piece)
+        and not (_opens_with_checkbox(piece) if parses else _is_damaged_question(piece))
         and not _has_question_field("\n".join(block))
     ):
         return True

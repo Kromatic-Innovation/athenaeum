@@ -1752,6 +1752,14 @@ def _free_answer_name(
     return name
 
 
+def _held_block(pq: PendingQuestion, held_line: str) -> str:
+    """*pq*'s block with *held_line* below it and a note of the answer it is about."""
+    block = f"{pq.raw_block.rstrip()}\n\n{one_line(held_line)}"
+    # As the next pass reads it: a rule that ended the answer now has a line below it.
+    held = parse_block(block, quiet=True) or pq
+    return f"{block}\n{NOTED_PREFIX} {answer_digest(held)}\n"
+
+
 def _mark_archiving(rendered: str) -> str:
     """The archive entry *rendered*, as it stands in the queue until it is archived."""
     entry = rendered.rstrip()
@@ -1773,15 +1781,15 @@ def _written_note(
     """The name of the answer note that already says *text*, whenever it was written.
 
     A pass that was killed after writing the note left the question in the queue.
+    The store may have added its own provenance to the note's frontmatter.
     """
     answers_dir = _answers_dir_of(store, location)
-
-    def said(note: str) -> str:
-        return re.sub(r"^resolved_at: .*\n", "", note, count=1, flags=re.MULTILINE)
-
+    head, _, body = text.partition("\n---\n\n")
+    wanted = {line for line in head.splitlines() if not line.startswith("resolved_at: ")}
     for info in storage.dir_view(answers_dir).files.list(pattern=f"*-{slug}*.md", recursive=False):
         found = read_text(answers_dir / info.key.name)
-        if found is not None and said(found) == said(text):
+        found_head, _, found_body = (found or "").partition("\n---\n\n")
+        if wanted <= set(found_head.splitlines()) and found_body.strip() == body.strip():
             return info.key.name
     return None
 
@@ -2810,8 +2818,7 @@ def ingest_answers(
                     + f") as of {iso_ts}; restore the source or change \"held\" to "
                     '"waived" to archive without a write'
             )
-            held_line = f"{one_line(held_line)}\n{NOTED_PREFIX} {answer_digest(pq)}"
-            new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
+            new_raw_block = _held_block(pq, held_line)
             unanswered.append(replace(pq, raw_block=new_raw_block))
             held_rewrites[pq.raw_block] = new_raw_block
             primary_dirty = True
@@ -2860,8 +2867,7 @@ def ingest_answers(
                         f'checked as of {iso_ts}; change "held" to "waived" to archive '
                         "without a write"
                     )
-                    held_line = f"{one_line(held_line)}\n{NOTED_PREFIX} {answer_digest(pq)}"
-                    new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
+                    new_raw_block = _held_block(pq, held_line)
                     unanswered.append(replace(pq, raw_block=new_raw_block))
                     held_rewrites[pq.raw_block] = new_raw_block
                     primary_dirty = True

@@ -172,7 +172,7 @@ def test_an_answer_changed_after_a_kill_is_applied(tmp_path: Path) -> None:
     with pytest.MonkeyPatch.context() as patch:
         writes = _Writes(patch, tmp_path)
         _pass(_store(tmp_path / "count"))
-        at = next(i for i, step in enumerate(writes.seen, 1) if ARCHIVE in step)
+        at = next(i for i, step in enumerate(writes.seen, 1) if Path(ARCHIVE).name in step)
     with pytest.MonkeyPatch.context() as patch:
         writes = _Writes(patch, tmp_path)
         writes.at = at
@@ -188,3 +188,17 @@ def test_an_answer_changed_after_a_kill_is_applied(tmp_path: Path) -> None:
     note = (root / "raw/notes/one.md").read_text(encoding="utf-8")
     assert note.rstrip().endswith("> RULING one, changed.")
     assert split_question_blocks(queue.read_text(encoding="utf-8")) == [OPEN]
+
+
+def test_a_note_the_store_signed_is_not_written_again(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    text = (root / QUEUE).read_text(encoding="utf-8")
+    _pass(root)
+    for note in (root / "raw/answers").glob("*.md"):
+        signed = note.read_text(encoding="utf-8").replace(
+            "\n---\n\n", "\nathenaeum_source:\n  v: 1\n---\n\n", 1
+        )
+        note.write_text(signed, encoding="utf-8")
+    (root / QUEUE).write_text(text, encoding="utf-8")
+    _pass(root)
+    assert _state(root)["answer notes"] == 3

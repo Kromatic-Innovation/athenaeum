@@ -68,6 +68,10 @@ ANSWERS = {
     "rule then heading": "FIRST part.\n\n---\n\n## Why\n\nLAST part.",
     "closed fence": "FIRST part.\n\n```\n---\n## not a heading\n```\n\nLAST part.",
     "tilde fence": "FIRST part.\n\n~~~\n---\n## not a heading\n~~~\n\nLAST part.",
+    "pasted header": "FIRST part.\n\n" + HEADER.format(name="other") + "LAST part.",
+    "pasted header in a fence": "FIRST part.\n\n```\n"
+    + HEADER.format(name="other")
+    + "```\n\nLAST part.",
     "open fence": "FIRST part.\n\n```\n---\n## not a heading\nLAST part.",
 }
 
@@ -116,7 +120,6 @@ UNCLEAR = {
     "dated heading below the fields": _typed_below("FIRST\n\n## [2026-12-28] notes\n\nLAST"),
     "heading first below the fields": _typed_below("## Ruling\n\nFIRST LAST"),
     "heading over a checkbox": _typed_above("## Ruling\n\n- [x] FIRST LAST"),
-    "a pasted question header": _typed_above("FIRST\n\n" + HEADER.format(name="other") + "LAST"),
 }
 
 
@@ -137,7 +140,7 @@ def test_the_way_out_a_held_question_names_works(root: Path) -> None:
     _, queue, _, _ = _ingest(root, _queue(_typed_below("FIRST\n\n## Why\n\nLAST"), ZETA))
     count, queue, archive, note = _ingest(root, queue.replace("## Why", "\\## Why"))
     assert count == 1
-    assert "FIRST\n\n## Why\n\nLAST" in note
+    assert [line for line in note.splitlines() if line][-3:] == ["> FIRST", "## Why", "LAST"]
     assert split_question_blocks(queue) == [ZETA]
 
 
