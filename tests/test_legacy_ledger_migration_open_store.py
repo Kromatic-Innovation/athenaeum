@@ -71,7 +71,7 @@ def test_legacy_migration_writes_are_bound_to_an_open_store(
     assert not legacy.exists()
     assert not (wiki_root / (filename + ".migrating")).exists()
     # ... and none of its move/delete went through an unbound view.
-    assert not writes.from_modules("legacy_ledger.py"), writes.describe()
+    assert not writes.from_modules("storage/legacy_ledger.py"), writes.describe()
 
 
 @pytest.mark.parametrize(("resolve", "filename"), CASES)
@@ -89,7 +89,7 @@ def test_negative_control_unbound_without_the_store(
     with record_unbound_writes() as writes:
         resolve(wiki_root, cache_dir=cache_dir)
 
-    ops = {w.op for w in writes.from_modules("legacy_ledger.py")}
+    ops = {w.op for w in writes.from_modules("storage/legacy_ledger.py")}
     assert {"put", "delete"} <= ops, writes.describe()
 
 
