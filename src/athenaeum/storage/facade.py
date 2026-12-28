@@ -3064,9 +3064,10 @@ class StorageFacade:
             uids=uids,
         )
 
-    def _forget_undo_path(self, path: str, uids: Collection[str] = ()) -> list[str]:
+    def _forget_undo_path(self, path: str, pages: Iterable[bytes | None] = ()) -> list[str]:
         """Remove every undo entry filed for the file at the absolute *path* (an erasure),
-        or for a page with one of *uids*, whatever its name was then."""
+        or for a page with the uid of one of *pages* (its bytes), whatever its name was then."""
+        uids = {_undo.page_uid(data) for data in pages} - {""}
         try:
             ref: Ref | None = self.ref_for_path(path)
         except ValueError:
@@ -3890,7 +3891,7 @@ class StorageFacade:
         target_pairs = {(location, key) for location, key in targets}
         uids: set[str] = set()
         for location, key in targets:
-            with contextlib.suppress(BackendKeyError):
+            with contextlib.suppress(BackendKeyError, NotFoundError):
                 uids.add(_undo.page_uid(self._locations[location].backend.read(key)))
         uids.discard("")
         held = self._take_lease(caller, TXN_LEASE)  # a fresh hold replays orphaned journals first
