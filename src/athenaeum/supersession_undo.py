@@ -464,9 +464,7 @@ def _find(
     return applied, next((s for s in reversed(below) if s.begun is None), None), done
 
 
-def superseded_by(
-    store: StorageFacade, page_path: Path, *, location: str | None = None
-) -> str:
+def superseded_by(store: StorageFacade, page_path: Path, *, location: str | None = None) -> str:
     """The winner of the supersession that :func:`take_back` would undo; ``""`` for none."""
     applied, _earlier, _done = _find(store, Path(page_path), location)
     return "" if applied is None else applied.winner

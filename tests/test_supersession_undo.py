@@ -70,9 +70,7 @@ def ingest(tmp_path: Path) -> None:
 def rule(store: Any, tmp_path: Path, verdict: str = "A supersedes B") -> str:
     """Answer the one open question; returns its id."""
     (question,) = open_questions(store)
-    write_decision_answer(
-        store, decision_id=question.id, decision_type="question", verdict=verdict
-    )
+    write_decision_answer(store, decision_id=question.id, decision_type="question", verdict=verdict)
     ingest(tmp_path)
     return str(question.id)
 

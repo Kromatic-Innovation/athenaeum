@@ -66,7 +66,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions revoke-merge-rejection`](#athenaeum-decisions-revoke-merge-rejection) (command) — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - [`athenaeum decisions scan-retractions`](#athenaeum-decisions-scan-retractions) (command) — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
 - [`athenaeum decisions scrub-pii`](#athenaeum-decisions-scrub-pii) (command) — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
-- [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+- [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 - [`athenaeum decompose-page`](#athenaeum-decompose-page) (command) — Redistribute an aggregate page's per-entity facts onto the company/person pages they concern, then rewrite the page itself. Default is dry-run: it writes a JSON report to --report and changes nothing. --apply attaches the facts and rewrites the source page, and refuses outright while any bullet is unresolved, sourceless or ambiguously sourced without a ruling in --resolutions. Makes no LLM call.
 - [`athenaeum dedupe`](#athenaeum-dedupe) (group) — Find or merge duplicate wiki entries.
 - [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
@@ -669,7 +669,7 @@ Subcommands:
 - `athenaeum decisions revoke-merge-rejection` — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - `athenaeum decisions scan-retractions` — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
 - `athenaeum decisions scrub-pii` — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
-- `athenaeum decisions unfold` — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+- `athenaeum decisions unfold` — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 
 ## `athenaeum decisions answer`
 
@@ -884,7 +884,7 @@ Redact contact data out of merge-proposal bodies in place. The zero-LLM purge pa
 
 ## `athenaeum decisions unfold`
 
-Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 
 **Positional arguments:**
 
@@ -893,8 +893,10 @@ Reverse a fold or an automatic supersession: restore a folded page, or clear a p
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Perform the reversal. Default: dry-run -- print the plan, write nothing. |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum decompose-page`
 

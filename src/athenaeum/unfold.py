@@ -19,11 +19,12 @@ over:
 
 1. :func:`athenaeum.models.stamp_tombstone` OVERWRITES whatever ``status:``
    value a page held before the fold (e.g. a pre-existing
-   ``"contradiction-flagged"``) with the literal string ``"folded"`` — that
-   prior value is recorded nowhere this module can recover it from, so
-   :func:`_restore_live_meta` can only CLEAR the tombstone's three stamped
-   keys back to "not present," not to whatever they held pre-fold. A page
-   that was contested AND later folded loses its contested flag on unfold.
+   ``"contradiction-flagged"``) with the literal string ``"folded"``. A
+   redirect stub (athenaeum#3619) gets its whole page back from the undo
+   area, the old ``status:`` included. A tombstone that still holds its body
+   has no such copy: :func:`_restore_live_meta` can only CLEAR the three
+   stamped keys, so a page that was contested AND later folded loses its
+   contested flag on unfold.
 2. The canonical page accumulates independent edits after the fold. The
    longer that goes on, the less a "restore the source" operation means —
    fidelity decays with time, which is exactly why the direct/queued split

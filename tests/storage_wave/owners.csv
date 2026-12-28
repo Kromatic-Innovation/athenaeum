@@ -935,6 +935,7 @@ wb27-cli-ledgers,tests/test_subject_backfill.py
 wb22-subjects-owner,tests/test_subject_population.py
 wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
+wb07-decisions-verdicts,tests/test_supersession_undo.py
 wb22-subjects-owner,tests/test_surface_divergence.py
 wb04-pending-merges,tests/test_surface_queue_3919.py
 wb27-cli-ledgers,tests/test_surface_repair_3919.py
