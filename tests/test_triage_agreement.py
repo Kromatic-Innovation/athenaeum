@@ -787,22 +787,19 @@ def test_only_the_snapshots_pages_are_read(
     assert [call["messages"][0]["content"] for call in client.calls] == prompts
 
 
-def test_no_file_outside_the_snapshot_is_named_from_its_text(
-    root: Path, live: Any, client: FakeClient
-) -> None:
+def test_no_file_outside_the_snapshot_is_named_from_its_text(root: Path, live: Any) -> None:
     """A recorded path may climb out of the copy, into the live store."""
-    note = root / "raw" / "note.md"
-    note.write_text("---\nname: LIVE TITLE\n---\nInvented.\n", "utf-8")
-    ask(root, "Is it current?", source=f"/x/raw/../../{root.name}/raw/../raw/note.md")
-    ask(root, "Is it still so?", source=f"/x/raw/../../{root.name}/notes/../raw/../note.md")
-    (root / "note.md").write_text(note.read_text("utf-8"), "utf-8")
+    note = "---\nname: LIVE TITLE\n---\nInvented.\n"
+    ask(root, "Is it current?", source=f"/x/raw/../../{root.name}/note.md")
     copy = snap(root)
-    shutil.rmtree(copy / "raw")
-    (copy / "raw").mkdir()
+    (root / "note.md").write_text(note, "utf-8")
     with open_snapshot(copy, live) as snapshot:
-        items_of = triage_measure._SnapshotItems(snapshot, None)
-        shown = [items_of.framed(decision_id) for decision_id in items_of._open]
-    assert len(shown) == 2 and "LIVE TITLE" not in json.dumps(shown)
+        found = triage_measure._SnapshotItems(snapshot, None)
+        (decision_id,) = found._open
+        item = found.framed(decision_id)
+    assert (copy / "raw" / f"../../{root.name}/note.md").is_file()  # so it does lead there
+    assert root.name in item["payload"]["source"]
+    assert "LIVE TITLE" not in json.dumps(item)
 
 
 def test_a_page_linked_from_the_snapshot_to_the_live_store_is_not_read(
@@ -967,7 +964,7 @@ def test_an_item_that_is_open_again_withdraws_its_agreement(
     answer(root, items(live)["merge"])
     measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
     assert triage_measure.live_comparison(live) == []
-    queue.write_text(queue.read_text("utf-8") + "\n---\n\n" + as_asked.partition("---\n")[2])
+    queue.write_text(queue.read_text("utf-8") + "\n---\n\n" + as_asked[as_asked.index("## [") :])
     assert [r["outcome"] for r in triage_measure.live_comparison(live)] == ["withdrawn"]
 
 
@@ -1698,8 +1695,10 @@ def test_an_overturn_that_cannot_be_placed_keeps_every_bar_unmet(
 
 
 def test_the_report_shows_the_figures_as_text_and_json(
-    root: Path, live: Any, capsys: pytest.CaptureFixture[str]
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The invented rows have no answers in the store, which would withdraw them.
+    monkeypatch.setattr(triage_measure, "live_comparison", lambda *a, **k: [])
     version = triage_researcher.configured_version(load_config(root))
     mine = {"researcher_version": version}
     for one in (
