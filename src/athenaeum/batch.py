@@ -80,7 +80,6 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 from athenaeum import batch_state, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.authority import AuthorityManifest
 from athenaeum.batch_transport import (
     BatchExecutionError,
@@ -133,12 +132,14 @@ from athenaeum.person_hints import (
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.provider import (
     AnthropicBatchClientBackend,
+    TransientAPIError,
     is_api_error,
     is_not_found,
     is_sdk_error,
     is_unreadable_response,
     response_text,
     text_or_truncated,
+    with_retry,
 )
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges

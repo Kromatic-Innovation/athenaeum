@@ -573,10 +573,20 @@ def declared_names(tree: ast.Module) -> tuple[frozenset[str], str | None]:
     """The names in a module's ``__all__``, and what is wrong with it, if anything.
 
     No ``__all__`` declares nothing. It must be written as a literal list or tuple of
-    strings, optionally extended with ``+=``.
+    strings, optionally extended with ``+=``. An extension under ``if TYPE_CHECKING:``
+    counts: it offers names that exist only for a type checker (athenaeum#3356).
     """
     names: set[str] = set()
+    body: list[ast.stmt] = []
     for node in tree.body:
+        body.append(node)
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TYPE_CHECKING"
+        ):
+            body += node.body
+    for node in body:
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
@@ -1094,6 +1104,18 @@ def test_a_group_member_may_use_undeclared_names_and_another_seam_may_not(tmp_pa
 def test_an_unreadable_dunder_all_is_reported(tmp_path: Path) -> None:
     failures = _seam_failures(tmp_path, "", provider="__all__ = sorted(['build'])\n")
     assert failures == ["provider: __all__ at line 1 is not a literal list"]
+
+
+def test_only_a_type_checking_block_may_extend_dunder_all(tmp_path: Path) -> None:
+    routine = "from athenaeum.provider import Hint, build\n"
+    provider = "__all__ = ['build']\nif {test}:\n    __all__ += ['Hint']\n"
+    typed = provider.format(test="TYPE_CHECKING")
+    assert _seam_failures(tmp_path, routine, provider=typed) == []
+    other = tmp_path / "other"
+    other.mkdir()
+    assert _seam_failures(other, routine, provider=provider.format(test="DEBUG")) == [
+        "new [provider] use: routine -> provider : Hint at src/athenaeum/routine.py:1"
+    ]
 
 
 def test_seam_baseline_lines_are_checked() -> None:

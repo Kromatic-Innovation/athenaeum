@@ -309,3 +309,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+#: Nothing outside the provider group uses this module.
+__all__: list[str] = []

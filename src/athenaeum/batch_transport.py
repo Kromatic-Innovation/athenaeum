@@ -583,3 +583,15 @@ def _refuse_oversized_batch(
             f"{size} bytes, exceeding the Batch API limit of "
             f"{BATCH_MAX_PAYLOAD_BYTES}"
         )
+
+
+#: The names code outside the provider group uses.
+__all__ = [
+    "BatchExecutionError",
+    "BatchOutcome",
+    "BatchRequest",
+    "BatchResults",
+    "book_batch",
+    "collect_batch_results",
+    "execute_batch",
+]

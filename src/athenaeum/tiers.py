@@ -95,7 +95,6 @@ if TYPE_CHECKING:
     from athenaeum.provider import Message
 
 from athenaeum import entity_resolution, storage
-from athenaeum._retry import with_retry
 from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
     DEFAULT_CLASSIFY_NOTE_CHARS,
@@ -197,6 +196,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
     text_or_truncated,
+    with_retry,
 )
 from athenaeum.relevance_policy import (
     CLASS_PREFIX,

@@ -47,7 +47,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from athenaeum import storage
-from athenaeum._retry import with_retry
 from athenaeum.config import DEFAULT_REASONING_T2_MODEL, resolve_model
 from athenaeum.intake_decision import (
     CAPTURE_DROP,
@@ -59,7 +58,7 @@ from athenaeum.intake_decision import (
 )
 from athenaeum.models import ClassifiedEntity, EntityAction, parse_frontmatter
 from athenaeum.prompt_safety import fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
 from athenaeum.relevance_policy import (
     CLASS_PREFIX,
     CONFIDENCE_HIGH,

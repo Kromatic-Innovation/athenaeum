@@ -105,7 +105,6 @@ import yaml
 
 from athenaeum import config as config_module
 from athenaeum import contact_patterns, pii, storage
-from athenaeum._retry import with_retry
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
@@ -134,6 +133,7 @@ from athenaeum.provider import (
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.storage import (
     BackendKeyError,

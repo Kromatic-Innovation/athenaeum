@@ -74,7 +74,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from athenaeum import storage
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.calibration import auto_apply_threshold_ledger_override_for
 from athenaeum.config import (
     _env_number,
@@ -105,9 +104,11 @@ from athenaeum.models import (
 from athenaeum.prompt_safety import data_only_clause, defang_tag
 from athenaeum.provider import (
     LLMBackend,
+    TransientAPIError,
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.scoped_claims import ScopeTree, ScopeVerdict, scope_comparison
 from athenaeum.sidecar_blocks import escape_block_text, one_line
