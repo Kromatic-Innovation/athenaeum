@@ -11028,10 +11028,10 @@ def _run_correction_phase(ctx: RunContext) -> None:
     if _path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
         # corrections.open_correction_ids — that function used to import
-        # athenaeum.answers itself, but answers now imports corrections
-        # (deferred, for the ratified-apply path), and the reverse edge
-        # would reopen the {answers, corrections} cycle athenaeum#545/#640
-        # dissolved. Deferred import, matching this module's existing
+        # athenaeum.answers itself, but answers then imported corrections
+        # (athenaeum.answer_ingest does now, for the ratified-apply path),
+        # and the reverse edge would have reopened the {answers, corrections}
+        # cycle athenaeum#545/#640 dissolved. Deferred import, matching this module's existing
         # cross-SCC-module call convention.
         from athenaeum.answers import parse_pending_questions
 

@@ -762,7 +762,7 @@ class TestRatifiedApplyRoundTrip:
         the SAME config the correction phase used. Without that config,
         `resolve_corrections_fields` returns `{}` and the block holds
         instead of applying."""
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
         from athenaeum.models import parse_frontmatter
 
         wiki = tmp_path / "wiki"
@@ -842,7 +842,7 @@ class TestRatifiedApplyRoundTrip:
         block precedes the correction (no partial run to redo on the retry)."""
         import pytest
 
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
         from athenaeum.corrections import RemovedCorrectionsConfigError
 
         wiki = tmp_path / "wiki"

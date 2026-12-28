@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_pending, answers, comparator_answers, corrections
+from athenaeum import _cmd_pending, answer_ingest, answers, comparator_answers, corrections
 from athenaeum.cli import main
 from athenaeum.pii_attribution import QUESTION_CLASSES
 from tests.test_ingest_answers_pass_4184 import (
@@ -194,14 +194,14 @@ def test_question_classes_are_evaluated_once_however_often_the_context_is_rebuil
         ],
     )
     builds: list[bool] = []
-    real = answers._CorrectionPass.context
+    real = answer_ingest._CorrectionPass.context
 
     def counted(self: Any) -> Any:
         if self._context is None:
             builds.append(True)
         return real(self)
 
-    monkeypatch.setattr(answers._CorrectionPass, "context", counted)
+    monkeypatch.setattr(answer_ingest._CorrectionPass, "context", counted)
 
     with caplog.at_level(logging.WARNING, logger="athenaeum.pii_attribution"):
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0

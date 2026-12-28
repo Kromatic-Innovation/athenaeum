@@ -101,7 +101,7 @@ class TestInventoryMembership:
         for expected in [
             ("supersession", "decide_supersession", "compare_asserters"),
             ("supersession", "_third_party_signals", "compare_asserters"),
-            ("answers", "ingest_answers", "record_resolution"),
+            ("answer_ingest", "ingest_answers", "record_resolution"),
             ("tiers", "_record_auto", "record_resolution"),
             ("resolutions", "_transcript_authorizes_correct", "classify_for_correct_gate"),
         ]:

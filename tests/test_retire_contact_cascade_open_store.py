@@ -49,6 +49,7 @@ from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_o
 #: The modules of the group's write sites, plus ``answers.py`` and ``pending_merges.py``
 #: whose pending-file rewrites a retirement withdraws items from.
 _GROUP = (
+    "answer_ingest.py",
     "answers.py",
     "contact_index_cache.py",
     "contact_record_fold.py",

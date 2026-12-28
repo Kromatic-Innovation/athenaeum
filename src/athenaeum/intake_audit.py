@@ -51,7 +51,7 @@ file (:func:`athenaeum.answers.parse_pending_questions`, which returns
 blocks in EITHER checkbox state) and the answered-and-archived sidecar
 (``_pending_questions_archive.md``) are checked for that fingerprint — the
 archive check is what makes resolution durable (issue athenaeum#836 AC6): once a
-human has answered the question, :func:`athenaeum.answers.ingest_answers`
+human has answered the question, :func:`athenaeum.answer_ingest.ingest_answers`
 moves the block out of the primary file and into the archive, and this
 module must not treat that as "never asked" and re-raise. This deliberately
 INVERTS :mod:`athenaeum.tiers`' own dedup semantics (which explicitly
@@ -201,7 +201,7 @@ def find_unclaimed_raw_files(
     }
     # Issue athenaeum#198: `raw/_resolved_contradictions.jsonl` is a known,
     # intentional loose file directly at raw_root -- the fingerprint-cache
-    # sidecar `athenaeum.answers.ingest_answers` writes to (and, notably,
+    # sidecar `athenaeum.answer_ingest.ingest_answers` writes to (and, notably,
     # ALSO writes to when it archives one of THIS module's own raised
     # blocks, since every raised block carries a `**Fingerprint**:` line —
     # see the module docstring). `discover_raw_files` already treats it as
@@ -476,7 +476,7 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
 
     ``pending_path`` is parsed for BOTH checkbox states — an item that was
     just resolved (``[x]``) but not yet archived by
-    :func:`athenaeum.answers.ingest_answers` must still suppress a re-raise.
+    :func:`athenaeum.answer_ingest.ingest_answers` must still suppress a re-raise.
     ``archive_path`` is checked by plain substring search (archived blocks
     are no longer parsed by :func:`athenaeum.answers.parse_pending_questions`
     once they have been moved out of the primary file) -- this is what makes
@@ -495,7 +495,7 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
     )
     if archived is not None:
         # Archived blocks are no longer parsed by `parse_pending_questions`
-        # once `athenaeum.answers.ingest_answers` has moved them out of the
+        # once `athenaeum.answer_ingest.ingest_answers` has moved them out of the
         # primary file -- a plain line-prefix scan for the fingerprint tag
         # is simpler than re-deriving the archive's block-splitting shape
         # (header + raw block verbatim + an "**Archived**:" trailer) and is

@@ -234,7 +234,7 @@ wb08-corrections,tests/test_alt_email_targets.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answer_pass_cost.py
-wb07-decisions-verdicts,tests/test_answer_rebinding_4194.py
+wb06-answers,tests/test_answer_rebinding_4194.py
 wb06-answers,tests/test_answer_writeback_dead_page.py
 wb06-answers,tests/test_answers.py
 wx-shared,tests/test_anthropic_keyless.py
@@ -490,7 +490,7 @@ wx-shared,tests/test_fix_hint_paths.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb04-pending-merges,tests/test_fold_bodyless_page_4151.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
-wa2-models,tests/test_fold_question_answers.py
+wb06-answers,tests/test_fold_question_answers.py
 wb29-uncovered-modules,tests/test_fold_stub_3619.py
 wb04-pending-merges,tests/test_fold_stub_canonical_and_stale_widen_2514.py
 wa2-models,tests/test_fold_target_identity.py
@@ -530,7 +530,7 @@ wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
 wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wa2-models,tests/test_ingest_index_rebuild_4197.py
-wb03-pii-attribution,tests/test_ingest_noop_pass_4164.py
+wb06-answers,tests/test_ingest_noop_pass_4164.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wb16-search-index,tests/test_ingest_store_signatures_3919.py
@@ -950,7 +950,7 @@ wb10-merge-dedupe,tests/test_temporal_validity.py
 wb07-decisions-verdicts,tests/test_thinking_seam.py
 wa2-models,tests/test_tier1_junk_match.py
 wa2-models,tests/test_tier1_mention_density.py
-wa2-models,tests/test_tier4_dedup.py
+wb06-answers,tests/test_tier4_dedup.py
 wb06-answers,tests/test_tier4_store_3919.py
 legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py

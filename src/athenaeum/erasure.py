@@ -24,7 +24,7 @@ sets for a slice in this position.
 **That S3 migration is athenaeum#1116**, mirroring how :mod:`athenaeum.sensitivity`'s
 own S3 (athenaeum#992) migrated S1a/S1b onto live callers. As of athenaeum#1116:
 :mod:`athenaeum.merge` calls :func:`classify_inference_taint` at both compiled-page
-write sites; :mod:`athenaeum.answers` calls :func:`classify_by_provenance` /
+write sites; :mod:`athenaeum.answer_ingest` calls :func:`classify_by_provenance` /
 :func:`off_corpus_recall_source` on its re-ingestion path; and
 :mod:`athenaeum.decay_sweep` calls :func:`reconcile_bucket_daily_with_pack`
 (gated on an explicit ``data_class`` frontmatter field — see that function's

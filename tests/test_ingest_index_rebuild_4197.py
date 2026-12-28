@@ -11,7 +11,7 @@ import pytest
 
 from athenaeum import pending_merges
 from athenaeum._cmd_pending import _resolve_fold_question
-from athenaeum.answers import IngestAnswersReport, ingest_answers
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.models import EntityIndex
 from athenaeum.storage import facade_for
 from tests.conftest import init_git_repo

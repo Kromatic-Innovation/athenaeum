@@ -180,9 +180,9 @@ src/athenaeum/tiers.py::_get_write_model
 # them. Re-derive the candidate list with: every top-level function or method
 # in src/athenaeum/**.py with a parameter annotated `LLMBackend`. ---
 # free-text answers are resolved by a model call made through the backend
-src/athenaeum/answers.py::ingest_answers
+src/athenaeum/answer_ingest.py::ingest_answers
 # writes the model's answer back onto the source page
-src/athenaeum/answers.py::_writeback_source
+src/athenaeum/answer_ingest.py::_writeback_source
 # acts on the classifier's verdict
 src/athenaeum/claim_kind.py::stamp_claim_kind
 # drives the detector layer's pairwise comparisons

@@ -25,7 +25,7 @@ Two pieces:
   athenaeum#199 (only human verdicts auto-apply there) — record it accurately.
 
 The module deliberately has NO heavy imports so both the escalation path
-(:mod:`athenaeum.tiers`) and the resolution path (:mod:`athenaeum.answers`,
+(:mod:`athenaeum.tiers`) and the resolution path (:mod:`athenaeum.answer_ingest`,
 auto-apply in :mod:`athenaeum.tiers`) can import it without a cycle.
 
 **Layering:** L3 service. Module scope imports only stdlib. The
