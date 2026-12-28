@@ -42,8 +42,10 @@ from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     DEFAULT_ACCEPTANCE_TIER,
+    TRIAGE_TIER_NAME,
     calibration_summary,
     list_pending_audit,
+    read_calibration_ledger,
     record_audit_not_applicable,
 )
 from athenaeum.config import (
@@ -284,6 +286,14 @@ def _cmd_close_not_applicable(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_triage_audit(store: storage.StorageFacade, audit_id: str) -> bool:
+    """Whether *audit_id* names an agent-triage sample."""
+    records = read_calibration_ledger(store)
+    return any(
+        r.get("id") == audit_id and r.get("tier") == TRIAGE_TIER_NAME for r in records
+    )
+
+
 def cmd_calibration(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum calibration {summary,review}``."""
     sub = getattr(args, "calibration_target", None)
@@ -304,7 +314,11 @@ def cmd_calibration(args: argparse.Namespace) -> int:
     # Issue athenaeum#518: gate the calibration surface behind the explicit opt-in.
     # When off, report the not-enabled state rather than an empty-but-"green"
     # summary that lies about a subsystem that never ran.
-    if not resolve_reasoning_tier_any_screen_enabled(config):
+    # A triage audit is not a tier's verdict, so the gate does not apply to
+    # reviewing one (athenaeum#4358).
+    if not resolve_reasoning_tier_any_screen_enabled(config) and not (
+        sub == "review" and _is_triage_audit(storage.facade_for(wiki_root.parent), args.id)
+    ):
         if getattr(args, "json", False):
             sys.stdout.write(
                 json.dumps({"enabled": False, "error": _NOT_ENABLED_MSG}) + "\n"
@@ -370,6 +384,8 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "review"
+    from athenaeum.calibration import AuditVerdictRefused
+
     # the ledger append runs under an open store
     review_store = facade_for(wiki_root.parent, config)
     try:
@@ -382,6 +398,12 @@ def cmd_calibration(args: argparse.Namespace) -> int:
             human_verdict=args.verdict,
             note=getattr(args, "note", "") or "",
         )
+    except AuditVerdictRefused as exc:
+        print(f"error ({exc.error_code}): {exc.message}", file=sys.stderr)
+        if args.json:
+            refusal = {"ok": False, "error_code": exc.error_code, "message": exc.message}
+            sys.stdout.write(json.dumps(refusal) + "\n")
+        return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -397,8 +419,9 @@ def cmd_calibration(args: argparse.Namespace) -> int:
             f"-> human {record['human_verdict']!r})"
         )
         if record.get("overturned_applied") and record["tier"] != ATTRIBUTION_TIER_NAME:
+            what = "ANSWER" if record["tier"] == TRIAGE_TIER_NAME else "MERGE"
             line += (
-                " *** THIS MERGE WAS ALREADY AUTO-APPLIED (live in the wiki) "
+                f" *** THIS {what} WAS ALREADY AUTO-APPLIED (live in the wiki) "
                 "— automated unwinding is out of scope; a human must "
                 "manually correct the wiki page ***"
             )
@@ -461,7 +484,8 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
     review_p.add_argument(
         "--verdict",
         required=True,
-        help="The human's verdict. Equal to the tier's original verdict = "
+        help="The human's verdict. For an agent-triage item: 'confirm' or "
+        "'overturn'. For any other tier: equal to its original verdict = "
         "confirm; different = overturn (a calibration signal only).",
     )
     review_p.add_argument(

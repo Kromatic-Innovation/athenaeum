@@ -23,7 +23,7 @@ unambiguously look like a handle). A query is handle-shaped iff:
 
 (a) it contains EXACTLY ONE email-shaped token (:func:`athenaeum.sensitivity.email_matches`,
     the registry's definition of an address, used here only to detect the token; the matched
-    substring is normalized through :func:`athenaeum.pii.normalize_identifier`
+    substring is normalized through :func:`athenaeum.contact_patterns.normalize_identifier`
     — the repo's existing identifier comparison — before any lookup), or
 (b) the whole trimmed query, with a small closed list of leading/trailing
     interrogative framing removed (:data:`INTERROGATIVE_FRAMING`), EXACTLY
@@ -124,7 +124,7 @@ def _email_tokens(text: str) -> list[str]:
     sensitivity registry on what an address is, so it asks the registry
     (:func:`athenaeum.sensitivity.email_matches`, athenaeum#3525) rather than
     keeping its own pattern. Never used for comparison/lookup — the matched
-    substring is normalized through :func:`athenaeum.pii.normalize_identifier`
+    substring is normalized through :func:`athenaeum.contact_patterns.normalize_identifier`
     (the repo's existing identifier comparison) before any resolution happens.
     """
     from athenaeum.sensitivity import email_matches
@@ -207,7 +207,7 @@ def carries_email_shape(text: str) -> bool:
     :mod:`athenaeum.tiers`, which uses this function as its tier-2 fast-path
     gate). Like the module-private detector,
     this is DETECTION only, never comparison/lookup: the substring that makes
-    this ``True`` is normalized through :func:`athenaeum.pii.normalize_identifier`
+    this ``True`` is normalized through :func:`athenaeum.contact_patterns.normalize_identifier`
     downstream, before any resolution happens — see the module docstring.
     """
     return bool(_email_tokens(text))
@@ -380,19 +380,19 @@ def _validity_bounds_for_value(
     read. ``None`` (never ``""``) for an unset bound — a clear, parseable
     "no bound recorded" rather than an empty string a consumer must special-case.
     """
-    from athenaeum import pii
+    from athenaeum import contact_patterns, pii
     from athenaeum.models import validity_bound_str
 
-    wanted = pii.normalize_identifier(value)
+    wanted = contact_patterns.normalize_identifier(value)
     for entry in pii.identifier_validity_entries(record_meta):
-        if pii.normalize_identifier(str(entry.get("identifier", ""))) == wanted:
+        if contact_patterns.normalize_identifier(str(entry.get("identifier", ""))) == wanted:
             return (
                 validity_bound_str(entry, "valid_from") or None,
                 validity_bound_str(entry, "valid_until") or None,
             )
     if (
         isinstance(record_meta, dict)
-        and pii.normalize_identifier(str(record_meta.get("identifier", ""))) == wanted
+        and contact_patterns.normalize_identifier(str(record_meta.get("identifier", ""))) == wanted
     ):
         return (
             validity_bound_str(record_meta, "valid_from") or None,
@@ -1096,9 +1096,9 @@ def resolve_handle_query(
 
     email_handle = _detect_email_handle(query)
     if email_handle is not None:
-        from athenaeum import pii
+        from athenaeum import contact_patterns, pii
 
-        normalized = pii.normalize_identifier(email_handle)
+        normalized = contact_patterns.normalize_identifier(email_handle)
         if not contact_details_readable(
             store,
             config,
@@ -1177,7 +1177,7 @@ def resolve_handle_query(
         # is treated as an ordinary query rather than an unresolvable handle.
         return None
 
-    from athenaeum import pii
+    from athenaeum import contact_patterns, pii
 
     walk = _walk_registry_handle(uids)
     readable = contact_details_readable(

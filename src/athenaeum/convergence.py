@@ -66,8 +66,7 @@ verdict ledger, writes nothing.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.dimension_proposals`
 (L4 peer, ledger reader only), :mod:`athenaeum.verdicts` (L2),
-:mod:`athenaeum.dimensions` (L1/L2, via :func:`athenaeum.config.
-resolve_dimensions`), and :mod:`athenaeum.config` (L1) — all function-local
+:mod:`athenaeum.dimensions` (L1/L2) — all function-local
 except the lightweight ``dataclasses``/``datetime`` stdlib imports, mirroring
 :mod:`athenaeum.signal_mining`'s own lazy-import discipline for its
 heavier peer (:mod:`athenaeum.resolution_claims`).
@@ -274,8 +273,11 @@ def _demand_series(
 
 
 def _effective_registry(config: dict[str, Any] | None) -> Any:
-    from athenaeum.config import resolve_dimensions
-    from athenaeum.dimensions import DEFAULT_REGISTRY, DimensionRegistryError
+    from athenaeum.dimensions import (
+        DEFAULT_REGISTRY,
+        DimensionRegistryError,
+        resolve_dimensions,
+    )
 
     try:
         return resolve_dimensions(config)
@@ -297,7 +299,7 @@ def compute_convergence_report(
 
     Pure: reads ``<wiki>/_dimension_proposals.jsonl`` and the verdict
     ledger under the store's wiki; writes nothing. *config* resolves the
-    effective dimension registry (:func:`athenaeum.config.resolve_dimensions`)
+    effective dimension registry (:func:`athenaeum.dimensions.resolve_dimensions`)
     against which a verdict's ``missing`` names are checked.
     """
     now = now or datetime.now(timezone.utc)

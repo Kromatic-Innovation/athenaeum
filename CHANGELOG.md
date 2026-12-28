@@ -88,14 +88,23 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Removed
+
+- `athenaeum.config.restore_operator_dimension` is removed; no command, document or MCP tool reached it (athenaeum#3343). The other writers that lived in `athenaeum.config` moved, with no alias left behind: `resolve_dimensions` to `athenaeum.dimensions`, `write_dimensions_config` and `render_dimensions_yaml_block` to `athenaeum.dimension_admin`, `write_owner_config` to `athenaeum.owner_page`, `write_default_config` and `default_llm_provider_for_new_config` to `athenaeum.init`, and `write_storage_intake_roots` to `athenaeum.storage.intake_roots`.
+
 ### Changed
 
+- `batch.execute_batch` and the request, result and error classes it uses are now in `batch_transport`, so `athenaeum audit --batch` no longer loads the run's batch code. Import them from `batch_transport`: `batch` no longer defines them, and the four `BATCH_` polling and size limits are gone from it. None is exported from the package root (athenaeum#3327).
 - An answer to a question whose note is gone is no longer dropped when it says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`". Its text goes into intake as a new note, once, with whoever answered as its source, and `athenaeum ingest-answers` counts and names these answers. An answer that asks for nothing (`dismiss`, or `dismiss: <why>`) now creates no note even when the question stored text. See [When the note a question came from is gone](docs/guides/decisions.md#when-the-note-a-question-came-from-is-gone) (athenaeum#4416).
 - Internal: the recall functions of the MCP server module moved to a new module, `athenaeum.recall_service`, with no alias left behind: `recall_search`, `entity_read`, `read_refused_message`, `_recall_via_backend`, `_render_relation_lines` and the helpers only they use. None was in `athenaeum.__all__`. Their log lines now carry the logger name `athenaeum.recall_service` (athenaeum#3346).
 
 ### Added
 
 - `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
+
+### Fixed
+
+- A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
 
 ## [0.38.0] - 2026-12-27
 

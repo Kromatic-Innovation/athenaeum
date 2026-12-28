@@ -72,12 +72,9 @@ module's docstring). Imports :mod:`athenaeum.models` (L1, for
 :mod:`athenaeum.memory_class` (L0, for ``MEMORY_CLASSES``) at module level.
 
 Deliberately does NOT import :mod:`athenaeum.verdicts` anywhere (not even
-function-locally — ``tests/test_import_graph_acyclic.py`` counts deferred
-imports too): :mod:`athenaeum.config` already imports THIS module
-(``resolve_dimensions``), and :mod:`athenaeum.verdicts` imports
-:mod:`athenaeum.pii`, which imports :mod:`athenaeum.config` — a
-``dimensions -> verdicts`` edge would close ``config -> dimensions ->
-verdicts -> pii -> config``, a real cycle. :func:`maybe_flip_to_enforced`
+function-locally): this module is tier 2 (policy) and
+:mod:`athenaeum.verdicts` is tier 4 (records), so that would be an upward
+import. :func:`maybe_flip_to_enforced`
 instead takes an injected ``on_flip`` callback the CALLER wires to
 athenaeum#712's targeted stale-marking, keeping the dependency arrow one-way.
 """
@@ -102,8 +99,8 @@ class DimensionRegistryError(ValueError):
     """Raised when a ``dimensions:`` config block or a dimension entry is invalid.
 
     Mirrors :class:`athenaeum.screening.ScreeningConfigError`'s shape (a
-    leaf-module-defined ``ValueError`` subclass, imported function-locally by
-    :func:`athenaeum.config.resolve_dimensions`) so config.py's fail-loud-knob
+    leaf-module-defined ``ValueError`` subclass, imported by
+    :func:`resolve_dimensions`) so the fail-loud-knob
     convention has one exception type per subsystem, not a shared bare
     ``ValueError``.
     """
@@ -402,6 +399,36 @@ def build_registry(dimensions_config: Any) -> DimensionRegistry:
                 )
             entries.append(dim)
     return DimensionRegistry(dimensions=tuple(entries))
+
+
+def resolve_dimensions(config: dict[str, Any] | None) -> Any:
+    """Resolve the ``dimensions:`` config block into a validated registry (athenaeum#714).
+
+    Returns a :class:`athenaeum.dimensions.DimensionRegistry` — always
+    non-empty: the six kernel dimensions (recorded-time, observed-time,
+    valid-time, scope, subject, memory-class) are builtin and present
+    regardless of config. ``dimensions:`` in ``athenaeum.yaml`` is a list of
+    ADDITIONAL, deployment-declared dimensions (``engagement``, ``repo``,
+    ``maturity``, ...) layered on top; a fresh install with no ``dimensions:``
+    key gets the kernel-only registry, and ``athenaeum run`` behaves
+    unchanged either way (nothing in the librarian pipeline consults a
+    deployment dimension's ``applies_to`` unless one is declared).
+
+    No env var: ``dimensions:`` is a structural block (a list of typed
+    entries), not a scalar knob — there is no single value an env override
+    could sensibly replace. Raises
+    :class:`athenaeum.dimensions.DimensionRegistryError` on a malformed
+    entry (unknown ``kind``/``null_means``/``state``, non-kebab-case name,
+    duplicate name, an ``enum`` kind missing ``values``, or a name colliding
+    with a kernel dimension) — a mis-declared dimension is a real config
+    error, not something to silently drop, matching ``resolve_screening``'s
+    fail-loud posture for a structural (not scalar) knob.
+    """
+    raw = config.get("dimensions") if isinstance(config, dict) else None
+    try:
+        return build_registry(raw)
+    except DimensionRegistryError:
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1091,15 +1118,8 @@ def maybe_flip_to_enforced(
     dimension with ``state=enforced``.
 
     *on_flip* is INJECTED rather than this module calling
-    :mod:`athenaeum.verdicts` directly — :mod:`athenaeum.config`'s
-    ``resolve_dimensions`` already imports THIS module, and
-    :mod:`athenaeum.verdicts` imports :mod:`athenaeum.pii`, which imports
-    :mod:`athenaeum.config`; a direct ``dimensions -> verdicts`` edge here
-    would therefore close ``config -> dimensions -> verdicts -> pii ->
-    config``, a real import cycle
-    (``tests/test_import_graph_acyclic.py`` counts function-local imports
-    too, so deferring the import does not avoid it — the cycle is a
-    dependency-graph fact, not a timing one). A caller wires athenaeum#712's
+    :mod:`athenaeum.verdicts` directly, which would be an upward import
+    (tier 2 policy into tier 4 records). A caller wires athenaeum#712's
     targeted stale-marking as the closure::
 
         def on_flip(dim: Dimension) -> int:
@@ -1244,6 +1264,7 @@ __all__ = [
     "maybe_flip_to_enforced",
     "parse_dimension_entry",
     "parsed_coordinate",
+    "resolve_dimensions",
     "restore_dimension",
     "retire_dimension_coordinate",
     "scope_relation",

@@ -42,8 +42,9 @@ that knob's provider or model affects every function that shares it.
 | Reasoning-tier T2 (`reasoning_tiers.run_t2_tier`; no production caller) | `reasoning_t2` | no |
 | Rule-proposal drafting (`rule_proposals.build_rule_proposal_request_params`, athenaeum#1174) | `rule_proposals` | no |
 
-Only `classify` and `write` are ever batched — `batch.py`'s `execute_batch`
-has exactly two call sites (`BATCHABLE_KNOBS` in `librarian.py`). Setting
+Only `classify` and `write` are ever batched by a run (`BATCHABLE_KNOBS` in
+`librarian.py`). `batch_transport.py`'s `execute_batch` has three call sites: those
+two in `batch.py`, and `athenaeum audit --batch`, which bills as `classify`. Setting
 `librarian.batch.<knob>` on any other knob is a config error the run refuses
 to start with, not a silent no-op.
 

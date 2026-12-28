@@ -108,11 +108,9 @@ see that subpackage's own docstring).
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.schema_migrations`
 (L0, module scope — the migration registry this module's fields-to-determine
-and ``schema_version`` bump both read) and :mod:`athenaeum.batch` (L4, for the
-``--batch`` transport: :class:`~athenaeum.batch.BatchRequest` /
-:func:`~athenaeum.batch.execute_batch` — both already-generic building
-blocks, so this module adds nothing to ``batch.py`` itself and never
-touches its tier-3 MERGE request builder) and :mod:`athenaeum.provider` /
+and ``schema_version`` bump both read) and :mod:`athenaeum.batch_transport` (L3,
+for the ``--batch`` transport: :class:`~athenaeum.batch_transport.BatchRequest`
+/ :func:`~athenaeum.batch_transport.execute_batch`) and :mod:`athenaeum.provider` /
 :mod:`athenaeum.spend` (L3) at module scope; takes an already-built LLM
 *client* as a parameter rather than importing a provider-construction
 seam itself, matching :mod:`athenaeum.page_description`'s convention so
@@ -675,7 +673,7 @@ def build_audit_batch_request(
     max_tokens: int = _AUDIT_MAX_TOKENS,
     date_fill: str = "constrained",
 ) -> Any:
-    """Build one :class:`athenaeum.batch.BatchRequest` for *uid* (``--batch``).
+    """Build one :class:`athenaeum.batch_transport.BatchRequest` for *uid* (``--batch``).
 
     Shares :func:`render_audit_prompt` with the synchronous path
     (:func:`audit_page`) so batch and sync verdicts are driven by
@@ -685,7 +683,7 @@ def build_audit_batch_request(
     :mod:`athenaeum.batch`'s own module docstring documents for the
     librarian's tier-2/tier-3 phases.
     """
-    from athenaeum.batch import BatchRequest
+    from athenaeum.batch_transport import BatchRequest
 
     empty_fields = _empty_coordinate_fields(meta)
     asked_fields = _fields_to_ask(empty_fields, date_fill)
@@ -712,17 +710,17 @@ def audit_pages_via_batch(
     usage: TokenUsage | None = None,
     date_fill: str = "constrained",
 ) -> list[AuditVerdict]:
-    """Audit *pages* through ``batch.py``'s transport (``--batch``).
+    """Audit *pages* through ``batch_transport.py`` (``--batch``).
 
     *pages* is ``[(uid, path, meta, body), ...]``. Routes every request
-    through :func:`athenaeum.batch.execute_batch` — the SAME generic
+    through :func:`athenaeum.batch_transport.execute_batch` — the SAME generic
     transport the tier-2/tier-3 phases use — and never touches that
     module's tier-3 MERGE request builder (``tier3_merge*``), which a
     concurrent lane (athenaeum#1463) owns. A page whose result is missing
     (errored/canceled/expired) or unparseable gets an :class:`AuditVerdict`
     with ``error`` set, same as the synchronous path.
     """
-    from athenaeum.batch import execute_batch
+    from athenaeum.batch_transport import execute_batch
 
     empty_fields_by_uid = {uid: _empty_coordinate_fields(meta) for uid, _p, meta, _b in pages}
     asked_fields_by_uid = {

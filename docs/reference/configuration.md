@@ -6564,7 +6564,8 @@ way by its entry, and is not listed here.
 
 Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
 means the installation has never recorded its linked folders: the first
-``athenaeum run`` does that once (`write_storage_intake_roots`), and
+``athenaeum run`` does that once
+(`athenaeum.storage.intake_roots.write_storage_intake_roots`), and
 until then nothing outside is trusted. A present key, even an empty list,
 is the whole list. A malformed entry raises `StorageConfigError`.
 Not seeded in ``_DEFAULTS``.
@@ -6904,10 +6905,10 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLASSIFY_MAX_TOKENS` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/comparator.py`, `src/athenaeum/config.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py` |
+| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/comparator.py`, `src/athenaeum/config.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_CLASSIFY_RETRY_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_CLASSIFY_THINKING` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_CLAUDE_CLI_BIN` | `src/athenaeum/_cmd_import_memory.py`, `src/athenaeum/config.py`, `src/athenaeum/doctor.py`, `src/athenaeum/provider.py`, `src/athenaeum/schedule.py` |
+| `ATHENAEUM_CLAUDE_CLI_BIN` | `src/athenaeum/_cmd_import_memory.py`, `src/athenaeum/doctor.py`, `src/athenaeum/init.py`, `src/athenaeum/provider.py`, `src/athenaeum/schedule.py` |
 | `ATHENAEUM_CLAUDE_CLI_TIMEOUT` | `src/athenaeum/provider.py` |
 | `ATHENAEUM_COMPARATOR_CONTENT_RELATION_MAX_TOKENS` | `src/athenaeum/comparator.py`, `src/athenaeum/shadow_parity.py` |
 | `ATHENAEUM_COMPARATOR_CONTENT_RELATION_THINKING` | `src/athenaeum/comparator.py` |
@@ -6963,11 +6964,11 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND` | `src/athenaeum/decision_provider.py` |
 | `ATHENAEUM_RESOLVE_FULL_BODY_TOKEN_CAP` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_RESOLVE_LLM_PROVIDER` | `src/athenaeum/_cmd_pending.py` |
-| `ATHENAEUM_RESOLVE_MAX_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/resolutions.py` |
+| `ATHENAEUM_RESOLVE_MAX_PER_RUN` | `src/athenaeum/init.py`, `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_RESOLVE_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_RESOLVE_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/resolutions.py` |
+| `ATHENAEUM_RESOLVE_MODEL` | `src/athenaeum/init.py`, `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_RESOLVE_THINKING` | `src/athenaeum/provider.py`, `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_ROTATION_RETENTION` | `src/athenaeum/clusters.py`, `src/athenaeum/config.py` |
+| `ATHENAEUM_ROTATION_RETENTION` | `src/athenaeum/clusters.py`, `src/athenaeum/init.py` |
 | `ATHENAEUM_RULE_PROPOSALS_MAX_TOKENS` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_THINKING` | `src/athenaeum/rule_proposals.py` |
@@ -6978,12 +6979,12 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
-| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/init.py`, `src/athenaeum/spend.py` |
 | `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MAX_TOKENS` | `src/athenaeum/query_topics.py` |
-| `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/query_topics.py` |
+| `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/init.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_THINKING` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TRIAGE_MAX_TOKENS` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_TRIAGE_MODEL` | `src/athenaeum/triage_researcher.py` |
@@ -6993,5 +6994,5 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
 | `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py` |
-| `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/drain_advisor.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
+| `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/drain_advisor.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
 | `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |

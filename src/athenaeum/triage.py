@@ -261,7 +261,6 @@ from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
-    resolve_dimensions,
 )
 from athenaeum.decision_answers import (
     DISMISS_VERDICT,
@@ -298,7 +297,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.decision_presentations import load_presentations, save_presentations
 from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
-from athenaeum.dimensions import coordinate_value
+from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.entity_rename import resolve_rename_target
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import parse_frontmatter
@@ -398,11 +397,14 @@ class TriageResolution:
     ``ref`` is the free-form researcher identifier that becomes
     ``agent:<ref>``; ``rationale`` is audit-readable context carried onto
     the calibration sample, never into the submitted verdict itself.
+    ``confidence`` is a band (:data:`CONFIDENCE_BANDS`), recorded on that
+    sample; ``""`` when the researcher states none.
     """
 
     verdict: str
     ref: str
     rationale: str = ""
+    confidence: str = ""
 
 
 class TriageResearcher(Protocol):
@@ -1169,6 +1171,19 @@ def _withdraw_stale(
     return changed
 
 
+def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) -> list[str]:
+    """The paths of the pages *item* is about, for its audit sample."""
+    found = [str(s["path"]) for s in item.get("subjects") or [] if s.get("resolved")]
+    payload = item.get("payload")
+    members = payload.get("members") if isinstance(payload, dict) else None
+    for member in members or []:
+        for page_id in str(member.get("pair") or "").split("+"):
+            path = _find_page_path_by_id(store, page_id, names=pages.all_names)
+            if path is not None:
+                found.append(str(path))
+    return list(dict.fromkeys(found))
+
+
 def run_triage(
     store: StorageFacade,
     *,
@@ -1451,6 +1466,11 @@ def _run_pass(
             proposal_id=decision_id,
             verdict=verdict_to_submit,
             reason=f"decided_by: {decided_by}; {resolution.rationale}",
+            item_kind=item_kind(source) or "",
+            answer_class=answer_class(source, resolution.verdict, config=config) or "",
+            confidence=resolution.confidence,
+            researcher_version=version,
+            sources=_answered_pages(store, item, pages),
             config=config,
         )
         if sampled_record is not None:

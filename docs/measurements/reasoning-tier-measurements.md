@@ -263,7 +263,7 @@ import collections
 from pathlib import Path
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.reasoning_tiers import build_bounded_source_view
-from athenaeum.pii import is_pii_flagged
+from athenaeum.contact_patterns import is_pii_flagged
 W = Path.home() / "knowledge" / "wiki"
 mc, pii = collections.Counter(), collections.Counter()
 for p in parse_pending_merges(W / "_pending_merges.md"):

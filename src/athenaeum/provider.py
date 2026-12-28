@@ -162,7 +162,20 @@ class ProviderConfigError(ValueError):
 
 
 def is_not_found(exc: BaseException) -> bool:
-    """Whether *exc* is the SDK's ``NotFoundError``."""
+    """Whether *exc* is an authoritative "this does not exist".
+
+    For a batch the distinction matters more than it looks: retiring a handle
+    on a TRANSIENT failure strands a live, paid-for batch forever, while
+    keeping one for a batch that is genuinely gone strands its raw files behind
+    a lease that will never be released. So the test is deliberately narrow —
+    the SDK's own ``NotFoundError``, or an explicit HTTP 404 — and everything
+    else (timeouts, connection errors, 5xx, anything unrecognised) is treated
+    as transient. ``with_retry`` has already exhausted its retries by the time
+    this is consulted, so a persistent transient failure costs one more run's
+    wait, not a lost batch.
+    """
+    if getattr(exc, "status_code", None) == 404:
+        return True
     try:
         import anthropic
     except ImportError:
@@ -1901,9 +1914,9 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Batch hand-off boundary adapter (issue athenaeum#778)
 #
-# ``batch.py``'s 2 direct client params (``execute_batch``, ``process_batch_run``)
-# stay concrete ``anthropic.Anthropic`` — batch mode is API-only by declared
-# capability (``capabilities_for("claude-cli").supports_batches is False``),
+# The batch path's 2 direct client params (``batch_transport.execute_batch``,
+# ``batch.process_batch_run``) stay concrete ``anthropic.Anthropic`` — batch mode
+# is API-only by declared capability (``capabilities_for("claude-cli").supports_batches is False``),
 # enforced by the loud startup guard in ``librarian.run_librarian``. But
 # ``process_batch_run`` ALSO hands that same concrete client to 3 shared tier
 # functions (``tier2_reclassify_larger_budget``, ``tier3_merge_full``,

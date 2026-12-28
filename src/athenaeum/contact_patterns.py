@@ -1,0 +1,1041 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Recognisers for email addresses, phone numbers and bounce codes (athenaeum#3331).
+
+The patterns, the phone false-positive suppression, the hard-bounce and
+bounce-verdict recognisers, and the two small predicates that policy modules
+need. Moved unchanged out of :mod:`athenaeum.pii`, the contacts surface, so a
+module that only needs to recognise a value does not import that surface.
+
+**Layering:** tier 2 (policy). Imports nothing from the package.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+__all__ = [
+    "ACCOUNT_RECORD_ID_LABEL_PREFIXES",
+    "BARE_PHONE_MIN_DIGITS",
+    "BARE_RUN_ID_LABEL_PREFIXES",
+    "BounceVerdictFact",
+    "EMAIL_PATTERN",
+    "EMAIL_RE",
+    "HardBounceFact",
+    "LABELED_IDENTIFIER_PREFIXES",
+    "PHONE_RE",
+    "PII_FLAG",
+    "VERIFIED_NON_RFC_BOUNCE_VERDICTS",
+    "detect_bounce_verdict_fact",
+    "detect_hard_bounce_fact",
+    "find_bare_smtp_5xx_code",
+    "find_hard_bounce_code",
+    "find_inline_emails",
+    "find_verified_bounce_verdict_token",
+    "has_account_record_id_label_prefix",
+    "has_bare_run_id_label_prefix",
+    "has_date_group",
+    "has_enough_digits",
+    "has_labeled_identifier_prefix",
+    "is_decimal_number",
+    "is_embedded_bare_digit_run",
+    "is_embedded_slug_digit_run",
+    "is_excluded_phone_shape",
+    "is_pii_flagged",
+    "is_port_range",
+    "normalize_identifier",
+    "normalize_phone_token",
+]
+
+#: Frontmatter flag mirroring :data:`athenaeum.authority.POINTER_STUB_FLAG`'s
+#: pattern: a real bool or truthy string variant marks a page as carrying
+#: PII inline in its narrative on purpose (belt-and-suspenders — the page
+#: still stays in the corpus unless ALSO routed to an excluded surface).
+PII_FLAG = "pii"
+
+
+#: The email-shaped pattern string behind :data:`EMAIL_RE` below, exposed
+#: PUBLICLY so a sibling module that needs "does this token look like an
+#: email" can share this module's definition without importing the
+#: compiled pattern by name (issue athenaeum#2444: :mod:`athenaeum.pii_restore`
+#: used to carry its own byte-identical duplicate of this regex). Good
+#: enough to flag a body/narrative line as "looks like inline contact data"
+#: without trying to be a fully RFC 5322-correct validator (a lint, not a
+#: hard gate).
+EMAIL_PATTERN: str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+
+EMAIL_RE = re.compile(EMAIL_PATTERN)
+
+# A conservative phone-shaped token: 7+ digits allowing common separators
+# (spaces, dashes, dots, parens) and an optional leading '+' or '('.
+# Deliberately permissive about separators (so "+1-555-0100" and
+# "(555) 010-0100" both match) but requires enough digits that ordinary
+# numbers (years, page counts, issue numbers) don't false-positive.
+PHONE_RE = re.compile(r"(?<!\w)([+(]?\d[\d\-.\s()]{6,}\d)(?!\w)")
+
+# The phone regex above is intentionally permissive, which means digit runs
+# that are NOT phone numbers slip through: dates (in any ordering), year
+# ranges, bare analytics/uid id fragments, and — because the character class
+# admits spaces, parens and (via `\s`) newlines — a match that RUNS PAST its
+# number into an adjacent one across a separator (issue athenaeum#720: `256-257-280`
+# issue-number lists, `02-08-2018` non-ISO dates, `2026-04-27)\n\n1` dates
+# bleeding into the next line, `1778 (2026-08-01` version-and-date pairs). The
+# classifier below narrows the match by NORMALIZATION + STRUCTURAL
+# CLASSIFICATION rather than a growing literal blocklist: it segments the
+# capture into digit groups and the separator runs between them and asks
+# whether that structure can be a phone at all. A new separator style needs no
+# new rule — it is just another separator run. Every genuine fixture phone
+# carries a '+', a balanced `(area)`, or a >=10-digit national run, so none is
+# mistaken for a list, a date, or a bled capture.
+
+# One date component (1–4 digits) separated by a single `-`, `.` or `/`. Used
+# order-agnostically by :func:`_looks_like_date` — which of the three numbers
+# is the year is decided by value, not position, so `2015-12-03` (ISO),
+# `02-08-2018` (D-M-Y / M-D-Y) and `2018.08.02` (dotted) all classify as dates.
+_DATE_RE = re.compile(r"^(\d{1,4})[-./](\d{1,4})[-./](\d{1,4})$")
+
+# A plausible 4-digit calendar year (19xx / 20xx). Single source of truth for
+# "is this component a year" shared by the date and year-range classifiers.
+_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
+
+# Year range: two plausible calendar years joined by ANY run of `-`/`.`/space
+# separators — `2019-2020`, `2020--2021` (en-dash-style double hyphen), or
+# `2019.2020`. Restricting both halves to real-year prefixes keeps a local
+# number like `2015-9988` (2nd half not a year) matchable.
+_YEAR_RANGE_RE = re.compile(r"^(?:19|20)\d{2}[-.\s]+(?:19|20)\d{2}$")
+
+# A bare digit run (no '+', no separators) is only phone-shaped when its digit
+# count falls in the E.164-plausible band: a national number is >= 10 digits
+# (NANP) and the international maximum is 15. The corpus's bare-run false
+# positives (`00075741` = 8 digits, GA4 property id `387473359` = 9 digits)
+# fall below that band, while a genuine bare-typed phone number (>= 10 digits)
+# still matches. Runs with a '+' or separators bypass this entirely.
+BARE_PHONE_MIN_DIGITS = 10
+_BARE_PHONE_MAX_DIGITS = 15
+
+
+def has_enough_digits(candidate: str, *, minimum: int = 7) -> bool:
+    return sum(ch.isdigit() for ch in candidate) >= minimum
+
+
+def _looks_like_date(candidate: str) -> bool:
+    """True when *candidate* is a calendar date (any ordering) or a year range.
+
+    Excludes the date shapes the phone regex matches in the live corpus —
+    ISO dates (`2015-12-03`, athenaeum#500), non-ISO orderings (`02-08-2018`, athenaeum#720),
+    dotted dates (`2018.08.02`, athenaeum#720) and year ranges (`2019-2020` /
+    `2020--2021`) — without excluding phone-shaped tokens that merely resemble
+    them. Ordering-agnostic: of the three numeric components exactly one must
+    be a 4-digit calendar year (at either end), and the other two a plausible
+    month/day pair (each 1–31, at least one 1–12, in either order). A phone
+    like `917-231-6130` has no year component; `5551-23-4567` has a would-be
+    year (`5551`) outside 19xx/20xx — neither is dropped.
+    """
+    m = _DATE_RE.match(candidate)
+    if m:
+        a, b, c = m.groups()
+        if _YEAR_RE.match(a) and not _YEAR_RE.match(c):
+            d1, d2 = int(b), int(c)
+        elif _YEAR_RE.match(c) and not _YEAR_RE.match(a):
+            d1, d2 = int(a), int(b)
+        else:
+            return False  # no single unambiguous year component — not a date
+        return 1 <= d1 <= 31 and 1 <= d2 <= 31 and (d1 <= 12 or d2 <= 12)
+    return bool(_YEAR_RANGE_RE.match(candidate))
+
+
+def _is_bare_id_fragment(candidate: str) -> bool:
+    """True when *candidate* is a separator-free digit run too short to be a phone.
+
+    Page uid prefixes and analytics/property ids (issue athenaeum#500's `00075741`,
+    `387473359`) are bare digit runs below the E.164-plausible length band; a
+    genuine bare-typed phone number (>= 10 digits) is kept. Any '+' or
+    separator character means it is not a bare run, so real fixtures like
+    `+1-555-0100` and `(555) 010-0100` are never treated as id fragments.
+    """
+    if not candidate.isdigit():
+        return False
+    return not (BARE_PHONE_MIN_DIGITS <= len(candidate) <= _BARE_PHONE_MAX_DIGITS)
+
+
+#: Preceding-token labels that TYPE the digit run that follows as a labeled
+#: identifier, not a phone (issue athenaeum#732). A value the surrounding prose
+#: already names — ``QBO realm 1008563730``, GA4 ``stream 5139685489``,
+#: ``ISBN 978…`` — is a self-identifying record id; a preceding-token match
+#: retires it with no model call. This is a DATA list: adding a new label is an
+#: entry here, never a new code path. Matched case-insensitively against the
+#: word immediately before the run, tolerating the quote / backtick / paren /
+#: colon punctuation that commonly sits between a label and its value
+#: (``stream `5139685489```, ``realm: 1008563730``).
+LABELED_IDENTIFIER_PREFIXES: tuple[str, ...] = (
+    "qbo realm",
+    "realm",
+    "stream",
+    "isbn",
+)
+
+#: Anchored at the END of the text preceding a candidate: an optional run of
+#: separator punctuation, then one of the labels above, bounded on its left by a
+#: non-alphanumeric (so ``realm`` matches but ``overwhelm`` does not). The gap
+#: class includes ``-`` so ``ISBN-13 9798…`` matches (the ``13 `` the phone
+#: regex bleeds off ``ISBN-13`` sits between the label and the value).
+_LABELED_PREFIX_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:"
+    + "|".join(re.escape(label) for label in LABELED_IDENTIFIER_PREFIXES)
+    + r")[\s`'\"(:=\-]*$",
+    re.IGNORECASE,
+)
+
+
+def has_labeled_identifier_prefix(preceding_text: str) -> bool:
+    """True when *preceding_text* ends with a labeled-identifier prefix.
+
+    *preceding_text* is the corpus text immediately before a phone-shaped run.
+    Only the tail is relevant, so this bounds the scan to the last 64 chars —
+    long enough to hold ``QBO realm `` and its punctuation, short enough to stay
+    cheap on a large page (issue athenaeum#732).
+    """
+    return bool(_LABELED_PREFIX_RE.search(preceding_text[-64:]))
+
+
+#: Preceding-token labels that type an UNFORMATTED digit-group run — one
+#: with no ``+``, parens, or whitespace, so a bare run or a hyphen-grouped
+#: run like the North American ``NNN-NNN-NNNN`` shape, but never a
+#: plus-prefixed, parenthesized, or space-grouped phone — as a record id
+#: (issue athenaeum#2031): a receipt, invoice, approval, or merge-``decision``
+#: id, or an ``account`` id (the Google Ads `NNN-NNN-NNNN` shape is
+#: identical to a North American phone number, AC(b) — it is excluded only
+#: when it follows one of these labels; the SAME unlabeled shape, and the
+#: same digits with a ``+``/parens/spaces, still matches as a phone). This
+#: is a SEPARATE tuple/regex from :data:`LABELED_IDENTIFIER_PREFIXES` for
+#: exactly the reason :data:`BARE_RUN_ID_LABEL_PREFIXES` already is one:
+#: folding these words into the general, shape-unaware label list would also
+#: suppress ``account +1-555-0100`` or ``invoice (555) 010-0100``, which
+#: AC(b) requires to still match.
+ACCOUNT_RECORD_ID_LABEL_PREFIXES: tuple[str, ...] = (
+    "receipt",
+    "invoice",
+    "approval",
+    "decision",
+    "account",
+)
+
+#: Same anchor shape as :data:`_LABELED_PREFIX_RE` but for
+#: :data:`ACCOUNT_RECORD_ID_LABEL_PREFIXES`.
+_ACCOUNT_RECORD_ID_PREFIX_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:"
+    + "|".join(re.escape(label) for label in ACCOUNT_RECORD_ID_LABEL_PREFIXES)
+    + r")[\s`'\"(:=\-]*$",
+    re.IGNORECASE,
+)
+
+
+def has_account_record_id_label_prefix(preceding_text: str) -> bool:
+    """True when *preceding_text* ends with an account/record-id label.
+
+    Mirrors :func:`has_labeled_identifier_prefix`'s shape but over
+    :data:`ACCOUNT_RECORD_ID_LABEL_PREFIXES`. Callers apply this only to an
+    UNFORMATTED token (no ``+``, parens, or whitespace — see that data's
+    docstring) so a labeled, formatted phone number is never affected.
+    """
+    return bool(_ACCOUNT_RECORD_ID_PREFIX_RE.search(preceding_text[-64:]))
+
+
+#: Preceding-token labels that type a BARE (unformatted) 10-15 digit run as
+#: a non-phone record id — a CI run id, a PR/issue comment id, a job id, or a
+#: generic ``id`` field (issue athenaeum#2027) — when the label sits directly
+#: before the run with NO joiner between them (``run 12345678901``, ``comment
+#: id: 1234567890``). This is a SEPARATE tuple/regex from
+#: :data:`LABELED_IDENTIFIER_PREFIXES`, restricted to bare runs only
+#: (:func:`has_bare_run_id_label_prefix` is only called when the token is a
+#: pure digit run) — folding these words into the general label list would
+#: also suppress a genuinely labeled, FORMATTED phone number such as
+#: ``mobile 917-231-6130`` or ``job +1-555-0100``, which must still match.
+#: Extended by issue athenaeum#2031 with ``workflow`` — a GitHub Actions
+#: workflow id/run is labeled by either word interchangeably in the wild.
+#: This is the ADJACENT-label set (no token gap, only punctuation between
+#: the label and the run — unchanged athenaeum#2027 shape); the narrower
+#: :data:`_RUN_ID_GAP_LABEL_PREFIXES` below is the subset AC(a) names for
+#: the separated-by-other-tokens case, so ``comment``/``id`` (generic
+#: enough that a gapped match would eat an unrelated nearby phone, e.g.
+#: ``caller id showed 5551234567``) stay adjacent-only.
+BARE_RUN_ID_LABEL_PREFIXES: tuple[str, ...] = (
+    "run",
+    "runs",
+    "comment",
+    "job",
+    "id",
+    "workflow",
+)
+
+#: The issue athenaeum#2031 AC(a) subset of :data:`BARE_RUN_ID_LABEL_PREFIXES`
+#: that also retires a run a FEW TOKENS away, not just directly adjacent:
+#: "GitHub Actions run ids written after the word 'run' or 'runs' but
+#: separated by other tokens" names only run/runs/job/workflow — deliberately
+#: excludes the more generic ``comment``/``id``, which stay adjacent-only
+#: (see :data:`BARE_RUN_ID_LABEL_PREFIXES`'s docstring) so a gapped scan
+#: cannot eat an unrelated nearby genuine phone.
+_RUN_ID_GAP_LABEL_PREFIXES: frozenset[str] = frozenset({"run", "runs", "job", "workflow"})
+
+#: A nearer, more specific phone label that must win over a farther
+#: run-id-shaped label in the same gapped window (issue athenaeum#2031):
+#: ``mobile for the job: 5551234567`` is still excluded by ``job``'s
+#: adjacency match above, but ``tel``/``phone``/``mobile``/``cell`` appearing
+#: ANYWHERE in the gap window means the window is already describing a
+#: phone, not a run id, so the gapped match must not fire (AC(b): a
+#: ``tel``/``phone``/``mobile``-labeled number must still match).
+_RUN_ID_GAP_STOP_LABELS: frozenset[str] = frozenset({"tel", "phone", "mobile", "cell"})
+
+#: How many tokens back from the digit run, ON THE SAME LINE, the gapped
+#: check will look for a :data:`_RUN_ID_GAP_LABEL_PREFIXES` label (issue
+#: athenaeum#2031) — "a few tokens". Bounded to the current line (a
+#: paragraph break resets context — a label before a blank line must not
+#: reach across it to retire an unrelated number after it).
+_BARE_RUN_ID_LABEL_GAP_TOKENS = 6
+
+#: Unchanged athenaeum#2027 anchor shape for the ADJACENT case: an optional
+#: run of separator punctuation (with ``#`` added so ``run #12345678901``
+#: matches a GitHub Actions run referenced by its ``#`` shorthand), then one
+#: of :data:`BARE_RUN_ID_LABEL_PREFIXES`, bounded on its left by a
+#: non-alphanumeric.
+_BARE_RUN_ID_PREFIX_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:"
+    + "|".join(re.escape(label) for label in BARE_RUN_ID_LABEL_PREFIXES)
+    + r")[\s`'\"(:=\-#]*$",
+    re.IGNORECASE,
+)
+
+
+def has_bare_run_id_label_prefix(preceding_text: str) -> bool:
+    """True when a bare-run-id label types the run that follows
+    *preceding_text* (issues athenaeum#2027, athenaeum#2031).
+
+    Two independent checks, either sufficient:
+
+    * **Adjacent** (unchanged athenaeum#2027 shape) — one of
+      :data:`BARE_RUN_ID_LABEL_PREFIXES` directly against the run, tolerating
+      only punctuation between them (``run 12345678901``, ``run
+      #12345678901``).
+    * **Gapped** (issue athenaeum#2031) — one of the narrower
+      :data:`_RUN_ID_GAP_LABEL_PREFIXES` within the last
+      :data:`_BARE_RUN_ID_LABEL_GAP_TOKENS` tokens of the SAME LINE, provided
+      no :data:`_RUN_ID_GAP_STOP_LABELS` phone label also appears in that
+      window (a closer, more specific phone label always wins — AC(b)).
+
+    Callers apply this only to a token that is a pure digit run (no ``+``,
+    parens, or internal separators) so a labeled, formatted phone number is
+    never affected.
+    """
+    if _BARE_RUN_ID_PREFIX_RE.search(preceding_text[-64:]):
+        return True
+
+    line = preceding_text.rsplit("\n", 1)[-1][-160:]
+    tokens = [tok.lower() for tok in re.findall(r"[A-Za-z0-9]+", line)]
+    if not tokens:
+        return False
+    recent = tokens[-_BARE_RUN_ID_LABEL_GAP_TOKENS:]
+    if any(tok in _RUN_ID_GAP_STOP_LABELS for tok in recent):
+        return False
+    return any(tok in _RUN_ID_GAP_LABEL_PREFIXES for tok in recent)
+
+
+#: Joiner characters that can glue a bare digit run directly onto an
+#: adjacent identifier token with no intervening whitespace — URL path
+#: separators, filename/slug joiners, and query-string joiners. Deliberately
+#: excludes ``:`` (a labeled number like ``tel:5551234567``/``phone:`` must
+#: still match — that path is handled by :func:`has_labeled_identifier_prefix`,
+#: not this exclusion) and ``,`` (list separators are already handled by the
+#: sibling exclusions in :func:`is_excluded_phone_shape`).
+_EMBEDDED_IDENTIFIER_JOINERS = "-_./=#?&"
+
+
+def is_embedded_bare_digit_run(source: str, start: int, end: int) -> bool:
+    """True when the bare digit run ``source[start:end]`` is embedded in a
+    larger identifier token rather than standing alone as a phone (issue athenaeum#2006).
+
+    Catches the false-positive class outside the reach of
+    :func:`is_excluded_phone_shape`'s length band: GitHub issue/PR comment
+    ids and Actions run ids inside URLs, filenames, or backtick code spans,
+    and third-party record ids with a dotted alphanumeric prefix —
+    ``issuecomment-1234567890``, ``notes-comment-5550001111.md``,
+    `` `run 10000000001` ``, ``board1234.1600000000000`` (examples
+    synthetic). Only applies to a BARE (separator-free) digit run — a
+    formatted number (with ``+``, parens, spaces, or internal dashes) is
+    never a bare run in the first place, so a URL-embedded formatted phone
+    and a labeled ``tel:``/``phone:`` number are unaffected.
+
+    Two independent structural signals, either sufficient on its own:
+
+    * **Attached via a joiner with a letter on the other side.** The run
+      sits directly against one of :data:`_EMBEDDED_IDENTIFIER_JOINERS` (no
+      intervening whitespace), and the token on the other side of that
+      joiner contains at least one letter. A genuine standalone phone is
+      bounded by whitespace or text edges, never glued straight onto an
+      identifier word. Requiring a LETTER — not just an alphanumeric
+      neighbor — on the other side keeps a joiner-delimited phone list
+      (``5551234567/5559876543``) intact: both sides are bare digit runs
+      with no letter, so neither trips this.
+    * **Inside an inline code span.** An odd number of backtick characters
+      precede ``start`` on the same line (a span opened and not yet
+      closed) — a bare run inside backticks is call-out/example formatting
+      (an id, a command argument), not prose carrying a phone number.
+    """
+    if not source[start:end].isdigit():
+        return False
+
+    def _is_joiner_or_alnum(ch: str) -> bool:
+        return ch.isalnum() or ch in _EMBEDDED_IDENTIFIER_JOINERS
+
+    # Preceding side: digit run sits directly against a joiner at
+    # `start - 1`. Walk left from just before that joiner, through any run
+    # of alphanumerics/joiners, to find the far edge of the adjacent token.
+    if start > 0 and source[start - 1] in _EMBEDDED_IDENTIFIER_JOINERS:
+        pos = start - 1
+        while pos > 0 and _is_joiner_or_alnum(source[pos - 1]):
+            pos -= 1
+        if any(ch.isalpha() for ch in source[pos : start - 1]):
+            return True
+
+    # Trailing side: digit run sits directly against a joiner at `end`.
+    # Walk right from just after that joiner to find the far edge.
+    if end < len(source) and source[end] in _EMBEDDED_IDENTIFIER_JOINERS:
+        n = len(source)
+        pos = end + 1
+        while pos < n and _is_joiner_or_alnum(source[pos]):
+            pos += 1
+        if any(ch.isalpha() for ch in source[end + 1 : pos]):
+            return True
+
+    # Inline code span: an odd number of backticks precede `start` on the
+    # same line means a span opened earlier on the line and has not closed.
+    line_start = source.rfind("\n", 0, start) + 1
+    if source[line_start:start].count("`") % 2 == 1:
+        return True
+
+    return False
+
+
+def _is_isbn13(candidate: str) -> bool:
+    """True when *candidate* is a bare ISBN-13 — 13 digits with a 978/979 prefix.
+
+    An ISBN-13's Bookland prefix (``978``/``979``) at exactly 13 digits is a
+    structural tell independent of any adjacent ``ISBN`` label (issue
+    athenaeum#732), so an unlabeled ISBN is retired without relying on
+    surrounding prose. A 13-digit run sits INSIDE the E.164-plausible band, so
+    :func:`_is_bare_id_fragment` does not catch it — this rule does. No genuine
+    phone is a bare 13-digit run beginning 978/979 (there is no such country
+    code), so nothing real is dropped.
+    """
+    return (
+        len(candidate) == 13 and candidate.isdigit() and candidate[:3] in ("978", "979")
+    )
+
+
+#: Epoch-millisecond timestamps in current use fall in this range — roughly
+#: 2011-01-01 (1.3e12) through 2033-05-18 (2.0e12). A bare 13-digit run in this
+#: band (`1600000000000`, issue athenaeum#2027) sits INSIDE the E.164-plausible
+#: band `_is_bare_id_fragment` checks, so that rule does not catch it; this one
+#: does, the same way :func:`_is_isbn13` catches a 13-digit Bookland prefix the
+#: length band alone misses.
+_EPOCH_MILLIS_MIN = 1_300_000_000_000
+_EPOCH_MILLIS_MAX = 2_000_000_000_000
+
+
+def _is_epoch_millis(candidate: str) -> bool:
+    """True when *candidate* is a bare 13-digit epoch-millisecond timestamp.
+
+    A dotted alphanumeric prefix (``deploy5164.1600000000000``) never reaches
+    this check in the first place: ``PHONE_RE``'s lookbehind requires a
+    non-word character immediately before the match, and the letters in
+    ``deploy5164`` are themselves word characters with no separator before the
+    digits, so the regex can only start matching at the digit run after the
+    ``.`` — the captured token is already the bare 13 digits by the time it
+    gets here (issue athenaeum#2027).
+    """
+    return (
+        len(candidate) == 13
+        and candidate.isdigit()
+        and _EPOCH_MILLIS_MIN <= int(candidate) <= _EPOCH_MILLIS_MAX
+    )
+
+
+#: One digit GROUP (not the whole token) that parses as a plausible calendar
+#: date in ``YYYYMMDD`` form — an 8-digit run whose first 4 digits are a
+#: 19xx/20xx year and whose next 2+2 digits are a valid month/day. Shared by
+#: :func:`has_date_group` to retire a hyphen-joined slug/id token
+#: (``deploy-alpha-back-709-20250101``, ``20250101-42-ab12cd34``, issue
+#: athenaeum#2027) where the DATE sits in one group of a multi-group token
+#: rather than spanning the whole token the way :func:`_looks_like_date`
+#: checks for.
+_YYYYMMDD_RE = re.compile(r"^(19|20)\d{2}(\d{2})(\d{2})$")
+
+
+def _is_yyyymmdd(group: str) -> bool:
+    m = _YYYYMMDD_RE.match(group)
+    if not m:
+        return False
+    month, day = int(m.group(2)), int(m.group(3))
+    return 1 <= month <= 12 and 1 <= day <= 31
+
+
+def _has_epoch_millis_group(candidate: str) -> bool:
+    """True when any ``-``/``.``-separated digit group of *candidate* is a
+    bare 13-digit epoch-millisecond timestamp (issue athenaeum#2027).
+
+    :func:`_is_epoch_millis` alone only catches a candidate that IS a bare
+    13-digit run end to end; a digits-only dotted prefix (``5164.1600000000000``)
+    is captured as ONE multi-group token (the ``.`` is a digit-adjacent
+    character the phone regex's class allows, and nothing blocks the match
+    from starting at the prefix digits when they are themselves preceded by
+    whitespace rather than a letter) — same false-positive this issue closes,
+    just without the letter that routes ``kromatic5164.1600000000000`` through
+    :func:`has_date_group`'s sibling slug-embedding check instead. Shares
+    :func:`has_date_group`'s gate (no ``+``/parens/whitespace) at the call
+    site, so a formatted phone is never affected.
+    """
+    groups = re.split(r"[-.]", candidate)
+    return any(_is_epoch_millis(g) for g in groups)
+
+
+def has_date_group(candidate: str) -> bool:
+    """True when any ``-``/``.``-separated digit group of *candidate* is a
+    plausible ``YYYYMMDD`` date (issue athenaeum#2027).
+
+    Catches a slug/id token where the phone regex's permissive character
+    class has captured a date GROUP alongside other digit groups —
+    ``709-20250101`` (a lane-slug suffix) or ``20250101-42`` (a
+    date-issue-hash id, captured up to but not including the hex hash a
+    letter breaks the match on) — neither of which is excluded by
+    :func:`_looks_like_date`, which only recognizes a date spanning the
+    ENTIRE candidate. Only applies to a candidate with no ``+``/parens/
+    whitespace (callers gate on that), so a genuine formatted phone
+    (``+1-555-0100``) is never affected even if one of its groups happens to
+    look like a year.
+    """
+    groups = re.split(r"[-.]", candidate)
+    return any(_is_yyyymmdd(g) for g in groups)
+
+
+def is_embedded_slug_digit_run(source: str, start: int, end: int) -> bool:
+    """True when the digit-group token ``source[start:end]`` is glued via a
+    ``-`` onto a letter-containing slug segment (issue athenaeum#2027).
+
+    Narrower than :func:`is_embedded_bare_digit_run` in two ways, so it adds
+    a new false-positive class without touching that function's existing
+    contract (its docstring promises a URL-embedded *formatted* phone is
+    unaffected, and a test asserts that):
+
+    * Only the ``-`` joiner counts here, not the full
+      :data:`_EMBEDDED_IDENTIFIER_JOINERS` set — so ``example.com/555-123-4567``
+      (joined via ``/``) is untouched.
+    * Only applies when the token itself contains no ``+``, parens, or
+      whitespace — i.e. it is a bare or hyphen/dot-grouped digit run, never a
+      formatted phone (``+1-555-0100``, ``(555) 010-0100``) — so AC(d)'s
+      labeled/parenthesized/plus-prefixed phones can never trip it.
+    * Only applies when the token ITSELF also looks like a slug/id shape —
+      carries a ``YYYYMMDD`` date group (:func:`has_date_group`) or an
+      epoch-millis group (:func:`_has_epoch_millis_group`) — never merely
+      because it sits next to a lettered segment. Without this gate a
+      genuine hyphen-formatted phone (``555-123-4567``) glued onto an
+      ordinary label (``sales-555-123-4567``) would be suppressed outright,
+      a false-NEGATIVE on real PII — the opposite failure from the one
+      athenaeum#2027 closes (caught by Seer finding 17625842 on this PR).
+
+    Catches a lane/job slug (``deploy-alpha-back-709-20250101``): the
+    captured token ``709-20250101`` sits directly against a ``-`` whose other
+    side (``...-back-``) contains letters, AND ``20250101`` is itself a
+    ``YYYYMMDD`` group.
+    """
+    token = source[start:end]
+    if any(ch in token for ch in "+() \t\n\r"):
+        return False
+    if not (has_date_group(token) or _has_epoch_millis_group(token)):
+        return False
+
+    def _segment_has_letter(seg_start: int, seg_end: int) -> bool:
+        return any(ch.isalpha() for ch in source[seg_start:seg_end])
+
+    def _is_slug_char(ch: str) -> bool:
+        return ch.isalnum() or ch in "-_"
+
+    if start > 0 and source[start - 1] == "-":
+        pos = start - 1
+        while pos > 0 and _is_slug_char(source[pos - 1]):
+            pos -= 1
+        if _segment_has_letter(pos, start - 1):
+            return True
+
+    if end < len(source) and source[end] == "-":
+        n = len(source)
+        pos = end + 1
+        while pos < n and _is_slug_char(source[pos]):
+            pos += 1
+        if _segment_has_letter(end + 1, pos):
+            return True
+
+    return False
+
+
+def normalize_phone_token(token: str) -> str:
+    """Strip a single leading ``+``/``(`` and a single trailing ``)`` from *token*.
+
+    ``PHONE_RE`` captures its optional leading ``[+(]`` delimiter **inside** the
+    capture group, so a parenthesized run like ``(2026-07-29)`` is captured as
+    ``(2026-07-29`` (issue athenaeum#683). The date/id-fragment exclusion helpers below
+    test the raw token and are defeated by that leading punctuation —
+    ``_DATE_RE`` is anchored on ``^\\d`` so the ``(`` never matches, and
+    ``_is_bare_id_fragment`` short-circuits because ``'(2026-07-29'.isdigit()``
+    is ``False``. Stripping the surrounding
+    delimiter for the exclusion *check only* (never the returned value) restores
+    the intended date/id-fragment exclusions while leaving genuine phone tokens
+    like ``(555) 010-0100`` — whose interior separators mean they are never a bare
+    run or a date — matched and returned verbatim.
+    """
+    normalized = token
+    if normalized[:1] in "+(":
+        normalized = normalized[1:]
+    if normalized[-1:] == ")":
+        normalized = normalized[:-1]
+    return normalized
+
+
+def is_decimal_number(candidate: str) -> bool:
+    """True when *candidate* is a bare decimal number (issue athenaeum#2031).
+
+    Exactly one ``.`` with an all-digit group on each side and nothing
+    else — a floating-point value (``3.14159265358979``), not a phone. The
+    existing short-run exclusion (``len(groups) >= 2 and total_digits < 10``
+    in :func:`is_excluded_phone_shape`) already catches a SHORT decimal
+    (``3.14``); it does not catch a many-decimal-place threshold whose total
+    digit count reaches double digits, which is exactly the shape this issue's
+    measurement found. No genuine phone fixture uses a bare ``.`` as its only
+    grouping separator (real ones use ``+``, parens, spaces, or ``-``), so
+    this is unconditional on digit count.
+    """
+    parts = candidate.split(".")
+    return len(parts) == 2 and all(p.isdigit() and p for p in parts)
+
+
+def is_port_range(candidate: str) -> bool:
+    """True when *candidate* is an ``NNNN-NNNN`` port range (issue athenaeum#2031).
+
+    Exactly two hyphen-separated all-digit groups, each parsing as a port
+    number below 65536 — the issue's literal shape. A SHORT port range
+    (``8000-8010``, 8 total digits) is already caught by the existing
+    ``total_digits < 10`` short-run rule; this exists for the pair of 5-digit
+    ports near the top of the range (``60000-65000``, 10 total digits) that
+    rule does not reach. Gated at the call site alongside the date/epoch
+    group checks (no ``+``/parens/whitespace) so a formatted phone is never
+    affected.
+    """
+    parts = candidate.split("-")
+    if len(parts) != 2 or not all(p.isdigit() and p for p in parts):
+        return False
+    return int(parts[0]) < 65536 and int(parts[1]) < 65536
+
+
+def is_excluded_phone_shape(token: str) -> bool:
+    """True when *token* is a provably-non-phone shape.
+
+    Shared by :func:`athenaeum.pii.find_inline_phones` (corpus-page lint) and
+    :func:`athenaeum.outbound_pii.scan_outbound_text` (egress lint) so the
+    "what is provably not a phone" rule has exactly one definition. The
+    classification is structural — it segments the capture into digit groups
+    and the separator runs between them and asks whether that structure can be
+    a phone at all — so a new separator style needs no new rule (issue athenaeum#720):
+
+    * **Line-spanning** (``\\n``/``\\r``/``\\t``) — the permissive character
+      class lets a match run across whitespace into the next line's number
+      (``2026-04-27)\\n\\n1``). A phone never wraps a line.
+    * **Unbalanced parentheses** — ``(555) 010-0100`` is a balanced area code;
+      an unmatched ``(`` or ``)`` means the match bled across a paren boundary
+      into adjacent text (``1778 (2026-08-01``, ``2026-04-27)``).
+    * **Date / year range** in any ordering or separator style
+      (:func:`_looks_like_date`) — ``02-08-2018``, ``2020--2021``.
+    * **Bare id/analytics fragment** — a separator-free run outside the
+      E.164-plausible length band (:func:`_is_bare_id_fragment`, athenaeum#500).
+    * **Bare ISBN-13** — 13 digits with a ``978``/``979`` Bookland prefix
+      (:func:`_is_isbn13`, athenaeum#732), caught structurally so an unlabeled
+      ISBN needs no adjacent ``ISBN`` prose.
+    * **Bare epoch-millisecond timestamp** — 13 digits in the current
+      epoch-ms range (:func:`_is_epoch_millis`, athenaeum#2027), caught the same
+      way as the ISBN-13 case: inside the E.164-plausible band, but a value no
+      genuine phone number would be. Gated on no ``+`` so a 13-digit
+      international number is never affected.
+    * **Hyphen/dot-joined digit group that is itself a calendar date** — a
+      slug/id token with a ``YYYYMMDD`` group (:func:`has_date_group`,
+      athenaeum#2027) such as ``709-20250101`` or ``20250101-42``. Gated on no
+      ``+``/parens/whitespace so a formatted phone is never affected.
+    * **Dot-joined digit group that is itself an epoch-millisecond
+      timestamp** — a digits-only dotted prefix (``5164.1600000000000``,
+      :func:`_has_epoch_millis_group`, athenaeum#2027) captured as one
+      multi-group token because nothing blocks the match starting at the
+      prefix digits when they sit after whitespace rather than a letter.
+      Same gate as the date-group check.
+    * **Multi-character separator run** between digit groups (``--``, ``..``) —
+      list or range punctuation, never phone grouping (``445--436--435--374``).
+    * **Four or more groups without a ``+``** — a phone has at most four digit
+      groups (country/area/prefix/line) and a real four-group run carries the
+      ``+`` a country code implies; a bare four-group run is an issue list, a
+      four-part date, or a datetime that bled past its date across a space
+      (athenaeum#732: ``410-414-416-412``, ``2018-05-06-07``, ``2026-04-23 05``).
+      A lower bound with no upper limit, so a 5-/6-group list stays closed.
+    * **More than four groups** — a list even with a ``+`` (athenaeum#720).
+    * **Short unprefixed grouped run** — a 2-3 group separator-joined sequence
+      with no ``+`` and fewer than a full national number's digits (10) is an
+      issue-number / reference list, not a phone (``256-257-280`` = 9 digits).
+      ``+1-555-0100`` (``+`` prefix) and ``917-231-6130`` (10 digits) are kept.
+    * **Bare decimal number** — a single ``.`` with an all-digit group on
+      each side (:func:`is_decimal_number`, athenaeum#2031) — a
+      floating-point threshold, never a phone.
+    * **Port range** — two hyphen-separated digit groups that both parse as
+      a port number below 65536 (:func:`is_port_range`, athenaeum#2031).
+      Same gate as the date/epoch-group checks.
+
+    None of these can be a genuine phone, so applying the rule on the egress
+    path removes false positives without dropping any real number.
+    """
+    if any(ch in token for ch in "\r\n\t"):
+        return True
+    if token.count("(") != token.count(")"):
+        return True
+
+    candidate = normalize_phone_token(token)
+    has_plus = token.startswith("+")
+    if (
+        _looks_like_date(candidate)
+        or _is_bare_id_fragment(candidate)
+        or _is_isbn13(candidate)
+        or (not has_plus and _is_epoch_millis(candidate))
+        or (not has_plus and is_decimal_number(candidate))
+        or (
+            not has_plus
+            and "(" not in candidate
+            and ")" not in candidate
+            and " " not in candidate
+            and (
+                has_date_group(candidate)
+                or _has_epoch_millis_group(candidate)
+                or is_port_range(candidate)
+            )
+        )
+    ):
+        return True
+
+    # Structural segmentation on the paren-free candidate: balanced parens wrap
+    # an area code, they are not grouping separators.
+    stripped = candidate.replace("(", "").replace(")", "")
+    pieces = re.findall(r"\d+|\D+", stripped)
+    groups = [p for p in pieces if p.isdigit()]
+    internal_seps = [
+        p
+        for i, p in enumerate(pieces)
+        if not p.isdigit()
+        and 0 < i < len(pieces) - 1
+        and pieces[i - 1].isdigit()
+        and pieces[i + 1].isdigit()
+    ]
+
+    if any(len(sep) > 1 for sep in internal_seps):
+        return True
+    total_digits = sum(len(g) for g in groups)
+    # A phone has at most four digit groups (country/area/prefix/line), and a
+    # genuine four-group run carries the international '+' a country code
+    # implies. So a run of four OR MORE groups without a '+' is a list, a
+    # four-part date, or a datetime that bled past its date across a space —
+    # never a phone (issue athenaeum#732: `410-414-416-412`, `2018-05-06-07`,
+    # `2026-04-23 05`). Expressed as a lower bound with NO upper limit, so a 5-
+    # or 6-group list cannot reopen the class (athenaeum#732 AC3). `917-231-6130`
+    # (3 groups) and `+1-555-234-5678` (has '+') are kept.
+    if len(groups) >= 4 and not has_plus:
+        return True
+    # More than four groups is a list even WITH a '+' — a phone never exceeds
+    # four groups (retains athenaeum#720's upper-count guard for the +-prefixed case).
+    if len(groups) > 4:
+        return True
+    # A short separator-joined run with no '+' and fewer than a national
+    # number's digits is a 2-3 group issue/reference list (athenaeum#720:
+    # `256-257-280` = 9 digits). `917-231-6130` (10 digits) is kept.
+    if len(groups) >= 2 and not has_plus and total_digits < 10:
+        return True
+    return False
+
+
+def is_pii_flagged(meta: dict[str, Any] | None) -> bool:
+    """True when frontmatter carries a truthy ``pii`` flag (belt-and-suspenders).
+
+    Same coercion contract as :func:`athenaeum.authority.is_pointer_stub` /
+    :func:`athenaeum.models.parse_deprecated`: a real bool or a truthy string
+    variant; missing/falsey => False. Single source of truth consulted by
+    every corpus consumer (:mod:`athenaeum.search`, :mod:`athenaeum.wiki_dedupe`)
+    so a page an operator has hand-flagged is excluded from embed/recall/merge
+    even when it has not been moved to the excluded surface.
+    """
+    if not meta:
+        return False
+    value = meta.get(PII_FLAG)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
+def find_inline_emails(text: str) -> list[str]:
+    """Return every email-shaped token found in *text*, in order, deduped."""
+    seen: list[str] = []
+    for m in EMAIL_RE.finditer(text or ""):
+        token = m.group(0)
+        if token not in seen:
+            seen.append(token)
+    return seen
+
+
+# ---------------------------------------------------------------------------
+# 5. Hard-bounce recognition + mark (issue athenaeum#765)
+# ---------------------------------------------------------------------------
+#
+# Voltaire's ``bounce.ts`` (see ``docs/design/deprecated-email-tracking.md``,
+# superseded by this issue) gates a HARD bounce on an RFC 3463 enhanced
+# delivery-status code of the PERMANENT-FAILURE class, ``5.x.x``; a ``4.x``
+# code is a transient give-up (a "potentially stale" case, e.g. a
+# live address behind a temporary Office 365 routing misconfiguration) and is
+# deliberately OUT OF SCOPE — marking a ``4.x``-diagnosed address bounced
+# would be wrong. :func:`detect_hard_bounce_fact` keys on that same ``5.x.x``
+# signal, so a ``4.x`` report (or an ambiguous one naming more than one
+# address) simply never matches and falls through to the ordinary
+# prose-classification tiers untouched — "nothing is rejected, a
+# non-conformant note just climbs a tier," the same posture every other
+# raw-intake shape in this pipeline already has.
+#
+# The mark is a VALID-TIME close (``valid_until``), reusing the EXISTING
+# claim-validity mechanism (issue athenaeum#308, :func:`athenaeum.models.valid_until_expired`)
+# rather than inventing a ``bounced``/``deprecated`` status enum — "deliverable
+# until the observed date" is exactly what that mechanism already expresses.
+# No new ledger file: the mark is upserted onto the identifier's own
+# contact-record frontmatter on the excluded contacts surface, in place —
+# idempotent (re-reporting the identical fact is a no-op), and the identifier
+# is never deleted, only ever gains fields.
+
+#: An RFC 3463 enhanced delivery-status code restricted to the ``5.x.x``
+#: permanent-failure class. Matches ``550 5.1.1 user unknown`` and bare
+#: ``5.1.1`` alike; never matches a ``4.x.x`` transient code.
+_HARD_BOUNCE_CODE_RE = re.compile(r"\b5\.\d{1,3}\.\d{1,3}\b")
+
+
+@dataclass(frozen=True)
+class HardBounceFact:
+    """A hard-bounce fact recognized in ordinary free-text raw intake.
+
+    ``identifier`` is the single email-shaped token the note names;
+    ``diagnostic`` is the verbatim line the ``5.x.x`` status code was found
+    on (falling back to the bare matched code if line-splitting somehow
+    yields nothing, which cannot happen for the input :func:`detect_hard_bounce_fact`
+    itself already required to match).
+    """
+
+    identifier: str
+    diagnostic: str
+
+
+def find_hard_bounce_code(text: str) -> str | None:
+    """Return the first ``5.x.x`` hard-failure code in *text*, or ``None``.
+
+    The public half of :data:`_HARD_BOUNCE_CODE_RE`, split out (issue athenaeum#854)
+    so a caller that needs to report *which* Tier-0 condition a candidate note
+    failed — :mod:`athenaeum.bounce_contract` — can ask this question with the
+    SAME predicate :func:`detect_hard_bounce_fact` gates on, rather than
+    re-deriving the code shape and drifting from it.
+    """
+    match = _HARD_BOUNCE_CODE_RE.search(text or "")
+    return match.group(0) if match is not None else None
+
+
+def detect_hard_bounce_fact(text: str) -> HardBounceFact | None:
+    """Recognize a hard-bounce fact in free text, or ``None`` — never guesses.
+
+    Deliberately conservative: BOTH of these must hold, or this declines so
+    the note falls through to ordinary prose classification exactly like any
+    other raw intake file (issue athenaeum#765 — "nothing is rejected"):
+
+    - exactly ONE email-shaped token (:func:`find_inline_emails`) — a note
+      naming zero or several addresses is ambiguous and left to reasoning,
+      not guessed at;
+    - a ``5.x.x`` enhanced-status-code diagnostic
+      (:data:`_HARD_BOUNCE_CODE_RE`) somewhere in the text — a ``4.x`` (or
+      no) diagnostic never matches, which is what keeps the
+      transient case out of scope by construction rather than by a separate
+      status check.
+    """
+    emails = find_inline_emails(text or "")
+    if len(emails) != 1:
+        return None
+    code = find_hard_bounce_code(text or "")
+    if code is None:
+        return None
+    diagnostic = next(
+        (line.strip() for line in (text or "").splitlines() if code in line),
+        code,
+    )
+    return HardBounceFact(identifier=emails[0], diagnostic=diagnostic)
+
+
+#: A bare base-class SMTP permanent-failure reply code (RFC 5321 §4.2.3),
+#: restricted to the 550-559 range — the shape a non-DSN-compliant MTA's
+#: reply takes when it carries no RFC 3463 enhanced ``5.x.x`` subcode at all
+#: (``550 user unknown``, ``552 mailbox full``). Deliberately narrower than
+#: "any 5xx": 550-559 is the documented permanent-failure band this contract
+#: recognizes; a code outside it is left to reasoning rather than guessed at.
+#:
+#: A BARE word-boundary match on 550-559 is not enough on its own — QA review
+#: (issue athenaeum#1341) empirically confirmed it false-positives on ordinary
+#: prose with zero SMTP/diagnostic context ("closed a $550 round", "ticket
+#: number 552", "booth 550", "invoice number 559"), which — combined with a lone nearby
+#: email address — would silently write a bogus ``bounced:`` value onto a
+#: real person's wiki page. Unlike the RFC ``5.x.x`` sibling
+#: (:data:`_HARD_BOUNCE_CODE_RE`), whose dotted-triple shape essentially never
+#: appears by coincidence in prose, a bare 3-digit number needs an explicit
+#: diagnostic-context requirement to be safe. voltaire's
+#: ``buildBounceIntakeBody`` (`src/tiers/bounce-intake.ts`) always frames the
+#: verbatim diagnostic behind a recognizable intro phrase containing the word
+#: "diagnostic" — "Delivery diagnostic, verbatim: <code> ..." — or, for a raw
+#: RFC 3464 DSN ``Diagnostic-Code`` field copied verbatim, an ``smtp;``
+#: prefix. This pattern requires one of those context markers (or "DSN
+#: status"/"SMTP reply"/"SMTP response") to appear on the same line, shortly
+#: before the code, rather than matching the bare code anywhere in the body.
+_BARE_SMTP_5XX_CODE_RE = re.compile(
+    r"""
+    (?:
+        \bsmtp;\s*
+        |
+        \b(?:diagnostic|dsn\ status|smtp\ reply|smtp\ response)\b[^\n]{0,40}?
+    )
+    \b(55[0-9])\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+#: Verified-permanent, non-RFC-3463 list-verification verdict tokens this
+#: module additionally recognizes as a hard-undeliverable signal with no
+#: enhanced status code to carry. Sourced from voltaire's own
+#: ``VERIFALIA_VERDICT_TO_RFC3463`` map
+#: (``src/tiers/bounce-bio-backfill.ts``) — the verdicts voltaire itself
+#: treats as verified, permanent, non-guessed failures and normally maps to a
+#: conforming ``5.x.x`` code before submission (which lands on
+#: :func:`detect_hard_bounce_fact`'s path instead). This tuple is a backstop
+#: for the same verdict reaching raw intake UNnormalized — a different
+#: producer, or a note predating that normalization — so it is not left with
+#: no structured home at all. Deliberately excludes ``SmtpConnectionTimeout``:
+#: voltaire's own comment marks it transient/connectivity, not a verified
+#: permanent failure, and it must keep falling through to ordinary reasoning
+#: with no bounce mark of any kind.
+VERIFIED_NON_RFC_BOUNCE_VERDICTS: tuple[str, ...] = (
+    "MailboxDoesNotExist",
+    "DomainDoesNotExist",
+    "DomainHasNullMx",
+)
+
+
+@dataclass(frozen=True)
+class BounceVerdictFact:
+    """A verified-undeliverable, non-RFC-3463 bounce verdict recognized in
+    ordinary free-text raw intake (reversal of athenaeum#852's read-only
+    stance for this narrow class — see ``librarian.tier0_bounce_verdict_mark``).
+
+    ``identifier`` is the single email-shaped token the note names;
+    ``verdict`` is the bare SMTP code or verdict token that matched;
+    ``diagnostic`` is the verbatim line it was found on (falling back to the
+    bare matched verdict if line-splitting yields nothing).
+    """
+
+    identifier: str
+    verdict: str
+    diagnostic: str
+
+
+def find_bare_smtp_5xx_code(text: str) -> str | None:
+    """Return the first bare 550-559 SMTP reply code in *text*, or ``None``.
+
+    Requires actual SMTP-diagnostic context around the code — same line as,
+    and shortly after, a recognized diagnostic-intro phrase containing
+    "diagnostic", "DSN status", "SMTP reply", or "SMTP response" — or an
+    ``smtp;`` prefix (RFC 3464 ``Diagnostic-Code`` shape) — not just a
+    word-boundary match anywhere in *text*. See :data:`_BARE_SMTP_5XX_CODE_RE`
+    for why: a bare 3-digit number in the 550-559 range appears in ordinary
+    prose ("closed a $550 round", "ticket number 552") far too often to trust
+    without it.
+
+    Matches independently of whether an RFC 3463 enhanced code is ALSO
+    present elsewhere in *text* — callers that need "non-RFC only" combine
+    this with a :func:`find_hard_bounce_code` check of their own, exactly as
+    :func:`detect_bounce_verdict_fact` does below.
+    """
+    match = _BARE_SMTP_5XX_CODE_RE.search(text or "")
+    return match.group(1) if match is not None else None
+
+
+def find_verified_bounce_verdict_token(text: str) -> str | None:
+    """Return the first :data:`VERIFIED_NON_RFC_BOUNCE_VERDICTS` token found
+    in *text* as a whole word, or ``None``.
+    """
+    body = text or ""
+    for token in VERIFIED_NON_RFC_BOUNCE_VERDICTS:
+        if re.search(rf"\b{re.escape(token)}\b", body):
+            return token
+    return None
+
+
+def detect_bounce_verdict_fact(text: str) -> BounceVerdictFact | None:
+    """Recognize a verified-undeliverable, non-RFC bounce verdict in free
+    text, or ``None`` — never guesses.
+
+    Deliberately conservative, mirroring :func:`detect_hard_bounce_fact`'s
+    shape exactly:
+
+    - exactly ONE email-shaped token — ambiguous otherwise, left to
+      reasoning;
+    - text carries NO RFC 3463 ``5.x.x`` enhanced code — that shape is
+      :func:`detect_hard_bounce_fact`'s territory exclusively (it is checked
+      here for standalone correctness, not merely relied on via dispatch
+      order — see ``librarian.tier0_bounce_verdict_mark``'s docstring); and
+    - a bare 550-559 SMTP reply code (:func:`find_bare_smtp_5xx_code`) OR a
+      :data:`VERIFIED_NON_RFC_BOUNCE_VERDICTS` token
+      (:func:`find_verified_bounce_verdict_token`) appears somewhere in the
+      text.
+
+    A ``4.x`` transient diagnostic, ``SmtpConnectionTimeout``, or any other
+    unrecognized diagnostic never matches — it is left for the reasoning
+    tiers, exactly like today.
+    """
+    emails = find_inline_emails(text or "")
+    if len(emails) != 1:
+        return None
+    if find_hard_bounce_code(text or "") is not None:
+        # Already RFC 3463-conforming — detect_hard_bounce_fact's territory.
+        return None
+    verdict = find_bare_smtp_5xx_code(text or "") or find_verified_bounce_verdict_token(
+        text or ""
+    )
+    if verdict is None:
+        return None
+    diagnostic = next(
+        (line.strip() for line in (text or "").splitlines() if verdict in line),
+        verdict,
+    )
+    return BounceVerdictFact(
+        identifier=emails[0], verdict=verdict, diagnostic=diagnostic
+    )
+
+
+def normalize_identifier(identifier: str) -> str:
+    """Casefold + strip an email identifier for COMPARISON only.
+
+    Never used to rewrite a stored value: an address is recorded exactly as
+    it was observed, and matched case-insensitively (the domain half is
+    case-insensitive per RFC 5321, and no real-world mail store this module
+    talks to treats the local part as case-sensitive either — matching
+    case-sensitively would silently mint a duplicate record for
+    ``Alex@example.org``, which is the very failure athenaeum#850 is about).
+    """
+    return (identifier or "").strip().lower()

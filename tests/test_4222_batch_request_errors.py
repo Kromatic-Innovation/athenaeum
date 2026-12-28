@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_index, batch, batch_state, librarian, stuck_ledger
+from athenaeum import _cmd_index, batch, batch_state, batch_transport, librarian, stuck_ledger
 from athenaeum.cli import main
 from athenaeum.doctor import check_batch_request_errors
 from athenaeum.storage import facade_for
@@ -421,7 +421,7 @@ def test_two_bad_files_that_come_back_alone_are_set_aside(
 
 def _faulted(results: dict[str, str]) -> set[str]:
     """The custom ids of *results* (``cid -> error type or ""``) in a fault group."""
-    batch_results = batch.BatchResults({cid: None for cid in results})
+    batch_results = batch_transport.BatchResults({cid: None for cid in results})
     batch_results.errors.update(
         {cid: (kind, "no") for cid, kind in results.items() if kind}
     )
@@ -627,8 +627,10 @@ def test_a_backoff_base_of_zero_disables_the_wait(
 
 def test_the_fault_groups_are_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-    real = batch._kind_and_file
-    monkeypatch.setattr(batch, "_kind_and_file", lambda cid: calls.append(cid) or real(cid))
+    real = batch_transport._kind_and_file
+    monkeypatch.setattr(
+        batch_transport, "_kind_and_file", lambda cid: calls.append(cid) or real(cid)
+    )
     results = {f"t3-{i}-c0": _BAD for i in range(200)}
 
     assert _faulted(results) == set(results)

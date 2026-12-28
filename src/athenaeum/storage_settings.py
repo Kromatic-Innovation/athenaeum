@@ -24,15 +24,11 @@ never imports :mod:`athenaeum.config`.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import yaml
-
 from athenaeum.config_core import (
     StorageConfigError,
-    _find_top_level_block,
     logger,
 )
 from athenaeum.env_flags import env_bool
@@ -284,7 +280,8 @@ def resolve_storage_intake_roots(
 
     Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
     means the installation has never recorded its linked folders: the first
-    ``athenaeum run`` does that once (:func:`write_storage_intake_roots`), and
+    ``athenaeum run`` does that once
+    (:func:`athenaeum.storage.intake_roots.write_storage_intake_roots`), and
     until then nothing outside is trusted. A present key, even an empty list,
     is the whole list. A malformed entry raises :class:`StorageConfigError`.
     Not seeded in ``_DEFAULTS`` (issue athenaeum#187).
@@ -321,83 +318,6 @@ def resolve_storage_intake_roots(
         out.append(("/".join(parts), os.path.normpath(expanded)))
     return out
 
-
-def write_storage_intake_roots(
-    knowledge_dir: Path, roots: Sequence[tuple[str, str]]
-) -> bool:
-    """Record *roots* (``(link, target)`` pairs) as ``storage.intake_roots``, once.
-
-    Returns ``False`` and writes nothing when ``athenaeum.yaml`` already has the
-    key: the list is recorded one time and is the operator's from then on. An
-    empty *roots* is recorded as an empty list, which is what marks the
-    installation as recorded.
-
-    The edit is surgical, like :func:`write_owner_config`: the new lines go
-    directly under an existing block-style ``storage:`` line (indented like its
-    other keys), or a new ``storage:`` block is appended at the end of the file.
-    Every other line stays byte-identical. The result is parsed before it is
-    written: unless it differs from the old configuration by exactly this key,
-    nothing is written and :class:`StorageConfigError` says to add the entries by
-    hand (a ``storage:`` section written in flow style, for example).
-    """
-    text = local.read_config(knowledge_dir) or ""
-    before = (yaml.safe_load(text) if text.strip() else None) or {}
-    if not isinstance(before, dict):
-        raise StorageConfigError(
-            "athenaeum.yaml is not a mapping; storage.intake_roots was not recorded"
-        )
-    storage_before = before.get("storage")
-    if isinstance(storage_before, dict) and "intake_roots" in storage_before:
-        return False
-    wanted = [{"link": link, "target": target} for link, target in roots]
-    lines = text.splitlines(keepends=True)
-    span = _find_top_level_block(lines, "storage")
-    by_hand = (
-        "storage.intake_roots could not be recorded in athenaeum.yaml without "
-        "rewriting other lines; add it by hand under storage:"
-    )
-    if span is None:
-        if storage_before is not None:
-            raise StorageConfigError(by_hand)
-        indent = "  "
-    else:
-        child = next(
-            (
-                line
-                for line in lines[span[0] + 1 : span[1]]
-                if line.strip() and not line.lstrip().startswith("#")
-            ),
-            None,
-        )
-        indent = "  " if child is None else child[: len(child) - len(child.lstrip())]
-        if not indent or indent.strip(" "):
-            raise StorageConfigError(by_hand)
-    rendered = yaml.safe_dump(
-        {"intake_roots": wanted}, sort_keys=False, allow_unicode=True, default_flow_style=False
-    )
-    block = "".join(indent + line for line in rendered.splitlines(keepends=True))
-    if span is None:
-        new_text = text
-        if new_text and not new_text.endswith("\n"):
-            new_text += "\n"
-        if new_text and not new_text.endswith("\n\n"):
-            new_text += "\n"
-        new_text += "storage:\n" + block
-    else:
-        new_text = "".join(lines[: span[0] + 1]) + block + "".join(lines[span[0] + 1 :])
-    expected = dict(before)
-    expected["storage"] = {
-        "intake_roots": wanted,
-        **(storage_before if isinstance(storage_before, dict) else {}),
-    }
-    try:
-        after = yaml.safe_load(new_text)
-    except yaml.YAMLError as exc:
-        raise StorageConfigError(by_hand) from exc
-    if after != expected:
-        raise StorageConfigError(by_hand)
-    local.write_config(knowledge_dir, new_text)
-    return True
 
 
 def resolve_storage_mapping(config: dict[str, Any] | None) -> dict[str, str]:

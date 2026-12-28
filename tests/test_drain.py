@@ -717,7 +717,7 @@ class TestResolveDrainWarnDays:
 
 class TestTemplateAdvertisesDrainKey:
     def test_template_documents_drain_warn_days(self) -> None:
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "#   drain_warn_days: 3" in _DEFAULT_CONFIG_CONTENT
 

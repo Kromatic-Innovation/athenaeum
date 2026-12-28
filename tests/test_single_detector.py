@@ -3,7 +3,7 @@
 
 What an email address or a phone number looks like is defined once, in the
 recogniser registry (:mod:`athenaeum.sensitivity`, built on the patterns in
-:mod:`athenaeum.pii`). Every other module asks the registry instead of
+:mod:`athenaeum.contact_patterns`). Every other module asks the registry instead of
 keeping its own pattern, so the same string cannot be a private value to one
 module and not to another.
 
@@ -11,7 +11,7 @@ Two guards:
 
 - :func:`test_no_private_contact_pattern_outside_the_registry` scans
   ``src/athenaeum`` for a regular-expression literal shaped like an address
-  or a phone number. Only ``sensitivity.py`` and ``pii.py`` may hold one. The
+  or a phone number. Only ``sensitivity.py`` and ``contact_patterns.py`` may hold one. The
   scan is a tripwire for the common case, not proof: it cannot recognise
   every way to write such a pattern.
 - :func:`test_modules_agree_on_a_shared_fixture_set` runs a committed list of
@@ -46,7 +46,7 @@ def _wiki_store(wiki: Path) -> Any:
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 
 #: The two files allowed to hold an address or number pattern.
-ALLOWED = frozenset({"sensitivity.py", "pii.py"})
+ALLOWED = frozenset({"sensitivity.py", "contact_patterns.py"})
 
 #: An email-address pattern: a repeated character class or group directly
 #: before ``@``, as in ``[A-Za-z0-9._%+-]+@`` or ``[\w.+-]+@``. A literal
@@ -115,7 +115,9 @@ def test_no_private_contact_pattern_outside_the_registry() -> None:
 
 def test_the_registry_itself_holds_the_patterns() -> None:
     """Positive control: the scan finds the definitions where they live."""
-    assert _contact_patterns_in(SRC / "pii.py"), "scan no longer sees pii.py's patterns"
+    assert _contact_patterns_in(
+        SRC / "contact_patterns.py"
+    ), "scan no longer sees contact_patterns.py's patterns"
 
 
 @pytest.mark.parametrize(
