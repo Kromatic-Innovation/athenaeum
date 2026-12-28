@@ -298,6 +298,36 @@ present.
 - `athenaeum reindex` (optionally `--full --backend vector`) rebuilds the index explicitly
   rather than relying on the incidental per-query update.
 
+## Which indexes exist, and what keeps them current
+
+Both live in the cache directory and can be deleted and rebuilt at any time.
+
+| Index | Files | Used for |
+|---|---|---|
+| FTS5 | `wiki-index.db`, `fts5-manifest.json` | Keyword matches, and the pages a query names exactly (by name or alias), which `recall` puts first. Used with every backend except `keyword`. |
+| Vector | `wiki-vectors/`, `vector-manifest.json` | Matches by meaning, with `search_backend: vector`. |
+
+With `search_backend: vector`, these refresh **both** indexes: `athenaeum reindex`, `run`,
+`ingest`, `session-end`, and the commands that change pages and then rebuild the index
+(such as `retire`, `decay-sweep` and `entity rename`). The FTS5 index is built first, because
+it takes a moment and a vector build can take minutes; a vector build that fails or is
+stopped still leaves exact names current. If the FTS5 build fails, that is logged, the
+vector build goes on, the old entries keep answering, and the next refresh tries again, with the
+FTS5 build alone when the vector index is current. `reindex --backend fts5` always builds
+the FTS5 index alone. The periodic full re-hash covers both indexes at once, when the first
+of them is due.
+
+A `session-end` never rebuilds the whole vector index (it leaves that to `run` or
+`reindex`), but it still refreshes the FTS5 index. A note saved with `remember` is added at
+once to the configured backend's own index only; the FTS5 index gets it at the next
+refresh.
+
+One process builds the FTS5 index at a time. A command waits up to 30 seconds for another
+build and then changes nothing (`athenaeum reindex` exits `75`); a tool call waits up to 5.
+
+`athenaeum doctor` warns under `exact_name_index` when the FTS5 index is missing, or is
+older than the vector index and differs from it.
+
 ## What it refuses
 
 - **An empty or all-stopword query returns no results, not an error.** FTS5 returns `[]`

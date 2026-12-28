@@ -411,7 +411,6 @@ from athenaeum.storage import (
     require_writable_path,
     reset_discard_counts,
     reset_vault_page_counts,
-    resolve_indexed_surfaces,
     resolve_locator_surfaces,
     root_arg,
     vault_page_counts,
@@ -18711,6 +18710,10 @@ def reindex(
 ) -> tuple[str, int]:
     """Rebuild the search index; return ``(backend_name, pages_indexed)``.
 
+    With the ``vector`` backend this refreshes the FTS5 index too, which ``recall``
+    uses to put exact names and aliases first (athenaeum#4418); see
+    :func:`athenaeum.search.refresh_search_indexes`.
+
     The reusable core the ``reindex`` CLI and the SessionEnd composition
     (:func:`session_end`, issue athenaeum#350) share, so both apply the *same* backend
     resolution, extra-intake roots, and index globs. ``incremental`` (default,
@@ -18726,13 +18729,8 @@ def reindex(
     locations to index as the wiki, ``None`` for the default one (athenaeum#3919). A
     path raises :class:`TypeError`.
     """
-    wiki_at, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
-    from athenaeum.config import (
-        resolve_embedding_model,
-        resolve_index_globs,
-        resolve_reindex_full_rehash_max_age_days,
-    )
-    from athenaeum.search import build_fts5_index, build_vector_index
+    _wiki_at, _wiki_root, knowledge_root = compile_wiki(store, wiki_location)
+    from athenaeum.search import refresh_search_indexes
 
     if config is None:
         config = load_config(knowledge_root)
@@ -18745,11 +18743,6 @@ def reindex(
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
     pull_read_only_surfaces(store, config)
-    indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
-    include_globs, exclude_globs = resolve_index_globs(config)
-    full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
-        knowledge_root, config
-    )
 
     # Issue athenaeum#3320: this function owns the full rebuild that
     # ``session_end`` refuses to run under its deadline. Track the attempt in
@@ -18759,63 +18752,28 @@ def reindex(
         resolved_cache, config=config, backend=backend, incremental=incremental
     ) as force_full:
         build_incremental = incremental and not force_full
-        if backend_name == "vector":
-            try:
-                pages = build_vector_index(
-                    wiki_at.store,
-                    resolved_cache,
-                    location=wiki_at.location,
-                    indexed_roots=indexed_roots,
-                    incremental=build_incremental,
-                    include_globs=include_globs,
-                    exclude_globs=exclude_globs,
-                    embedding_model=resolve_embedding_model(config),
-                    full_rehash_max_age_days=full_rehash_max_age_days,
-                    config=config,
-                )
-            except ImportError as exc:
-                # Issue athenaeum#2592: the shipped `athenaeum.yaml` comment
-                # promises "a default install without [chromadb] degrades to
-                # fts5 at query time with one logged warning, no traceback"
-                # (config.py's `_DEFAULTS["search_backend"]` docstring, same
-                # promise restated in the generated yaml's `search_backend`
-                # comment block). `VectorBackend.query` already honors that at
-                # QUERY time (search.py) -- this is the SAME promise applied to
-                # the BUILD side, so `session_end` (the only caller of this
-                # function) succeeds on a chromadb-less install instead of
-                # raising, and actually produces the fts5 index the query-time
-                # fallback needs to find something to answer from.
-                log.warning(
-                    'search_backend="vector" is configured but chromadb is not '
-                    "installed (%s); falling back to the fts5 backend for this "
-                    "reindex -- install the vector extra (pip install "
-                    "athenaeum[vector]) for semantic search.",
-                    exc,
-                )
-                backend_name = "fts5"
-                pages = build_fts5_index(
-                    wiki_at.store,
-                    resolved_cache,
-                    location=wiki_at.location,
-                    indexed_roots=indexed_roots,
-                    incremental=build_incremental,
-                    include_globs=include_globs,
-                    exclude_globs=exclude_globs,
-                    full_rehash_max_age_days=full_rehash_max_age_days,
-                    config=config,
-                )
-        else:
-            pages = build_fts5_index(
-                wiki_at.store,
-                resolved_cache,
-                location=wiki_at.location,
-                indexed_roots=indexed_roots,
-                incremental=build_incremental,
-                include_globs=include_globs,
-                exclude_globs=exclude_globs,
-                full_rehash_max_age_days=full_rehash_max_age_days,
-                config=config,
+        built = refresh_search_indexes(
+            store,
+            resolved_cache,
+            backend=backend_name,
+            config=config,
+            wiki_location=wiki_location,
+            incremental=incremental,
+            force_full=force_full,
+        )
+        if built.vector_unavailable is not None:
+            # Issue athenaeum#2592: the shipped `athenaeum.yaml` comment promises
+            # that a default install without [chromadb] degrades to fts5 with one
+            # logged warning, no traceback. `VectorBackend.query` honors that at
+            # query time; this is the same promise on the build side.
+            log.warning(
+                'search_backend="vector" is configured but chromadb is not '
+                "installed (%s); falling back to the fts5 backend for this "
+                "reindex -- install the vector extra (pip install "
+                "athenaeum[vector]) for semantic search.",
+                built.vector_unavailable,
             )
+            backend_name = built.backend
 
         # Issue athenaeum#984 (AC1 Wiring): keep the off-corpus index shard current on
         # the SAME cadence as the main corpus index, so a caller never has to
@@ -18832,7 +18790,7 @@ def reindex(
             incremental=build_incremental,
         )
 
-    return backend_name, pages
+    return backend_name, built.pages
 
 
 @contextlib.contextmanager
@@ -19162,6 +19120,15 @@ def session_end(
         )
         if full_rebuild_deferred is not None:
             gate_open = False
+            if _search.index_reuse_state(cache_dir, config=config, backend=backend)[1] == "vector":
+                # Only the vector rebuild is too slow for a session end. Outside
+                # the rebuild tracking, so the marker still stands (athenaeum#4418).
+                _search.refresh_exact_name_index(
+                    store,
+                    _resolve_cache_dir(cache_dir),
+                    config=config,
+                    wiki_location=wiki_location,
+                )
     should_reindex = gate_open and compile_ran
     if gate_open and not compile_ran:
         reindex_would_change = _search.reindex_would_change(
@@ -19174,6 +19141,16 @@ def session_end(
         # ``None`` means the diff could not be computed cheaply (no wiki dir) —
         # treat that as "nothing known to be stale" rather than reindexing blind.
         should_reindex = bool(reindex_would_change)
+        if getattr(reindex_would_change, "only_fts5", False):
+            should_reindex = False
+            built = _search.refresh_exact_name_index(
+                store,
+                _resolve_cache_dir(cache_dir),
+                config=config,
+                wiki_location=wiki_location,
+            )
+            if isinstance(built, int):
+                reindexed, reindex_pages, backend_name = True, built, "fts5"
 
     if should_reindex:
         # Issue athenaeum#370: announce the planned work BEFORE the (potentially minutes-
