@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from athenaeum import storage
+from athenaeum.audit_on_touch import audit_on_touch
 from athenaeum.comparator import VERDICT_DUPLICATE, compare_pages, page_from_path
 from athenaeum.config import (
     resolve_rejected_merge_cooldown_days,
@@ -1080,6 +1081,7 @@ def resolve_name_collisions(
         )
         write_pending_merge(
             merges_path,
+            audit=audit_on_touch,
             merge_target_name=canonical.path.stem,
             # Issue athenaeum#1170 code review: display_name carries the
             # canonical page's actual human-readable name -- the decision
@@ -1350,6 +1352,7 @@ def queue_uncompared_names(
                 rationale += f" {DROPPED_FIELDS_MARKER} {json.dumps(list(draft.dropped))}."
             write_pending_merge(
                 merges_path,
+                audit=audit_on_touch,
                 merge_target_name=found.path.stem,
                 display_name=found.name,
                 sources=sources,
