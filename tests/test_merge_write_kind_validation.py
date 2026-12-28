@@ -26,13 +26,13 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
 from athenaeum.pending_merges import (
     classify_write_kind,
     find_identity_pages,
     parse_pending_merges,
     render_block,
-    resolve_merge,
     resolve_target_page,
     write_pending_merge,
 )

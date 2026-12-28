@@ -12,7 +12,7 @@ There is no second parser. Blocks come from
 :func:`athenaeum.pending_merges.parse_pending_merges`, so provenance is read
 exactly the way every other consumer reads it:
 
-* a ``reject`` is always human. :func:`athenaeum.pending_merges.resolve_merge`
+* a ``reject`` is always human. :func:`athenaeum.merge_resolution.resolve_merge`
   ignores ``auto_applied`` on a reject (the T2 auto-finalize path never
   rejects), so ``decision == "reject"`` with ``auto_applied`` false is the
   human-rejection signature. A block retired by the staleness sweep carries
@@ -45,7 +45,7 @@ matches what is on disk -- i.e. exactly when one of the source pages has
 changed since the archive.
 
 This branch is reached for a block from ANY archive writer, not only the
-queue-hygiene sweep, because :func:`athenaeum.pending_merges._parse_block`
+queue-hygiene sweep, because :func:`athenaeum.pending_merges.parse_merge_block`
 reads ``**Retired**:`` and ``**Archived**:`` generically. Every one of those
 writers therefore stamps the digest -- they all go through
 :func:`athenaeum.pending_merges._archive_trailer`, which exists to make that

@@ -15,11 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter
-from athenaeum.pending_merges import (
-    resolve_merge,
-    write_pending_merge,
-)
+from athenaeum.pending_merges import write_pending_merge
 from athenaeum.storage import StorageFacade, facade_for
 
 
@@ -261,7 +259,7 @@ def test_resolve_merge_reject_is_idempotent(tmp_path: Path) -> None:
     _write_source(src_a, name="a")
     _write_source(src_b, name="b")
 
-    from athenaeum.pending_merges import _add_merge_rejection_declaration
+    from athenaeum.merge_resolution import _add_merge_rejection_declaration
 
     assert _add_merge_rejection_declaration(src_a, "b") is True
     assert _add_merge_rejection_declaration(src_a, "b") is False
@@ -313,7 +311,7 @@ def test_split_blocks_ignores_fenced_frontmatter_and_subheadings(
     tmp_path: Path,
 ) -> None:
     """Draft bodies with embedded ``---`` frontmatter and ``## `` headings
-    must round-trip intact — not get truncated by ``_split_blocks``
+    must round-trip intact — not get truncated by ``split_merge_blocks``
     mistaking their contents for real block/paragraph delimiters
     (issue athenaeum#289).
     """
@@ -470,9 +468,9 @@ def test_split_blocks_recovers_from_unclosed_fence_before_next_block(
     )
     merges.write_text(text, encoding="utf-8")
 
-    from athenaeum.pending_merges import _split_blocks, parse_pending_merges
+    from athenaeum.pending_merges import parse_pending_merges, split_merge_blocks
 
-    blocks = _split_blocks(text)
+    blocks = split_merge_blocks(text)
     assert len(blocks) == 2, f"expected 2 blocks, got {len(blocks)}: {blocks}"
     assert 'Merge: "malformed-a"' in blocks[0]
     assert 'Merge: "well-formed-b"' in blocks[1]
@@ -620,8 +618,8 @@ def test_resolve_merge_then_ingest_end_to_end(tmp_path: Path) -> None:
 
 def test_scan_fence_state_transitions() -> None:
     """``_scan_fence_state`` is the single source of truth for fence
-    open/close transitions, used identically by ``_split_blocks`` and
-    ``_parse_block`` (issue athenaeum#292).
+    open/close transitions, used identically by ``split_merge_blocks`` and
+    ``parse_merge_block`` (issue athenaeum#292).
     """
     from athenaeum.pending_merges import _scan_fence_state
 
@@ -644,7 +642,7 @@ def test_split_blocks_nested_fence_of_different_length_survives(
     different backtick-run length — the documented convention (athenaeum#292).
     This pins the convention's round-trip behavior post-refactor; the
     athenaeum#292 deliverable itself is the shared helper (previous test) that
-    keeps ``_split_blocks``/``_parse_block`` from re-diverging, not new
+    keeps ``split_merge_blocks``/``parse_merge_block`` from re-diverging, not new
     nesting capability — exact-length closing already tolerated a
     different-length nested fence before this refactor.
     """
@@ -728,14 +726,10 @@ def test_render_block_outer_fence_outgrows_inner_code_fence() -> None:
 
 def test_render_block_round_trips_draft_with_inner_code_fence() -> None:
     """A draft body containing a bare three-backtick fence must survive the
-    write -> _split_blocks -> _parse_block round-trip byte-for-byte, and must
+    write -> split_merge_blocks -> parse_merge_block round-trip byte-for-byte, and must
     NOT leak its ``## From`` subsections as extra blocks (issue athenaeum#394)."""
     from athenaeum.merge import synthesize_body
-    from athenaeum.pending_merges import (
-        _parse_block,
-        _split_blocks,
-        render_block,
-    )
+    from athenaeum.pending_merges import parse_merge_block, render_block, split_merge_blocks
 
     # Exactly the shape synthesize_body emits: `## From` subsections whose
     # content copies a source body that includes a bare ``` code fence.
@@ -758,12 +752,12 @@ def test_render_block_round_trips_draft_with_inner_code_fence() -> None:
     )
     text = "# Pending Merges\n\n" + block + "\n"
 
-    blocks = _split_blocks(text)
+    blocks = split_merge_blocks(text)
     assert len(blocks) == 1, f"draft leaked into extra blocks: {blocks}"
-    parsed = _parse_block(blocks[0])
+    parsed = parse_merge_block(blocks[0])
     assert parsed is not None
     assert parsed.merge_target_name == "alice"
-    # render_block rstrips / _parse_block strips trailing newlines (existing
+    # render_block rstrips / parse_merge_block strips trailing newlines (existing
     # behavior); the point here is the body content survives intact and the
     # `## From` subsections are NOT leaked out as separate blocks.
     assert parsed.draft_merged_body == draft_body.strip("\n")
@@ -777,7 +771,7 @@ def test_split_blocks_reabsorbs_leaked_from_subsections(caplog) -> None:
     content, not sprayed as bogus blocks (issue athenaeum#394)."""
     import logging
 
-    from athenaeum.pending_merges import _split_blocks, parse_pending_merges
+    from athenaeum.pending_merges import parse_pending_merges, split_merge_blocks
 
     # Old-writer output: three-backtick outer fence, three-backtick inner fence.
     legacy = (
@@ -802,7 +796,7 @@ def test_split_blocks_reabsorbs_leaked_from_subsections(caplog) -> None:
     )
 
     with caplog.at_level(logging.WARNING, logger="athenaeum.pending_merges"):
-        blocks = _split_blocks(legacy)
+        blocks = split_merge_blocks(legacy)
     first_lines = [b.splitlines()[0] for b in blocks]
     assert first_lines == ['## [2026-06-01] Merge: "alice"'], first_lines
     assert not any("malformed header" in rec.getMessage() for rec in caplog.records), [
@@ -1252,9 +1246,16 @@ class TestResolveMergeAttachAsSubpage:
 
 def _race(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mutate, *, nth: int = 1):
     """Run *mutate* just before the *nth* version-checked write to *target*."""
+    from athenaeum import merge_resolution, pending_merges
     from athenaeum.storage import ANY
 
-    real = module._write_text  # type: ignore[attr-defined]
+    # The queue records and the resolution routine each bind the one ``write_text``.
+    sites = (
+        [(pending_merges, "write_text"), (merge_resolution, "write_text")]
+        if module is pending_merges
+        else [(module, "_write_text")]
+    )
+    real = getattr(*sites[0])
     seen = {"n": 0}
 
     def racing(path: Path, text: str, *, expect=ANY):
@@ -1264,7 +1265,8 @@ def _race(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mutate,
                 mutate()
         return real(path, text, expect=expect)
 
-    monkeypatch.setattr(module, "_write_text", racing)
+    for owner, name in sites:
+        monkeypatch.setattr(owner, name, racing)
     return seen
 
 
@@ -1457,6 +1459,7 @@ def test_scrub_pending_merges_replans_when_the_queue_changed(
 def test_inbound_link_rewrite_replans_when_the_page_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import athenaeum.merge_resolution as mr
     import athenaeum.pending_merges as pm
 
     wiki = tmp_path / "wiki"
@@ -1470,7 +1473,7 @@ def test_inbound_link_rewrite_replans_when_the_page_changed(
     _race(monkeypatch, pm, page, other_writer_edits)
     details: list[dict[str, str]] = []
 
-    n = pm._rewrite_inbound_wikilinks(
+    n = mr.rewrite_inbound_wikilinks(
         _wiki_store(wiki),
         ["old-thing"],
         "canonical",
@@ -1486,6 +1489,7 @@ def test_inbound_link_rewrite_replans_when_the_page_changed(
 def test_merge_rejection_declaration_replans_when_the_page_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import athenaeum.merge_resolution as mr
     import athenaeum.pending_merges as pm
 
     wiki = tmp_path / "wiki"
@@ -1498,7 +1502,7 @@ def test_merge_rejection_declaration_replans_when_the_page_changed(
 
     _race(monkeypatch, pm, page, other_writer_edits)
 
-    assert pm._add_merge_rejection_declaration(page, "right", wiki) is True
+    assert mr._add_merge_rejection_declaration(page, "right", wiki) is True
 
     meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
     assert meta["merge_rejected_with"] == ["right"]
@@ -1557,6 +1561,7 @@ def test_fold_refuses_when_the_target_changed_before_the_body_write(
 def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import athenaeum.merge_resolution as mr
     import athenaeum.pending_merges as pm
 
     wiki, target, src_a, merges, merge_id = _fold_fixture(tmp_path)
@@ -1570,7 +1575,7 @@ def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
     # The second version-checked write to the target is the alias merge; the first
     # one to the source is its tombstone.
     _race(monkeypatch, pm, target, edit(target, "EDIT-TARGET\n"), nth=2)
-    real = pm._write_text
+    real = pm.write_text
     _race_src = {"done": False}
 
     def racing_source(path: Path, text: str, *, expect=pm.ANY):
@@ -1579,7 +1584,8 @@ def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
             edit(src_a, "EDIT-SOURCE\n")()
         return real(path, text, expect=expect)
 
-    monkeypatch.setattr(pm, "_write_text", racing_source)
+    for owner in (pm, mr):
+        monkeypatch.setattr(owner, "write_text", racing_source)
 
     result = resolve_merge(merges, merge_id, "approve", store=_wiki_store(wiki))
 

@@ -1395,7 +1395,7 @@ class TestFoldRecoverability:
 
         # Apply through the same deferred path _cmd_pending.cmd_ingest_answers
         # drives (after acquiring the CLI run lock — see
-        # pending_merges._apply_fold_into_existing's docstring, AC3).
+        # merge_resolution._apply_fold_into_existing's docstring, AC3).
         report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 1
         assert report.skipped == 0
@@ -2476,7 +2476,7 @@ class TestFailSoft:
     def test_already_resolved_merge_logged_and_skipped(
         self, wiki_root: Path, raw_root: Path
     ) -> None:
-        from athenaeum.pending_merges import resolve_merge
+        from athenaeum.merge_resolution import resolve_merge
 
         merges_path = wiki_root / "_pending_merges.md"
         mid = _write_merge(
@@ -2913,7 +2913,7 @@ class TestPreflightHelpers:
         assert code == "id_not_found"
 
     def test_preflight_merge_already_resolved(self, wiki_root: Path) -> None:
-        from athenaeum.pending_merges import resolve_merge
+        from athenaeum.merge_resolution import resolve_merge
 
         merges_path = wiki_root / "_pending_merges.md"
         mid = _write_merge(

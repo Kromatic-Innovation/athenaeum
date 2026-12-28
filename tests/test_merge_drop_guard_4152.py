@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 
 from athenaeum.decision_answers import DecisionAnswer, preflight_merge
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
     parse_pending_merges,
-    resolve_merge,
     write_pending_merge,
 )
 from tests.conftest import init_git_repo

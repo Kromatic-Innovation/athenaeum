@@ -20,7 +20,8 @@ from athenaeum.answers import parse_pending_questions, raise_pending_question, r
 from athenaeum.comparator import CompareOutcome, page_from_text
 from athenaeum.comparator_answers import apply_comparator_answer
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.merge_resolution import resolve_merge
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import RunLock
 from athenaeum.tiers import gate_create_name_classifications, tier4_escalate

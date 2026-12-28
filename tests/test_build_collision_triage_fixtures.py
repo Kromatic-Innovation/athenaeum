@@ -3,7 +3,7 @@
 
 Everything here operates on a synthetic ``tmp_path`` wiki -- never the real
 ``~/knowledge`` corpus. :func:`athenaeum.pending_merges.write_pending_merge`
-and :func:`athenaeum.pending_merges.resolve_merge` build the sidecar the
+and :func:`athenaeum.merge_resolution.resolve_merge` build the sidecar the
 same way production does, so these tests exercise the real ledger parser
 against real block syntax, not a hand-rolled fixture string.
 """
@@ -23,7 +23,8 @@ build_collision_triage_fixtures = importlib.util.module_from_spec(_spec)
 sys.modules["build_collision_triage_fixtures"] = build_collision_triage_fixtures
 _spec.loader.exec_module(build_collision_triage_fixtures)
 
-from athenaeum.pending_merges import resolve_merge, write_pending_merge  # noqa: E402
+from athenaeum.merge_resolution import resolve_merge  # noqa: E402
+from athenaeum.pending_merges import write_pending_merge  # noqa: E402
 from athenaeum.storage import StorageFacade, facade_for  # noqa: E402
 
 

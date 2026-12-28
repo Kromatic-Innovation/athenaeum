@@ -261,6 +261,7 @@ memory_discovery 6 routines
 memory_index 4 records
 merge 6 routines
 merge_drop_guard 4 records
+merge_resolution 6 routines
 merge_settings 1 settings
 merge_type_gate 2 policy
 metrics 0 foundation

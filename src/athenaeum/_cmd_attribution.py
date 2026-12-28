@@ -349,7 +349,7 @@ def _merge_proposer(
     **The draft is the fold target's current page text, VERBATIM.** The
     merge target is the OWNER's existing page, so ``write_pending_merge``
     derives ``write_kind="fold-into-existing"`` (athenaeum#748) and approval
-    runs ``pending_merges._apply_fold_into_existing``, whose step 1 writes
+    runs ``merge_resolution._apply_fold_into_existing``, whose step 1 writes
     ``draft_merged_body`` straight over that page. A ``same-entity`` verdict
     is a dedupe ruling about two person pages (design §7.1) and "a merge may
     destroy renderings, never observations" — losing the owner's content is

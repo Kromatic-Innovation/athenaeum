@@ -12,7 +12,7 @@ never a silent no-op (see "No silent no-ops" below).
 **Direct fix for two athenaeum#658 findings:**
 
 - **D2 ("`**Draft**` is a mechanical staple, not a merged body").** Approving
-  a stapled draft (the pre-existing :mod:`athenaeum.pending_merges` fold
+  a stapled draft (the pre-existing :mod:`athenaeum.merge_resolution` fold
   path) produced a page strictly worse than its sources — the draft was
   never actually synthesized, just concatenated. This module's
   ``duplicate`` branch does not repeat that mistake by going the other way
@@ -24,7 +24,7 @@ never a silent no-op (see "No silent no-ops" below).
   the fold (writing the actual merged page) is out of scope FOR THIS
   MODULE: issue athenaeum#2518 wires the apply into the answer-ingestion path
   instead (``_cmd_pending._resolve_fold_question``, reusing
-  :mod:`athenaeum.pending_merges`'s normal merge machinery end to end) —
+  :mod:`athenaeum.merge_resolution`'s normal merge machinery end to end) —
   approving the question this module queues below folds the pair
   immediately, in the same ``ingest-answers`` pass; this module's own job
   stays evidence + queue only, never a page write.
@@ -124,6 +124,7 @@ helpers (:mod:`athenaeum.verdicts`), and reuses
 :mod:`athenaeum.storage.filestore`'s atomic-write primitive and
 :mod:`athenaeum.tiers`'s existing escalation writer rather than inventing
 either. Does NOT import :mod:`athenaeum.pending_merges`,
+:mod:`athenaeum.merge_resolution`,
 :mod:`athenaeum.decisions`, or any LLM backend.
 
 **Ported resolver actions (issue athenaeum#1680).** Alongside the five-verdict
@@ -680,12 +681,12 @@ def _apply_duplicate(
         # is the part THIS module can decide on its own. Actually WRITING the
         # fold (tombstoning the source, rewriting inbound links, ledgering a
         # reversible merge-provenance record) belongs to
-        # :mod:`athenaeum.pending_merges`'s fold-into-existing path — a
+        # :mod:`athenaeum.merge_resolution`'s fold-into-existing path — a
         # concurrent sibling lane's surface for this same issue, and a module
         # this one's own docstring already states it does NOT import. That
         # module has no standalone entry point for a non-human-approved fold
         # today (only the ``PendingMerge`` human-approval flow via
-        # :func:`athenaeum.pending_merges.resolve_merge`, which requires a
+        # :func:`athenaeum.merge_resolution.resolve_merge`, which requires a
         # mandatory ``confidence``/draft body this module is banned from
         # fabricating — see the module docstring's "Queue routing"). Rather
         # than duplicate that write path's git-recoverability safety gate

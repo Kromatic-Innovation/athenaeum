@@ -74,7 +74,7 @@ def scan_fence_state(line: str, fence_len: int, *, fence_open_re: re.Pattern[str
     inner fence without closing the outer one.
 
     This is the single fence state machine used by both sidecar splitters and by
-    ``pending_merges._parse_block`` so a Draft/answer body's fence boundaries are
+    ``pending_merges.parse_merge_block`` so a Draft/answer body's fence boundaries are
     recognized the same way everywhere (athenaeum#292/#527).
     """
     stripped = line.strip()

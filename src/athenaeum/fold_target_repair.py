@@ -19,7 +19,7 @@ separately — this module never guesses at an ambiguous rewrite.
 Issue athenaeum#2545 (review follow-up): a rewritten tombstone's
 ``folded_into`` must stay in lockstep with the merge-provenance ledger's
 ``canonical_slug`` for the SAME reason the fold write path itself does
-(see ``pending_merges.resolve_merge``'s own ``canonical_slug=
+(see ``merge_resolution.resolve_merge``'s own ``canonical_slug=
 target_path.stem`` alignment) — :func:`athenaeum.unfold.find_fold_record`
 looks the ledger up by an EXACT match on that value, so patching only the
 tombstone would silently re-break the direct-unfold path this repair is

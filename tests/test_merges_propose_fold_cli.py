@@ -22,8 +22,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from athenaeum.cli import main as cli_main
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
 
@@ -544,10 +545,10 @@ def test_rejected_pair_proposable_again_once_cooldown_lapses(tmp_path: Path) -> 
     """
     from datetime import datetime, timedelta, timezone
 
+    from athenaeum.merge_resolution import resolve_merge
     from athenaeum.pending_merges import (
         ingest_resolved_merges,
         parse_pending_merges,
-        resolve_merge,
         write_pending_merge,
     )
 
