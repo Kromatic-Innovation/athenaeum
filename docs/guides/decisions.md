@@ -352,9 +352,11 @@ Only `coordinate` can be listed. Any other kind stops the run with a message.
 storing it, when all of this holds for that item at that moment:
 
 - The answer says that the pages of every pair are about different things
-  (`apart`), and every value in it keeps them apart. An answer that gives two
-  pages the same subject is never settled, because the pages could later be
-  compared as duplicates and folded.
+  (`apart`), and every value in it keeps them apart. Values that differ only in case,
+  spacing, punctuation or accents written another way count as the same, and an empty
+  value, a list or a word such as `unknown` as none. An answer that gives two pages of
+  the item the same subject is never settled, because the pages could later be compared
+  as duplicates and folded.
 - The confidence is `high`.
 - The measured agreement for this kind, class, confidence and version meets the
   bar, counted from the ledger for each item.
@@ -379,8 +381,10 @@ other researcher that is plugged in has to meet the conditions above.
 the agent `athenaeum-triage`. `ingest-answers` checks the conditions again before it
 writes. So the answer is not applied if the agreement has fallen since, a second
 answer was overturned, you took the kind off the list, a page changed, or you
-answered the item yourself. Your answer always goes first, whichever is newer. The
-item then stays open for you, and triage does not try it a second time.
+answered the item yourself. Your answer always goes first, whichever is newer, also
+when its file cannot be read. The item then stays open for you, and triage does not
+try it a second time. If an answer about several pairs has to stop half way, the pairs
+already written are taken back.
 
 **When agreement falls, it stops by itself.** So does a change of the model, the
 prompt or any other setting in the version, until the new version is measured.
@@ -401,10 +405,16 @@ athenaeum decisions challenge-coordinate <item id>
 ```
 
 Run it on the machine that applied the answer: the record of what was written can
-be read only there. It is done when the command ends with exit code 0. If anything
-is left, for example a field somebody has changed since, the command names it, ends
-with exit code 1, and the pages stay protected from automatic folds. Triage leaves
-the question about that pair to you from then on.
+be read only there. It is done when the command ends with exit code 0: nothing of the
+answer is left, and its pages may be folded automatically again. If anything is left,
+for example a field somebody has changed since, the command names it, ends with exit
+code 1, and the pages stay protected; run it again once that is settled. Before the
+answer is applied, the command cancels it.
+
+A challenge puts back every field and the text of a page, not the bytes of its
+frontmatter: comments, quotes and the layout may differ, as after any change
+athenaeum makes to a page. The answer you take back counts as a disagreement in the
+agreement figures. Triage leaves the question about that pair to you from then on.
 
 ## I want to answer a contradiction question
 
