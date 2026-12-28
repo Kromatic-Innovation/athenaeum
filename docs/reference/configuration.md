@@ -1231,6 +1231,28 @@ and a non-boolean yaml value reads as off.
 Precedence: environment variable ``ATHENAEUM_BATCH_MODE`` > yaml
 ``librarian.batch_mode`` > code default (off).
 
+### `resolve_classify_note_chars`
+
+- **YAML path:** `librarian.classify_note_chars`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `4000`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.classify_note_chars`` -- how much of a note the classifier reads.
+
+At the default a thing that is not a person, has no page yet and is first
+named after character 4,000 is not seen. A higher number
+reads further in the same request, and what a long note holds past it goes
+into the note's question. 12,000 adds about 2,000 input tokens to the
+request of a note that long; a note of up to 4,000 characters costs and gives the same
+at any setting. A number under 4,000 counts as 4,000 and one over 20,000
+as 20,000; a value that is not a whole number counts as the default. Change
+it when no classify batch is waiting to be collected: the answer is taken to
+cover what the setting says at that time.
+
+Precedence: yaml ``librarian.classify_note_chars`` > code default (``4000``).
+
 ### `resolve_cluster_threshold`
 
 - **YAML path:** `librarian.cluster_threshold`
