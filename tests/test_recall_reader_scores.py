@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``recall`` scores and orders pages from the pages the caller may read.
+
+A caller who may read every location is answered with SQLite's own ``bm25()``. A caller
+who may read some is answered with the same formula over those pages, so the answer is
+the one a store with only those pages gives.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import search
+from athenaeum.search import DegradedIndexError, FTS5Backend
+from tests.test_mcp_oauth_resource_server import _FakeIssuer
+from tests.test_tools_by_location import (
+    MAIN_READER,
+    OWNER,
+    Store,
+    _fresh_locations,  # noqa: F401 - an autouse fixture
+    _page,
+    issuer,  # noqa: F401 - a fixture
+)
+
+QUERIES = {
+    "one word": "lantern",
+    "a word most pages have": "harbor",
+    "several words": "lantern harbor tide",
+    "a prefix, which recall reads as a word": "lant* harb*",
+    "a phrase": "tide_table",
+    "a phrase of one repeated word": "tide_tide",
+    "a phrase beside its words": "tide_table table harbor",
+    "repeated words": "lantern lantern tide",
+    "another form of the word": "lanterns harbors",
+    "an accent": "café tide",
+    "no match": "zeppelin",
+    "one of two words matches": "zeppelin tide",
+    "no letters": "___ lantern",
+}
+
+
+def _main_pages(world: Store) -> None:
+    for n in range(12):
+        body = " ".join(
+            ["harbor"] * (n % 4)
+            + ["lantern"] * (n % 3)
+            + ["tide table"] * (n % 5)
+            + ["tide tide tide"] * (n % 2)
+            + ["plain words about the weather"] * (n * n)
+        )
+        extra: dict[str, Any] = {"tags": ["harbor", "café"]} if n % 3 else {}
+        if n % 4 == 0:
+            extra["aliases"] = [f"Lantern Keeper {n}", "Tide Table"]
+        _page(world.wiki, f"dddd{n:04d}", f"Harbor Person {n}", body, "person", **extra)
+
+
+def _with_side_pages(count: int) -> Any:
+    """The main pages, and *count* pages in the second location."""
+
+    def fill(world: Store) -> None:
+        _main_pages(world)
+        world.side_page.unlink()
+        for n in range(count):
+            body = "lantern tide " * (n + 1) + "zeppelin " * 30
+            _page(world.side, f"cccc{n:04d}", f"Lantern Entry {n}", body, "journal")
+
+    return fill
+
+
+@pytest.fixture
+def every_page(tmp_path: Path, issuer: _FakeIssuer) -> Store:  # noqa: F811
+    return Store(tmp_path, issuer, _with_side_pages(9))
+
+
+@pytest.mark.parametrize("metadata_only", [False, True])
+@pytest.mark.parametrize("types", [None, "person"])
+def test_scores_over_every_page_are_those_of_sqlite(
+    every_page: Store, metadata_only: bool, types: str | None
+) -> None:
+    engine, found = FTS5Backend(), 0
+    for shape, query in QUERIES.items():
+        for n in (3, 100):
+            options: dict[str, Any] = {
+                "n": n,
+                "metadata_only": metadata_only,
+                "type_filter": types,
+                "exclude": {"dddd0005-harbor-person-5.md"},
+            }
+            want = engine.query(query, every_page.cache, **options)
+            got = engine.query(query, every_page.cache, readable=lambda _: True, **options)
+            assert [hit[:2] for hit in got] == [hit[:2] for hit in want], shape
+            assert [hit[2] for hit in got] == pytest.approx(
+                [hit[2] for hit in want], abs=1e-6, rel=0
+            ), shape
+            found += len(want)
+    assert found > 50
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 3, 45])
+def test_a_reader_is_answered_as_from_a_store_of_the_pages_they_may_read(
+    tmp_path: Path,
+    issuer: _FakeIssuer,  # noqa: F811
+    hidden: int,
+) -> None:
+    both = Store(tmp_path / "both", issuer, _with_side_pages(hidden))
+    alone = Store(tmp_path / "alone", issuer, _with_side_pages(0))
+    for shape, query in QUERIES.items():
+        got = both.ask(MAIN_READER, "recall", query=query, top_k=10)
+        # The owner of a store without other pages: the scores are SQLite's.
+        want = alone.ask(OWNER, "recall", query=query, top_k=10)
+        assert got == want, shape
+    assert "(score" in both.ask(MAIN_READER, "recall", query="lantern")
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 3, 45])
+def test_the_word_list_of_a_hybrid_search_is_scored_the_same_way(
+    tmp_path: Path,
+    issuer: _FakeIssuer,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: int,
+) -> None:
+    pytest.importorskip("chromadb")
+    lists: list[Any] = []
+    fuse = search.reciprocal_rank_fusion
+
+    def recorded(primary: Any, secondary: Any, **options: Any) -> Any:
+        lists.append(secondary)
+        return fuse(primary, secondary, **options)
+
+    monkeypatch.setattr(search, "reciprocal_rank_fusion", recorded)
+    both = Store(tmp_path / "both", issuer, _with_side_pages(hidden), backend="vector")
+    alone = Store(tmp_path / "alone", issuer, _with_side_pages(0), backend="vector")
+    for query in ("lantern harbor tide", "tide_table"):
+        both.ask(MAIN_READER, "recall", query=query)
+        alone.ask(OWNER, "recall", query=query)
+        got, want = lists[-2:]
+        assert want
+        assert [hit[:2] for hit in got] == [hit[:2] for hit in want]
+        assert [hit[2] for hit in got] == pytest.approx([hit[2] for hit in want], abs=1e-6, rel=0)
+    assert len(lists) == 4
+
+
+def test_who_may_read_every_page_is_answered_by_sqlite(
+    every_page: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*_args: Any, **_options: Any) -> Any:
+        raise AssertionError("scored outside SQLite")
+
+    monkeypatch.setattr(FTS5Backend, "_query_readable", never)
+    assert "(score" in every_page.ask(OWNER, "recall", query="lantern")
+
+
+def test_without_the_numbers_to_score_with_a_reader_gets_an_error(
+    every_page: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = every_page.ask(OWNER, "recall", query="lantern")
+    with sqlite3.connect(every_page.cache / "wiki-index.db") as conn:
+        conn.execute("DELETE FROM wiki_docsize WHERE id = (SELECT max(id) FROM wiki_docsize)")
+        conn.execute("UPDATE wiki_docsize SET sz = NULL")
+    with pytest.raises(DegradedIndexError):
+        FTS5Backend().query("lantern", every_page.cache, readable=lambda _: True)
+    answer = every_page.ask(MAIN_READER, "recall", query="lantern")
+    assert "recall index unavailable" in answer
+    assert "score" not in answer
+    assert "(score" in before
