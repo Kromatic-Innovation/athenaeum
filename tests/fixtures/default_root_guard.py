@@ -223,7 +223,7 @@ def default_knowledge_root_under_lock(
 
     Takes the dotted module name(s) whose locally-imported
     ``DEFAULT_KNOWLEDGE_ROOT`` binding needs redirecting -- each ``_cmd_*.py``
-    module does its own ``from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT``,
+    module does its own ``from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT``,
     so patching ``athenaeum.config`` alone would not reach a module that
     already imported the name into its own namespace. Same pattern
     ``tests/test_push_metrics_cli.py`` already uses for a single module
