@@ -8,9 +8,9 @@ defaults, and the shared parsing helpers (``env_number``,
 ``_resolve_positive_int_knob``).
 
 Layering: settings modules (``*_settings.py``) import this module; :mod:`athenaeum.config`
-imports this module and every settings module and offers all their names
-under the old ``athenaeum.config`` address. Nothing here imports
-:mod:`athenaeum.config`, so there is no cycle (athenaeum#3335).
+imports this module too, and does not offer the names of either
+(athenaeum#3344): import a name from the module that defines it. Nothing here
+imports :mod:`athenaeum.config`, so there is no cycle (athenaeum#3335).
 
 A helper that two areas share lives here and keeps its name, underscore
 included. The logger keeps the name ``athenaeum.config`` so a record emitted

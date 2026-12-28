@@ -279,7 +279,7 @@ class TestConfigAndModelsStayPure:
 
         code = (
             "import sys, athenaeum.storage; "
-            "assert 'athenaeum.config' not in sys.modules; "
+            "assert 'athenaeum.config_core' not in sys.modules; "
             "assert 'athenaeum.storage.loading' not in sys.modules; "
             "from athenaeum.storage import load_config; "
             "assert 'athenaeum.storage.loading' in sys.modules; "

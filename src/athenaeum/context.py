@@ -122,9 +122,9 @@ DEFAULT_BUDGET_TOKENS = 1200
 #: The shipped ``search_backend`` default, duplicated here as a same-module
 #: constant (issue athenaeum#2458). Same reasoning as
 #: :data:`_FALLBACK_STOPWORDS` below and :func:`_recall_disabled`'s docstring:
-#: a ``from athenaeum.config import resolve_search_backend`` reached on EVERY
+#: a ``from athenaeum.recall_settings import resolve_search_backend`` reached on EVERY
 #: call adds real marginal cost on top of the already-paid package-root cost
-#: (``config.py`` pulls in ``yaml`` and ``athenaeum.models``), and this
+#: (its ``config_core`` import pulls in ``yaml``), and this
 #: module's wall-clock budget cannot afford it. Measured at ~15ms per call --
 #: 30% of the 50ms delta budget
 #: ``tests/test_context_core.py::test_fts5_path_wall_clock_budget`` pins,

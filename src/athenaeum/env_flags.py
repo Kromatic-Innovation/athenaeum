@@ -1,7 +1,7 @@
 """The one rule for reading an on/off value from the environment.
 
 Stdlib only, so a hook entry point or a low-tier module can use it without
-growing its import set; :mod:`athenaeum.config` re-exports :func:`env_bool`.
+growing its import set.
 """
 
 from __future__ import annotations

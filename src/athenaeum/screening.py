@@ -50,7 +50,7 @@ content itself. :func:`is_medical` is the underlying boolean predicate.
 never writes the stamped label to disk (the ``remember()`` write path does
 that) and never decides the config schema (:mod:`athenaeum.storage_settings`
 owns ``resolve_screening``, the sibling function this module's ``screening``
-dict comes from; :mod:`athenaeum.config` still offers it).
+dict comes from).
 
 **Layering:** policy (tier 2). It imports :data:`_ACCESS_RANK`,
 :data:`VALID_MEDICAL_ACTIONS` and :class:`ScreeningConfigError` from

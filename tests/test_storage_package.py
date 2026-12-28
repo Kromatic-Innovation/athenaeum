@@ -3,7 +3,8 @@
 
 ``storage.py`` moved unchanged to ``storage/routing.py``. Every name the old
 module exported must still import from ``athenaeum.storage``, and importing the
-package alone must not import ``athenaeum.config``.
+package alone must not import ``athenaeum.config`` or a settings module
+(each imports ``config_core``, so that is the name checked).
 """
 
 from __future__ import annotations
@@ -168,9 +169,9 @@ def test_importing_the_package_does_not_import_config() -> None:
     code = (
         "import sys\n"
         "import athenaeum.storage\n"
-        "assert 'athenaeum.config' not in sys.modules, 'config imported by the package'\n"
+        "assert 'athenaeum.config_core' not in sys.modules, 'config imported by the package'\n"
         "from athenaeum.storage import route_for\n"
-        "assert 'athenaeum.config' in sys.modules, 'the lazy name should load routing'\n"
+        "assert 'athenaeum.config_core' in sys.modules, 'the lazy name should load routing'\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

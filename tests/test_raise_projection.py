@@ -236,6 +236,7 @@ def test_module_imports_no_io() -> None:
             imported.update(f"{mod}.{a.name}" for a in node.names)
     for banned in ("athenaeum.store", "athenaeum.storage", "athenaeum.config", "subprocess"):
         assert banned not in imported
+    assert not [m for m in imported if m == "athenaeum.config_core" or m.endswith("_settings")]
 
 
 def test_parse_frontmatter_roundtrip_sanity() -> None:
