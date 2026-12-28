@@ -83,7 +83,7 @@ log = logging.getLogger(__name__)
 _RENAME_ATTEMPTS = 5
 
 #: Default provenance ledger filename, sibling to
-#: :data:`athenaeum.provenance.MERGE_PROVENANCE_FILENAME` but its own file —
+#: :data:`athenaeum.merge_provenance.MERGE_PROVENANCE_FILENAME` but its own file —
 #: a rename is not a merge and carries a different record shape (no
 #: ``write_kind``/``source_paths`` fold semantics; it has ``old_name``/
 #: ``new_name``/``by``/``reason`` instead).
@@ -477,7 +477,7 @@ def record_rename_provenance(
 ) -> bool:
     """Append one rename-provenance record (who, when, reason, old -> new). Best-effort.
 
-    Mirrors :func:`athenaeum.provenance.record_merge_provenance`'s
+    Mirrors :func:`athenaeum.merge_provenance.record_merge_provenance`'s
     discipline exactly: never raises on an I/O failure — a provenance write must not block a
     rename whose file-level side effects have already happened by the time
     this runs. Failures are logged and swallowed; a storage refusal propagates. Returns

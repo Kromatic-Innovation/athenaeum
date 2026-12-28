@@ -479,7 +479,7 @@ def gate_auto_memory_classes(
     :func:`escalate_category` call and prompt the entity path uses, and the
     note is then judged by the same :func:`decide`. A note a ``never`` rule
     covers is refused (never deleted: it belongs to the host tool). The refused
-    entries are shaped like :func:`athenaeum.relevance_policy.filter_relevance_never`'s,
+    entries are shaped like :func:`athenaeum.relevance_policy_file.filter_relevance_never`'s,
     so the caller ledgers them the same way.
 
     A no-op returning every file (and making no call) unless a ``never`` rule

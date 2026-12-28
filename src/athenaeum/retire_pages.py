@@ -186,7 +186,8 @@ def find_policy_protected(
     signature symmetry with :func:`apply_retirement`; the policy is read from
     ``<knowledge_root>/wiki``.
     """
-    from athenaeum.relevance_policy import load_relevance_policy, protecting_rule
+    from athenaeum.relevance_policy import protecting_rule
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     policy = load_relevance_policy(store)
     if not policy.present:

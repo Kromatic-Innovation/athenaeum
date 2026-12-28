@@ -17,7 +17,7 @@ import pytest
 
 from athenaeum.drops import iter_drops
 from athenaeum.relevance_classify import CLASS_CACHE_NAME, gate_auto_memory_classes
-from athenaeum.relevance_policy import load_relevance_policy
+from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.storage import facade_for
 from tests.store_support import run_roots
 

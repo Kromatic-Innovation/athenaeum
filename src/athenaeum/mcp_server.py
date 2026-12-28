@@ -2464,10 +2464,8 @@ def create_server(
             An invalid file returns `error`
             naming each bad rule instead.
         """
-        from athenaeum.relevance_policy import (
-            RelevancePolicyError,
-            load_relevance_policy,
-        )
+        from athenaeum.relevance_policy import RelevancePolicyError
+        from athenaeum.relevance_policy_file import load_relevance_policy
 
         try:
             return load_relevance_policy(_wiki_store_arg, location=_wiki_location).to_dict()

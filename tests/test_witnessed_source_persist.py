@@ -4,7 +4,7 @@
 A `witnessed` RECEIPT (issue athenaeum#2158) changes nothing the resolver
 sees: source precedence keys on the memory's `source:` SCALAR, not on the
 receipt ledger. These tests cover the write that closes that gap —
-`intake.persist_witnessed_source` and its wiring into
+`frontmatter_stamp.persist_witnessed_source` and its wiring into
 `transcript_receipts.write_receipts_for_files`.
 
 The four acceptance criteria exercised here:
@@ -29,11 +29,8 @@ from typing import Any
 import pytest
 
 from athenaeum.frontmatter_edit import DEFAULTED_INFERRED_SOURCE
-from athenaeum.intake import (
-    WitnessedSourceWriteNotLocked,
-    discover_auto_memory_files,
-    persist_witnessed_source,
-)
+from athenaeum.frontmatter_stamp import WitnessedSourceWriteNotLocked, persist_witnessed_source
+from athenaeum.intake import discover_auto_memory_files
 from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
@@ -148,7 +145,7 @@ def _run_intake(
 
 
 # ---------------------------------------------------------------------------
-# The seam: write_receipts_for_files -> intake.persist_witnessed_source
+# The seam: write_receipts_for_files -> frontmatter_stamp.persist_witnessed_source
 # ---------------------------------------------------------------------------
 
 
@@ -323,7 +320,7 @@ class TestIntakeSeam:
 
 
 # ---------------------------------------------------------------------------
-# intake.persist_witnessed_source — the writer's own contract
+# frontmatter_stamp.persist_witnessed_source — the writer's own contract
 # ---------------------------------------------------------------------------
 
 

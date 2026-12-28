@@ -65,6 +65,7 @@ from athenaeum.storage import (
     discarded_page_types,
     load_config,
     note_vault_page,
+    off_page_fields,
     refuse_read_only_write,
 )
 from athenaeum.store_links import admit_page_write
@@ -458,7 +459,7 @@ def _apply_tier3_results(
         validate_wiki_meta(
             rendered_meta,
             declared_types=resolve_admitted_wiki_types(_wres.store, location=_wres.location),
-            config=config,
+            off_page=off_page_fields(config),
         )
         # Write-boundary type guard (issue athenaeum#1196): a backstop BEHIND
         # validate_wiki_meta's UserWarning-only check above — a type outside

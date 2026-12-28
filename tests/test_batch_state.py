@@ -813,8 +813,8 @@ class TestDryRun:
 # wiki_root. The resolver used to prefer wiki_root by default and gate its
 # legacy-cache-dir fallback on a bare `exists()` (the athenaeum#1512 defect);
 # it now always resolves to the cache dir and actively migrates a populated
-# legacy file into it via spend._migrate_legacy_ledger, gated by
-# spend._has_migrated_content instead.
+# legacy file into it via StorageFacade.migrate_legacy_ledger, gated by
+# legacy_ledger._has_migrated_content instead.
 # ---------------------------------------------------------------------------
 
 
@@ -952,7 +952,8 @@ class TestReconcileLedgerPathMigration:
         land in the cache-dir file exactly once."""
         import threading
 
-        from athenaeum.spend import _migrate_legacy_ledger
+        from athenaeum.storage import facade_for
+        from athenaeum.storage.legacy_ledger import migrate_legacy_ledger
 
         wiki_root, cache_dir = self._roots(tmp_path)
         legacy = wiki_root / batch_state.RECONCILE_LEDGER_FILENAME
@@ -965,7 +966,7 @@ class TestReconcileLedgerPathMigration:
         def attempt() -> None:
             barrier.wait()
             try:
-                _migrate_legacy_ledger(legacy, new_path)
+                migrate_legacy_ledger(legacy, new_path, open_store=facade_for)
             except BaseException as exc:  # noqa: BLE001 - captured for the assertion below
                 errors.append(exc)
 

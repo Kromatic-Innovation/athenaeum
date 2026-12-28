@@ -561,7 +561,7 @@ wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
 wx-shared,tests/test_ledger_opens.py
-wb10-merge-dedupe,tests/test_ledger_yaml_dates_callers.py
+wb07-decisions-verdicts,tests/test_ledger_yaml_dates_callers.py
 wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
@@ -796,7 +796,7 @@ wb22-subjects-owner,tests/test_relatedness_compile_integration.py
 wa2-models,tests/test_relevance_always_report.py
 wb18-relevance-rules,tests/test_relevance_classify.py
 wb18-relevance-rules,tests/test_relevance_explicit_remember.py
-wl1-wl3-librarian,tests/test_relevance_gate.py
+wb18-relevance-rules,tests/test_relevance_gate.py
 wb18-relevance-rules,tests/test_relevance_hint_2654.py
 wb05-mcp-memory,tests/test_relevance_index_exclusion.py
 wb18-relevance-rules,tests/test_relevance_policy.py
@@ -1027,7 +1027,7 @@ wx-shared,tests/test_witness_public_api_only.py
 wb20-raise-witness,tests/test_witness_readout.py
 wx-shared,tests/test_witness_upgrade.py
 wx-shared,tests/test_witness_upgrade_ci_wiring.py
-wb20-raise-witness,tests/test_witnessed_source_persist.py
+wb14-intake,tests/test_witnessed_source_persist.py
 wx-shared,tests/test_write_build_sha.py
 wx-shared,tests/test_write_raw_intake.py
 wb06-answers,tests/test_writeback_members_involved.py

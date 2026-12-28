@@ -6,14 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.provenance import (
+from athenaeum.merge_provenance import (
     MERGE_PROVENANCE_VERSION,
-    SourceRef,
     build_merge_provenance_record,
-    parse_per_value_field_sources,
-    parse_source,
     read_merge_provenance,
     record_merge_provenance,
+)
+from athenaeum.provenance import (
+    SourceRef,
+    parse_per_value_field_sources,
+    parse_source,
     resolve_remember_extras,
     resolve_remember_sources,
     validate_field_sources,
