@@ -17394,7 +17394,7 @@ def reindex(
     path raises :class:`TypeError`.
     """
     _wiki_at, _wiki_root, knowledge_root = compile_wiki(store, wiki_location)
-    from athenaeum.search import refresh_search_indexes
+    from athenaeum.search import build_fts5_index, build_vector_index, refresh_search_indexes
 
     if config is None:
         config = load_config(knowledge_root)
@@ -17451,6 +17451,8 @@ def reindex(
             config,
             store,
             resolved_cache,
+            build_fts5_index=build_fts5_index,
+            build_vector_index=build_vector_index,
             incremental=build_incremental,
         )
 

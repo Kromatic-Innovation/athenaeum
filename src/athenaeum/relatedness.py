@@ -36,7 +36,7 @@ zero edges between them) before this module was written:
    to each other as well. Their remaining tags (``engagement-transfer``,
    ``framework``, ``staffing``) are singletons and overlap nothing.
 3. **MiniLM embedding neighbourhood** (the rung athenaeum#1576 named next).
-   Measured with ``athenaeum.search.embed_texts`` over the same text fields
+   Measured with ``athenaeum.embedding.embed_texts`` over the same text fields
    this module uses. It reaches full recall at k>=3 but drags two spurious
    edges in with it (``model-handover-ladder -> ops-escalation-path`` at
    cosine 0.488, ABOVE its 0.481 to the correct target, and

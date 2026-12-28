@@ -639,8 +639,16 @@ def _rebuild_off_corpus_index_if_live(
     if as_of is not None:
         return
     from athenaeum import off_corpus
+    from athenaeum.search import build_fts5_index, build_vector_index
 
-    off_corpus.build_off_corpus_index(config, store, cache_dir, incremental=incremental)
+    off_corpus.build_off_corpus_index(
+        config,
+        store,
+        cache_dir,
+        build_fts5_index=build_fts5_index,
+        build_vector_index=build_vector_index,
+        incremental=incremental,
+    )
 
 
 def cmd_rebuild_index(args: argparse.Namespace) -> int:

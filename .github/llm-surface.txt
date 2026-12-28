@@ -305,9 +305,9 @@ src/athenaeum/search.py::_DEFAULT_RRF_K
 # the hybrid candidate count
 src/athenaeum/search.py::_DEFAULT_HYBRID_K
 # the HNSW search width — exactly the knob athenaeum#2036 changed under a free-text exemption
-src/athenaeum/search.py::_get_ef
+src/athenaeum/embedding.py::_get_ef
 # the embedding call itself
-src/athenaeum/search.py::embed_texts
+src/athenaeum/embedding.py::embed_texts
 # keyword scoring
 src/athenaeum/search.py::score_keyword_page
 # how a query is tokenized before scoring

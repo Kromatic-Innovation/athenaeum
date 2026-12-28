@@ -623,6 +623,7 @@ def test_no_explicit_undo_call_outside_storage_except_the_declared_ones() -> Non
 def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) -> None:
     """An off-corpus record is erased, not archived: no undo copy outlives the erasure."""
     from athenaeum import off_corpus
+    from athenaeum.search import build_fts5_index, build_vector_index
 
     off_dir = tmp_path / "off-corpus-store"
     off_dir.mkdir()
@@ -661,7 +662,13 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
     (off_dir / "earlier-name.md").unlink()
     assert len(_entries(cache)) == 2
     assert off_corpus.erase_off_corpus_record(
-        config, store, cache, "claim.md", store=store if through_store else None
+        config,
+        store,
+        cache,
+        "claim.md",
+        build_fts5_index=build_fts5_index,
+        build_vector_index=build_vector_index,
+        store=store if through_store else None,
     )
     assert not (off_dir / "claim.md").exists()
     assert _entries(cache) == []

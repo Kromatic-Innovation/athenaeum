@@ -17,7 +17,7 @@ them, using:
 1. **Candidate generation** — embedding similarity over normalized names
    (:func:`normalize_name` strips emoji/symbols and casefolds). The embedder
    is injectable (``embedder``) and defaults to
-   :func:`athenaeum.search.embed_texts`, which itself degrades gracefully
+   :func:`athenaeum.embedding.embed_texts`, which itself degrades gracefully
    (returns ``None``) when chromadb is unavailable.
 2. **Confirmation** — an injectable ``confirm`` callable checks the top-k
    embedding candidates. This module has NO knowledge of LLMs, prompts, or
@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence, Union
 
 from athenaeum.config import resolve_name_similarity_threshold
-from athenaeum.search import embed_texts
+from athenaeum.embedding import embed_texts
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ ConfirmFn = Callable[[SubjectPage, Sequence[tuple[SubjectPage, float]]], Resolut
 
 #: An embedder takes a list of texts and returns one vector per text, or
 #: ``None`` when embedding is unavailable — the same contract as
-#: :func:`athenaeum.search.embed_texts`.
+#: :func:`athenaeum.embedding.embed_texts`.
 EmbedFn = Callable[[list[str]], "list[list[float]] | None"]
 
 #: How many top-scoring embedding candidates are handed to the confirmer.
