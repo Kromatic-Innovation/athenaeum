@@ -202,12 +202,12 @@ class TestBothTransports:
     def test_both_transports_use_the_decision_helper(self) -> None:
         import inspect
 
-        from athenaeum import batch, librarian
+        from athenaeum import batch, compile_file, librarian
 
-        for mod in (batch, librarian):
-            src = inspect.getsource(mod)
-            assert "destination_for_new_entity(" in src, mod.__name__
-            assert "page_write_root_for_class(" not in src, mod.__name__
+        for mod in (batch, compile_file):
+            assert "destination_for_new_entity(" in inspect.getsource(mod), mod.__name__
+        for mod in (batch, compile_file, librarian):
+            assert "page_write_root_for_class(" not in inspect.getsource(mod), mod.__name__
 
     def test_sync_transport_pages_land_where_the_mapping_says(
         self, tmp_path: Path, content_reader,
