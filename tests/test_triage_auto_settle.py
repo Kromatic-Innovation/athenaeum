@@ -194,7 +194,7 @@ def test_it_is_off_by_default_and_a_run_is_then_what_it_was(
 
 
 @pytest.mark.parametrize(
-    "value", ["coordinate", ["merge"], ["question-fold"], ["audit"], ["Coordinate"], [1], {}, True]
+    "value", ["coordinate", ["question-fold"], ["audit"], ["Coordinate"], [1], {}, True]
 )
 def test_only_a_kind_with_a_reversible_answer_can_be_listed(value: Any) -> None:
     with pytest.raises(ValueError, match=r"triage\.auto_settle"):
@@ -204,13 +204,13 @@ def test_only_a_kind_with_a_reversible_answer_can_be_listed(value: Any) -> None:
 def test_an_unusable_list_stops_the_run(
     root: Path, live: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    configure(root, "triage:\n  auto_settle: [merge]\n")
+    configure(root, "triage:\n  auto_settle: [question-fold]\n")
     assert cli.main(["triage", "run", "--path", str(root)]) == 1
-    assert "'merge' cannot be settled without a person" in capsys.readouterr().err
+    assert "'question-fold' cannot be settled without a person" in capsys.readouterr().err
 
 
-def test_the_table_holds_no_merge_fold_free_text_or_audit() -> None:
-    assert set(REVERSIBLE_ANSWERS) == {("coordinate", "apart")}
+def test_the_table_holds_no_fold_question_free_text_or_audit() -> None:
+    assert set(REVERSIBLE_ANSWERS) == {("coordinate", "apart"), ("merge", "approve")}
     assert {kind for kind, _ in REVERSIBLE_ANSWERS} == set(TRIAGE_SETTLEABLE_KINDS)
     assert set(TRIAGE_SETTLEABLE_KINDS) <= set(KINDS)
 
@@ -1400,16 +1400,13 @@ def challenge(root: Path, decision_id: str) -> int:
     return cli.main(["decisions", "challenge-coordinate", decision_id, "--path", str(root)])
 
 
-@pytest.mark.parametrize("entry", sorted(REVERSIBLE_ANSWERS))
-def test_every_entry_of_the_table_can_be_taken_back(
-    root: Path,
-    live: Any,
-    client: FakeClient,
-    pages: list[Path],
-    entry: tuple[str, str],
+def test_a_coordinate_answer_can_be_taken_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
 ) -> None:
-    assert entry == ("coordinate", "apart"), "write the test of a new entry here"
-    assert REVERSIBLE_ANSWERS[entry] == "athenaeum decisions challenge-coordinate"
+    """The merge has its own such test, in ``test_triage_merge_settle.py``. An entry of the
+    table without one is not allowed."""
+    command = "athenaeum decisions challenge-coordinate"
+    assert REVERSIBLE_ANSWERS[("coordinate", "apart")] == command
     everything = sorted((root / "wiki").glob("[!_]*.md"))
     before = contents(everything)
     decision_id = settled(root, live, client)

@@ -12,6 +12,8 @@ ledgers as they are at that moment; nothing here is kept between two items.
   value in it keeps the pages apart.
 - :func:`pages_as_judged`: the pages still read as they did when they were judged.
 
+Whether a merge may be approved is for :func:`athenaeum.triage_merge_safety.settle_refusal`.
+
 Each returns ``""``, or a short code that says why the answer is not given. Doubt is a
 reason: an error in one of these checks must be taken as a refusal by the caller.
 
@@ -37,7 +39,7 @@ from athenaeum.dimensions import (
 )
 from athenaeum.merge_resolution import write_coordinate
 from athenaeum.triage_agreement import Agreement, agreement, read_evidence
-from athenaeum.triage_kinds import REVERSIBLE_ANSWERS
+from athenaeum.triage_kinds import KIND_MERGE, REVERSIBLE_ANSWERS
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, content_hash
 from athenaeum.triage_settings import resolve_triage_auto_settle
 
@@ -58,6 +60,10 @@ REPLACES = "would_replace_a_value"
 NO_UID = "page_without_a_uid"
 PRIVATE_PAGE = "page_marked_as_personal_data"
 PAGE_CHANGED = "page_changed_since_it_was_judged"
+NOT_SMALL = "merge_not_small_and_safe"
+HELD = "page_held_by_another_settled_answer"
+CONTACT_RECORD = "page_with_a_contact_record"
+UNFOLDED_BEFORE = "merge_of_these_pages_taken_back_before"
 
 #: Words that stand where a value is missing.
 _SAYS_NOTHING = frozenset({"unknown", "undeterminable", "none", "null", "na", "tbd"})
@@ -100,6 +106,7 @@ def standing(
         answer_class=answer_class,
         confidence=confidence,
         config=config,
+        small_and_safe=kind == KIND_MERGE,  # no other merge is approved (athenaeum#4362)
     )
     if triage_confirmed_wrong_threshold_breached(store):
         return WRONG_REVIEW, found
@@ -200,9 +207,12 @@ def has_written(
 
 __all__ = [
     "BAR_NOT_MET",
+    "CONTACT_RECORD",
+    "HELD",
     "NOT_HIGH",
     "NOT_LISTED",
     "NOT_REVERSIBLE",
+    "NOT_SMALL",
     "NOT_THE_READER",
     "NO_UID",
     "ONE_SIDED",
@@ -212,6 +222,7 @@ __all__ = [
     "REPEATS_A_PAIR",
     "REPLACES",
     "SAME_VALUE",
+    "UNFOLDED_BEFORE",
     "WRONG_REVIEW",
     "has_written",
     "not_eligible",
