@@ -1399,7 +1399,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         log.debug("status: writer notices skipped (%s): %s", type(exc).__name__, exc)
 
     from athenaeum.config import resolve_lock_warn_stale_after
-    from athenaeum.storage.runlock import stale_holder
+    from athenaeum.storage import stale_holder
 
     stuck_lock = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
 

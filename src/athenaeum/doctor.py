@@ -1618,7 +1618,7 @@ def check_run_lock(knowledge_dir: Path, config: dict | None) -> CheckResult:
     until a person acts. The age is ``librarian.lock_warn_stale_after``.
     """
     from athenaeum.config import resolve_lock_warn_stale_after
-    from athenaeum.storage.runlock import stale_holder
+    from athenaeum.storage import stale_holder
 
     stale = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
     if stale is None:
