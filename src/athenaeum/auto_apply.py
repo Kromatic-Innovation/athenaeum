@@ -114,6 +114,7 @@ from athenaeum.merge_resolution import resolve_merge, same_file
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import parse_pending_merges, resolve_target_page, write_pending_merge
 from athenaeum.prior_rulings import rejection_still_binds
+from athenaeum.triage_settled import ERROR_HELD, held_by
 from athenaeum.verdict_effects import (
     EffectResult,
     _canonical_side,
@@ -312,6 +313,9 @@ def enact_verdict_effect(
     target = resolve_target_page(canonical_path.stem, store, location=location)
     if target is None or not same_file(target, canonical_path):
         return _not_applied("fold_target_mismatch")
+
+    if held_by([path_a, path_b]):  # athenaeum#4361
+        return _not_applied(ERROR_HELD)
 
     merges_path = wiki_path / "_pending_merges.md"
     sources = [str(path_a), str(path_b)]

@@ -611,8 +611,12 @@ def record_audit_review(
     note: str = "",
     ledger_path: Path | None = None,
     location: str | None = None,
+    names_nobody: bool = False,
 ) -> dict[str, Any]:
     """Record a human's review of an audit item (confirm or overturn).
+
+    *names_nobody* says that the review came through a tool and names no person. It
+    counts as before, but does not release a page that triage settled (athenaeum#4361).
 
     Looks up the sampled audit item by ``audit_id``. For an agent-triage item
     ``human_verdict`` is ``confirm`` or ``overturn`` (athenaeum#4358), and
@@ -679,6 +683,8 @@ def record_audit_review(
         "overturned_applied": overturned and applied,
         "note": note,
     }
+    if names_nobody:
+        record["names_nobody"] = True
     if audit.get("question_class") is not None:
         # Issue athenaeum#2219: carried through from the sampled audit record
         # so calibration_summary's per-class attribution breakdown can bucket

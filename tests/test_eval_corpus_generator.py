@@ -10,6 +10,7 @@ rank is not a weaker result, it is a meaningless one.
 from __future__ import annotations
 
 import ast
+import functools
 import itertools
 import os
 import subprocess
@@ -23,6 +24,7 @@ from unittest import mock
 import pytest
 
 import tests.evals.corpus as corpus_module
+from athenaeum import search
 from tests.evals.corpus import (
     CONDITION_2_ENROLLED,
     GENERATOR_VERSION,
@@ -1952,7 +1954,39 @@ def test_size_and_confusability_are_independent_axes() -> None:
     )
 
 
-def test_distractors_actually_reach_the_top_k() -> None:
+def _read_pages_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the keyword backend read and parse each page once instead of once per probe.
+
+    It scans every page on every query, and nothing writes to the corpus between two
+    probes. Which pages are scanned, and how each is scored and ranked, is unchanged.
+    """
+    real_view, real_parse = search.dir_view, functools.cache(search.parse_frontmatter)
+
+    class Pages:
+        def __init__(self, pages: Any) -> None:
+            self._pages = pages
+            self.read = functools.cache(pages.read)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._pages, name)
+
+    class View:
+        def __init__(self, view: Any) -> None:
+            self._view = view
+            self.pages = Pages(view.pages)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._view, name)
+
+    def parse(text: str) -> tuple[dict[str, Any], str]:
+        meta, body = real_parse(text)
+        return dict(meta), body
+
+    monkeypatch.setattr(search, "dir_view", functools.cache(lambda d: View(real_view(d))))
+    monkeypatch.setattr(search, "parse_frontmatter", parse)
+
+
+def test_distractors_actually_reach_the_top_k(monkeypatch: pytest.MonkeyPatch) -> None:
     """The confusability axis must move something. This is the load-bearing one.
 
     Vocabulary overlap is NOT the property that matters -- the first version of
@@ -1972,6 +2006,7 @@ def test_distractors_actually_reach_the_top_k() -> None:
     corpus = build_corpus(scale="medium_verydense")
     root = Path(tempfile.mkdtemp())
     corpus.materialize(root)
+    _read_pages_once(monkeypatch)
     tier_of = {page.uid: page.tier for page in corpus.pages}
 
     slots = distractor_slots = 0

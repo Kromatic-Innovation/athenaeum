@@ -2,8 +2,8 @@
 _cmd_audit
 _cmd_doctor
 _cmd_quiesce
+access.audit_log
 audit
-audit_log
 audit_queue
 doctor
 quiesce

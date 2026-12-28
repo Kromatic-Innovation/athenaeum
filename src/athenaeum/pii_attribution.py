@@ -4324,6 +4324,7 @@ def review_sampled_audit(
     location: str | None = None,
     reviewed_by: str = "",
     answer_file: str = "",
+    names_nobody: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Record a review of any sampled audit item, re-filing where the tier needs it.
 
@@ -4359,6 +4360,7 @@ def review_sampled_audit(
             audit_id=audit_id,
             human_verdict=human_verdict,
             note=note,
+            names_nobody=names_nobody,
         )
 
     attribution = audit is not None and audit.get("tier") == ATTRIBUTION_TIER_NAME

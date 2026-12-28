@@ -45,6 +45,7 @@ from athenaeum.storage import local
 from athenaeum.store_ids import STORE_ID_ALPHABET, STORE_ID_LEN, is_store_id
 
 __all__ = [
+    "RIGHTS",
     "DECLARATION_RELPATH",
     "StoreDeclaration",
     "StoreDeclarationInvalid",

@@ -115,6 +115,7 @@ from athenaeum.transcript_receipts import (
     classify_for_correct_gate,
     member_claim_and_origin,
 )
+from athenaeum.triage_settled import HELD_MESSAGE, held_by
 from athenaeum.trust_graph import UNKNOWN_EVIDENCE_KIND, SourceTrustEdge
 
 if TYPE_CHECKING:
@@ -2902,8 +2903,13 @@ def _transcript_authorizes_correct(
 def enact_resolution(
     proposal: ResolutionProposal,
     member_paths: list[Path] | list[str] | None,
+    *,
+    by_person: bool = False,
 ) -> Path | None:
     """Enact the side-effect an enacting verdict promises.
+
+    Unless *by_person* says that a person gave the verdict, nothing is enacted on
+    a page held by an answer that triage settled without one (athenaeum#4361).
 
     Two flavors (see the module section comment above for the full
     contract):
@@ -2954,6 +2960,11 @@ def enact_resolution(
     action = getattr(proposal, "action", None)
     if not isinstance(action, str):
         return None
+
+    if action in ENACTING_ACTIONS and not by_person and member_paths:
+        if held := held_by(Path(p) for p in member_paths):  # athenaeum#4361
+            log.warning("resolutions: %s not enacted: %s (%s)", action, HELD_MESSAGE, held)
+            return None
 
     # --- Non-destructive marking branch (athenaeum#191) ---
     if action in _ENACT_KEEP_WINNER_LOSER:

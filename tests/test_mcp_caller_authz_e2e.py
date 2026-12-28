@@ -18,9 +18,9 @@ import pytest
 import yaml
 
 from athenaeum.access.providers import request as ip
+from athenaeum.access.serve_auth import verified_asserter
 from athenaeum.models import asserter_identity_key
 from athenaeum.request_context import Caller, acting_as, current_caller
-from athenaeum.serve_auth import verified_asserter
 from athenaeum.storage import facade_for, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import Key

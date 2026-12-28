@@ -141,8 +141,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
     One row past the head record is exit 0: the next append seals it. With
     ``--archived`` the archived segments are checked as well.
     """
-    from athenaeum.access import UNSEALED_CAUTION, verify_chain
-    from athenaeum.access.audit import TORN
+    from athenaeum.access import TORN, UNSEALED_CAUTION, verify_chain
 
     try:
         result = verify_chain(args.chain, cache_dir=args.cache_dir, expect_head=args.expect_head)
