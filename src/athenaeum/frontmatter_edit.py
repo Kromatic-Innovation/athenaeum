@@ -59,7 +59,7 @@ __all__ = [
 
 #: The wiki-level ``source`` scalar :func:`athenaeum.mcp_server.remember`
 #: stamps when a caller supplies no ``sources``. KEEP BYTE-IDENTICAL to
-#: ``mcp_server._DEFAULT_INFERRED_SOURCE``: both ``repair --backfill-sources``
+#: ``remember.DEFAULT_INFERRED_SOURCE``: both ``repair --backfill-sources``
 #: (issue athenaeum#328, via its ``repair._DEFAULTED_INFERRED_SOURCE`` alias)
 #: and the witnessed rewrite (issue athenaeum#2159) select candidates by
 #: matching it EXACTLY — a caller-declared source is never second-guessed.

@@ -64,7 +64,7 @@ def _recall(store: Any, knowledge: Path, cache: Path, backend: str) -> str:
 
 
 def _seed(tmp_path: Path, backend: str) -> tuple[Any, Path, Path, Path]:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     knowledge = tmp_path / "knowledge"
     init_knowledge_dir(knowledge)

@@ -441,7 +441,7 @@ class TestSessionEndUnderClaudeCliEndToEnd:
     ) -> None:
         from athenaeum import transcript_verify
         from athenaeum.librarian import session_end
-        from athenaeum.mcp_server import remember_write
+        from athenaeum.remember import remember_write
 
         _pin_claude_cli_no_key(monkeypatch)
         root = _seed_knowledge_root(tmp_path)
@@ -512,8 +512,9 @@ class TestMissingCredentialCounterExample:
         `[uncompiled]`), never a silent empty result."""
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.init import init_knowledge_dir
-        from athenaeum.mcp_server import _refresh_extra_root_index, remember_write
+        from athenaeum.mcp_server import _refresh_extra_root_index
         from athenaeum.recall_service import recall_search
+        from athenaeum.remember import remember_write
 
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod

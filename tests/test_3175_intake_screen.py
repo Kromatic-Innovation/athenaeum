@@ -13,8 +13,8 @@ import pytest
 
 from athenaeum import sensitivity
 from athenaeum.init import init_knowledge_dir
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import parse_frontmatter
+from athenaeum.remember import remember_write
 from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
     discard_counts,

@@ -3,7 +3,7 @@
 
 The other half of athenaeum#904's decay-bucket slice: intake/`remember()`/shape-rules
 can tag a page ``bucket: daily`` and suggest a ``valid_until`` (`athenaeum.models`,
-`athenaeum.mcp_server.remember_write`, `athenaeum.rules`); recall's currency
+`athenaeum.remember.remember_write`, `athenaeum.rules`); recall's currency
 ranking (`athenaeum.recall_service._is_deprioritized_for_currency`) deprioritizes
 an EXPIRED one so it stops competing with current facts. This module is the
 THIRD leg: a periodic, **fully deterministic, zero-LLM-call** sweep that

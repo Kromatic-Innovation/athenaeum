@@ -1387,8 +1387,8 @@ updated: '2026-10-01'
 
 # Shaped like a real `remember` write with `sources` omitted: `source`,
 # `model` and `originSessionId` are exactly the keys
-# `mcp_server.remember_write` stamps in that case (the wiki-level
-# `_DEFAULT_INFERRED_SOURCE` default plus `_default_inferred_extras`), not a
+# `remember.remember_write` stamps in that case (the wiki-level
+# `DEFAULT_INFERRED_SOURCE` default plus `_default_inferred_extras`), not a
 # guessed set.
 KITCHEN_RAW = f"""\
 ---

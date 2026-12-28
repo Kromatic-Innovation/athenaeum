@@ -1372,7 +1372,7 @@ def coerce_bucket(value: object) -> str:
     boundary function, not a fail-open reader (issue athenaeum#904).
 
     Every write-time entry point that lets a caller declare a bucket
-    (``mcp_server.remember_write``, a shape-rule-emitted correction record in
+    (``remember.remember_write``, a shape-rule-emitted correction record in
     ``corrections.process_correction_record``) calls this so an invalid value
     is rejected right there rather than silently persisted. ``None`` / ``""``
     (unset) returns ``""`` — unset is a valid, ordinary state that must behave

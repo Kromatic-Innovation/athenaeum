@@ -358,7 +358,7 @@ def test_the_class_route_lookup_refuses_every_shape(shape: str) -> None:
 
 def test_remember_refuses_an_untyped_conflict_and_writes_nothing(tmp_path: Path) -> None:
     from athenaeum.init import init_knowledge_dir
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     kb = init_knowledge_dir(tmp_path / "kb")
     cfg = {

@@ -13,8 +13,9 @@ import pytest
 
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.init import init_knowledge_dir
-from athenaeum.mcp_server import _refresh_extra_root_index, remember_write
+from athenaeum.mcp_server import _refresh_extra_root_index
 from athenaeum.recall_service import recall_search
+from athenaeum.remember import remember_write
 from athenaeum.storage import facade_for
 
 POLICY = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"

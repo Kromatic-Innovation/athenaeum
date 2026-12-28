@@ -1199,8 +1199,8 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
       3. create_server   — verifies FastMCP is importable and the server
                            factory returns a configured instance
     """
-    from athenaeum.mcp_server import remember_write
     from athenaeum.recall_service import recall_search
+    from athenaeum.remember import remember_write
 
     scratch = local.temp(prefix="athenaeum-test-mcp-", keep=args.keep)
     tmp_root = scratch.path

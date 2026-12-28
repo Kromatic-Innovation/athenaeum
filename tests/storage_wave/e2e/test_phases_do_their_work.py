@@ -93,7 +93,7 @@ def _run(store: Any, tmp_path: Path, **options: Any) -> int:
 
 
 def test_intake_stores_what_remember_was_given(store: Any) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     remember_write(store, "Riley prefers terse status updates.", "session-1")
     assert any(b"Riley prefers terse" in store.raw.read(name) for name in _raws(store))
