@@ -212,7 +212,7 @@ def page_id_for_path(path: Path, *, root: Path | None = None) -> str:
 
     Slugs are the durable identity handle this repo already keys aliases,
     wikilinks, and fold targets on (see
-    :func:`athenaeum.pending_merges._source_slugs`) — reused here rather
+    :func:`athenaeum.merge_resolution._source_slugs`) — reused here rather
     than inventing a second id space.
 
     **Corpus-wide uniqueness (issue athenaeum#1484).** With *root* omitted

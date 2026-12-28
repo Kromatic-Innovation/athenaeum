@@ -27,13 +27,13 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.name_collisions import resolve_name_collisions
 from athenaeum.name_structure import propose_qualified_name_merges
 from athenaeum.pending_merges import (
     SOURCE_DIGEST_LINE_PREFIX,
     ingest_resolved_merges,
     parse_pending_merges,
-    resolve_merge,
     revalidate_pending_merges,
     source_content_digest,
 )
@@ -173,7 +173,8 @@ class TestNameCollisionScanHonoursPriorRulings:
         # Record the approval without running the fold write path: this
         # test is about the SUPPRESSION record, and a fold would delete the
         # very pages the next scan must still see.
-        from athenaeum.pending_merges import _rewrite_block_resolved, _split_blocks
+        from athenaeum.merge_resolution import _rewrite_block_resolved
+        from athenaeum.pending_merges import split_merge_blocks
 
         text = merges.read_text(encoding="utf-8")
         blocks = [
@@ -184,7 +185,7 @@ class TestNameCollisionScanHonoursPriorRulings:
                 if proposal.raw_block.splitlines()[0] in b
                 else b
             )
-            for b in _split_blocks(text)
+            for b in split_merge_blocks(text)
         ]
         merges.write_text(
             "# Pending Merges\n\n" + "\n\n---\n\n".join(blocks) + "\n", encoding="utf-8"
@@ -303,7 +304,7 @@ class TestArchivedProposalsAreNotReproposed:
         assert _scan(wiki)["ruled_out"] == 1
 
     def test_every_archive_writer_stamps_a_digest(self, colliding_wiki: Path) -> None:
-        """Review finding: `_parse_block` reads ``**Retired**:`` from ANY
+        """Review finding: `parse_merge_block` reads ``**Retired**:`` from ANY
         writer, so an archive written without a digest would mint a ruling
         nothing can prove stale -- permanent suppression with no recovery.
         Covers the OTHER retirement path (`withdraw_pending_merges_for_

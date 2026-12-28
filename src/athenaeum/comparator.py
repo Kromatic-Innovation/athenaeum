@@ -28,7 +28,7 @@ DECIDES a verdict — every prior child only stored or compared coordinates.
     logged-only ``predicate_instrument`` guess. From there:
 
     - ``equivalent`` -> DUPLICATE. Coordinates on every dimension Gate 1
-      *did* consult WIDEN to cover both sides (:func:`_widen_dimension`);
+      *did* consult WIDEN to cover both sides (:func:`widen_dimension`);
       dimensions Gate 1 could not resolve (UNKNOWN) are named in ``assumed``,
       never guessed. Widening only ever grows the covered region -- see
       "Coordinates widen, never narrow" below.
@@ -120,7 +120,7 @@ token-accounting knobs (:data:`_CONTENT_RELATION_MAX_TOKENS`,
 :data:`_CONTENT_RELATION_MODEL_KNOB`), neither of which ever appears on the
 right-hand side of a verdict-branch comparison.
 
-**Coordinates widen, never narrow (issue athenaeum#715 AC).** :func:`_widen_dimension`
+**Coordinates widen, never narrow (issue athenaeum#715 AC).** :func:`widen_dimension`
 computes, per consulted dimension, the SMALLEST region that covers BOTH
 sides -- union of intervals (open bound on either side keeps the union open),
 shallower node of two hierarchy coordinates -- never the intersection or
@@ -528,7 +528,7 @@ def _specific_side(
 
 
 class CoordinateWidenImpossible(Exception):
-    """Raised by :func:`_widen_dimension` when *meta_a* and *meta_b* carry
+    """Raised by :func:`widen_dimension` when *meta_a* and *meta_b* carry
     genuinely incompatible coordinates on *dimension* -- neither an
     ancestor of the other (HIERARCHY) nor equal (ENUM/IDENTITY), and
     neither side is the explicit :data:`athenaeum.dimensions.UNIVERSAL_MARKER`
@@ -536,10 +536,10 @@ class CoordinateWidenImpossible(Exception):
     inventing information neither side asserted.
 
     :func:`compare_pages` never triggers this (Gate 1's ``disjoint_dims``
-    exit means :func:`_widen_dimension` is only ever reached there on
+    exit means :func:`widen_dimension` is only ever reached there on
     EQUAL/CONTAINS relations, issue athenaeum#715). It IS reachable from
-    :mod:`athenaeum.pending_merges`' fold-apply widening
-    (:func:`athenaeum.pending_merges._widen_over_metas`), which widens
+    :mod:`athenaeum.merge_resolution`' fold-apply widening
+    (:func:`athenaeum.merge_resolution._widen_over_metas`), which widens
     across whatever coordinates a fold's sources happen to carry with no
     Gate-1 pre-filter -- see issue athenaeum#2069. Callers there catch this
     and either substitute :data:`athenaeum.dimensions.UNIVERSAL_MARKER`
@@ -559,7 +559,7 @@ class CoordinateWidenImpossible(Exception):
         )
 
 
-def _widen_dimension(dimension: Dimension, meta_a: dict[str, Any], meta_b: dict[str, Any]) -> Any:
+def widen_dimension(dimension: Dimension, meta_a: dict[str, Any], meta_b: dict[str, Any]) -> Any:
     """The WIDEST coordinate covering both sides on *dimension* -- never narrower
     than either input (issue athenaeum#715 AC9). See module docstring, "Coordinates
     widen, never narrow".
@@ -568,7 +568,7 @@ def _widen_dimension(dimension: Dimension, meta_a: dict[str, Any], meta_b: dict[
     genuinely cannot be covered by one coordinate (HIERARCHY siblings,
     neither an ancestor of the other; or ENUM/IDENTITY values that differ)
     -- see that exception's docstring for why :func:`compare_pages` never
-    hits this but :mod:`athenaeum.pending_merges` can.
+    hits this but :mod:`athenaeum.merge_resolution` can.
     """
     if dimension.kind == DimensionKind.INTERVAL:
         a = parsed_coordinate(dimension, meta_a)
@@ -1545,7 +1545,7 @@ def compare_pages(
 
     if content.relation == ContentRelation.EQUIVALENT:
         widened = {
-            dim.name: _widen_dimension(dim, page_a.meta, page_b.meta)
+            dim.name: widen_dimension(dim, page_a.meta, page_b.meta)
             for dim in registry
             if dim.name in rels and rels[dim.name] != Relation.UNKNOWN
         }

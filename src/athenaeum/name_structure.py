@@ -57,7 +57,7 @@ produces two genuinely different populations that it cannot tell apart:
 Distinguishing those two is a judgement about the WORLD, not about the
 string, and this module does not pretend to make it. Every hit is therefore
 written to ``wiki/_pending_merges.md`` and left there. Nothing in this
-module calls :func:`athenaeum.pending_merges.resolve_merge`, and it has no
+module calls :func:`athenaeum.merge_resolution.resolve_merge`, and it has no
 auto-merge switch to turn on — contrast
 :func:`athenaeum.name_collisions.resolve_name_collisions`, whose exact-name
 collisions CAN be auto-folded under an operator flag. ``docs/north-star.md``
@@ -522,7 +522,7 @@ def build_draft_body(bare_text: str, qualified_name: str, qualified_body: str) -
     """The bare page's full raw text with the qualified page's body appended.
 
     *bare_text* is the FULL raw markdown (frontmatter included), because
-    :func:`athenaeum.pending_merges._apply_fold_into_existing` overwrites the
+    :func:`athenaeum.merge_resolution._apply_fold_into_existing` overwrites the
     fold target verbatim with this string — passing a body alone would drop
     the canonical page's own ``uid``/``type``/``name``. Same reasoning, and
     the same trap, as :func:`athenaeum.name_collisions.resolve_name_collisions`
@@ -550,7 +550,7 @@ def fold_target_resolves(
     """Would the derived fold target actually be *bare_path*'s own file?
 
     :func:`athenaeum.pending_merges.classify_write_kind` and
-    :func:`~athenaeum.pending_merges.resolve_merge` both derive the fold
+    :func:`~athenaeum.merge_resolution.resolve_merge` both derive the fold
     target via :func:`athenaeum.pending_merges.resolve_target_page`, whose
     first and — for a bare page like this one — only candidate is
     ``<wiki> / f"{slugify(merge_target_name)}.md"`` (issue athenaeum#1642

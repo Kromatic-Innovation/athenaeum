@@ -1089,7 +1089,7 @@ from athenaeum.claude_code_adapter import (
     store_failure_output,
 )
 try:
-    from athenaeum.search import refresh_search_indexes
+    from athenaeum.search import FTS5_HOOK_LOCK_WAIT_SEC, IndexBusy, refresh_search_indexes
 except ImportError:
     print(store_failure_output(
         'athenaeum: index build skipped: the session-start hook script needs a newer '
@@ -1112,9 +1112,19 @@ except Exception as e:
     # On stdout, as hook JSON: the shipped settings discard stderr (athenaeum#3919).
     print(store_failure_output(store_failure_message('index build', e), event='SessionStart'))
     sys.exit(0)
-built = refresh_search_indexes(
-    store, Path(sys.argv[2]), backend='fts5', config=config, wiki_location=location
-)
+try:
+    built = refresh_search_indexes(
+        store,
+        Path(sys.argv[2]),
+        backend='fts5',
+        config=config,
+        wiki_location=location,
+        lock_wait=FTS5_HOOK_LOCK_WAIT_SEC,
+    )
+except IndexBusy as e:
+    # The build that is running refreshes the same index (athenaeum#4447).
+    print(f'[Knowledge] FTS5 index not refreshed: {e}', file=sys.stderr)
+    sys.exit(0)
 print(f'[Knowledge] FTS5 index: {built.pages} pages', file=sys.stderr)
 " "$WIKI_ROOT" "$CACHE_DIR"
 _athenaeum_fts5_status=$?

@@ -256,7 +256,7 @@ def resolve_reasoning_tier_t2_auto_apply_enabled(config: dict[str, Any] | None) 
     Split out of :func:`resolve_reasoning_tier_auditing_enabled` (issue
     athenaeum#1200): T1 (a harmless reject-or-pass-up screen with no write
     authority) and T2 (which can auto-apply a safe-class merge into the wiki
-    with NO human review, via ``pending_merges.resolve_merge(...,
+    with NO human review, via ``merge_resolution.resolve_merge(...,
     auto_applied=True)``) used to share one flag. This key is T2's OWN,
     independent opt-in — resolved separately from, and NOT implied by,
     :func:`resolve_reasoning_tier_auditing_enabled` (T1's key). A config can

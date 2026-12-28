@@ -54,6 +54,7 @@ _GROUP = (
     "contact_index_cache.py",
     "contact_record_fold.py",
     "erasure.py",
+    "merge_resolution.py",
     "pending_merges.py",
     "pii.py",
     "pii_attribution.py",

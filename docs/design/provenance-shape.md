@@ -827,7 +827,7 @@ decay-sweep` CLI) periodically archives EXPIRED `bucket: daily` pages —
 calls (no `client`/model parameter exists anywhere in the module). Mirrors
 the existing git-retire precedent exactly
 (`retire.py`'s refuse-without-`.git` gate,
-`pending_merges._apply_fold_into_existing`'s two-commit
+`merge_resolution._apply_fold_into_existing`'s two-commit
 snapshot-then-`git rm` shape, issue athenaeum#947) — archival is git-rm removal
 (never an in-tree tombstone marker, which would need its own new filtering
 logic threaded through every recall backend), so an archived page stays

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from athenaeum import decay_sweep, erasure, page_recompile_undo, pending_merges, registry
+from athenaeum import decay_sweep, erasure, merge_resolution, page_recompile_undo, registry
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.cli import main
 from athenaeum.decay_sweep import archive_via_two_commit_git_rm
@@ -471,7 +471,7 @@ def test_a_batch_rename_that_fails_part_way_still_drops_the_erased_name(
     def broken(*args: object, **kwargs: object) -> int:
         raise RuntimeError("the link rewrite failed")
 
-    monkeypatch.setattr(pending_merges, "_rewrite_inbound_wikilinks", broken)
+    monkeypatch.setattr(merge_resolution, "rewrite_inbound_wikilinks", broken)
     args = ["storage", "migrate-pii", "--path", str(root), "--all", "--apply"]
     with contextlib.suppress(RuntimeError):
         main([*args, "--rename-name-email"])

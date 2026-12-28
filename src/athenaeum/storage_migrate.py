@@ -813,18 +813,18 @@ def plan_pii_migration(
 # every inbound edge that pointed at the OLD slug so nothing dangles.
 #
 # "Inbound edge" in this corpus is two things, both already-shipped machinery
-# in :mod:`athenaeum.pending_merges` (the ``fold-into-existing`` merge-write
+# in :mod:`athenaeum.merge_resolution` (the ``fold-into-existing`` merge-write
 # path rewrites both when a page is folded into another under a new
 # canonical slug — the exact same slug-rename + edge-preservation shape this
 # migration needs, just triggered by a different reason):
 #
 # 1. ``[[old-slug]]`` wikilinks anywhere under ``wiki/`` — rewritten via
-#    :func:`athenaeum.pending_merges._rewrite_inbound_wikilinks`.
+#    :func:`athenaeum.merge_resolution.rewrite_inbound_wikilinks`.
 # 2. Alias recording — the OLD slug (and the raw email local-part, so a
 #    literal ``[[jane.doe]]`` or the historical ``[[jdoe]]``-shaped link some
 #    other page might carry) is recorded in the renamed page's own
 #    ``aliases:`` frontmatter via
-#    :func:`athenaeum.pending_merges._add_aliases_to_frontmatter`, so the
+#    :func:`athenaeum.merge_resolution.add_aliases_to_frontmatter`, so the
 #    OLD slug stays durably traceable to the renamed page even though no
 #    in-repo reader resolves it today (the dead alias-slug resolver this
 #    once referenced was removed -- see CHANGELOG.md).
@@ -920,8 +920,8 @@ def plan_name_email_rename(
     used as the rename source, matching :data:`~athenaeum.pii.NAME_FIELDS`
     order — a page is renamed once, not twice.
     """
+    from athenaeum.merge_resolution import add_aliases_to_frontmatter
     from athenaeum.models import slugify
-    from athenaeum.pending_merges import _add_aliases_to_frontmatter
     from athenaeum.pii import NAME_FIELDS, derive_display_name_from_email
 
     text = _read_page_text(page_path)
@@ -975,7 +975,7 @@ def plan_name_email_rename(
     # wikilink or an `aliases:`-resolution lookup for the historical
     # local-part keeps resolving post-rename (mirrors the fold-into-existing
     # merge write path's alias bookkeeping via the same helper).
-    new_meta = _add_aliases_to_frontmatter(new_meta, [old_slug, local_part])
+    new_meta = add_aliases_to_frontmatter(new_meta, [old_slug, local_part])
 
     rewritten_page_text = render_frontmatter(new_meta) + "\n" + body
 
@@ -1042,7 +1042,7 @@ def apply_name_email_rename(
        stale old copy is simply a duplicate a re-run's rewrite would rewrite
        again, or an operator can delete by hand; nothing is silently lost).
     4. Rewrite every inbound ``[[old-slug]]`` wikilink under the wiki to
-       the new slug (:func:`athenaeum.pending_merges._rewrite_inbound_wikilinks`
+       the new slug (:func:`athenaeum.merge_resolution.rewrite_inbound_wikilinks`
        — reused, not reimplemented).
 
     Returns the number of OTHER files whose inbound wikilinks were rewritten
@@ -1051,8 +1051,8 @@ def apply_name_email_rename(
     :attr:`NameEmailRenamePlan.confident` first (the CLI/bulk driver never
     calls this on a deferred plan).
     """
+    from athenaeum.merge_resolution import rewrite_inbound_wikilinks
     from athenaeum.models import slugify
-    from athenaeum.pending_merges import _rewrite_inbound_wikilinks
 
     if not plan.confident or plan.new_page_path is None:
         raise ValueError(f"cannot apply a deferred rename plan: {plan.page_path}")
@@ -1082,7 +1082,7 @@ def apply_name_email_rename(
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.
-    return _rewrite_inbound_wikilinks(
+    return rewrite_inbound_wikilinks(
         store, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
     )
 

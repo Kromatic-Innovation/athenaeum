@@ -433,7 +433,7 @@ def declared_claims(meta: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 #
 # Every executed merge (either write path — ``create-merged`` or
-# ``fold-into-existing``, see :func:`athenaeum.pending_merges.resolve_merge`)
+# ``fold-into-existing``, see :func:`athenaeum.merge_resolution.resolve_merge`)
 # records which source pages it relied on, in a queryable append-only JSONL
 # sidecar. This is the recording + read side only; issue athenaeum#435's retraction
 # cascade (walking the ledger backwards from a retracted source to every
@@ -509,7 +509,7 @@ def build_merge_provenance_record(
 
     ``auto_applied`` (issue athenaeum#602): ``True`` iff this merge was finalized by
     the T2 reasoning tier's auto-finalize path
-    (:func:`athenaeum.pending_merges.resolve_merge` called with
+    (:func:`athenaeum.merge_resolution.resolve_merge` called with
     ``auto_applied=True``) rather than by a human clicking approve. This is
     the SINGLE durable marker distinguishing an unreviewed, machine-approved
     write from a human-approved one — always present (default ``False``) so
@@ -530,7 +530,7 @@ def build_merge_provenance_record(
     ``null``) when ``None`` — a ``create-merged`` record, which has none of
     this fold-specific detail, stays byte-identical to a pre-athenaeum#716
     record; only a ``fold-into-existing`` caller
-    (:func:`athenaeum.pending_merges.resolve_merge`) passes them:
+    (:func:`athenaeum.merge_resolution.resolve_merge`) passes them:
 
     - ``folded_sources``: the tombstoned source paths, canonical EXCLUDED.
     - ``aliases_added``: the slugs unioned into the canonical's ``aliases:``.
@@ -638,7 +638,7 @@ def record_merge_provenance(
     ``applied=True`` (the default) omits both from the record, so every
     pre-athenaeum#2072 caller is unaffected.
 
-    Called from :func:`athenaeum.pending_merges.resolve_merge` on a
+    Called from :func:`athenaeum.merge_resolution.resolve_merge` on a
     successful ``approve`` (both write kinds). Never raises on an I/O failure, but a storage
     refusal (``LocalRefusal``, ``AccessDenied``, ``BackendKeyError``) propagates — a provenance
     write must not block the merge whose file-level side effects have

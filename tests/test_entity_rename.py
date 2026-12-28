@@ -16,7 +16,7 @@ Three acceptance-critical shapes, matching the issue's own AC list:
   now-aliased old name.
 
 Also covers the ``--reslug`` path (file move + inbound-wikilink rewrite,
-reusing :mod:`athenaeum.pending_merges`'s fold helpers — not reimplementing
+reusing :mod:`athenaeum.merge_resolution`'s fold helpers — not reimplementing
 them) and the provenance ledger (who/when/reason/old->new).
 """
 

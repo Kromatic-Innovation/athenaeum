@@ -974,7 +974,7 @@ _POINTER_KEYS: frozenset[str] = frozenset(
 #: Issue athenaeum#2115: a ``fold_widen_impossible`` question carries its
 #: closed answer set on its own ``**Description**:`` line, after this label,
 #: as a one-line JSON list. Defined here (the lowest layer that needs to read
-#: it) so the raiser (:mod:`athenaeum.pending_merges`), the published schema
+#: it) so the raiser (:mod:`athenaeum.merge_resolution`), the published schema
 #: below, and the applier (:mod:`athenaeum.decision_answers`) share one parse.
 WIDEN_CANDIDATES_LABEL = "Candidate values (answer with exactly one): "
 

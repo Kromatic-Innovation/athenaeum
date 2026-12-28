@@ -167,7 +167,7 @@ def _migrate_pii_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tupl
     assert main(argv) == 0
     assert "[[jane-doe]]" in linker.read_text(encoding="utf-8")
     assert not (wiki / "jane.doe-at-acme.md").exists()
-    return ("storage_migrate.py:apply_name_email_rename", "pending_merges.py:_cas_rewrite")
+    return ("storage_migrate.py:apply_name_email_rename", "pending_merges.py:cas_rewrite")
 
 
 def _decisions_scrub_pii(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:

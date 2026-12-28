@@ -37,7 +37,7 @@ from athenaeum.dimensions import (
     compare,
     parsed_coordinate,
 )
-from athenaeum.pending_merges import _write_coordinate
+from athenaeum.merge_resolution import write_coordinate
 from athenaeum.triage_agreement import Agreement, agreement, read_evidence
 from athenaeum.triage_kinds import REVERSIBLE_ANSWERS
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH
@@ -141,7 +141,7 @@ def writes_refusal(
             for page_id, path in ((id_a, path_a), (id_b, path_b)):
                 before = now[path]
                 after = dict(before)
-                _write_coordinate(after, dimension, values[page_id])
+                write_coordinate(after, dimension, values[page_id])
                 fields = _fields_of(dimension)
                 if state_of(before, fields) != state_of(after, fields) and any(
                     field in before for field in fields

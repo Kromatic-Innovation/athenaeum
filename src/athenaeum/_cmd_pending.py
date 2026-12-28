@@ -231,7 +231,7 @@ def _resolve_fold_question(
     ``raw_ref=f"comparator:{pair_key}"``, a ref that never resolves to a
     file) is handed to the normal merge machinery
     (:func:`athenaeum.pending_merges.write_pending_merge` +
-    :func:`athenaeum.pending_merges.resolve_merge`) instead of
+    :func:`athenaeum.merge_resolution.resolve_merge`) instead of
     :func:`athenaeum.answer_ingest._writeback_source`, which could never apply it
     — issue athenaeum#1804's exact failure mode for this one block shape.
 
@@ -284,6 +284,7 @@ def _resolve_fold_question(
     from athenaeum.answers import answer_body
     from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.comparator_answers import moot_reason
+    from athenaeum.merge_resolution import resolve_merge
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
@@ -291,7 +292,6 @@ def _resolve_fold_question(
         find_fold_target_collisions,
         fold_key_for_canonical,
         identity_slug,
-        resolve_merge,
         write_pending_merge,
     )
     from athenaeum.prior_rulings import rejection_still_binds
@@ -310,7 +310,7 @@ def _resolve_fold_question(
         archive after a safety-check refusal (issue athenaeum#2518 review
         finding).
 
-        Reuses :func:`athenaeum.pending_merges._archive_stale_merge_block`
+        Reuses :func:`athenaeum.pending_merges.archive_stale_merge_block`
         verbatim -- the SAME archive-and-stamp mechanics ``resolve_merge``
         itself already applies for its one permanent refusal
         (``fold_source_already_tombstoned``) -- rather than inventing a
@@ -322,27 +322,27 @@ def _resolve_fold_question(
         is safe.
         """
         from athenaeum.pending_merges import (
-            _archive_stale_merge_block,
-            _parse_block,
-            _split_blocks,
+            archive_stale_merge_block,
+            parse_merge_block,
+            split_merge_blocks,
         )
 
         raw_merges = storage.dir_view(merges_path.parent).files.read(merges_path.name)
         if raw_merges is None:
             return
         text = raw_merges.decode("utf-8")
-        blocks = _split_blocks(text)
+        blocks = split_merge_blocks(text)
         target_block: str | None = None
         remaining: list[str] = []
         for block_text in blocks:
-            pm = _parse_block(block_text)
+            pm = parse_merge_block(block_text)
             if pm is not None and pm.id == merge_id and not pm.resolved:
                 target_block = block_text
                 continue
             remaining.append(block_text)
         if target_block is None:
             return
-        _archive_stale_merge_block(
+        archive_stale_merge_block(
             merges_path,
             target_block,
             store=store,

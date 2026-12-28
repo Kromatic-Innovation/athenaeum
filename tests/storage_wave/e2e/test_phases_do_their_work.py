@@ -169,7 +169,8 @@ def test_retire_moves_a_raw_memory_into_the_wiki(store: Any, tmp_path: Path) -> 
 
 
 def test_an_approved_merge_folds_two_pages(store: Any, tmp_path: Path) -> None:
-    from athenaeum.pending_merges import list_pending_merges, resolve_merge, write_pending_merge
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import list_pending_merges, write_pending_merge
 
     for uid, fact in (("riley-a", "Likes tea."), ("riley-b", "Plays chess.")):
         page = f"---\nuid: {uid}\ntype: person\nname: Riley\n---\n\n{fact}\n"

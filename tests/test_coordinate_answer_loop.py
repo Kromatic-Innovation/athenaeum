@@ -6,7 +6,7 @@ Closes the loop issue athenaeum#1991 (batching) left open: an
 item (:func:`athenaeum.verdict_effects.queue_coordinate_batch`); answering it
 through ``athenaeum decisions answer`` writes the coordinate(s) to the
 affected page(s)' frontmatter (reusing
-:func:`athenaeum.pending_merges._write_coordinate` verbatim) and mechanically
+:func:`athenaeum.merge_resolution.write_coordinate` verbatim) and mechanically
 re-compares the pair via the EXISTING comparator entry point
 (:func:`athenaeum.comparator.record_comparison`) -- never a second, ad hoc
 comparison path.
@@ -805,7 +805,7 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
         answer B. Challenging A must stale-mark NOTHING for this pair: its
         current verdict was not decided by A. (Constructed directly via the
         same ledger primitives the coordinate-answer loop itself uses --
-        `_write_coordinate` short-circuits Gate 1 on a second compare once a
+        `write_coordinate` short-circuits Gate 1 on a second compare once a
         subject coordinate is already on disk, so a genuine third `coordinate`
         answer round-trip for the SAME pair cannot be driven through the
         full CLI/queue path a second time without re-deriving a third

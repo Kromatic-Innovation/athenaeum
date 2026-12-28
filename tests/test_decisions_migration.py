@@ -39,12 +39,8 @@ from athenaeum.decisions import (
     load_migrated_queue,
     migrate_legacy_queues,
 )
-from athenaeum.pending_merges import (
-    _make_id,
-    _rewrite_block_resolved,
-    parse_pending_merges,
-    render_block,
-)
+from athenaeum.merge_resolution import _rewrite_block_resolved
+from athenaeum.pending_merges import _make_id, parse_pending_merges, render_block
 from athenaeum.recompare import identify_pii_hazards
 
 
@@ -499,7 +495,7 @@ class TestListPendingDecisionsIsAuthoritative:
         mutation on the very next call — the staleness risk a cached
         mirror would have.
         """
-        from athenaeum.pending_merges import resolve_merge
+        from athenaeum.merge_resolution import resolve_merge
 
         wiki_root = legacy_store["wiki_root"]
         store = legacy_store["store"]

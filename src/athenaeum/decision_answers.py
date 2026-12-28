@@ -44,7 +44,7 @@ this module does not become one.
 
 Applying is idempotent and fail-soft by construction, not by extra
 bookkeeping: each per-type resolver (:func:`athenaeum.answers.resolve_by_id`,
-:func:`athenaeum.pending_merges.resolve_merge`,
+:func:`athenaeum.merge_resolution.resolve_merge`,
 :func:`athenaeum.calibration.record_audit_review`) already refuses an
 unknown or already-resolved id with a structured error rather than
 mutating, so re-applying an already-applied (or malformed, or unknown-id)
@@ -2188,7 +2188,8 @@ def _apply_merge_answer(
         resolve_search_backend,
         resolve_verdict_ledger_enabled,
     )
-    from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import parse_pending_merges
 
     decision, accept_loss = read_merge_verdict(answer.verdict)
     if decision not in MERGE_VERDICTS:
@@ -3812,7 +3813,7 @@ def _apply_coordinate_answer(
     """Apply one ``coordinate`` decision answer (issue athenaeum#1993).
 
     Writes the human-supplied coordinate value(s) to the affected page(s)'
-    frontmatter — reusing :func:`athenaeum.pending_merges._write_coordinate`
+    frontmatter — reusing :func:`athenaeum.merge_resolution.write_coordinate`
     verbatim, never a second implementation — then mechanically re-compares
     the pair(s) the answer names through the EXISTING comparator entry
     point (:func:`athenaeum.comparator.record_comparison` ->
@@ -3898,7 +3899,7 @@ def _apply_coordinate_answer(
         record_answer_writes,
     )
     from athenaeum.dimensions import Relation, resolve_dimensions
-    from athenaeum.pending_merges import _write_coordinate
+    from athenaeum.merge_resolution import write_coordinate
     from athenaeum.triage_gate import writes_refusal
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
     from athenaeum.verdicts import mark_pairs_stale
@@ -4013,9 +4014,9 @@ def _apply_coordinate_answer(
                 if dimension is None:  # pragma: no cover - already refused above
                     continue
                 if id_a in values:
-                    _write_coordinate(meta_a, dimension, values[id_a])
+                    write_coordinate(meta_a, dimension, values[id_a])
                 if id_b in values:
-                    _write_coordinate(meta_b, dimension, values[id_b])
+                    write_coordinate(meta_b, dimension, values[id_b])
 
             # Issue athenaeum#2515: a "same subject" answer with scope still
             # Gate-1 UNKNOWN is exactly the shape a LATER, LLM-backed comparator
@@ -4050,8 +4051,8 @@ def _apply_coordinate_answer(
                     if judged.relation == ScopeSameness.SAME:
                         chosen_value = _older_scope_value(meta_a, meta_b, id_a, id_b, scope_dim)
                     if chosen_value is not None:
-                        _write_coordinate(meta_a, scope_dim, chosen_value)
-                        _write_coordinate(meta_b, scope_dim, chosen_value)
+                        write_coordinate(meta_a, scope_dim, chosen_value)
+                        write_coordinate(meta_b, scope_dim, chosen_value)
                         dims_for_pair["scope"] = {id_a: chosen_value, id_b: chosen_value}
                         scope_model_decided = True
                     else:
@@ -5105,7 +5106,7 @@ def apply_decision_answers(
       then picked up and fully processed — raw intake write, source
       write-back, archival — by the ``ingest_answers`` pass that runs
       immediately after this one in the same ``ingest-answers`` tick).
-    - ``merge`` -> :func:`athenaeum.pending_merges.resolve_merge`.
+    - ``merge`` -> :func:`athenaeum.merge_resolution.resolve_merge`.
     - ``audit`` -> :func:`athenaeum.calibration.record_audit_review`.
     - ``proposed-rule`` -> :func:`athenaeum.rule_proposals.approve_rule_proposal`
       / :func:`~athenaeum.rule_proposals.reject_rule_proposal` (athenaeum#905
@@ -5186,7 +5187,7 @@ def apply_decision_answers(
         config: Optional athenaeum config dict, forwarded to the merge
             dispatch for ``search_backend`` resolution (vector-purge
             hygiene on a fold-into-existing approve is opportunistic — see
-            :func:`athenaeum.pending_merges.resolve_merge`).
+            :func:`athenaeum.merge_resolution.resolve_merge`).
         lock: Issue athenaeum#712 — the caller's ALREADY-ACQUIRED run lock
             (:class:`athenaeum.storage.runlock.RunLock`), forwarded to a merge
             dispatch so it can record a verdict-ledger entry when

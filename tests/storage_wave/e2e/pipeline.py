@@ -117,7 +117,8 @@ def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
 def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """Propose a merge, then resolve it."""
     _import_pipeline()
-    from athenaeum.pending_merges import resolve_merge, write_pending_merge
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import write_pending_merge
     from athenaeum.request_context import acting_as
 
     def go(store: Any) -> None:
