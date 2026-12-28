@@ -1245,9 +1245,11 @@ At the default a thing that is not a person, has no page yet and is first
 named after character 4,000 is not seen. A higher number
 reads further in the same request, and what a long note holds past it goes
 into the note's question. 12,000 adds about 2,000 input tokens to the
-request of a note that long; a note of up to 4,000 characters costs and gives the same
-at any setting. A number under 4,000 counts as 4,000 and one over 20,000
-as 20,000; a value that is not a whole number counts as the default. Change
+request of a note that long; a note of up to 4,000 characters costs and gives
+the same at any setting. A number under 4,000 counts as 4,000, one over 20,000
+as 20,000, and a value that is not a whole number (``12000.0``, ``"12,000"``)
+as the default, each with a warning. For a note whose ``access`` is stricter
+than ``internal`` the question says how much was not read and leaves it out. Change
 it when no classify batch is waiting to be collected: the answer is taken to
 cover what the setting says at that time.
 
@@ -2096,23 +2098,24 @@ through to the default. No seed in ``_DEFAULTS``.
 - **Default:** `21600.0`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve the auto-break staleness threshold in seconds (default 6h).
+Resolve the age at which a stale run-lock heartbeat is reported (default 6h).
 
-A contended `athenaeum.storage.runlock.RunLock.acquire` auto-breaks a
-wedged-but-alive holder's lock — WITHOUT requiring a human to pass
-``--force`` — once the holder's heartbeat age exceeds this many seconds.
-Six hours is comfortably above any healthy librarian run (and well below
-the pathological multi-hour wedge seen in); operators can
-lower it once the librarian reliably refreshes the lock heartbeat:
+A contended `athenaeum.storage.runlock.RunLock.acquire` that finds the
+holder alive but its heartbeat older than this many seconds logs a warning
+that the holder is asleep, stopped or hung, and names ``--force``. It does
+not break the lock. Despite its name, this setting no longer breaks
+anything: a laptop that slept longer than the threshold looks exactly like a
+hung run, and that run goes on writing when the laptop wakes. Only
+``--force`` breaks the lock of a process that is still alive:
 ```
 librarian:
-  lock_break_stale_after: 21600   # seconds; <= 0 disables auto-break
+  lock_break_stale_after: 21600   # seconds; <= 0 disables the warning
 ```
 
 Precedence: ``ATHENAEUM_LOCK_BREAK_STALE_AFTER`` env, then
 ``librarian.lock_break_stale_after`` yaml, then ``21600.0`` (6h). ``bool``
 and non-numeric values fall through to the default. A value ``<= 0``
-disables auto-break entirely (returns ``None``).
+disables this warning entirely (returns ``None``).
 
 ### `resolve_lock_heartbeat_interval`
 
@@ -2190,9 +2193,9 @@ Resolve the loud-warning staleness threshold in seconds (default 2h).
 
 A contended `athenaeum.storage.runlock.RunLock.acquire` logs a prominent
 "likely wedged" warning naming the holder once its heartbeat age exceeds
-this many seconds — independent of (and typically lower than) the
-auto-break threshold, so an operator gets an early heads-up even when
-auto-break has not yet fired:
+this many seconds — independent of (and typically lower than)
+``lock_break_stale_after``, whose warning replaces this one past its own
+threshold. Neither breaks the lock:
 ```
 librarian:
   lock_warn_stale_after: 7200   # seconds; <= 0 disables the warning

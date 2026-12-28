@@ -84,6 +84,7 @@ __all__ = [
     "records_root_for_read",
     "remove_record",
     "remove_record_entry",
+    "stale_holder",
     "value_class_destination",
     "vault_of_page",
     "corpus_policy_for_class",
@@ -615,7 +616,7 @@ _WAVE_NAMES: dict[str, str] = {
         ),
         _GIT,
     ),
-    **dict.fromkeys(("LockHeld", "RunLock"), "athenaeum.storage.runlock"),
+    **dict.fromkeys(("LockHeld", "RunLock", "stale_holder"), "athenaeum.storage.runlock"),
     **dict.fromkeys(
         ("LEASE_HELD", "LEASE_NOT_TAKEN", "LEASE_TAKEN", "release_all_leases"),
         "athenaeum.storage.sync_lease",

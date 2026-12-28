@@ -19,11 +19,12 @@ over:
 
 1. :func:`athenaeum.models.stamp_tombstone` OVERWRITES whatever ``status:``
    value a page held before the fold (e.g. a pre-existing
-   ``"contradiction-flagged"``) with the literal string ``"folded"`` — that
-   prior value is recorded nowhere this module can recover it from, so
-   :func:`_restore_live_meta` can only CLEAR the tombstone's three stamped
-   keys back to "not present," not to whatever they held pre-fold. A page
-   that was contested AND later folded loses its contested flag on unfold.
+   ``"contradiction-flagged"``) with the literal string ``"folded"``. A
+   redirect stub (athenaeum#3619) gets its whole page back from the undo
+   area, the old ``status:`` included. A tombstone that still holds its body
+   has no such copy: :func:`_restore_live_meta` can only CLEAR the three
+   stamped keys, so a page that was contested AND later folded loses its
+   contested flag on unfold.
 2. The canonical page accumulates independent edits after the fold. The
    longer that goes on, the less a "restore the source" operation means —
    fidelity decays with time, which is exactly why the direct/queued split
@@ -984,67 +985,6 @@ def unfold_page(
         tombstone_path=str(tombstone_path),
         canonical_slug=canonical_slug,
         details=details,
-    )
-
-
-#: ``unsupersede_page`` result action.
-UNSUPERSEDE_RESTORED = "restored"
-
-_SUPERSEDED_KEYS = ("superseded_by", "superseded_claim", "superseded_at")
-
-
-def unsupersede_page(
-    page_path: Path,
-    *,
-    store: storage.StorageFacade,
-    now: datetime | None = None,
-) -> UnfoldResult:
-    """Reverse :func:`athenaeum.supersession.enact_supersession` for *page_path*.
-
-    Clears the three keys enactment stamped on the retired page
-    (``superseded_by`` / ``superseded_claim`` / ``superseded_at``), leaving
-    every other key and the body untouched, and appends an ``action="reversed"``
-    record to the supersession ledger so the audit trail shows the undo.
-    Raises :class:`ValueError` when the page carries no ``superseded_by``.
-    """
-    from athenaeum import supersession
-
-    page_path = Path(page_path)
-    pages = dir_view(page_path.parent).pages
-    for attempt in range(_MAX_RETRIES):
-        text, version = _read_text_versioned(page_path)
-        meta, body = parse_frontmatter(text)
-        if not meta or not meta.get("superseded_by"):
-            raise ValueError(f"{page_path} is not superseded; nothing to restore")
-        winner_id = str(meta["superseded_by"])
-        passages = meta.get("superseded_claim")
-        restored_meta = {k: v for k, v in meta.items() if k not in _SUPERSEDED_KEYS}
-        try:
-            pages.put(
-                page_path.name,
-                (render_frontmatter(restored_meta) + body).encode("utf-8"),
-                expect=version,
-            )
-            break
-        except ConflictError:
-            if attempt == _MAX_RETRIES - 1:
-                raise
-    stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-    supersession.append_supersession_record(
-        store,
-        {
-            "action": "reversed",
-            "winner_id": winner_id,
-            "loser_id": _page_slug(page_path),
-            "located_passages": list(passages) if isinstance(passages, list) else [],
-            "at": stamped_at,
-        },
-    )
-    return UnfoldResult(
-        action=UNSUPERSEDE_RESTORED,
-        tombstone_path=str(page_path),
-        canonical_slug=winner_id,
-        details={},
     )
 
 
