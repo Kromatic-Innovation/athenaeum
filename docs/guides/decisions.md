@@ -246,14 +246,17 @@ come from the live store's settings, not from the copy's. If the copy's own
 
 **The labels file** has one line per item that is open in the copy and that a
 person has answered in the live store since: the item id, the kind, your answer,
-when you gave it, and whether the record names a person. It calls no model. An
-answer recorded as an agent's, or as given by an unknown answerer, is never
-listed. Nor is an item where it is not certain which answer was applied, or
+when you gave it, whether the record names a person, and the channel it came
+through, such as `cli/tty`. It calls no model. An answer recorded as an agent's,
+or as given by an unknown answerer, is never listed. Neither is one that came
+through a tool, such as the MCP server, unless its record names a person: an
+agent holds that tool, so nothing shows that you decided. The command counts
+these. Nor is an item where it is not certain which answer was applied, or
 whose question has changed since the copy; the command counts those.
 
-**Reading and pruning the file is your job.** `decisions review` and the bundled
-resolve-decisions skill record no answerer, so an answer an agent gave there
-looks like yours. Delete every line that you did not decide yourself, that you
+**Reading and pruning the file is your job.** `decisions answer`, `decisions
+review` and the bundled resolve-decisions skill record no answerer, so an answer
+an agent gave there looks like yours, whatever the channel says. Delete every line that you did not decide yourself, that you
 decided after an agent suggested the answer, or that you have since taken back
 with `decisions unfold` or `decisions challenge-coordinate`. Every line you
 leave counts as your own judgement. You can delete lines but not add or change
@@ -264,9 +267,15 @@ you are done.
 **What `measure` does.** It asks the page reader about each item, under the same
 limits, spend ledger and prompt as `triage run`, and stores one row per item in
 `wiki/_triage_agreement.jsonl`. A run stopped by a limit goes on when you repeat
-it, and an item already measured with the same model and prompt is not paid for
-again. The ledger holds ids, kinds, classes, versions, flags and dates, and no
+it, and an item already measured with the same version is not paid for again. The
+version covers the model, the prompt, the provider, the thinking and token
+settings and the other settings that shape an answer. The ledger holds ids, kinds, classes, versions, flags and dates, and no
 text.
+
+**What was not measured is shown.** `measure` says how many of the store's own
+answers were deleted from the file, and `triage report` how many are not measured
+yet and how many were left out, per kind. A figure from a run that stopped early,
+or from a pruned file, is only as good as the answers it covers.
 
 **How answers are compared.** By the class of the answer and, where a class
 leaves the choice open, by the choice too: `A supersedes B` does not agree with
@@ -280,9 +289,14 @@ any recommendation existed, and overturned audits, which are disagreements. An
 answer given after a recommendation was stored is marked as seen before
 answering. It never counts as agreement, and counts as a disagreement when it
 differs. A confirmed audit is reported and does not count. Each item counts once.
-The figures are kept apart by model and prompt, kind, class of the recommended
+The figures are kept apart by version, kind, class of the recommended
 answer and confidence, and for merges also for small and safe ones alone: at most
-three live pages, with no personal data, no lost value and no source left out.
+three live pages, with no email address or phone number on the pages or in the
+draft, no page marked as personal data, no lost value and no source left out.
+Other personal data is not looked for.
+
+The ledger is a plain file. Anyone who can write to the store can add rows to it,
+so the figures are only as trustworthy as those who can write there.
 
 `triage report` shows all of this, also with `--json`. `triage.min_agreement` and
 `triage.min_answers` raise the bar; a value below the default is raised to it.

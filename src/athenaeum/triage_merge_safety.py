@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.merge_drop_guard import fold_drops
+from athenaeum.contact_patterns import find_inline_emails
+from athenaeum.merge_drop_guard import PAGE_TIMESTAMP_KEYS, PROVENANCE_KEYS, fold_drops
 from athenaeum.models import has_unreadable_frontmatter, is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import (
     PendingMerge,
@@ -25,6 +26,7 @@ from athenaeum.pending_merges import (
     resolve_source_path,
     resolve_target_page,
 )
+from athenaeum.pii import find_inline_phones
 from athenaeum.reasoning_tiers import build_bounded_source_view, safe_class_violation
 from athenaeum.recompare import identify_pii_hazards
 from athenaeum.triage_recommendations import PageMap
@@ -56,6 +58,12 @@ def _usable(store: StorageFacade, path: Path) -> bool:
     )
 
 
+def _field_text(meta: Mapping[str, Any]) -> str:
+    """The values of a page's own fields, one per line, without ids and dates."""
+    skipped = PAGE_TIMESTAMP_KEYS | PROVENANCE_KEYS | {"uid"}
+    return "\n".join(str(value) for key, value in meta.items() if key not in skipped)
+
+
 def merge_is_small_and_safe(
     item: Mapping[str, Any], store: StorageFacade, *, pages: PageMap | None = None
 ) -> bool:
@@ -63,7 +71,9 @@ def merge_is_small_and_safe(
 
     True only when every source of the proposal was offered and is a live wiki
     page of *store*, the sources and the page they fold into are in the safe
-    class and show no personal data, and the draft loses no value.
+    class, neither they nor the draft show an email address or a phone number, in
+    the text or in a field, and the draft loses no value. Anything not known is
+    not safe.
     """
     proposal = _proposal(store, item)
     payload = item.get("payload")
@@ -82,11 +92,12 @@ def merge_is_small_and_safe(
         sources.append(path)
     if len(set(sources)) < 2:
         return False
-    target: Path | None = None
+    target = resolve_target_page(proposal.merge_target_name, store)
     if proposal.write_kind == "fold-into-existing":
-        target = resolve_target_page(proposal.merge_target_name, store)
         if target is None or target.name not in names:
             return False
+    elif proposal.write_kind != "create-merged" or target is not None:
+        return False  # another kind of write, or a new page where there is one already
     touched = list(dict.fromkeys([*([target] if target else []), *sources]))
     if not all(_usable(store, path) for path in touched):
         return False
@@ -94,6 +105,10 @@ def merge_is_small_and_safe(
     if not all(view.readable for view in views):
         return False
     if safe_class_violation(views) is not None or identify_pii_hazards(touched):
+        return False
+    draft_meta, draft_body = parse_frontmatter(proposal.draft_merged_body.strip() + "\n")
+    fields = [_field_text(meta) for meta in (draft_meta, *(v.frontmatter for v in views))]
+    if any(find_inline_emails(t) or find_inline_phones(t) for t in (draft_body, *fields)):
         return False
     # A merge that writes a new page leaves every source as it is.
     return target is None or not fold_drops(proposal, str(target), [str(s) for s in sources])

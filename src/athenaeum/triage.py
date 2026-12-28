@@ -1469,7 +1469,8 @@ def _run_pass(
             item_kind=item_kind(source) or "",
             answer_class=answer_class(source, resolution.verdict, config=config) or "",
             confidence=resolution.confidence,
-            researcher_version=version,
+            # One without a version is known by its name, so an overturn is traced.
+            researcher_version=version or resolution.ref,
             sources=_answered_pages(store, item, pages),
             config=config,
         )

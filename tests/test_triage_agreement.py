@@ -45,6 +45,7 @@ from athenaeum.triage_measure import (
 )
 from athenaeum.triage_merge_safety import merge_is_small_and_safe
 from athenaeum.triage_recommendations import (
+    PageMap,
     append_recommendation,
 )
 from athenaeum.triage_settings import (
@@ -335,6 +336,11 @@ def stored(live: Any) -> list[dict[str, Any]]:
     return [dict(r) for r in read_evidence(live).rows]
 
 
+def results(live: Any) -> list[dict[str, Any]]:
+    """The rows that say how an item was measured, not that it was not."""
+    return [r for r in stored(live) if r["outcome"] not in ("unmeasured", "left-out")]
+
+
 def everything(root: Path, live: Any) -> None:
     for raise_it in (merge, coordinate, contradiction, direction, fold, short_name):
         raise_it(root, live)
@@ -365,7 +371,8 @@ def test_labels_lists_what_was_open_and_has_been_answered(
     lines = {row["kind"]: row for row in map(json.loads, out.read_text("utf-8").splitlines())}
     assert set(lines) == set(asked)
     for kind, line in lines.items():
-        assert set(line) == {"id", "kind", "answer", "answered_at", "names_a_person"}
+        assert set(line) == {"id", "kind", "answer", "answered_at", "names_a_person", "channel"}
+        assert line["channel"] == "cli/tty"
         assert line["id"] == asked[kind]["id"] and line["id"] != unanswered["id"]
         assert line["answer"] == ANSWERS[kind]
         assert line["answered_at"].endswith("Z")
@@ -393,6 +400,66 @@ def test_labels_says_that_pruning_is_the_operators_job(
         assert "Reading" in shown and "your job" in shown
     guide = " ".join(Path("docs/guides/decisions.md").read_text("utf-8").split())
     assert "Reading and pruning the file is your job" in guide
+
+
+MCP = {"host": "claude-code", "surface": "mcp", "adapter": "athenaeum-mcp"}
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [MCP, {**MCP, "surface": "question-ui"}, {"host": "bot", "surface": "webhook"}],
+)
+def test_an_answer_through_a_tool_needs_a_recorded_person(
+    root: Path, live: Any, channel: dict[str, str]
+) -> None:
+    merge(root, live)
+    contradiction(root, live)
+    copy = snap(root)
+    asked = items(live)
+    named = {"answerer": {"id": "robin", "kind": "human"}}
+    give(live, asked["merge"], "reject", 12, channel=channel)
+    give(live, asked["question-contradiction"], "no conflict", 12, channel=channel, **named)
+    assert apply_decision_answers(live).applied == 2
+    found = labels_of(live, copy)
+    assert found.skipped == {"came_through_a_tool_and_names_no_person": 1}
+    (label,) = found.labels
+    assert label.kind == "question-contradiction" and label.names_a_person
+    assert label.channel == f"{channel['host']}/{channel['surface']}"
+
+
+def test_the_question_window_of_a_chat_host_is_listed_and_marked(root: Path, live: Any) -> None:
+    merge(root, live)
+    copy = snap(root)
+    answer(root, items(live)["merge"], channel_host="claude-code", channel_surface="question-ui")
+    (label,) = labels_of(live, copy).labels
+    assert (label.channel, label.names_a_person) == ("claude-code/question-ui", False)
+
+
+def test_an_unnamed_answer_through_a_tool_still_counts_against_the_researcher(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    merge(root, live)
+    recommend(root, live, client)
+    path = write_decision_answer(
+        live,
+        decision_id=items(live)["merge"]["id"],
+        decision_type="merge",
+        verdict="attach-as-subpage",
+        channel=MCP,
+    )
+    # Settled by hand in the queue file, as an applied answer leaves it.
+    queue = root / "wiki" / "_pending_merges.md"
+    text = queue.read_text("utf-8").replace("- [ ]", "- [x]").rstrip()
+    stamp = next(
+        line.split("'")[1]
+        for line in path.read_text("utf-8").splitlines()
+        if line.startswith("resolved_at")
+    )
+    queue.write_text(
+        f"{text}\n\n**Decision**: attach-as-subpage\n**Answered at**: {stamp}\n", "utf-8"
+    )
+    (compared,) = triage_measure.live_comparison(live)
+    assert (compared["outcome"], compared["names_a_person"]) == ("disagree", False)
 
 
 @pytest.mark.parametrize("place", ["existing", "live", "snapshot"])
@@ -545,6 +612,41 @@ def test_an_id_that_was_used_before_does_not_bring_back_the_old_answer(
     assert labels_of(live, copy).skipped == {"answered_before_snapshot": 1}
 
 
+def test_a_merge_the_engine_approved_itself_is_nobodys_answer(root: Path, live: Any) -> None:
+    fold_merge(root, live)
+    copy = snap(root)
+    give(live, items(live)["merge"], "approve", 12)
+    assert apply_decision_answers(live).applied == 1
+    assert len(labels_of(live, copy).labels) == 1
+    queue = root / "wiki" / "_pending_merges.md"
+    text = queue.read_text("utf-8")
+    queue.write_text(
+        text.replace("**Decision**: approve\n", "**Decision**: approve\n**Auto-applied**: true\n"),
+        "utf-8",
+    )
+    assert parse_pending_merges_text(queue.read_text("utf-8"))[0].auto_applied
+    assert labels_of(live, copy).skipped == {"unclear_which_answer": 1}
+
+
+def test_on_a_question_an_agents_answer_is_not_taken_for_the_persons(root: Path, live: Any) -> None:
+    contradiction(root, live)
+    copy = snap(root)
+    item = items(live)["question-contradiction"]
+    give(live, item, "no conflict", 12, **AGENT)
+    assert apply_decision_answers(live).applied == 1
+    # A person said the same before; the block of an older engine names no agent.
+    queue = root / "wiki" / "_pending_questions.md"
+    lines = queue.read_text("utf-8").splitlines(keepends=True)
+    queue.write_text("".join(x for x in lines if "**Answered by**" not in x), "utf-8")
+    earlier = root / "raw" / "answers" / f"{DAY:%Y%m%d}T100000Z-question-{item['id']}.md"
+    (agents,) = (root / "raw" / "answers").glob("*.md")
+    text = agents.read_text("utf-8").replace("T12:00", "T10:00")
+    head, _, tail = text.partition("answerer:\n")
+    earlier.write_text(head + tail.split("kind: agent\n", 1)[1], "utf-8")
+    assert "answerer" not in earlier.read_text("utf-8")
+    assert labels_of(live, copy).skipped == {"not_answered_by_a_person": 1}
+
+
 def test_an_answer_older_than_the_item_is_not_taken_for_its_answer(root: Path, live: Any) -> None:
     merge(root, live)
     copy = snap(root)
@@ -673,7 +775,7 @@ def test_only_the_snapshots_pages_are_read(
         assert "LIVE ONLY" not in prompt and "folded_into" not in prompt
         assert "not opened" not in prompt and "file not found" not in prompt
         assert str(root) + "/" not in prompt.replace(str(copy), "")
-    kinds = {r["kind"]: r for r in stored(live)}
+    kinds = {r["kind"]: r for r in results(live)}
     assert kinds["merge"]["outcome"] == "agree" and kinds["merge"]["small_and_safe"] is True
 
     # The same prompts with every live page gone.
@@ -683,6 +785,24 @@ def test_only_the_snapshots_pages_are_read(
     client.calls.clear()
     assert measure_cli(root, copy, out, capsys)["items_read"] == 4
     assert [call["messages"][0]["content"] for call in client.calls] == prompts
+
+
+def test_no_file_outside_the_snapshot_is_named_from_its_text(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    """A recorded path may climb out of the copy, into the live store."""
+    note = root / "raw" / "note.md"
+    note.write_text("---\nname: LIVE TITLE\n---\nInvented.\n", "utf-8")
+    ask(root, "Is it current?", source=f"/x/raw/../../{root.name}/raw/../raw/note.md")
+    ask(root, "Is it still so?", source=f"/x/raw/../../{root.name}/notes/../raw/../note.md")
+    (root / "note.md").write_text(note.read_text("utf-8"), "utf-8")
+    copy = snap(root)
+    shutil.rmtree(copy / "raw")
+    (copy / "raw").mkdir()
+    with open_snapshot(copy, live) as snapshot:
+        items_of = triage_measure._SnapshotItems(snapshot, None)
+        shown = [items_of.framed(decision_id) for decision_id in items_of._open]
+    assert len(shown) == 2 and "LIVE TITLE" not in json.dumps(shown)
 
 
 def test_a_page_linked_from_the_snapshot_to_the_live_store_is_not_read(
@@ -770,8 +890,10 @@ def test_a_line_that_is_not_the_stores_own_is_refused(
     out.write_text("\n".join(text) + "\n", "utf-8")
     report = measure_cli(root, copy, out, capsys)
     assert (report["listed"], report["refused_lines"]) == (1, 8)
-    assert [r["id"] for r in stored(live)] == [kept["id"]]
-    assert deleted["id"] not in str(stored(live))
+    assert report["deleted_lines"] == 1
+    assert [r["id"] for r in stored(live) if r["outcome"] == "agree"] == [kept["id"]]
+    left = {r["id"] for r in stored(live) if r["outcome"] == "left-out"}
+    assert left == {changed["id"], deleted["id"]}
     assert client.calls and len(client.calls) == 1
 
 
@@ -803,6 +925,52 @@ def test_a_label_no_longer_counts_once_the_item_is_answered_again(
     assert fresh["disagree"] == 1 and len(client.calls) == 2
 
 
+def test_an_agreement_is_withdrawn_when_the_answer_turns_out_not_to_be_applied(
+    root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contradiction(root, live)
+    copy = snap(root)
+    answer(root, items(live)["question-contradiction"], "A supersedes B")
+    client.replies = [reply("A supersedes B")]
+    out = labels_cli(root, copy, capsys)
+    assert measure_cli(root, copy, out, capsys)["agree"] == 1
+    assert report_cli(root, capsys)["figures"][0]["agreed"] == 1
+    path_of(root, "alpha").write_text("---\nname: alpha\n---\nChanged since.\n", "utf-8")
+    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+    assert labels_of(live, copy).labels == []
+    assert report_cli(root, capsys)["figures"][0]["agreed"] == 0
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [v for k, v in vars(triage_measure).items() if k.startswith("SKIP_")] + ["a new one"],
+)
+def test_any_reason_to_skip_an_item_withdraws_its_agreement(
+    live: Any, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    append_agreement(live, row(1))
+    monkeypatch.setattr(
+        triage_measure.AppliedAnswers,
+        "of",
+        lambda self, decision_id: triage_measure._Applied(skipped=reason),
+    )
+    assert [r["outcome"] for r in triage_measure.live_comparison(live)] == ["withdrawn"]
+
+
+def test_an_item_that_is_open_again_withdraws_its_agreement(
+    root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    merge(root, live)
+    queue = root / "wiki" / "_pending_merges.md"
+    as_asked = queue.read_text("utf-8")
+    copy = snap(root)
+    answer(root, items(live)["merge"])
+    measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
+    assert triage_measure.live_comparison(live) == []
+    queue.write_text(queue.read_text("utf-8") + "\n---\n\n" + as_asked.partition("---\n")[2])
+    assert [r["outcome"] for r in triage_measure.live_comparison(live)] == ["withdrawn"]
+
+
 # -- Limits, and a run that stops ----
 
 
@@ -822,7 +990,7 @@ def test_a_run_stopped_by_a_limit_goes_on_and_pays_for_nothing_twice(
     assert (second["items_read"], second["already_measured"], second["agree"]) == (1, 2, 1)
     third = measure_cli(root, copy, out, capsys)
     assert (third["items_read"], third["already_measured"]) == (0, 3)
-    assert len(client.calls) == 3 and len(stored(live)) == 3
+    assert len(client.calls) == 3 and len(results(live)) == 3
     booked = spend.read_ledger(spend.resolve_ledger_path(None))
     assert [r["run_type"] for r in booked] == ["triage", "triage"]
     assert first["cost_usd"] > 0
@@ -874,11 +1042,11 @@ def test_an_interrupted_run_keeps_its_rows_and_books_its_calls(
     argv = ["triage", "measure", "--path", str(root), "--snapshot", str(copy)]
     with pytest.raises(KeyboardInterrupt):
         cli.main([*argv, "--labels", str(out)])
-    assert len(stored(live)) == 1
+    assert len(results(live)) == 1
     assert len(spend.read_ledger(spend.resolve_ledger_path(None))) == 1
     client.replies = [good]
     assert measure_cli(root, copy, out, capsys)["already_measured"] == 1
-    assert len(stored(live)) == 2
+    assert len(results(live)) == 2
 
 
 def test_a_failed_reply_stores_nothing_and_is_tried_again(
@@ -891,7 +1059,7 @@ def test_a_failed_reply_stores_nothing_and_is_tried_again(
     good = client.replies[0]
     client.replies = ["nonsense"]
     assert measure_cli(root, copy, out, capsys)["failed"] == 1
-    assert stored(live) == []
+    assert results(live) == []
     client.replies = [good]
     assert measure_cli(root, copy, out, capsys)["agree"] == 1
 
@@ -941,7 +1109,7 @@ def test_a_labelled_item_with_an_earlier_recommendation_is_marked_as_seen(
     for one in items(live).values():
         answer(root, one)
     measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
-    seen = {r["kind"]: r["seen_before_answering"] for r in stored(live) if r["source"] == "labels"}
+    seen = {r["kind"]: r["seen_before_answering"] for r in results(live) if r["source"] == "labels"}
     assert seen == {"question-contradiction": True, "merge": False}
 
 
@@ -955,7 +1123,33 @@ def test_a_recommendation_ledger_that_cannot_be_read_does_not_pass_for_an_empty_
     ledger = root / "wiki" / "_triage_recommendations.jsonl"
     ledger.write_text(f'{{"at": "2026-01-01T00:00:00Z", "id": "{item["id"]}", "va\n', "utf-8")
     measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
-    assert [r["seen_before_answering"] for r in stored(live)] == [True]
+    assert [r["seen_before_answering"] for r in results(live)] == [True]
+
+
+@pytest.mark.parametrize(
+    ("second", "seen"), [("11:59:59", True), ("12:00:00", True), ("12:00:01", False)]
+)
+@pytest.mark.parametrize("held_in", ["live", "snapshot"])
+def test_a_recommendation_held_by_the_second_of_the_answer_was_seen(
+    root: Path,
+    live: Any,
+    client: FakeClient,
+    capsys: pytest.CaptureFixture[str],
+    second: str,
+    seen: bool,
+    held_in: str,
+) -> None:
+    contradiction(root, live)
+    copy = snap(root)
+    item = items(live)["question-contradiction"]
+    give(live, item, "no conflict", 12)
+    assert apply_decision_answers(live).applied == 1
+    held = {"at": f"{DAY}T{second}Z", "id": item["id"], "value": "no conflict"}
+    ledger = (root if held_in == "live" else copy) / "wiki" / "_triage_recommendations.jsonl"
+    ledger.write_text(json.dumps(held) + "\n", "utf-8")
+    measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
+    (found,) = [r for r in results(live) if r["source"] == "labels"]
+    assert found["seen_before_answering"] is seen
 
 
 @pytest.mark.parametrize(
@@ -1050,6 +1244,8 @@ def add(root: Path, name: str, front: str = "", text: str = "") -> None:
         ("region: north\n", ""),  # the draft does not carry it
         ("status: folded\nfolded_into: elsewhere\n", ""),
         ("broken: [\n", ""),
+        ("contact: alpha@example.com\n", ""),
+        ("phone: +1 415 555 0132\n", ""),
     ],
 )
 def test_each_failing_check_makes_a_merge_unsafe(
@@ -1079,6 +1275,94 @@ def test_a_merge_with_many_or_missing_or_omitted_sources_is_not_safe(root: Path,
     assert not merge_is_small_and_safe({**item, "id": "another"}, live)
     path_of(root, "beta").unlink()
     assert not merge_is_small_and_safe(item, live)
+
+
+def queued(root: Path, old: str = "", new: str = "") -> dict[str, Any]:
+    """The queued merge as an item, after *old* is changed to *new* in the queue."""
+    queue = root / "wiki" / "_pending_merges.md"
+    text = queue.read_text("utf-8")
+    assert old in text
+    queue.write_text(text.replace(old, new), "utf-8")
+    proposal = parse_pending_merges_text(queue.read_text("utf-8"))[0]
+    return {"id": proposal.id, "payload": {"sources": proposal.sources, "sources_omitted": 0}}
+
+
+def test_a_proposal_that_is_not_known_to_be_safe_is_not(root: Path, live: Any) -> None:
+    fold_merge(root, live)
+    queue = root / "wiki" / "_pending_merges.md"
+    whole = queue.read_text("utf-8")
+    assert merge_is_small_and_safe(queued(root), live)
+    alpha, beta = (str(path_of(root, name)) for name in ("alpha", "beta"))
+    for old, new in (
+        ("**Write kind**: fold-into-existing", "**Write kind**: something-new"),
+        ("**Write kind**: fold-into-existing", "**Write kind**: create-merged"),  # it exists
+        ("- [ ]", "- [x]"),
+        (f"- {beta}", f"- {alpha}"),  # one page twice is not two
+        ("Invented note about alpha.", "Write to alpha@example.com."),  # in the draft
+        ("Invented note about alpha.", "Call +1 415 555 0132."),
+    ):
+        assert not merge_is_small_and_safe(queued(root, old, new), live), new
+        queue.write_text(whole, "utf-8")
+
+
+@pytest.mark.parametrize("text", ["Call +1 415 555 0132.\n", "Write to alpha@example.com.\n"])
+def test_personal_data_on_the_page_that_is_folded_into_makes_a_merge_unsafe(
+    root: Path, live: Any, text: str
+) -> None:
+    target = write(root, "canonical")
+    merge(
+        root,
+        live,
+        merge_target_name=page_id("canonical"),
+        write_kind="fold-into-existing",
+        draft_merged_body=target.read_text("utf-8"),
+    )
+    assert merge_is_small_and_safe(queued(root), live)
+    add(root, "canonical", "", text)
+    assert not merge_is_small_and_safe(queued(root), live)
+
+
+@pytest.mark.parametrize(
+    "content", [b"---\nname: x\n---\n\xff\xfe\n", b"No fields at all.\n", b"---\nname: beta\n---\n"]
+)
+def test_a_page_that_cannot_be_judged_makes_a_merge_unsafe(
+    root: Path, live: Any, content: bytes
+) -> None:
+    fold_merge(root, live)
+    path_of(root, "beta").write_bytes(content)
+    assert not merge_is_small_and_safe(queued(root), live)
+
+
+def test_a_source_the_wiki_does_not_list_makes_a_merge_unsafe(root: Path, live: Any) -> None:
+    fold_merge(root, live)
+    pages = PageMap(live)
+    pages._names = [name for name in pages.names() if name != f"{BETA}.md"]
+    assert path_of(root, "beta").exists()
+    assert not merge_is_small_and_safe(queued(root), live, pages=pages)
+
+
+def test_a_failed_safety_check_keeps_the_answer_that_was_paid_for(
+    root: Path,
+    live: Any,
+    client: FakeClient,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fold_merge(root, live)
+    copy = snap(root)
+    answer(root, items(live)["merge"], "reject")
+
+    def broken(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("invented")
+
+    monkeypatch.setattr(triage_measure, "merge_is_small_and_safe", broken)
+    client.replies = [reply("approve"), reply("reject")]
+    out = labels_cli(root, copy, capsys)
+    first = measure_cli(root, copy, out, capsys)
+    assert (first["disagree"], first["failed"]) == (1, 0)
+    (kept,) = results(live)
+    assert (kept["outcome"], kept["small_and_safe"]) == ("disagree", None)
+    assert measure_cli(root, copy, out, capsys)["items_read"] == 0
 
 
 def test_four_pages_are_not_small(root: Path, live: Any) -> None:
@@ -1148,6 +1432,19 @@ def test_coordinate_answers_agree_pair_by_pair_and_dimension_by_dimension(
     assert verdict_on(root, live, coordinate, one, other) == outcome
 
 
+def test_a_coordinate_answer_that_repeats_a_pair_agrees_with_nothing(root: Path, live: Any) -> None:
+    once = json.loads(coordinates())
+    twice = json.dumps({"answers": once["answers"] * 2})
+    assert verdict_on(root, live, coordinate, twice, twice) != "agree"
+
+
+def test_a_value_that_is_not_text_is_compared_as_written() -> None:
+    spoken = triage_measure._spoken
+    assert spoken(["Work/A", "b"]) == spoken(["work/a", "B"]) != spoken(["b", "work/a"])
+    assert spoken({"b": 1, "a": 2}) == spoken({"a": 2, "b": 1})
+    assert spoken(" New   York ") == spoken("new york") != spoken("newyork")
+
+
 def test_a_coordinate_answer_for_one_page_only_is_not_the_same_answer(
     root: Path, live: Any
 ) -> None:
@@ -1158,6 +1455,27 @@ def test_a_coordinate_answer_for_one_page_only_is_not_the_same_answer(
     )
 
 
+def counts(**some: int) -> dict[str, int]:
+    return {"declined": 0, "not_measurable": 0, "unmeasured": 0, "left_out": 0, **some}
+
+
+def test_a_page_whose_uid_has_no_digit_is_an_answer_like_any_other(
+    root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    short_name(root, live)
+    (root / "wiki" / "acme-corp.md").write_text(
+        "---\nuid: acme-corp\nname: develop\ntype: project\n---\nInvented develop.\n", "utf-8"
+    )
+    copy = snap(root)
+    item = items(live)["question-short-name"]
+    answer(root, item, "acme-corp")
+    client.replies = [reply("dismiss")]
+    report = measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
+    assert (report["disagree"], report["not_measurable"]) == (1, 0)
+    assert compare_answers(item, "acme-corp", "acme-corp", None) == "agree"
+    assert compare_answers(item, "acme-corp", "other-corp", None) == "disagree"
+
+
 def test_free_text_is_not_scored_and_not_paid_for(
     root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1166,9 +1484,7 @@ def test_free_text_is_not_scored_and_not_paid_for(
     answer(root, items(live)["question-other"])
     report = measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
     assert report["not_measurable"] == 1 and client.calls == []
-    assert report_cli(root, capsys)["kinds"] == {
-        "question-other": {"declined": 0, "not_measurable": 1}
-    }
+    assert report_cli(root, capsys)["kinds"] == {"question-other": counts(not_measurable=1)}
 
 
 def test_what_the_deterministic_researcher_settles_is_not_the_models(
@@ -1219,6 +1535,13 @@ def test_an_overturned_audit_is_a_disagreement_and_a_confirmed_one_is_only_repor
     audit(live, 4, "overturn", item_kind="coordinate")
     got = agreement(read_evidence(live), **FIGURE)
     assert (got.counted, got.agreed, got.met) == (41, 40, True)
+    # A later line does not take an overturn back.
+    ledger = live.directory() / "wiki" / "_calibration.jsonl"
+    lines = [json.loads(line) for line in ledger.read_text("utf-8").splitlines()]
+    again = [{**r, "overturned": False} for r in lines if r.get("overturned")]
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.writelines(json.dumps(r) + "\n" for r in again)
+    assert agreement(read_evidence(live), **FIGURE).counted == 41
     # One that does not say its class counts in each it could be.
     audit(live, 5, "overturn", answer_class="")
     audit(live, 6, "overturn", confidence="")
@@ -1241,7 +1564,7 @@ def test_the_ledger_holds_ids_kinds_classes_versions_flags_and_dates(
         answer(root, asked[kind])
     measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
     found = stored(live)
-    assert len(found) == 4
+    assert len(results(live)) == 4
     for one in found:
         assert set(one) == set(row(1))
         assert one["kind"] in KINDS and one["id"] in {i["id"] for i in asked.values()}
@@ -1284,6 +1607,78 @@ def test_a_damaged_ledger_line_keeps_every_bar_unmet(
         assert (got.counted, got.met) == (40, False)
     assert cli.main(["triage", "report", "--path", str(root)]) == 0
     assert "1 ledger line(s) cannot be read" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("blank", ["item_kind", "researcher_version"])
+def test_an_overturn_that_does_not_say_its_kind_or_version_keeps_every_bar_unmet(
+    live: Any, blank: str
+) -> None:
+    for one in rows(40):
+        append_agreement(live, one)
+    audit(live, 1, "overturn", **{blank: ""})
+    evidence = read_evidence(live)
+    assert evidence.unattributed == 1 and not agreement(evidence, **FIGURE).met
+
+
+def test_what_is_not_measured_or_was_left_out_is_shown(
+    root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for raise_it in (merge, contradiction, fold):
+        raise_it(root, live)
+    copy = snap(root)
+    for item in items(live).values():
+        answer(root, item)
+    out = labels_cli(root, copy, capsys)
+    whole = out.read_text("utf-8")
+    out.write_text("".join(x for x in whole.splitlines(True) if '"merge"' not in x), "utf-8")
+    first = measure_cli(root, copy, out, capsys, "--limit", "1")
+    assert (first["deleted_lines"], first["not_reached"]) == (1, 1)
+
+    def shown(what: str) -> int:
+        return sum(k[what] for k in report_cli(root, capsys)["kinds"].values())
+
+    assert (shown("left_out"), shown("unmeasured")) == (1, 1)
+    size = len(stored(live))
+    measure_cli(root, copy, out, capsys, "--limit", "0")
+    assert len(stored(live)) == size  # said once
+    out.write_text(whole, "utf-8")
+    assert measure_cli(root, copy, out, capsys)["deleted_lines"] == 0
+    assert (shown("left_out"), shown("unmeasured")) == (0, 0)
+    out.write_text("", "utf-8")  # pruned after the fact: what was measured stays
+    assert measure_cli(root, copy, out, capsys)["deleted_lines"] == 3
+    assert (shown("left_out"), len(results(live))) == (0, 3)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("ATHENAEUM_TRIAGE_MODEL", "claude-opus-5"),
+        ("ATHENAEUM_TRIAGE_THINKING", "disabled"),
+        ("ATHENAEUM_TRIAGE_MAX_TOKENS", "1234"),
+        ("ATHENAEUM_TRIAGE_LLM_PROVIDER", "claude-cli"),
+    ],
+)
+def test_every_setting_that_shapes_a_result_is_another_version(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    before = triage_researcher.configured_version()
+    monkeypatch.setenv(name, value)
+    assert triage_researcher.configured_version() != before
+
+
+def test_prompt_and_config_settings_are_part_of_the_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version = triage_researcher.configured_version
+    seen = {
+        version(),
+        version({"thinking": {"triage": "disabled"}}),
+        version({"max_tokens": {"triage": 99}}),
+        version({"dimensions": [{"name": "repo", "kind": "enum", "values": ["a"]}]}),
+    }
+    assert len(seen) == 4 and version({"triage": {"max_items_per_run": 1}}) in seen
+    monkeypatch.setattr(triage_researcher, "TRIAGE_SYSTEM", "Another prompt.")
+    assert version() not in seen
 
 
 @pytest.mark.parametrize("lost", ["torn review", "missing sample"])
@@ -1331,8 +1726,8 @@ def test_the_report_shows_the_figures_as_text_and_json(
         }
     ]
     assert found["kinds"] == {
-        "merge": {"declined": 1, "not_measurable": 0},
-        "question-other": {"declined": 0, "not_measurable": 1},
+        "merge": counts(declined=1),
+        "question-other": counts(not_measurable=1),
     }
     assert found["rows_of_other_versions"] == 1
     assert cli.main(["triage", "report", "--path", str(root)]) == 0

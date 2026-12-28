@@ -546,6 +546,18 @@ def render_evidence(evidence: ItemEvidence) -> str:
     return "\n".join(parts)
 
 
+def evidence_shape() -> dict[str, Any]:
+    """What, beside the item itself, decides how an item is put to a model.
+
+    Part of a researcher's version (athenaeum#4360).
+    """
+    return {
+        "limits": [MAX_FRONTMATTER_CHARS, MAX_BODY_CHARS, MAX_QUESTION_CHARS],
+        "forms": _FORM_TEXT,
+        "tags": _TAGS,
+    }
+
+
 def _pages_differ(pages: Sequence[EvidencePage]) -> bool:
     """Whether two pages hold different values for one field of their content."""
     seen: dict[str, str] = {}
@@ -687,5 +699,6 @@ __all__ = [
     "MAX_QUESTION_CHARS",
     "check_reply",
     "collect_evidence",
+    "evidence_shape",
     "render_evidence",
 ]

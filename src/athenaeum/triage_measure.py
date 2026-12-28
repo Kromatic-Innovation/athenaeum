@@ -22,6 +22,10 @@ fixed settings, never its own. The queue listing is not used on it, because a
 listing writes. Its proposals hold the live store's paths, so a page is looked
 for by name in the snapshot only.
 
+**Nothing is left out quietly.** Every answer of the store's own record that a
+run did not measure gets a row that says so: waiting, or left out of the labels
+file. The report counts them.
+
 Layering: tier 7 (orchestration).
 """
 
@@ -90,9 +94,11 @@ from athenaeum.triage_agreement import (
     AGREE,
     DECLINED,
     DISAGREE,
+    LEFT_OUT,
     NOT_MEASURABLE,
     SOURCE_LABELS,
     SOURCE_LIVE,
+    UNMEASURED,
     WITHDRAWN,
     agreement_row,
     append_agreement,
@@ -142,10 +148,17 @@ _NAME_TIME = re.compile(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z")
 #: What a record says in place of a name.
 _NO_NAME = frozenset({"", "unattributed"})
 
+#: The surfaces a person can answer at without a name being recorded: the
+#: terminal, the question window of a chat host, and a file written by hand. Any
+#: other one is a tool's, so an answer from it needs a recorded person.
+_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
+_MCP_ADAPTER = "athenaeum-mcp"
+
 # Why an item that is open in the snapshot is not listed.
 SKIP_OPEN = "still_open"
 SKIP_NOT_ANSWERED = "no_applied_answer"
 SKIP_NOT_A_PERSON = "not_answered_by_a_person"
+SKIP_TOOL_CHANNEL = "came_through_a_tool_and_names_no_person"
 SKIP_UNCLEAR = "unclear_which_answer"
 SKIP_CHANGED = "item_changed_since_snapshot"
 SKIP_BEFORE = "answered_before_snapshot"
@@ -329,6 +342,20 @@ def _names_a_person(answer: DecisionAnswer) -> bool:
     return any(name.strip().lower() not in _NO_NAME for name in (who, answer.actor))
 
 
+def _through_a_tool(answer: DecisionAnswer) -> bool:
+    """Whether *answer* came through a tool and records no person."""
+    channel = answer.channel
+    return not _names_a_person(answer) and (
+        channel.get("surface", "") not in _PERSONS_SURFACES
+        or channel.get("adapter") == _MCP_ADAPTER
+    )
+
+
+def _channel(answer: DecisionAnswer) -> str:
+    """Where *answer* was given, as recorded: ``host/surface``, or ``""``."""
+    return "/".join(part for name in ("host", "surface") if (part := answer.channel.get(name, "")))
+
+
 def _said(block: PendingQuestion) -> list[str]:
     lines = (line.strip() for line in answer_body(block).splitlines())
     return [line for line in lines if line and not _ARCHIVED_LINE.match(line)]
@@ -356,7 +383,11 @@ def _matches(answer: DecisionAnswer, block: _Block) -> bool:
 
 @dataclass(frozen=True)
 class _Applied:
-    """The answer behind a resolved block, or ``skipped``: why there is none."""
+    """The answer behind a resolved block, or ``skipped``: why it does not count.
+
+    An answer that came through a tool is given with its reason: it is not known
+    to be a person's, but it may be, so it can still count against the researcher.
+    """
 
     block: _Block | None = None
     answer: DecisionAnswer | None = None
@@ -429,7 +460,11 @@ class AppliedAnswers:
             return _Applied(skipped=SKIP_NOT_A_PERSON)
         if not _matches(newest, block):
             return _Applied(skipped=SKIP_UNCLEAR)
-        return _Applied(block=block, answer=newest)
+        return _Applied(
+            block=block,
+            answer=newest,
+            skipped=SKIP_TOOL_CHANNEL if _through_a_tool(newest) else "",
+        )
 
 
 # -- Labels ----------------------------------------------------------------------
@@ -444,6 +479,7 @@ class Label:
     answer: str
     answered_at: str
     names_a_person: bool
+    channel: str
 
     def line(self) -> str:
         return json.dumps(self.__dict__, sort_keys=True, ensure_ascii=False)
@@ -472,7 +508,7 @@ def collect_labels(live: StorageFacade, snapshot: StorageFacade) -> LabelSet:
         if kind is None:
             continue  # the researcher is never asked about this type
         found = answers.of(decision_id)
-        if found.block is None or found.answer is None:
+        if found.skipped or found.block is None or found.answer is None:
             skipped[found.skipped] += 1
         elif len(asked) != 1 or _asked(asked[0]) != _asked(found.block):
             skipped[SKIP_CHANGED] += 1
@@ -489,13 +525,25 @@ def collect_labels(live: StorageFacade, snapshot: StorageFacade) -> LabelSet:
                     answer=found.answer.verdict,
                     answered_at=_given_at(found.answer),
                     names_a_person=_names_a_person(found.answer),
+                    channel=_channel(found.answer),
                 )
             )
     return LabelSet(labels, dict(sorted(skipped.items())))
 
 
-def accepted_labels(text: str, own: LabelSet) -> tuple[list[Label], int]:
-    """The lines of a labels file that are the store's own, and how many are not.
+@dataclass
+class Accepted:
+    """What a labels file holds: the store's own lines, and what else was found."""
+
+    labels: list[Label]
+    #: Lines that are not the store's own record.
+    refused: int
+    #: Items of the store's own record that no line names.
+    deleted: int
+
+
+def accepted_labels(text: str, own: LabelSet) -> Accepted:
+    """The lines of a labels file that are the store's own.
 
     A line is taken only when it says exactly what *own*, collected again from
     the store, says. A repeated line is taken once.
@@ -503,6 +551,7 @@ def accepted_labels(text: str, own: LabelSet) -> tuple[list[Label], int]:
     known = {label.id: label for label in own.labels}
     accepted: dict[str, Label] = {}
     refused = 0
+    named: set[str] = set()
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -510,7 +559,9 @@ def accepted_labels(text: str, own: LabelSet) -> tuple[list[Label], int]:
             given = json.loads(line)
         except (ValueError, RecursionError):
             given = None
-        label = known.get(str(given.get("id"))) if isinstance(given, dict) else None
+        decision_id = str(given.get("id")) if isinstance(given, dict) else ""
+        named.add(decision_id)
+        label = known.get(decision_id)
         # ``1 == True`` in Python, so the flag is compared as JSON.
         if label is None or json.dumps(given, sort_keys=True) != json.dumps(
             label.__dict__, sort_keys=True
@@ -518,7 +569,7 @@ def accepted_labels(text: str, own: LabelSet) -> tuple[list[Label], int]:
             refused += 1
         else:
             accepted[label.id] = label
-    return list(accepted.values()), refused
+    return Accepted(list(accepted.values()), refused, len(known.keys() - named))
 
 
 # -- Do two answers agree -----------------------------------------------------------
@@ -580,12 +631,24 @@ def _choice(item: Mapping[str, Any], kind: str, value: str) -> Any:
     return None
 
 
+def _class_of(item: Mapping[str, Any], value: str, config: dict[str, Any] | None) -> str | None:
+    """The class of *value* as an answer that *item* has accepted.
+
+    :func:`~athenaeum.triage_kinds.answer_class` cannot tell a page uid without
+    a digit from free text. Here the value is one the applier took, or one that
+    was checked against the item's pages, so it is a page.
+    """
+    if item_kind(item) == KIND_QUESTION_SHORT_NAME and value.strip():
+        return "dismiss" if value.strip().lower() == DISMISS_VERDICT else "same"
+    return answer_class(item, value, config=config)
+
+
 def compare_answers(
     item: Mapping[str, Any], recommended: str, answered: str, config: dict[str, Any] | None
 ) -> str:
     """:data:`AGREE`, :data:`DISAGREE` or :data:`NOT_MEASURABLE` for two answers to *item*."""
     kind = item_kind(item)
-    classes = [answer_class(item, value, config=config) for value in (recommended, answered)]
+    classes = [_class_of(item, value, config) for value in (recommended, answered)]
     if kind is None or None in classes:
         return NOT_MEASURABLE
     if kind == KIND_COORDINATE:
@@ -643,8 +706,9 @@ def live_comparison(
     is not in the ledger. The answer is compared all the same, since such a row
     can only count against the researcher.
 
-    And one that withdraws an earlier agreement when the operator's answer to
-    that item is no longer the one that was measured.
+    And one that withdraws an earlier agreement when the answer that was
+    measured is no longer one that ``labels`` would list, for whatever reason. A
+    withdrawn agreement does not come back.
     """
     recommendations = _Recommendations(live).results
     known = read_evidence(live).rows
@@ -682,7 +746,7 @@ def live_comparison(
                     decision_id=decision_id,
                     kind=item_kind(item) or "",
                     researcher_version=version,
-                    answer_class=answer_class(item, value, config=config) or "",
+                    answer_class=_class_of(item, value, config) or "",
                     confidence=str(row.get("confidence") or ""),
                     outcome=compare_answers(item, value, found.answer.verdict, config),
                     answered_at=answered_at,
@@ -700,12 +764,13 @@ def live_comparison(
 
 
 def _superseded(answers: AppliedAnswers, row: Mapping[str, Any]) -> bool:
-    """Whether the item of *row* is open again, or was settled again after its answer."""
-    if row["id"] in answers.queue.open:
-        return True
+    """Whether the answer behind *row* no longer counts.
+
+    Any reason to skip the item will do, so a reason added later does too.
+    """
     found = answers.of(row["id"])
-    if found.answer is None:
-        return found.skipped in (SKIP_NOT_A_PERSON, SKIP_UNCLEAR)
+    if found.skipped or found.answer is None:
+        return True
     return _given_at(found.answer) != row["answered_at"]
 
 
@@ -788,6 +853,7 @@ class MeasureReport:
 
     listed: int = 0
     refused_lines: int = 0
+    deleted_lines: int = 0
     already_measured: int = 0
     outcomes: Counter[str] = field(default_factory=Counter)
     failed: int = 0
@@ -801,6 +867,7 @@ class MeasureReport:
         return {
             "listed": self.listed,
             "refused_lines": self.refused_lines,
+            "deleted_lines": self.deleted_lines,
             "already_measured": self.already_measured,
             "agree": self.outcomes[AGREE],
             "disagree": self.outcomes[DISAGREE],
@@ -821,55 +888,74 @@ def measure(
     labels_text: str,
     *,
     build_reader: Callable[[PageMap], Any],
+    researcher_version: str,
     config: dict[str, Any] | None = None,
 ) -> MeasureReport:
     """Run the researcher on the labelled items of *snapshot*, a row per item in *live*.
 
     *build_reader* makes the :class:`~athenaeum.triage_researcher.PageReader`
     over a page listing of the snapshot; it is not called when no line is left
-    to measure. *config* is the live store's. Each row is stored as soon as its
-    item is read, so a run that stops can be repeated: an item with a row for
-    this researcher version and this answer is not read again.
+    to measure. *researcher_version* is that reader's, and *config* the live
+    store's. Each row is stored as soon as its item is read, so a run that stops
+    can be repeated: an item with a result for this version and this answer is
+    not read again.
     """
     _refuse_outside_pages(snapshot)
-    accepted, refused = accepted_labels(labels_text, collect_labels(live, snapshot))
-    report = MeasureReport(listed=len(accepted), refused_lines=refused)
+    own = collect_labels(live, snapshot)
+    accepted = accepted_labels(labels_text, own)
+    report = MeasureReport(
+        listed=len(accepted.labels),
+        refused_lines=accepted.refused,
+        deleted_lines=accepted.deleted,
+    )
     report.live_rows = save_live_comparison(live, config=config)
-    if not accepted:
-        return report
     pages = PageMap(snapshot)
-    reader = build_reader(pages)
+    reader = build_reader(pages) if accepted.labels else None
+    if reader is not None and reader.version != researcher_version:
+        raise ValueError("the page reader is not the version to be measured")
     recommendations = _Recommendations(live, snapshot)
-    items = _SnapshotItems(snapshot, config)
-    measured = {
-        (row["id"], row["answered_at"])
+
+    def store_row(label: Label, **fields: Any) -> None:
+        append_agreement(
+            live,
+            agreement_row(
+                at=now_iso(),
+                source=SOURCE_LABELS,
+                decision_id=label.id,
+                kind=label.kind,
+                researcher_version=researcher_version,
+                answered_at=label.answered_at,
+                seen_before_answering=recommendations.seen_by(label.id, label.answered_at),
+                names_a_person=label.names_a_person,
+                **fields,
+            ),
+        )
+
+    standing = {
+        (row["id"], row["answered_at"]): row["outcome"]
         for row in read_evidence(live).rows
-        if row["source"] == SOURCE_LABELS
-        and row["researcher_version"] == reader.version
-        and row["outcome"] != WITHDRAWN
+        if row["source"] == SOURCE_LABELS and row["researcher_version"] == researcher_version
     }
+    # Said first, so that a run that is cut short does not look complete.
+    kept = {label.id for label in accepted.labels}
+    for label in own.labels:
+        state = UNMEASURED if label.id in kept else LEFT_OUT
+        before = standing.get((label.id, label.answered_at))
+        if before in (None, UNMEASURED, LEFT_OUT) and before != state:
+            store_row(label, outcome=state)
+    if reader is None:
+        return report
+    items = _SnapshotItems(snapshot, config)
+    measured = {key for key, outcome in standing.items() if outcome not in (UNMEASURED, LEFT_OUT)}
     try:
-        for label in accepted:
+        for label in accepted.labels:
             if (label.id, label.answered_at) in measured:
                 report.already_measured += 1
                 continue
             row = _measured_row(label, items, reader, snapshot, pages, config, report)
             if row is None:
                 continue
-            append_agreement(
-                live,
-                agreement_row(
-                    at=now_iso(),
-                    source=SOURCE_LABELS,
-                    decision_id=label.id,
-                    kind=label.kind,
-                    researcher_version=reader.version,
-                    answered_at=label.answered_at,
-                    seen_before_answering=recommendations.seen_by(label.id, label.answered_at),
-                    names_a_person=label.names_a_person,
-                    **row,
-                ),
-            )
+            store_row(label, **row)
             report.outcomes[row["outcome"]] += 1
     finally:
         reader.finish()
@@ -877,6 +963,21 @@ def measure(
         report.cost_usd = reader.cost_usd
         report.cost_billed = reader.cost_billed
     return report
+
+
+def _small_and_safe(
+    item: Mapping[str, Any], snapshot: StorageFacade, pages: PageMap
+) -> bool | None:
+    """:func:`merge_is_small_and_safe`, or ``None`` when it could not be judged.
+
+    The answer is paid for by then. Losing it here, and asking again, could turn
+    a disagreement into an agreement.
+    """
+    try:
+        return merge_is_small_and_safe(item, snapshot, pages=pages)
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the outcome is kept
+        log.warning("triage measure: cannot judge %s (%s)", item.get("id"), type(exc).__name__)
+        return None
 
 
 def _measured_row(
@@ -891,7 +992,7 @@ def _measured_row(
     """What one item's row says of the researcher; ``None`` when there is no result."""
     try:
         item = items.framed(label.id)
-        if answer_class(item, label.answer, config=config) is None:
+        if _class_of(item, label.answer, config) is None:
             return {"outcome": NOT_MEASURABLE}  # nothing to compare with, so not paid for
         result = reader(item, snapshot, config=config)
         if isinstance(result, TriageDecline):
@@ -901,12 +1002,10 @@ def _measured_row(
             return {"outcome": NOT_MEASURABLE}
         return {
             "outcome": compare_answers(item, result.value, label.answer, config),
-            "answer_class": answer_class(item, result.value, config=config) or "",
+            "answer_class": _class_of(item, result.value, config) or "",
             "confidence": result.confidence,
             "small_and_safe": (
-                merge_is_small_and_safe(item, snapshot, pages=pages)
-                if label.kind == KIND_MERGE
-                else None
+                _small_and_safe(item, snapshot, pages) if label.kind == KIND_MERGE else None
             ),
         }
     except _PASS_FATAL:
@@ -923,6 +1022,7 @@ def _measured_row(
 
 
 __all__ = [
+    "Accepted",
     "AppliedAnswers",
     "Label",
     "LabelSet",

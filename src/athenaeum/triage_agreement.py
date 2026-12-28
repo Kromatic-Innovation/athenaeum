@@ -15,8 +15,9 @@ Every doubt goes against the researcher:
   counts as a disagreement when it differs.
 - A disagreement whose class, confidence or merge safety is not known counts in
   every figure it could belong to.
-- A line that cannot be read may be a disagreement, and an overturn whose
-  sample is gone may belong to any figure, so no bar is met while there is one.
+- A line that cannot be read may be a disagreement, and an overturn that cannot
+  be traced to a kind and a version may belong to any figure, so no bar is met
+  while there is one.
 
 A row holds an id, a kind, classes, a researcher version, flags and dates. It
 holds no page text, no question text and no answer text.
@@ -60,7 +61,11 @@ DECLINED = "declined"
 NOT_MEASURABLE = "not-measurable"
 #: The operator's answer behind an earlier agreement no longer stands.
 WITHDRAWN = "withdrawn"
-OUTCOMES = (AGREE, DISAGREE, DECLINED, NOT_MEASURABLE, WITHDRAWN)
+#: A labelled answer no run has measured yet, and one the operator left out of the
+#: labels file. Neither counts; both are shown.
+UNMEASURED = "unmeasured"
+LEFT_OUT = "left-out"
+OUTCOMES = (AGREE, DISAGREE, DECLINED, NOT_MEASURABLE, WITHDRAWN, UNMEASURED, LEFT_OUT)
 
 # Where a row comes from.
 SOURCE_LABELS = "labels"
@@ -138,7 +143,8 @@ class Evidence:
 
     ``overturned`` are the sampled triage answers a person overturned, and
     ``confirmed`` the number confirmed per kind. ``unattributed`` counts
-    overturns whose sample is gone. ``damaged`` counts lines that cannot be read.
+    overturns whose sample is gone, or does not say its kind and researcher
+    version. ``damaged`` counts lines that cannot be read.
     """
 
     rows: tuple[Mapping[str, Any], ...] = ()
@@ -178,7 +184,7 @@ def read_evidence(store: StorageFacade, *, unsaved: Iterable[Mapping[str, Any]] 
         else:
             damaged += 1
     audits: dict[str, Mapping[str, Any]] = {}
-    reviews: dict[str, Mapping[str, Any]] = {}
+    reviewed: dict[str, bool] = {}
     for line in ledger_lines(store, CALIBRATION_LEDGER_FILENAME):
         record = _parsed(line)
         if not isinstance(record, dict):
@@ -188,18 +194,21 @@ def read_evidence(store: StorageFacade, *, unsaved: Iterable[Mapping[str, Any]] 
         elif record.get("kind") == AUDIT_KIND:
             audits[str(record.get("id"))] = record
         elif record.get("kind") == REVIEW_KIND and not record.get("not_applicable"):
-            reviews[str(record.get("id"))] = record
-    overturned = [audits.get(i) for i, r in reviews.items() if r.get("overturned")]
+            # Any overturn stands, whatever a later line says.
+            audit_id = str(record.get("id"))
+            reviewed[audit_id] = reviewed.get(audit_id, False) or bool(record.get("overturned"))
+    overturned = [audits.get(i, {}) for i, against in reviewed.items() if against]
+    placed = [a for a in overturned if a.get("item_kind") and a.get("researcher_version")]
     confirmed = Counter(
         str(audits.get(i, {}).get("item_kind") or "")
-        for i, r in reviews.items()
-        if not r.get("overturned")
+        for i, against in reviewed.items()
+        if not against
     )
     return Evidence(
         rows=(*rows, *unsaved),
-        overturned=tuple(audit for audit in overturned if audit is not None),
+        overturned=tuple(placed),
         confirmed=dict(confirmed),
-        unattributed=sum(audit is None for audit in overturned),
+        unattributed=len(overturned) - len(placed),
         damaged=damaged,
     )
 
@@ -340,6 +349,12 @@ def agreement_report(
     def items(kind: str, outcome: str) -> int:
         return len({r["id"] for r in rows if r["kind"] == kind and r["outcome"] == outcome})
 
+    # What the last row of a labelled item says of it.
+    last = {(r["id"], r["kind"]): r["outcome"] for r in rows if r["source"] == SOURCE_LABELS}
+
+    def waiting(kind: str, outcome: str) -> int:
+        return sum(of == kind and said == outcome for (_, of), said in last.items())
+
     return {
         "researcher_version": researcher_version,
         "min_agreement": resolve_triage_min_agreement(config),
@@ -349,6 +364,8 @@ def agreement_report(
             kind: {
                 "declined": items(kind, DECLINED),
                 "not_measurable": items(kind, NOT_MEASURABLE),
+                "unmeasured": waiting(kind, UNMEASURED),
+                "left_out": waiting(kind, LEFT_OUT),
             }
             for kind in sorted({r["kind"] for r in rows})
         },
@@ -366,10 +383,12 @@ __all__ = [
     "DECLINED",
     "DISAGREE",
     "Evidence",
+    "LEFT_OUT",
     "NOT_MEASURABLE",
     "OUTCOMES",
     "SOURCE_LABELS",
     "SOURCE_LIVE",
+    "UNMEASURED",
     "WITHDRAWN",
     "agreement",
     "agreement_report",

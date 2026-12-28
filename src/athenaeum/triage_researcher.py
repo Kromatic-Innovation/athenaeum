@@ -29,6 +29,10 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
+from athenaeum.config import (
+    resolve_decisions_max_item_context_tokens,
+    resolve_decisions_max_sources_per_merge,
+)
 from athenaeum.killswitch import DisabledError
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import TokenUsage, cache_usage_counts, model_has_price
@@ -50,6 +54,7 @@ from athenaeum.triage_evidence import (
     ItemEvidence,
     check_reply,
     collect_evidence,
+    evidence_shape,
     render_evidence,
 )
 from athenaeum.triage_recommendations import (
@@ -127,15 +132,38 @@ def _get_triage_model(config: dict[str, Any] | None = None) -> str:
     return resolve_model("triage", "ATHENAEUM_TRIAGE_MODEL", DEFAULT_TRIAGE_MODEL, config)
 
 
-def researcher_version(model: str) -> str:
-    """The model and a hash of the prompt: a change to either makes results stale."""
-    digest = hashlib.sha256(TRIAGE_SYSTEM.encode("utf-8")).hexdigest()[:12]
-    return f"page-reader:{digest}:{model}"
+def _max_tokens(config: dict[str, Any] | None) -> int:
+    return resolve_max_tokens("triage", "ATHENAEUM_TRIAGE_MAX_TOKENS", _MAX_TOKENS, config)
+
+
+def _thinking(config: dict[str, Any] | None, model: str) -> dict[str, str]:
+    return resolve_thinking(
+        "triage", "ATHENAEUM_TRIAGE_THINKING", "adaptive", config, model=model
+    )
 
 
 def configured_version(config: dict[str, Any] | None = None) -> str:
-    """The version of the page reader as it is set up now (athenaeum#4360)."""
-    return researcher_version(_get_triage_model(config))
+    """The version of the page reader as *config* and the environment set it up.
+
+    The model, and a hash of everything else that shapes a result: the prompt and
+    how an item is put to the model, the provider, the thinking and token
+    settings, and the settings that decide what an item shows and accepts. A
+    change to any of them makes stored results stale.
+    """
+    model = _get_triage_model(config)
+    shape = {
+        "prompt": TRIAGE_SYSTEM,
+        "item": evidence_shape(),
+        "provider": resolve_provider(config, knob="triage"),
+        "thinking": _thinking(config, model),
+        "max_tokens": _max_tokens(config),
+        "max_sources": resolve_decisions_max_sources_per_merge(config),
+        "max_item_tokens": resolve_decisions_max_item_context_tokens(config),
+        "dimensions": (config or {}).get("dimensions"),
+    }
+    text = json.dumps(shape, sort_keys=True, default=str)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    return f"page-reader:{digest}:{model}"
 
 
 class PageReader:
@@ -168,7 +196,10 @@ class PageReader:
         self._pages = pages
         self._indexes: list[EntityIndex] = []
         self._store: StorageFacade | None = spend_store
-        self.version = researcher_version(model)
+        self.version = configured_version(config)
+        # Taken once, so that a run is of the version it names.
+        self._max_tokens = _max_tokens(config)
+        self._thinking = _thinking(config, model)
         self.items_read = 0
         self._booked = 0
         self.usage = TokenUsage(subscription_covered=provider == "claude-cli")
@@ -219,19 +250,13 @@ class PageReader:
 
     def _ask(self, evidence: ItemEvidence) -> str:
         """The model's reply to one item. Usage is counted whatever it says."""
-        max_tokens = resolve_max_tokens(
-            "triage", "ATHENAEUM_TRIAGE_MAX_TOKENS", _MAX_TOKENS, self._config
-        )
-        thinking = resolve_thinking(
-            "triage", "ATHENAEUM_TRIAGE_THINKING", "adaptive", self._config, model=self._model
-        )
         self.usage.api_calls += 1
         self.usage.record_attempt()
         try:
             response = self._client.messages.create(
                 model=self._model,
-                max_tokens=max_tokens,
-                thinking=thinking,
+                max_tokens=self._max_tokens,
+                thinking=self._thinking,
                 system=TRIAGE_SYSTEM,
                 messages=[{"role": "user", "content": render_evidence(evidence)}],
             )
@@ -364,5 +389,4 @@ __all__ = [
     "TRIAGE_SYSTEM",
     "build_page_reader",
     "configured_version",
-    "researcher_version",
 ]

@@ -1161,7 +1161,7 @@ class TestTriageAuditTwoWords:
         assert sample["item_kind"] == "coordinate"
         assert sample["answer_class"] in ("apart", "same")
         assert sample["confidence"] == ""
-        assert sample["researcher_version"] == ""
+        assert sample["researcher_version"] == "coordinate-resupply"
 
     @pytest.mark.parametrize(
         ("verdict", "overturned"),

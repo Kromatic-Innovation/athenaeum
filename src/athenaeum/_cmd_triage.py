@@ -182,7 +182,8 @@ def _cmd_labels(args: argparse.Namespace) -> int:
     for reason, count in found.skipped.items():
         print(f"  not listed, {reason.replace('_', ' ')}: {count}")
     print(
-        f"{unnamed} of the listed answers name no person. Read the file and delete every "
+        f"{unnamed} of the listed answers name no person; each line says through which "
+        "channel the answer came. Read the file and delete every "
         "answer that you did not give yourself, or gave after seeing a recommendation. "
         "What is left counts as yours."
     )
@@ -190,13 +191,15 @@ def _cmd_labels(args: argparse.Namespace) -> int:
 
 
 def _cmd_measure(args: argparse.Namespace) -> int:
+    from athenaeum._cmd_audit import _load_cache_config_env
     from athenaeum.triage_measure import measure, open_snapshot
-    from athenaeum.triage_researcher import PageReaderUnavailable
+    from athenaeum.triage_researcher import PageReaderUnavailable, configured_version
 
     knowledge_root = _resolve_knowledge_root(args)
     # The live store's settings: a model or a limit in the snapshot does not count.
     config = load_config(knowledge_root)
     live = facade_for(knowledge_root, config)
+    _load_cache_config_env()  # a model set only there counts
     try:
         with open_snapshot(args.snapshot.expanduser(), live) as snapshot:
             labels_text = local.export(args.labels.expanduser()).read().decode("utf-8")
@@ -207,6 +210,7 @@ def _cmd_measure(args: argparse.Namespace) -> int:
                 build_reader=lambda pages: _build_reader(
                     args, snapshot, config, pages, spend_store=live
                 ),
+                researcher_version=configured_version(config),
                 config=config,
             )
     except PageReaderUnavailable as exc:
@@ -224,7 +228,10 @@ def _cmd_measure(args: argparse.Namespace) -> int:
         f"{report.failed} failed, {report.not_reached} not reached; "
         f"{report.already_measured} of {report.listed} measured before"
     )
-    print(f"labels: {report.refused_lines} line(s) refused, not the store's own record")
+    print(
+        f"labels: {report.refused_lines} line(s) refused, not the store's own record; "
+        f"{report.deleted_lines} of the store's own answers deleted from the file"
+    )
     print(f"live answers compared: {report.live_rows} new row(s)")
     notional = " at API prices, not billed" if report.cost_billed is False else ""
     print(f"page reader: {report.items_read} read, cost ${report.cost_usd:.4f}{notional}")
@@ -270,7 +277,9 @@ def _print_agreement(figures: dict[str, Any]) -> None:
     for kind, counts in figures["kinds"].items():
         print(
             f"  {kind}: {counts['declined']} declined, "
-            f"{counts['not_measurable']} not measurable"
+            f"{counts['not_measurable']} not measurable, "
+            f"{counts['unmeasured']} not measured yet, "
+            f"{counts['left_out']} left out of the labels file"
         )
     if figures["audits_overturned_unattributed"]:
         print(
