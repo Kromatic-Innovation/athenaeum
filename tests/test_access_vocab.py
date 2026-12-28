@@ -210,4 +210,8 @@ def test_importing_vocab_loads_nothing_else_from_athenaeum() -> None:
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert set(out.split(",")) == {"athenaeum.access", "athenaeum.access.vocab"}
+    assert set(out.split(",")) == {
+        "athenaeum._rights_port",  # the package root loads this one leaf (athenaeum#3352)
+        "athenaeum.access",
+        "athenaeum.access.vocab",
+    }
