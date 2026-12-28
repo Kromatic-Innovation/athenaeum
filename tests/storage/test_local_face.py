@@ -103,7 +103,6 @@ def test_cache_root_matches_config_resolve_cache_dir(scenario, tmp_path, monkeyp
 
 def test_kinds_resolve_to_todays_cache_paths(cache):
     from athenaeum import (
-        audit_log,
         contact_index_cache,
         erasure,
         librarian,
@@ -112,6 +111,7 @@ def test_kinds_resolve_to_todays_cache_paths(cache):
         search,
         wiki_dedupe,
     )
+    from athenaeum.access import audit_log
 
     expected = {
         "audit_log": audit_log.default_audit_log_path(cache),
