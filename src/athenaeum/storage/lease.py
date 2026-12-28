@@ -504,13 +504,14 @@ def _holder_is_alive(holder: str) -> bool:
     """Whether *holder* names a process proven to be still running on this host.
 
     Needs this host's identity, a running pid *and* the start time recorded in the holder;
-    without all three the answer is "not proven", and the record's TTL decides.
+    without all three the answer is "not proven", and the record's TTL decides. The
+    hostname is not compared: it can change when a laptop wakes on another network.
     """
     base, at, identity = holder.rpartition("@")
     if not at or identity != local_identity():
         return False
     parts = base.split(":")
-    if len(parts) < 4 or parts[-3] != socket.gethostname() or not parts[-2].isdigit():
+    if len(parts) < 4 or not parts[-2].isdigit():
         return False
     _, marked, started = parts[-1].partition(_START_MARK)
     return bool(marked) and started == _process_start(int(parts[-2]))

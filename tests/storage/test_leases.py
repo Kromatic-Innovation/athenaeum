@@ -578,6 +578,17 @@ def test_a_running_pid_that_is_not_proven_to_be_the_holder_keeps_only_its_ttl(
     assert env.take(holder="proc-B", scope="B").holder == "proc-B"
 
 
+def test_a_live_holder_keeps_its_lease_when_the_hostname_changes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A laptop that wakes on another network can have another hostname."""
+    env.take(scope="A", ttl=60)
+    monkeypatch.setattr(lease_mod.socket, "gethostname", lambda: "renamed-host")
+    env.clock.t += 120
+    with pytest.raises(LeaseHeldError):
+        env.take(holder="proc-B", scope="B")
+
+
 def test_a_late_renewal_revives_a_record_nobody_took_and_never_a_released_one(env: Env) -> None:
     handle = env.take(ttl=60)
     env.clock.t += 120
