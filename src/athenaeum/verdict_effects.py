@@ -1422,15 +1422,12 @@ def _enact_applied_supersession(
     path_a: Path | None,
     path_b: Path | None,
     *,
+    undo: dict[str, Any] | None = None,
     store: storage.StorageFacade | None,
     now: datetime | None,
     location: str | None = None,
-    undo: dict[str, Any] | None = None,
 ) -> tuple[Path | None, str | None, bool]:
     """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
-
-    The ledger record also says which pages the pair is, by uid, and holds *undo*: what the
-    caller is about to change besides, so that ``decisions unfold`` can put it back.
 
     - success: ``(path, None, False)``;
     - not enacted (the page is exactly as before): ``(None, reason, False)`` --
@@ -1442,6 +1439,9 @@ def _enact_applied_supersession(
     A failure after the page write is rolled back to the page's exact prior
     bytes through the same guarded write path before reporting a plain failure.
     Every failure is logged.
+
+    The ledger record also says which pages the pair is, by uid, and holds *undo*: what the
+    caller is about to change besides, so that ``decisions unfold`` can put it back.
     """
     loser_path: Path | None = None
     winner_meta: dict[str, Any] | None = None

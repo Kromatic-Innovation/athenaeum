@@ -846,10 +846,10 @@ def _apply(
         page_b,
         sides[0].path,
         sides[1].path,
+        undo={"question": pq.id, "lifted": _lifted_with(pq, sides, pending_path)},
         store=store,
         location=location,
         now=None,
-        undo={"question": pq.id, "lifted": _lifted_with(pq, sides, pending_path)},
     )
     if failure is not None and not unrecorded:
         return "held", f"supersession of {loser.page_id} failed: {failure}"
