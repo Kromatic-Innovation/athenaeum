@@ -47,7 +47,7 @@ from athenaeum.dimensions import (
     parsed_coordinate,
     resolve_dimensions,
 )
-from athenaeum.pending_merges import _write_coordinate
+from athenaeum.merge_resolution import write_coordinate
 
 KIND_COORDINATE = "coordinate"
 KIND_MERGE = "merge"
@@ -137,7 +137,7 @@ def _separates(registry: DimensionRegistry, pair: str, dims: Mapping[str, Any]) 
         meta_b: dict[str, Any] = {}
         for meta, page_id in ((meta_a, id_a), (meta_b, id_b)):
             if page_id in values:
-                _write_coordinate(meta, dimension, values[page_id])
+                write_coordinate(meta, dimension, values[page_id])
         if dimension.state != LifecycleState.ENFORCED:
             continue
         # A supplied ``subject`` is ratified, as when the applier re-compares.

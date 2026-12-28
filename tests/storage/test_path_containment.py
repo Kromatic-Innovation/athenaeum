@@ -4,6 +4,7 @@ escapes, swapped components and descriptor hygiene, at the backend and the local
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import threading
@@ -211,6 +212,9 @@ def test_ensure_dir_through_a_file_in_the_way_is_a_conflict(backend: FilesBacken
 
 
 def _open_fds() -> int:
+    # Collect first: files an earlier test left in a reference cycle would otherwise
+    # close between two counts and change the number.
+    gc.collect()
     return len(os.listdir("/dev/fd"))
 
 
@@ -495,7 +499,7 @@ def test_a_key_that_names_a_directory_is_a_record_that_does_not_exist(
     """It raised IsADirectoryError and left the descriptor open (found by the review bot)."""
     backend.put(Key("raw", "notes/a.txt"), b"x")
     directory = Key("raw", "notes")
-    before = len(os.listdir("/dev/fd"))
+    before = _open_fds()
     for _ in range(5):
         with pytest.raises(NotFoundError):
             backend.read(directory)
@@ -503,7 +507,7 @@ def test_a_key_that_names_a_directory_is_a_record_that_does_not_exist(
             backend.read_stream(directory)
         assert backend.stat(directory) is None
         assert backend.read_many([directory]) == {}
-    assert len(os.listdir("/dev/fd")) == before
+    assert _open_fds() == before
     assert not backend.delete(directory)
 
 

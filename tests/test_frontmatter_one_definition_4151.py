@@ -19,8 +19,9 @@ from athenaeum import (
 from athenaeum.access import source
 from athenaeum.access.context import cli as cli_context
 from athenaeum.cli import main as cli_main
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.storage import Ref, RunLock, facade_for
 from tests.conftest import init_git_repo
 

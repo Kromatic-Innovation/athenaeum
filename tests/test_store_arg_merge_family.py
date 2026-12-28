@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from athenaeum import clusters, dedupe, entity_rename, merge, storage, wiki_dedupe
+from athenaeum import merge_resolution as mr
 from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
@@ -159,16 +160,16 @@ def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
     )
     assert trailer.endswith("**Retired**: 2026-01-01 — d\n")
     # Not a git repository yet: no repo; once the store's root is one, that root.
-    assert pm._find_git_repo(store) is None
+    assert mr._find_git_repo(store) is None
     subprocess.run(["git", "init", "-q", str(wiki.parent)], check=True)
-    assert pm._find_git_repo(store) == wiki.parent.resolve()
-    assert pm._list_files(storage.dir_view(wiki), recursive=False) == sorted([target, src])
+    assert mr._find_git_repo(store) == wiki.parent.resolve()
+    assert pm.list_files(storage.dir_view(wiki), recursive=False) == sorted([target, src])
 
 
 def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:
     _write(wiki / "linker.md", "---\nname: Linker\ntype: concept\n---\nsee [[old-slug]]\n")
     _write(wiki / "canon.md", "---\nname: Canon\ntype: concept\n---\nz\n")
-    assert pm._rewrite_inbound_wikilinks(store, ["old-slug"], "canon") == 1
+    assert mr.rewrite_inbound_wikilinks(store, ["old-slug"], "canon") == 1
     assert "[[canon]]" in (wiki / "linker.md").read_text(encoding="utf-8")
     merges = wiki / "_pending_merges.md"
     a = _write(wiki / "a.md", "---\nname: A\ntype: concept\n---\na\n")
@@ -182,7 +183,7 @@ def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:
         confidence=0.9,
     )
     merge_id = pm.parse_pending_merges(merges)[0].id
-    result = pm.resolve_merge(merges, merge_id, "reject", store=store)
+    result = mr.resolve_merge(merges, merge_id, "reject", store=store)
     assert result["ok"] is True, result
 
 

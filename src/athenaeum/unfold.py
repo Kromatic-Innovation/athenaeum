@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unfold — the compensating repair path for a fold (issue athenaeum#716, lane C).
 
-A fold (:mod:`athenaeum.pending_merges`'s ``fold-into-existing`` write path)
+A fold (:mod:`athenaeum.merge_resolution`'s ``fold-into-existing`` write path)
 tombstones a source page into a canonical one: the source's own file is
 stamped ``status: folded`` / ``folded_into: <canonical-slug>`` / ``embedded:
 false`` (:func:`athenaeum.models.stamp_tombstone`, issue athenaeum#716 lane A)
@@ -92,7 +92,7 @@ Layering: L4 domain/pipeline. Imports :mod:`athenaeum.models` (L1),
 :func:`~athenaeum.answers.raise_pending_question` (L4) is imported
 function-locally in :func:`_queue_unfold_proposal`, mirroring
 :mod:`athenaeum.verdict_effects`'s own deferred-import style for its queue
-routing. Does NOT import :mod:`athenaeum.pending_merges` — that module owns
+routing. Does NOT import :mod:`athenaeum.merge_resolution` — that module owns
 the FOLD write path (and is a sibling lane's concurrent surface for this
 issue); this module only ever READS its provenance ledger via
 :func:`athenaeum.provenance.read_merge_provenance`.
@@ -144,7 +144,7 @@ _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 #: Bounded retries for a read-modify-write that loses a compare-and-swap.
 _MAX_RETRIES = 5
 
-#: Mirrors :mod:`athenaeum.pending_merges`'s private ``_WIKILINK_REWRITE_RE``
+#: Mirrors :mod:`athenaeum.merge_resolution`'s private ``_WIKILINK_REWRITE_RE``
 #: byte-for-byte (``[[slug]]`` / ``[[slug|alias text]]``). Duplicated, not
 #: imported: that name is private to a module this lane is forbidden to
 #: touch (a sibling lane owns it concurrently for this same issue), and the
@@ -244,7 +244,7 @@ def _path_for_slug(store: storage.StorageFacade, slug: str) -> Path | None:
     form, fall back to any live page whose filename is ``*-<slug>.md`` (the
     corpus's other naming convention) before the final per-page scan
     comparing :func:`_page_slug` for every top-level ``*.md`` file — which
-    mirrors how :mod:`athenaeum.pending_merges`'s own inbound-link rewriter
+    mirrors how :mod:`athenaeum.merge_resolution`'s own inbound-link rewriter
     resolves a wikilink target to a file. A tie (more than one ``*-<slug>.md``
     candidate) is broken by sorted filename, same arbitrary-but-deterministic
     choice :func:`athenaeum.pending_merges.resolve_target_page` makes.

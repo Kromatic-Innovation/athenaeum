@@ -59,7 +59,7 @@ _SELF_RESOLVING_PATTERNS: tuple[re.Pattern[str], ...] = (
     # any "<word>-confirmed/-ratified/-verified (...)" self-claim.
     re.compile(r"\b\w+-(?:confirmed|ratified|verified|approved)\s*\([^)]*\)", re.IGNORECASE),
     # A raw doc embedding the resolver's own rendered output keys
-    # (resolutions.py's render_proposal_block / pending_merges.py's
+    # (resolutions.py's render_proposal_block / merge_resolution.py's
     # **Decision**:), spoofing an already-adjudicated verdict.
     re.compile(r"\*\*Proposed resolution\*\*\s*:.*", re.IGNORECASE),
     re.compile(r"\*\*Decision\*\*\s*:\s*(?:approve|reject)\b.*", re.IGNORECASE),

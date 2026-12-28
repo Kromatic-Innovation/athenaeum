@@ -20,14 +20,13 @@ import pytest
 from athenaeum import fold_bodies, fold_migrate
 from athenaeum.config import resolve_cache_dir
 from athenaeum.fold_graph_lint import scan_fold_graph
+from athenaeum.merge_resolution import _apply_fold_into_existing, resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.name_collisions import scan_name_collisions
 from athenaeum.pending_merges import (
-    _apply_fold_into_existing,
-    _archive_stale_merge_block,
+    archive_stale_merge_block,
     ingest_resolved_merges,
     parse_pending_merges,
-    resolve_merge,
     strip_draft_bodies,
     write_pending_merge,
 )
@@ -281,7 +280,7 @@ def test_a_stale_merge_block_archives_without_its_draft_body(tmp_path: Path) -> 
     store, root, wiki = _store(tmp_path, "git")
     merges, _ = _proposal(store, wiki)
     block = parse_pending_merges(merges)[0].raw_block
-    _archive_stale_merge_block(
+    archive_stale_merge_block(
         merges,
         block,
         store=store,

@@ -15,12 +15,12 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.name_structure import propose_qualified_name_merges
 from athenaeum.pending_merges import (
     ingest_resolved_merges,
     list_pending_merges,
     parse_pending_merges,
-    resolve_merge,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
@@ -65,10 +65,11 @@ def _rule(
         # rewrite the block rather than run the real write-kind dispatch —
         # same posture "approve" already took here before issue athenaeum#2539
         # added this third verdict.
-        from athenaeum.pending_merges import _rewrite_block_resolved, _split_blocks
+        from athenaeum.merge_resolution import _rewrite_block_resolved
+        from athenaeum.pending_merges import split_merge_blocks
 
         text = merges.read_text(encoding="utf-8")
-        blocks = _split_blocks(text)
+        blocks = split_merge_blocks(text)
         out = []
         for b in blocks:
             if f'Merge: "{bare.stem}"' in b:

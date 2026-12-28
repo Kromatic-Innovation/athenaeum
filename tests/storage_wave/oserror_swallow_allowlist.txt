@@ -16,10 +16,10 @@ fingerprint::record_resolution:1
 live_session_guard::record_session_end:1
 memory_discovery::discover_project_memories:1
 memory_discovery::discover_project_memories:2
+merge_resolution::_find_git_repo:1
+merge_resolution::same_file:1
 name_structure::fold_target_resolves:1
 owner_memory_bridge::bridge_owner_memories:1
-pending_merges::_find_git_repo:1
-pending_merges::_same_file:1
 pii::entity_read_by_uid:1
 pii::iter_corpus_files:1
 pii::iter_corpus_files:2
