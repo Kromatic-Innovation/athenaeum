@@ -42,7 +42,7 @@ page can occupy a result slot — inactive/expired
 sibling of :func:`athenaeum.models.is_inactive_memory` that lets an
 expired ``bucket: daily`` page stay recall-visible for currency ranking
 instead of being hard-filtered; see that function's docstring),
-and PII-flagged (:func:`athenaeum.pii.is_pii_flagged`) — pushed INSIDE the
+and PII-flagged (:func:`athenaeum.contact_patterns.is_pii_flagged`) — pushed INSIDE the
 backend query (not post-filtered) so an excluded page can never occupy a top-k
 slot or push a permitted page past the limit. A new backend MUST replicate
 both or silently regress athenaeum#191/#427.
@@ -76,6 +76,9 @@ from typing import Any, NamedTuple, Protocol, runtime_checkable
 from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.config import RECALL_HYBRID_K_DEFAULT, resolve_index_globs
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.hook_status import (
     MANIFEST_BUILT_AT,
     clear_vector_failures,
@@ -95,7 +98,6 @@ from athenaeum.models import (
     valid_until_expired,
     validity_bound_str,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.recall_overflow import name_key
 from athenaeum.storage import (
     ANY,
@@ -919,7 +921,7 @@ def _scan_indexed_records(
     flip as a deletion. Unreadable/vanished files are skipped.
 
     Issue athenaeum#427: a page carrying a truthy ``pii:`` frontmatter flag (see
-    :func:`athenaeum.pii.is_pii_flagged`) is ALSO filtered out here, same as
+    :func:`athenaeum.contact_patterns.is_pii_flagged`) is ALSO filtered out here, same as
     an inactive memory — belt-and-suspenders exclusion for PII inline in
     narrative on a page an operator has not (or not yet, athenaeum#437) moved to the
     excluded storage surface. It never enters the index or the manifest, so a

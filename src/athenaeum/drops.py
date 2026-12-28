@@ -40,7 +40,7 @@ precisely (``ProcessingResult.retain_raw_by_design``).
 
 **Excerpt safety.** :func:`safe_excerpt` reuses the SAME contact-address
 detectors the PII/excluded-field routing already applies elsewhere
-(:func:`athenaeum.pii.find_inline_emails` / ``find_inline_phones`` /
+(:func:`athenaeum.contact_patterns.find_inline_emails` / ``find_inline_phones`` /
 ``mask_contact_address`` — the identical trio :func:`athenaeum.pii.
 mask_contact_address`'s own docstring cites for "any context outside the
 excluded surface") before truncating to :data:`DROP_EXCERPT_MAX_CHARS`. A
@@ -88,8 +88,10 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.pii import (
+from athenaeum.contact_patterns import (
     find_inline_emails,
+)
+from athenaeum.pii import (
     find_inline_phones,
     is_service_address,
     mask_contact_address,
@@ -200,7 +202,7 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     """Build a drop-ledger-safe excerpt of *content*.
 
     Reuses the existing contact-address detectors
-    (:func:`athenaeum.pii.find_inline_emails` / ``find_inline_phones``) and
+    (:func:`athenaeum.contact_patterns.find_inline_emails` / ``find_inline_phones``) and
     masks every match with :func:`athenaeum.pii.mask_contact_address` BEFORE
     truncating — so a long address that straddles the truncation point is
     still masked (the detectors run over the full text, not the already-cut

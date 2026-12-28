@@ -61,7 +61,7 @@ PII off-corpus (issue athenaeum#427):
   athenaeum#93 ``KNOWN_TYPES`` / athenaeum#424 ``memory_class`` precedent exactly (recoverable,
   not a hard failure, since migrating pre-existing pages is athenaeum#437's operator
   task, not this validator's job). A page carrying a truthy ``pii:`` flag
-  (:func:`athenaeum.pii.is_pii_flagged`) is EXEMPT from this particular
+  (:func:`athenaeum.contact_patterns.is_pii_flagged`) is EXEMPT from this particular
   warning — that flag is the explicit "yes, I know, and every corpus
   consumer already excludes this page" acknowledgment (see
   :mod:`athenaeum.pii`'s module docstring, point 3). See
@@ -74,7 +74,7 @@ PII off-corpus (issue athenaeum#427):
 
 Layering: L1 (data model — pydantic validation boundary alongside
 :mod:`athenaeum.models`). Imports :mod:`athenaeum.provenance` (L1, sibling)
-and :mod:`athenaeum.pii` (a higher-layer service module) for one validator's
+and :mod:`athenaeum.contact_patterns` (policy) for one validator's
 exemption check — a deliberate, narrow upward reach for a single flag lookup,
 not a general license to import service-layer policy here. Factoring rule:
 this module owns ONLY frontmatter SHAPE validation (required fields, type
@@ -89,6 +89,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
+
 # The ``memory_class`` vocabulary + rule map live in the leaf module
 # :mod:`athenaeum.memory_class` (issue athenaeum#996) so the WRITE model
 # (``models.WikiEntity``) can share them without closing an import cycle
@@ -102,7 +106,6 @@ from athenaeum.memory_class import (  # noqa: F401 — re-exported, see above
     TYPE_TO_MEMORY_CLASS,
     memory_class_for_type,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.provenance import validate_field_sources, validate_source_value
 
 
@@ -286,7 +289,7 @@ class WikiBase(BaseModel):
         ``KNOWN_TYPES`` / athenaeum#424 ``memory_class`` precedent. Skips the check
         entirely when the page is ``pii: true``-flagged: that flag is the
         explicit acknowledgment every corpus consumer already keys off of
-        (:func:`athenaeum.pii.is_pii_flagged`). Frontmatter-only — inline body
+        (:func:`athenaeum.contact_patterns.is_pii_flagged`). Frontmatter-only — inline body
         text is checked separately by the corpus-wide scan
         (:func:`athenaeum.pii.scan_corpus_pii`, ``athenaeum storage lint-pii``).
         """

@@ -21,16 +21,12 @@
 answers -> corrections
 answers -> pii_attribution
 answers -> resolutions
-bounce_contract -> pii
 fingerprint -> search
-outbound_pii -> pii
 pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
-schemas -> pii
-sensitivity -> pii
 transcript_receipts -> intake
 wiki_dedupe -> decisions
 
