@@ -3031,20 +3031,22 @@ class StorageFacade:
             replaced=replaced,
         )
 
-    def forget_undo(self, ref: Ref) -> list[str]:
+    def forget_undo(self, ref: Ref, *, pages: Iterable[bytes | None] = ()) -> list[str]:
         """Remove every undo copy this store filed for *ref*; return the removed ids.
 
         For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
         the delete files an undo copy like any other, and an erased object's bytes must
         not outlive the erasure in the undo area (athenaeum#3790). Gated as ``erase`` on the
-        ref's locations: removing a copy is as destructive as an erasure.
+        ref's locations: removing a copy is as destructive as an erasure. *pages* holds the
+        bytes of the erased page: copies with its uid go too, whatever its name was then.
         """
         plan = self._plan("erase", ref, None)
         if plan is None:
             return []
         removed: list[str] = []
+        uids = {_undo.page_uid(data) for data in pages} - {""}
         for location, key in plan[1]:
-            removed += self._forget_undo_at(location, key)
+            removed += self._forget_undo_at(location, key, uids)
         return removed
 
     def _physical_of(self, location: str, key: Key) -> str | None:

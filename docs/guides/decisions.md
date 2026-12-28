@@ -571,8 +571,9 @@ answers and for an agent's. The command:
 - marks every verdict that athenaeum reached on those values as stale, also one
   about another pair of pages, and takes back what it did because of them: a
   `refines:` it wrote is removed, a question it asked is withdrawn, and the
-  contested mark that came with the question is lifted. A verdict that somebody
-  gave by answering a question stands;
+  contested mark that came with the question is lifted. A batch keeps its other
+  pairs. A verdict that somebody gave by answering a question stands, and so does
+  an answer that keeps a pair apart by itself;
 - lets the next comparison decide afresh. If it still has to ask, it does so once,
   in an item that names the challenged answer, unless an open item already asks
   about the pair.
@@ -596,10 +597,16 @@ reason is gone. That is so when:
   name, or more people may read it now than when it held the old value;
 - athenaeum folded or superseded a page on the answered values: undo that with
   `athenaeum decisions unfold`;
-- somebody gave a `refines:` a source of its own, or has answered a question that
-  would be withdrawn and the answer is not applied yet;
+- somebody gave a `refines:` that athenaeum wrote a source of its own, or has
+  answered a question that would be withdrawn and the answer is not applied yet;
+- the pages have a `refines:` between them and nothing says who wrote it, as when an
+  earlier version did. Remove it, or give `refines` an entry in `field_sources` if it
+  is right;
 - the key of the record is missing, as on another machine than the one that applied
   the answer. If the key is there but cannot be read, nothing is changed.
+
+If athenaeum itself changed the field since, for example by widening a scope in a
+merge, that counts as a change too, and the output does not tell the two apart.
 
 A page that was deleted for good cannot be told from one that is away for a while, so
 such a challenge stays `partial`.

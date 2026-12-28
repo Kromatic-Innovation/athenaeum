@@ -126,8 +126,10 @@ An erasure must not leave the erased bytes in the undo area. `StorageFacade.eras
 `erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
 delete of the same object filed in the store's undo area. An entry is matched by its
 reference or by its file path, so a copy filed by path alone is removed too, and by the `uid`
-in the page's frontmatter, so a copy filed before the page was renamed is removed as well. A
-page without a `uid` has no such link to its earlier names. If an entry in the area cannot be
+in the page's frontmatter, so a copy filed before the page was renamed is removed as well. Only
+copies of pages are matched by `uid`: a raw note that carries the same one keeps its copy. If
+another page shares the `uid`, its copies go too, because they may be from before a rename,
+and the log names that page. A page without a `uid` has no such link to its earlier names. If an entry in the area cannot be
 read, the purge raises `UndoError` instead of reporting that no copy is left.
 
 Both `erase_file` and `redact_file` require the `erase` authorization on the file's location

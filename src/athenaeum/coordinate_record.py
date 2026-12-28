@@ -64,6 +64,7 @@ __all__ = [
     "read_rows",
     "record_answer_writes",
     "record_derived_relation",
+    "relates_to",
     "sources_of",
     "state_digest",
     "state_of",
@@ -252,6 +253,12 @@ def _write_rows(
             "dimension": dimension.name,
             "fields": list(fields),
             "absent": absent,
+            # A relation to the other page that this answer had no part in.
+            "related": sorted(
+                other
+                for other in answer["pair"].split("+", 1)
+                if other != write.page_id and relates_to(before, other)
+            ),
         }
         held = _json_safe_dates(coordinate_value(dimension, after))
         row.update(
@@ -311,6 +318,11 @@ def record_derived_relation(
             }
         ],
     )
+
+
+def relates_to(meta: Mapping[str, Any], page_id: str) -> bool:
+    """Whether the page says that it refines *page_id*, however that is spelled."""
+    return slugify(page_id) in {slugify(name) for name in _listed(meta.get("refines"))}
 
 
 def _listed(value: object) -> list[str]:

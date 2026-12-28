@@ -7,6 +7,7 @@ may write a relation, a question or a flag because of them.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -325,7 +326,7 @@ def _member(one: str, two: str) -> dict[str, Any]:
     return {"pair_key": make_pair_key(one, two), "request": request}
 
 
-def test_a_pair_that_an_open_batch_asks_about_is_not_asked_twice(
+def test_a_pair_in_an_open_batch_is_taken_out_and_asked_about_once(
     store: Any, tmp_path: Path
 ) -> None:
     a, b = two_pages(store)
@@ -335,7 +336,29 @@ def test_a_pair_that_an_open_batch_asks_about_is_not_asked_twice(
         members = [_member(ID_A, ID_B), _member(ID_A, "page-c")]
         queue_coordinate_batch(members, store=store, config=None)
         (batch,) = open_questions(store)
-        _challenge(store, lock, answer_id)
+        values = _challenge(store, lock, answer_id)
+        assert values["withdrawn"] == [{"question": batch.id, "pair": PAIR}]
+        (left,) = open_questions(store)
+        # The rest of the batch keeps its id and is still asked.
+        assert left.id == batch.id and f"- {PAIR}: " not in left.description
+        _pass(store, a, b, lock)
+    asked = [q.description.count(f"- {PAIR}: ") for q in open_questions(store)]
+    assert sorted(asked) == [0, 1]
+
+
+def test_a_batch_with_an_answer_on_its_way_is_kept_and_not_asked_twice(
+    store: Any, tmp_path: Path
+) -> None:
+    a, b = two_pages(store)
+    _third(store, "q w")
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, APART)
+        members = [_member(ID_A, ID_B), _member(ID_A, "page-c")]
+        queue_coordinate_batch(members, store=store, config=None)
+        (batch,) = open_questions(store)
+        give(store, batch.id, APART)
+        values = _challenge(store, lock, answer_id)
+        assert values["status"] == "partial" and values["kept"][0]["question"] == batch.id
         _pass(store, a, b, lock)
         assert [q.id for q in open_questions(store)] == [batch.id]
         # A batch that is only partly about the pair is asked for the rest of it.
@@ -346,6 +369,120 @@ def test_a_pair_that_an_open_batch_asks_about_is_not_asked_twice(
     assert sorted(asked) == [0, 1]
 
 
+def test_a_coordinate_question_raised_on_the_answered_value_is_withdrawn(
+    store: Any, tmp_path: Path
+) -> None:
+    """The answer made the scope prose, so another pair had to be asked about."""
+    a, b = two_pages(store, {**FULL, "claimed_scope": "launch/alpha"}, FULL)
+    c = _third(store, "launch/beta", **FULL)
+    assert _truth(a, c) == "distinct"
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, scope("the spring launch", "launch/beta"))
+        assert _pass(store, a, c, lock)["verdict"] == "underdetermined"
+        (raised,) = open_questions(store)
+        values = _challenge(store, lock, answer_id)
+        pair = make_pair_key(ID_A, "page-c")
+        assert values["withdrawn"] == [{"question": raised.id, "pair": pair}]
+        assert _pass(store, a, c, lock)["verdict"] == "distinct"
+    assert open_questions(store) == []
+
+
+def _answer_pair(store: Any, lock: Any, one: str, two: str, dimensions: dict[str, Any]) -> str:
+    before = {q.id for q in open_questions(store)}
+    queue_coordinate_batch([_member(one, two)], store=store, config=None)
+    (asked,) = [q.id for q in open_questions(store) if q.id not in before]
+    verdict = {"answers": [{"pair": make_pair_key(one, two), "dimensions": dimensions}]}
+    write_decision_answer(
+        store,
+        decision_id=asked,
+        decision_type="coordinate",
+        verdict=json.dumps(verdict),
+        answerer={"id": "user:alex", "kind": "human"},
+    )
+    outcomes = {o.decision_id: o for o in apply_decision_answers(store, lock=lock).outcomes}
+    assert outcomes[asked].applied, outcomes[asked]
+    return asked
+
+
+def test_an_answer_about_another_pair_stands(store: Any, tmp_path: Path) -> None:
+    """Its row also holds the challenged value, but it was not decided on it."""
+    base = {"memory_class": "decision", "valid_from": "2026-01-01"}
+    a, b = two_pages(store, base, base)
+    c = store.directory("wiki") / "page-c.md"
+    write_page(c, "The launch is on May 2.\n", uid="c" * 16, **base)
+    pair = make_pair_key(ID_A, "page-c")
+    with RunLock(tmp_path) as lock:
+        first = answer(store, lock, APART)
+        _answer_pair(store, lock, ID_A, "page-c", {"subject": {ID_A: "one", "page-c": "two"}})
+        assert pair not in challenge_answer(store, first, lock=lock)["pairs"]
+        assert _pass(store, a, c, lock)["skipped"] == "fresh"
+    assert open_questions(store) == []
+
+
+@pytest.mark.parametrize("why", ["its value is gone", "it did not decide"])
+def test_an_answer_about_another_pair_that_does_not_carry_the_verdict_is_reopened(
+    store: Any, tmp_path: Path, why: str
+) -> None:
+    base = {"memory_class": "decision", "valid_from": "2026-01-01"}
+    a, b = two_pages(store, base, base)
+    c = _third(store, "launch/zeta", **base)
+    other = "two" if why == "its value is gone" else "one"
+    with RunLock(tmp_path) as lock:
+        first = answer(store, lock, APART)
+        _answer_pair(store, lock, ID_A, "page-c", {"subject": {ID_A: "one", "page-c": other}})
+        if why == "its value is gone":
+            edit(c, subject="three")
+        pairs = challenge_answer(store, first, lock=lock)["pairs"]
+    assert make_pair_key(ID_A, "page-c") in pairs
+
+
+def test_the_file_of_the_challenged_answer_does_not_count_as_an_answer_on_its_way(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted after its page writes, then compared: its own question is still open."""
+    a, b = two_pages(store, FULL, FULL)
+
+    def stop(*_args: Any, **_kwargs: Any) -> int:
+        raise KeyboardInterrupt
+
+    with RunLock(tmp_path) as lock:
+        decision_id = ask(store, a, b)
+        give(store, decision_id, APART)
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr("athenaeum.verdicts.mark_pairs_stale", stop)
+            apply_decision_answers(store, lock=lock)
+        assert _pass(store, a, b, lock)["verdict"] == "distinct"
+        values = _challenge(store, lock, decision_id)
+        assert values["status"] == "taken-back"
+        assert values["withdrawn"] == [{"question": decision_id, "pair": PAIR}]
+
+
+# -- relations nobody recorded ------------------------------------------------------------
+
+
+def _forget(store: Any, *kinds: str) -> None:
+    kept = [json.dumps(r) for r in rows(store) if r["kind"] not in kinds]
+    path = store.directory("wiki") / "_resolution_claims.jsonl"
+    path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+
+
+@pytest.mark.parametrize("kinds", [(DERIVED_KIND,), (DERIVED_KIND, WRITE_KIND)])
+def test_a_relation_without_a_record_is_named(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], kinds: tuple[str, ...]
+) -> None:
+    a, b = two_pages(store, FULL, FULL)
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, scope("launch", "launch/eu"))
+        _pass(store, a, b, lock)
+    _forget(store, *kinds)
+    assert _cli(tmp_path, answer_id) == 1
+    assert f"page-b: refines ({ID_A}): NOT restored" in capsys.readouterr().out
+    assert meta_of(b)["refines"] == [ID_A]
+    if WRITE_KIND not in kinds:
+        edit(b, field_sources={"refines": "user:sam"})  # somebody says that it is right
+        assert _cli(tmp_path, answer_id) == 0
+
+
 def test_an_answer_waiting_for_a_follow_up_is_still_applied(store: Any, tmp_path: Path) -> None:
     a, b = two_pages(
         store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
@@ -354,7 +491,7 @@ def test_an_answer_waiting_for_a_follow_up_is_still_applied(store: Any, tmp_path
         first = answer(store, lock, {"subject": {ID_A: "launch", ID_B: "launch"}})
         (follow_up,) = open_questions(store)
         give(store, follow_up.id, APART)
-        _challenge(store, lock, first)
+        assert _challenge(store, lock, first)["kept"][-1]["question"] == follow_up.id
         _pass(store, a, b, lock)
         outcomes = {o.decision_id: o for o in apply_decision_answers(store, lock=lock).outcomes}
     assert outcomes[follow_up.id].applied, outcomes[follow_up.id]

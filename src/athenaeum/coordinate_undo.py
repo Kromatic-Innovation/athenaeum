@@ -16,7 +16,8 @@ challenge (:func:`challenge_answer`) undoes that in this order:
    decided on. Every verdict the engine reached on a value that is gone now is marked stale,
    whichever pair it is about. The relations it wrote are removed, its open question is
    withdrawn, and the contested flag that came with the question is lifted. A verdict that
-   somebody gave by answering a question stands, and so does what rests on it.
+   somebody gave by answering a question stands, and so does what rests on it. The same
+   goes for a coordinate answer that keeps a pair apart by itself.
 3. **The record.** A revocation row says what is settled. It comes after the pages, so a
    challenge that is interrupted can be run again.
 
@@ -34,7 +35,8 @@ Layering: tier 6 (routines). The ledger step for the answer's own pairs stays in
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,9 +44,10 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.clock import now_iso
-from athenaeum.comparator import DECIDED_BY, _json_safe_dates
+from athenaeum.comparator import DECIDED_BY, VERDICT_DISTINCT, _json_safe_dates
 from athenaeum.comparator_answers import lift_contested_flag
 from athenaeum.config import StorageConfigError
+from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.coordinate_record import (
     DERIVED_KIND,
     WRITE_KIND,
@@ -54,6 +57,7 @@ from athenaeum.coordinate_record import (
     key_name,
     page_meta,
     read_rows,
+    relates_to,
     sources_of,
     state_digest,
     state_of,
@@ -73,14 +77,14 @@ from athenaeum.models import (
     slugify,
     tombstone_target,
 )
-from athenaeum.pii import is_pii_flagged
-from athenaeum.queue_tombstones import withdraw_items
+from athenaeum.queue_tombstones import withdraw_items, withdraw_pairs
 from athenaeum.resolution_claims import (
     CLAIM_KIND,
     RESOLUTION_CLAIMS_VERSION,
     REVOCATION_KIND,
     default_resolution_claims_path,
 )
+from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import (
     challenge_coordinate_answer,
     iter_live_entries,
@@ -111,6 +115,10 @@ _NO_KEY = "the key that the record was made with was not found, so nothing can b
 _BUSY = "the page kept changing while it was being written"
 _VOUCHED = "somebody has given this relation a source of its own"
 _ANSWERED = "the question has an answer that is not applied yet; apply it, then run this again"
+_UNRECORDED = (
+    "nothing says who wrote this relation; remove it, or give `refines` an entry in "
+    "`field_sources` if it is right"
+)
 _FOLDED_ON_IT = "folded on the challenged values; undo it with `athenaeum decisions unfold`"
 _SUPERSEDED_ON_IT = "superseded on the challenged values; undo it with `athenaeum decisions unfold`"
 
@@ -491,9 +499,30 @@ class _Challenge:
                         and isinstance(coords, Mapping)
                         and coordinate_digest(coords.get(dimension.name), self.key, row)
                         == row["coord"]
+                        and not self._stands(entry)
                     ):
                         found[id(entry)] = entry
         return list(found.values())
+
+    def _stands(self, entry: VerdictEntry) -> bool:
+        """Whether something else keeps the pages of *entry* apart: both still hold their
+        values on a dimension that separated them, such as one from another answer. (The
+        ledger step marks the verdicts that name the challenged answer itself.)"""
+        if entry.verdict != VERDICT_DISTINCT:
+            return False
+        registry = resolve_dimensions(self.config)
+        sides = [self.pages.find(page_id, "")[0] for page_id in entry.pair.split("+", 1)]
+        for name in entry.separator:
+            dimension = registry.get(name)
+            if dimension is not None and all(
+                path is not None
+                and isinstance(coords, Mapping)
+                and coords.get(name)
+                == _json_safe_dates(coordinate_value(dimension, self.pages.meta(path)))
+                for path, coords in zip(sides, entry.basis.coords)
+            ):
+                return True
+        return False
 
     def take_back_effects(
         self, gone: list[VerdictEntry], current: dict[str, VerdictEntry]
@@ -549,6 +578,36 @@ class _Challenge:
                 pairs.add(str(row["pair"]))
         return pairs
 
+    def name_unrecorded_relations(
+        self, pairs: Iterable[str], current: dict[str, VerdictEntry]
+    ) -> None:
+        """Name each `refines:` between *pairs* that nothing accounts for. It decides the
+        pair, and an earlier version may have written it because of the answer."""
+        known = {
+            (str(row.get("page")), str(row.get("of")))
+            for row in self.rows
+            if row.get("kind") == DERIVED_KIND
+        }
+        before = set()
+        uids = {}
+        for row in self.rows:
+            if row.get("kind") == WRITE_KIND and row.get("decision_id") == self.answer_id:
+                uids[str(row.get("page"))] = str(row.get("uid") or "")
+                before |= {(str(row.get("page")), other) for other in row.get("related") or ()}
+        for pair in sorted(set(pairs) - {""}):
+            entry = current.get(pair)
+            if entry is not None and (not _follows_the_pages(entry) or self._stands(entry)):
+                continue
+            sides = pair.split("+", 1)
+            for page_id, other in zip(sides, reversed(sides)):
+                path, _reason = self.pages.find(page_id, uids.get(page_id, ""))
+                if path is None or (page_id, other) in known | before:
+                    continue
+                meta = self.pages.meta(path)
+                if relates_to(meta, other) and "refines" not in sources_of(meta):
+                    item = {**self._name(page_id, path), "fields": ["refines"], "of": other}
+                    self.kept.append({**item, "reason": _UNRECORDED})
+
     def _name_retired_pages(self, pairs: list[str], stale: list[VerdictEntry]) -> None:
         """Name the pages that were folded or superseded on a value that is gone."""
         decided = {(entry.pair, entry.verdict) for entry in stale}
@@ -593,10 +652,40 @@ class _Challenge:
             self.withdrawn.append(item)
         if withdraw:
             withdraw_items(storage.dir_view(self.pending.parent), withdraw)
+        self._withdraw_coordinate_questions(set(pairs))
+
+    def _withdraw_coordinate_questions(self, pairs: set[str]) -> None:
+        """The same for *pairs* in open coordinate items; a batch keeps its other pairs."""
+        taken: dict[str, set[str]] = {}
+        for pq in parse_pending_questions(self.pending):
+            about = {str(m["pair"]) for m in parse_coordinate_batch_members(pq.description)}
+            if pq.answered or not about & pairs:
+                continue
+            items = [{"question": pq.id, "pair": pair} for pair in sorted(about & pairs)]
+            if self._has_answer_file(pq.id):
+                self.kept += [{**item, "reason": _ANSWERED} for item in items]
+            else:
+                taken[pq.id] = about & pairs
+                self.withdrawn += items
+        if taken:
+            withdraw_pairs(
+                storage.dir_view(self.pending.parent),
+                taken,
+                "an answer that it rested on was challenged",
+            )
 
     def _has_answer_file(self, question_id: str) -> bool:
+        """Whether an answer to *question_id* is on its way. One that was challenged is not:
+        its file stays on disk and is never applied again."""
+        challenged = {
+            f"answers/{row.get('answer_file')}"
+            for row in self.rows
+            if row.get("kind") == WRITE_KIND and row.get("decision_id") == self.answer_id
+        }
         return any(
-            name.startswith("answers/") and question_id.encode("utf-8") in self.store.raw.read(name)
+            name.startswith("answers/")
+            and name not in challenged
+            and question_id.encode("utf-8") in self.store.raw.read(name)
             for name in self.store.raw.names()
         )
 
@@ -675,6 +764,17 @@ def _drop_relation(path: Path, name: str, of: str) -> str:
     return _BUSY
 
 
+def _pairs_in(answers: list[str]) -> set[str]:
+    """The pairs that the coordinate *answers*, as the ledger holds them, are about."""
+    pairs: set[str] = set()
+    for text in answers:
+        try:
+            pairs |= {str(item["pair"]) for item in json.loads(text)["answers"]}
+        except (ValueError, TypeError, KeyError):
+            continue
+    return pairs
+
+
 def _follows_the_pages(entry: VerdictEntry) -> bool:
     """Whether the verdict was read from the pages, and not ruled by a person."""
     return bool(entry.basis.coord_origins) or entry.decided_by == DECIDED_BY
@@ -733,24 +833,27 @@ def challenge_answer(
                 f"the key of the recorded writes cannot be read, so nothing was changed: {exc}"
             ) from exc
         run.take_back_values()
-        reopen = run.take_back_effects(run.verdicts_on_gone_values(verdicts), current)
+        gone = run.verdicts_on_gone_values(verdicts)
+        reopen = run.take_back_effects(gone, current)
         also_stale = {
             pair: f"decided on a value of the challenged answer {answer_id!r}"
             for pair in reopen - pairs
             if _follows_the_pages(current[pair])
         }
-        status = "partial" if run.left else "taken-back"
         pairs |= set(also_stale) | {
             str(row.get("pair") or "")
             for row in run.rows
             if row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
         }
+        run.name_unrecorded_relations(pairs | {entry.pair for entry in gone}, current)
+        status = "partial" if run.left else "taken-back"
     elif run.done_at >= 0:
         status = "already-challenged"
     elif claims and is_coordinate_dismissal(claims[-1]):
         status = "nothing-written"
     elif pairs or claims:
         status = "not-recorded"
+        run.name_unrecorded_relations(pairs | _pairs_in(claims), current)
     else:
         status = "unknown"
     marked = mark_pairs_stale(store, also_stale, lock=lock, location=location)

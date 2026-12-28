@@ -472,7 +472,7 @@ def test_a_challenged_answer_that_never_finished_is_not_applied_again(
     assert meta_of(a)["claimed_scope"] == "launch/gamma"
 
 
-def test_a_pair_with_an_open_follow_up_is_not_asked_about_twice(store: Any, tmp_path: Path) -> None:
+def test_an_open_follow_up_goes_with_the_answer_that_raised_it(store: Any, tmp_path: Path) -> None:
     """A same-subject answer with no model to judge the scope queues a scope item at once."""
     a, b = two_pages(
         store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
@@ -485,7 +485,7 @@ def test_a_pair_with_an_open_follow_up_is_not_asked_about_twice(store: Any, tmp_
         _challenge(store, lock, decision_id)
         assert _compare(store, a, b, lock)["verdict"] == VERDICT_UNDERDETERMINED
         (asked,) = open_questions(store)
-        assert asked.id == follow_up.id
+        assert asked.id != follow_up.id and decision_id in asked.description
         # It can still be answered, and that answer may raise a follow-up of its own.
         give(store, asked.id, {"subject": {ID_A: "launch", ID_B: "launch"}})
         outcomes = {o.decision_id: o for o in apply_decision_answers(store, lock=lock).outcomes}
@@ -494,18 +494,18 @@ def test_a_pair_with_an_open_follow_up_is_not_asked_about_twice(store: Any, tmp_
         assert last.id != asked.id
 
 
-def test_a_pair_that_a_later_answer_decided_is_compared_again(store: Any, tmp_path: Path) -> None:
-    """The second answer's verdict rests on the first one's value too, but does not name it."""
+def test_a_pair_that_a_later_answer_decided_stays_decided(store: Any, tmp_path: Path) -> None:
+    """The second answer keeps the pages apart by itself, whatever the first one said."""
     a, b = two_pages(
         store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
     )
     with RunLock(tmp_path) as lock:
         first = answer(store, lock, {"subject": {ID_A: "launch", ID_B: "launch"}})
-        answer(store, lock, APART)
-        result = challenge_answer(store, first, lock=lock)
+        second = answer(store, lock, APART)
+        assert challenge_answer(store, first, lock=lock)["marked_stale"] == 0
         assert "subject" not in meta_of(a)
-        assert (result["marked_stale"], result["pairs"]) == (1, [PAIR])
-        assert _compare(store, a, b, lock)["skipped"] != "fresh"
+        assert _compare(store, a, b, lock)["skipped"] == "fresh"
+        assert challenge_answer(store, second, lock=lock)["marked_stale"] == 1
 
 
 def test_a_key_that_cannot_be_read_now_stops_the_challenge(

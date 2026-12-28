@@ -14,7 +14,7 @@ import pytest
 
 from athenaeum.coordinate_undo import challenge_answer
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import erase_file, local, redact_file
+from athenaeum.storage import erase_file, local, put_undo_for_path, read_undo, redact_file
 from athenaeum.storage.facade import open_store
 from athenaeum.storage.runlock import RunLock
 from tests.coordinate_undo_support import ID_A, UID_A, answer, meta_of, scope, two_pages
@@ -116,3 +116,26 @@ def test_erasing_through_the_store_removes_a_copy_filed_under_another_name(answe
     ref = store.ref_for_path(moved)
     store.erase(ref, uid=UID_A)
     assert _holding(cache) == []
+
+
+def test_a_raw_note_that_carries_the_uid_keeps_its_copy(answered: Any) -> None:
+    """It is another object: its copy also says that athenaeum took the note away."""
+    store, root, _cache, a, _answer_id = answered
+    note = root / "raw" / "mail" / "note.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(f"---\nuid: {UID_A}\n---\nA note.\n", encoding="utf-8")
+    undo_id = put_undo_for_path(store, note)
+    erase_file(a)
+    assert read_undo(undo_id)
+
+
+def test_erasing_one_of_two_pages_with_one_uid_says_what_it_removed(
+    answered: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    store, _root, _cache, a, _answer_id = answered
+    twin = a.with_name("twin.md")
+    twin.write_bytes(a.read_bytes())
+    put_undo_for_path(store, twin)
+    with caplog.at_level("WARNING"):
+        erase_file(a)
+    assert "twin.md" in caplog.text and MARKER not in caplog.text

@@ -300,6 +300,26 @@ def withdraw_items(
     return [item.id for item in _sweep(wiki, decide, apply=True, now=now).retired]
 
 
+def withdraw_pairs(
+    wiki: DirView, pairs: Mapping[str, Collection[str]], reason: str
+) -> list[str]:
+    """Take *pairs* (item id -> pair keys) out of open coordinate items; an item with no
+    pair left is archived, the others keep their id. Returns the ids changed."""
+
+    def decide(
+        pq: PendingQuestion,
+    ) -> tuple[QueueItemRetirement | None, QueueItemRetirement | None]:
+        members = [str(m["pair"]) for m in parse_coordinate_batch_members(pq.description)]
+        gone = tuple(pair for pair in members if pair in pairs.get(pq.id, ()))
+        if pq.answered or not gone:
+            return None, None
+        item = QueueItemRetirement(pq.id, "coordinate", reason, gone, gone)
+        return (item, None) if len(gone) == len(members) else (None, item)
+
+    result = _sweep(wiki, decide, apply=True, now=None)
+    return [item.id for item in (*result.retired, *result.trimmed)]
+
+
 def _sweep(
     wiki: DirView,
     decide: Callable[
