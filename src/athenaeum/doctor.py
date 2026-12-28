@@ -430,8 +430,9 @@ def _mcp_candidate_paths(claude_config_dir: Path, home: Path | None) -> list[Pat
     not a child of it). Checking only the first location means a correct
     ``claude mcp add --scope user`` run on the second kind of install
     reports FAIL with a fix that is the exact command the user just ran.
-    The first candidate that exists wins; neither existing is the genuine
-    "not registered" case (AC2).
+    Both can exist at once, and then either may hold the registration:
+    :func:`_check_mcp_entry` reads them in this order. Neither existing is the
+    genuine "not registered" case (AC2).
     """
     resolved_home = (home if home is not None else Path.home()).expanduser()
     candidates = [claude_config_dir / ".claude.json", resolved_home / ".claude.json"]
@@ -481,10 +482,17 @@ def _check_mcp_entry(claude_config_dir: Path, *, home: Path | None) -> CheckResu
     both document. ``home`` mirrors :func:`check_schedule_state`'s own
     injection -- the same real-home concept, defaulting to the real home
     directory when not given.
+
+    With the default configuration directory every file that exists is read until
+    one has the entry. With a relocated one (``CLAUDE_CONFIG_DIR``) Claude Code
+    does not read the home-level file, so it counts only when the directory has
+    no ``.claude.json`` of its own.
     """
     candidates = _mcp_candidate_paths(claude_config_dir, home)
-    claude_json_path = next((p for p in candidates if local.probe(p).is_file), None)
-    if claude_json_path is None:
+    found = [p for p in candidates if local.probe(p).is_file]
+    if claude_config_dir.expanduser() != candidates[-1].parent / ".claude":
+        found = found[:1]
+    if not found:
         locations = " or ".join(str(p) for p in candidates)
         return CheckResult(
             name="mcp",
@@ -492,30 +500,31 @@ def _check_mcp_entry(claude_config_dir: Path, *, home: Path | None) -> CheckResu
             detail=f"setup pending: no {locations} found",
             fix=_MCP_FIX,
         )
-    try:
-        data = json.loads(_claude_file(claude_json_path).read().decode("utf-8"))
-    except (OSError, local.LocalRefusal, json.JSONDecodeError) as exc:
-        return CheckResult(
-            name="mcp",
-            status="fail",
-            detail=f"{claude_json_path} could not be parsed as JSON: {exc}",
-            fix=f"fix the JSON syntax in {claude_json_path}",
-        )
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    if not isinstance(servers, dict) or "athenaeum" not in servers:
-        return CheckResult(
-            name="mcp",
-            status="warn",
-            detail=(
-                "setup pending: no 'athenaeum' entry under mcpServers in "
-                f"{claude_json_path}"
-            ),
-            fix=_MCP_FIX,
-        )
+    for claude_json_path in found:
+        try:
+            data = json.loads(_claude_file(claude_json_path).read().decode("utf-8"))
+        except (OSError, local.LocalRefusal, json.JSONDecodeError) as exc:
+            return CheckResult(
+                name="mcp",
+                status="fail",
+                detail=f"{claude_json_path} could not be parsed as JSON: {exc}",
+                fix=f"fix the JSON syntax in {claude_json_path}",
+            )
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if isinstance(servers, dict) and "athenaeum" in servers:
+            return CheckResult(
+                name="mcp",
+                status="ok",
+                detail=f"athenaeum MCP server registered in {claude_json_path}",
+            )
     return CheckResult(
         name="mcp",
-        status="ok",
-        detail=f"athenaeum MCP server registered in {claude_json_path}",
+        status="warn",
+        detail=(
+            "setup pending: no 'athenaeum' entry under mcpServers in "
+            + " or ".join(str(p) for p in found)
+        ),
+        fix=_MCP_FIX,
     )
 
 
@@ -1888,13 +1897,19 @@ def _unit_command(kind: str, data: bytes) -> list[str] | None:
 
     Empty when the unit names no command; ``None`` when the file cannot be read
     as a unit (not a plist, or an ``ExecStart`` whose quotes do not balance).
+
+    launchd accepts a comment with ``--`` in it; the XML parser of ``plistlib``
+    does not. A plist that does not parse is read again without its comments.
     """
     import plistlib
     import shlex
 
     if kind == "service_units_launchd":
         try:
-            loaded = plistlib.loads(data)
+            try:
+                loaded = plistlib.loads(data)
+            except Exception:  # noqa: BLE001 - see below
+                loaded = plistlib.loads(re.sub(rb"<!--.*?-->", b"", data, flags=re.DOTALL))
         except Exception:  # noqa: BLE001 - whatever plistlib raises, the file is not a plist
             return None
         args = loaded.get("ProgramArguments") if isinstance(loaded, dict) else None

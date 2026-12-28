@@ -351,6 +351,33 @@ def test_home_level_claude_json_registration_is_ok(healthy_install: dict) -> Non
     assert doctor.exit_code(results) == 0
 
 
+def test_the_home_level_registration_counts_beside_a_file_without_one(tmp_path: Path) -> None:
+    """Both files exist and only the home-level one has the entry."""
+    _write_json(tmp_path / ".claude" / ".claude.json", {"userID": "x"})
+    _write_json(tmp_path / ".claude.json", {"mcpServers": {"athenaeum": {"command": "athenaeum"}}})
+    result = doctor.check_mcp_registered(tmp_path / ".claude", home=tmp_path)
+    assert result.status == "ok"
+    assert result.detail.endswith(str(tmp_path / ".claude.json"))
+
+
+def test_without_an_entry_every_file_that_was_read_is_named(tmp_path: Path) -> None:
+    files = [tmp_path / ".claude" / ".claude.json", tmp_path / ".claude.json"]
+    for path in files:
+        _write_json(path, {"mcpServers": {"other": {}}})
+    result = doctor.check_mcp_registered(tmp_path / ".claude", home=tmp_path)
+    assert result.status == "warn"
+    assert all(str(path) in result.detail for path in files)
+
+
+def test_the_home_level_file_does_not_count_for_a_relocated_directory(tmp_path: Path) -> None:
+    """With ``CLAUDE_CONFIG_DIR`` set, Claude Code reads that directory's own file."""
+    _write_json(tmp_path / "elsewhere" / ".claude.json", {"mcpServers": {}})
+    _write_json(tmp_path / ".claude.json", {"mcpServers": {"athenaeum": {"command": "athenaeum"}}})
+    result = doctor.check_mcp_registered(tmp_path / "elsewhere", home=tmp_path)
+    assert result.status == "warn"
+    assert str(tmp_path / "elsewhere") in result.detail
+
+
 def test_neither_claude_json_location_still_fails_mcp(healthy_install: dict) -> None:
     """AC2 counter-example: with NO registration at either real location
     (`<claude_config_dir>/.claude.json` nor the home-level `.claude.json`),

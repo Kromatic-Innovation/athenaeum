@@ -100,6 +100,17 @@ def test_a_file_that_is_not_a_unit_is_listed_as_not_read(tmp_path: Path) -> None
     assert "unbalanced.service (not a readable unit)" in result.detail
 
 
+def test_a_plist_with_two_dashes_in_a_comment_is_judged(tmp_path: Path) -> None:
+    """launchd accepts the comment, so the unit runs; the flags after it count."""
+    _plist(tmp_path, "org.example.a", ["/opt/tools/bin/athenaeum", "serve", "--no-such-flag"])
+    path = tmp_path / "Library" / "LaunchAgents" / "org.example.a.plist"
+    comment = b"<!-- started with --no-such-flag --\n on two lines -->\n<dict>"
+    path.write_bytes(path.read_bytes().replace(b"<dict>", comment, 1))
+    result = _check(tmp_path)
+    assert result.status == "fail"
+    assert "--no-such-flag" in result.detail and "Not read" not in result.detail
+
+
 def test_a_value_is_never_printed(tmp_path: Path) -> None:
     _plist(
         tmp_path,
