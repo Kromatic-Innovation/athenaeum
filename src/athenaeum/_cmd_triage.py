@@ -417,7 +417,7 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Read-only agent-triage calibration summary, including the "
             "confirmed-wrong-in-a-rolling-quarter threshold state and how often the page "
-            "reader agreed with the operator, per kind of item."
+            "reader matched your own answers, per kind of item."
         ),
     )
     report_p.add_argument(

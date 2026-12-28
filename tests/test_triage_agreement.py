@@ -718,7 +718,7 @@ def test_a_snapshot_whose_settings_lead_outside_it_is_refused(
     (copy / "athenaeum.yaml").write_text(
         "storage:\n  adapters:\n    extra:\n"
         f"      surface_root: {elsewhere}\n      backing_store: markdown\n"
-        "      corpus_policy: indexed\n",
+        "      corpus_policy: {embedded: true, recallable: true}\n",
         "utf-8",
     )
     argv = ["triage", "measure", "--path", str(root), "--snapshot", str(copy)]

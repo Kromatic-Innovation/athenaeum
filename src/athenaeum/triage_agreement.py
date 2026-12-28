@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How often a triage researcher agreed with the operator, and the bar (athenaeum#4360).
+"""How often a triage researcher matches the operator, and the bar (athenaeum#4360).
 
 :func:`agreement` is the only code that says how many answers count for a kind
 of item, how many agree, and whether that meets the bar. Its rows come from
