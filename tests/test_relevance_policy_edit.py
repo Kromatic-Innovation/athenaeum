@@ -18,12 +18,7 @@ from athenaeum import storage
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.decision_framing import frame_decision
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.relevance_policy import (
-    POLICY_FILENAME,
-    RelevancePolicyError,
-    load_relevance_policy,
-    policy_vocabulary,
-)
+from athenaeum.relevance_policy import POLICY_FILENAME, RelevancePolicyError
 from athenaeum.relevance_policy_edit import (
     apply_rule_edit,
     file_rule_edit_proposal,
@@ -31,6 +26,7 @@ from athenaeum.relevance_policy_edit import (
     read_audit,
     validate_rule,
 )
+from athenaeum.relevance_policy_file import load_relevance_policy, policy_vocabulary
 from athenaeum.storage import ConflictError
 from athenaeum.storage.wiki_dir import _Files
 

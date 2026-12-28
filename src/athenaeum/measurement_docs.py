@@ -26,7 +26,8 @@ never touches a sibling ``##`` section's heading or entries. A destructive
 whole-document or whole-section overwrite would discard measurement history,
 which the AC's own document-scope-vs-section-scope framing rules out.
 
-Layering: L2 utility. Reaches the file only through :mod:`athenaeum.storage`.
+Layering: tier 4, records. It writes dated entries into a stored log, as
+:mod:`athenaeum.run_summary_log` does. Reaches the file only through :mod:`athenaeum.storage`.
 """
 
 from __future__ import annotations

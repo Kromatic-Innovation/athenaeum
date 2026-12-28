@@ -144,7 +144,8 @@ from athenaeum.provider import (
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
 from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
-from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content, load_relevance_policy
+from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
+from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.screening import keep_note_access
@@ -160,6 +161,7 @@ from athenaeum.storage import (
     facade_for,
     local,
     note_vault_page,
+    off_page_fields,
     refuse_read_only_write,
     remove_file,
     screen_raw_for_read,
@@ -3173,7 +3175,9 @@ def process_batch_run(
                 # Same schema gate as process_one: re-parse the rendered
                 # frontmatter so the validator sees the on-disk bytes.
                 rendered_meta, _ = parse_frontmatter(rendered)
-                validate_wiki_meta(rendered_meta, declared_types=valid_types, config=config)
+                validate_wiki_meta(
+                    rendered_meta, declared_types=valid_types, off_page=off_page_fields(config)
+                )
                 # Write-boundary type guard (issue athenaeum#1196): same
                 # backstop as process_one/_apply_tier3_results — refuse a
                 # type outside declared ∪ KNOWN_TYPES regardless of whether

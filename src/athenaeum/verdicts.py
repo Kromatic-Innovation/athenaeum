@@ -487,7 +487,7 @@ def ledger_exists(store: storage.StorageFacade | None, *, location: str | None =
 
 
 # ---------------------------------------------------------------------------
-# Durable JSONL append (mirrors athenaeum.provenance._append_jsonl_line)
+# Durable JSONL append (mirrors athenaeum.merge_provenance._append_jsonl_line)
 # ---------------------------------------------------------------------------
 
 
@@ -1449,7 +1449,7 @@ def record_pair_decision(
         return {"ok": True, "error_code": None, "pair": entry.pair}
     except Exception as exc:  # noqa: BLE001 — a ledger write must never break
         # the merge decision it is recording (same discipline as
-        # athenaeum.provenance.record_merge_provenance's best-effort guard).
+        # athenaeum.merge_provenance.record_merge_provenance's best-effort guard).
         log.debug("verdicts: record_pair_decision failed (%s): %s", type(exc).__name__, exc)
         return {"ok": False, "error_code": "ledger_write_failed", "pair": None}
 

@@ -91,9 +91,10 @@ own drop already works. This module contains no
 ``unlink``/``remove``/``rmtree`` call anywhere — asserted by
 ``tests/test_never_ingest.py``'s static scan.
 
-Layering: L2 primitive, alongside :mod:`athenaeum.ephemeral`. Imports
-:mod:`athenaeum.authority` (L1), :mod:`athenaeum.models` and
-:mod:`athenaeum.storage.filestore` (leaf) only. Must
+Layering: tier 2, policy, alongside :mod:`athenaeum.ephemeral`. Imports
+:mod:`athenaeum.authority`, :mod:`athenaeum.models` and the per-machine file
+interface (:mod:`athenaeum.storage.local`) only; its caller passes the reader of
+stored files. Must
 NEVER import :mod:`athenaeum.librarian`/:mod:`athenaeum.intake` back (the
 same cycle-avoidance rule :mod:`athenaeum.intake`'s own docstring states) —
 callers in ``librarian.py`` import THIS module, not the reverse.
@@ -103,12 +104,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.authority import (
     CLASS_MIRROR_OF_LIVE_SOURCE,
     CLASS_PENDING_STATE_TODO,
@@ -117,7 +117,7 @@ from athenaeum.authority import (
 )
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import local
+from athenaeum.storage import BackendKeyError, local
 
 log = logging.getLogger(__name__)
 
@@ -353,6 +353,7 @@ def filter_never_ingest(
     files: Iterable[Any],
     manifest: AuthorityManifest,
     *,
+    read_file: Callable[[Path], bytes | None],
     cache_dir: Path | None = None,
     dry_run: bool = False,
 ) -> tuple[list[Any], list[NeverIngestRefusal]]:
@@ -374,6 +375,9 @@ def filter_never_ingest(
     ledgered — it is NEVER deleted from disk (see the module docstring's
     "No deletion, ever").
 
+    *read_file* reads one stored file (:func:`athenaeum.storage.read_file`); the
+    caller passes it because policy sits below storage (athenaeum#3353).
+
     A file that cannot be re-read (permission error, vanished mid-run,
     non-UTF-8) fails OPEN — kept, never refused on an I/O error alone.
     """
@@ -384,9 +388,9 @@ def filter_never_ingest(
     refused: list[NeverIngestRefusal] = []
     for am in files:
         try:
-            data = storage.read_file(am.path)
+            data = read_file(am.path)
             text = None if data is None else data.decode("utf-8")
-        except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError):
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             text = None
         if text is None:
             kept.append(am)

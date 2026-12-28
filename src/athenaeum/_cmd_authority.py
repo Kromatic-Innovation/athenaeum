@@ -34,12 +34,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.authority import (
-    AuthorityManifestError,
-    convert_page_to_pointer_stub,
-    find_duplicates_in_wiki,
-    load_authority_manifest,
-)
+from athenaeum.authority import AuthorityManifestError, load_authority_manifest
+from athenaeum.authority_pages import convert_page_to_pointer_stub, find_duplicates_in_wiki
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
 from athenaeum.storage import (
     ConflictError,

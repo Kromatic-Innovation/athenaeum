@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.verdicts import lookup_pair
 from tests.conflict_fakes import conflict_client
 from tests.store_support import queue_store
@@ -202,6 +203,7 @@ class TestProposeWikiPageMerges:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config={},
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -232,6 +234,7 @@ class TestProposeWikiPageMerges:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -257,6 +260,7 @@ class TestProposeWikiPageMerges:
         with lock:
             first = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -268,6 +272,7 @@ class TestProposeWikiPageMerges:
 
             second = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -286,6 +291,7 @@ class TestProposeWikiPageMerges:
         client = _fake_llm_client(_content_payload("equivalent"))
         results = propose_wiki_page_merges(
             _store(duplicate_topic_wiki),
+            list_pending=list_pending_decisions,
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
@@ -307,6 +313,7 @@ class TestProposeWikiPageMerges:
         client = _fake_llm_client(_content_payload("equivalent"))
         results = propose_wiki_page_merges(
             _store(duplicate_topic_wiki),
+            list_pending=list_pending_decisions,
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
@@ -325,6 +332,7 @@ class TestProposeWikiPageMerges:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -338,7 +346,8 @@ class TestProposeWikiPageMerges:
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         results = propose_wiki_page_merges(
-            _store(tmp_path), config=_COMPARATOR_CONFIG, threshold=0.8
+            _store(tmp_path),
+            list_pending=list_pending_decisions, config=_COMPARATOR_CONFIG, threshold=0.8
         )
         assert results == []
 
@@ -355,6 +364,7 @@ class TestProposeWikiPageMerges:
 
         results = propose_wiki_page_merges(
             _store(tmp_path),
+            list_pending=list_pending_decisions,
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_boom,
@@ -397,6 +407,7 @@ class TestProposeWikiPageMerges:
         with lock:
             results = propose_wiki_page_merges(
                 _store(knowledge_root),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -583,6 +594,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
         with lock:
             results = propose_wiki_page_merges(
                 _store(knowledge_root),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.9,
                 embedding_provider=_circle_provider(bodies),
@@ -1079,6 +1091,7 @@ def _run_pass(knowledge_root: Path, **kw):
     kw.setdefault("client", None)
     lock = RunLock(knowledge_root)
     with lock:
+        kw.setdefault("list_pending", list_pending_decisions)
         return propose_wiki_page_merges(_store(knowledge_root), lock=lock, **kw)
 
 
@@ -1142,12 +1155,10 @@ class TestEffortBudgetBreachWiring:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import athenaeum.decision_budget as db_module
-        import athenaeum.decisions as decisions_module
         import athenaeum.wiki_dedupe as wd
 
         knowledge_root = _seed_identical_pages(tmp_path, n=2)
         monkeypatch.setattr(wd, "record_comparison", _fake_duplicate_verdict)
-        monkeypatch.setattr(decisions_module, "list_pending_decisions", lambda *a, **kw: [])
         monkeypatch.setattr(
             db_module,
             "budget_report",
@@ -1155,7 +1166,7 @@ class TestEffortBudgetBreachWiring:
         )
         seen = self._spy_on_enact(monkeypatch, wd)
 
-        _run_pass(knowledge_root)
+        _run_pass(knowledge_root, list_pending=lambda *a, **kw: [])
 
         assert seen, "enact_verdict_effect was never called -- test setup is wrong"
         assert all(b is True for b in seen)
@@ -1164,18 +1175,16 @@ class TestEffortBudgetBreachWiring:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import athenaeum.decision_budget as db_module
-        import athenaeum.decisions as decisions_module
         import athenaeum.wiki_dedupe as wd
 
         knowledge_root = _seed_identical_pages(tmp_path, n=2)
         monkeypatch.setattr(wd, "record_comparison", _fake_duplicate_verdict)
-        monkeypatch.setattr(decisions_module, "list_pending_decisions", lambda *a, **kw: [])
         monkeypatch.setattr(
             db_module, "budget_report", lambda *a, **kw: {"breach": False, "breach_dims": []}
         )
         seen = self._spy_on_enact(monkeypatch, wd)
 
-        _run_pass(knowledge_root)
+        _run_pass(knowledge_root, list_pending=lambda *a, **kw: [])
 
         assert seen, "enact_verdict_effect was never called -- test setup is wrong"
         assert all(b is False for b in seen)
@@ -1188,7 +1197,6 @@ class TestEffortBudgetBreachWiring:
         never take the whole dedupe pass down, and must never make
         auto-apply MORE permissive by accident either -- it degrades to
         ``effort_budget_breach=False`` (pre-athenaeum#1996 behavior)."""
-        import athenaeum.decisions as decisions_module
         import athenaeum.wiki_dedupe as wd
 
         knowledge_root = _seed_identical_pages(tmp_path, n=2)
@@ -1197,10 +1205,9 @@ class TestEffortBudgetBreachWiring:
         def _boom(*a, **kw):
             raise RuntimeError("simulated decisions-queue read failure")
 
-        monkeypatch.setattr(decisions_module, "list_pending_decisions", _boom)
         seen = self._spy_on_enact(monkeypatch, wd)
 
-        results = _run_pass(knowledge_root)
+        results = _run_pass(knowledge_root, list_pending=_boom)
 
         assert results, "the pass itself must still complete"
         assert seen, "enact_verdict_effect was never called -- test setup is wrong"
@@ -1662,6 +1669,7 @@ class TestRunLevelCapsBoundThePairLoop:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1696,6 +1704,7 @@ class TestRunLevelCapsBoundThePairLoop:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1731,6 +1740,7 @@ class TestRunLevelCapsBoundThePairLoop:
         with lock:
             results = propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1760,6 +1770,7 @@ class TestRunLevelCapsBoundThePairLoop:
         with lock:
             propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1800,6 +1811,7 @@ class TestGate2CallsCountAgainstTheRunBudget:
         with lock:
             propose_wiki_page_merges(
                 _store(duplicate_topic_wiki),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1839,6 +1851,7 @@ def test_an_unsubstantiated_conflict_is_not_queued_and_is_counted(tmp_path: Path
     with RunLock(root) as lock:
         propose_wiki_page_merges(
             _store(root),
+            list_pending=list_pending_decisions,
             config={"librarian": {"wiki_dedupe_min_body_chars": 0}},
             threshold=0.8,
             embedding_provider=lambda texts: [[1.0, 0.0] for _ in texts],
@@ -1921,6 +1934,7 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
     with RunLock(root) as lock:
         propose_wiki_page_merges(
             _store(root),
+            list_pending=list_pending_decisions,
             config={"librarian": {"wiki_dedupe_min_body_chars": 0}},
             threshold=0.8,
             embedding_provider=lambda texts: [[1.0, 0.0] for _ in texts],

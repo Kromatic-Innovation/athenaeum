@@ -997,7 +997,7 @@ class TestRepairAbsorbedOrphans:
     def test_merge_ledger_maps_an_absorbed_uid_whose_page_is_gone(
         self, tmp_path: Path, open_test_store: Any
     ) -> None:
-        from athenaeum.provenance import record_merge_provenance
+        from athenaeum.merge_provenance import record_merge_provenance
 
         wiki = tmp_path / "wiki"
         root = tmp_path / "excluded"
@@ -1051,7 +1051,7 @@ class TestRepairAbsorbedOrphans:
         self, tmp_path: Path, open_test_store: Any
     ) -> None:
         """A fold records the BARE target slug; the live page is ``<uid>-<slug>.md``."""
-        from athenaeum.provenance import record_merge_provenance
+        from athenaeum.merge_provenance import record_merge_provenance
 
         wiki = tmp_path / "wiki"
         root = tmp_path / "excluded"

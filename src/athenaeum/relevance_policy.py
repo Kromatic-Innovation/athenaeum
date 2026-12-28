@@ -65,8 +65,8 @@ ignores the others. Neither kind of row affects the other's answer, so
 
 Validation failures (unknown verdict, unknown type or tag, empty rule) raise
 :class:`RelevancePolicyError` naming each offending rule by its number and
-file line. :func:`policy_hash_token` never raises (the run summary must not
-fail on a bad file): it reports ``invalid`` instead.
+file line. :func:`athenaeum.relevance_policy_file.policy_hash_token` never
+raises (the run summary must not fail on a bad file): it reports ``invalid`` instead.
 
 Enforcement (athenaeum#2644, slice 2): :func:`gate_raw_content` is the ONE
 deterministic pre-tier decision. ``compile_file.process_one``,
@@ -91,9 +91,8 @@ declaring ``type`` or ``tags``, so a horizontal rule is never mistaken for
 one). Any other raw is a single item. Items are judged independently; a raw
 that mixes covered and uncovered items loses only the covered ones.
 
-Layering: L2. Imports :mod:`athenaeum.models` and
-:mod:`athenaeum.schemas` (``KNOWN_TYPES``, both L1), and reads the schema
-vocabulary through :func:`athenaeum.storage.load_schema_list`; never imports
+Layering: tier 2, policy. Pure: reading the stored policy file and the files its
+rules cover is :mod:`athenaeum.relevance_policy_file`. Never imports
 :mod:`athenaeum.mcp_server` or :mod:`athenaeum.librarian` — wiring is the
 caller's job. Relevance rules are not ``erasure.RetentionRule``s and never
 affect ranking.
@@ -106,11 +105,10 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.intake_decision import (
     CAPTURE_DROP,
     CONFIDENCE_HIGH,
@@ -120,12 +118,7 @@ from athenaeum.intake_decision import (
     decide,
 )
 from athenaeum.models import _safe_load_frontmatter, parse_frontmatter
-from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import local
 from athenaeum.store_ids import is_store_id
-
-if TYPE_CHECKING:
-    from athenaeum.storage import StorageFacade
 
 #: Filename under ``wiki/_schema/``.
 POLICY_FILENAME = "relevance-policy.md"
@@ -146,7 +139,7 @@ PERSONAL_STORE = "personal"
 
 # Mirrors ``librarian.FALLBACK_TAGS`` (kept local: this module is below the
 # librarian in the layering and must not import it).
-_FALLBACK_TAGS = ("active", "archived", "blocked")
+FALLBACK_TAGS = ("active", "archived", "blocked")
 
 #: Prefix of a rule's ``Tag`` cell that names a declared content class instead
 #: of a tag (athenaeum#3556).
@@ -446,81 +439,6 @@ def parse_relevance_policy(
             f"invalid {POLICY_FILENAME}: " + "; ".join(errors)
         )
     return RelevancePolicy(rules=tuple(rules), present=True, classes=tuple(classes))
-
-
-def policy_vocabulary(
-    store: StorageFacade, *, location: str | None = None
-) -> tuple[set[str], set[str]]:
-    """The ``(valid_types, valid_tags)`` a rule is validated against.
-
-    Read from ``<wiki>/_schema/types.md`` / ``tags.md`` with the same
-    fallbacks as :func:`load_relevance_policy`; exposed so a writer
-    (:mod:`athenaeum.relevance_policy_edit`) validates against exactly the
-    vocabulary the loader will.
-    """
-    from athenaeum.storage import load_schema_list
-
-    schema_dir = store.directory("wiki", location=location) / "_schema"
-    reader = store.content_reader()
-    try:
-        valid_types = set(load_schema_list(reader, schema_dir, "types.md") or KNOWN_TYPES)
-        valid_tags = set(load_schema_list(reader, schema_dir, "tags.md") or _FALLBACK_TAGS)
-    except UnicodeDecodeError as exc:
-        raise RelevancePolicyError(
-            f"cannot validate {POLICY_FILENAME}: _schema/types.md or _schema/tags.md "
-            "is not UTF-8 text; save it as UTF-8"
-        ) from exc
-    return valid_types, valid_tags
-
-
-def load_relevance_policy(
-    store: StorageFacade,
-    valid_stores: "set[str] | frozenset[str] | None" = None,
-    *,
-    location: str | None = None,
-) -> RelevancePolicy:
-    """Load ``<wiki>/_schema/relevance-policy.md``.
-
-    *valid_stores* is passed through to :func:`parse_relevance_policy`.
-
-    A missing file returns the empty policy (``present=False``) — a complete
-    no-op. A present-but-invalid file raises :class:`RelevancePolicyError`.
-    """
-    wiki_path = store.directory("wiki", location=location)
-    data = storage.dir_view(wiki_path).schema.read(POLICY_FILENAME)
-    if data is None:
-        return RelevancePolicy()
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise RelevancePolicyError(
-            f"invalid {POLICY_FILENAME}: not UTF-8 text (byte offset {exc.start}); "
-            "save the file as UTF-8"
-        ) from exc
-    valid_types, valid_tags = policy_vocabulary(store, location=location)
-    return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
-
-
-def policy_hash_token(store: StorageFacade, *, location: str | None = None) -> str | None:
-    """Run-summary token: 8-hex rules hash, ``invalid``, or ``None`` when no file.
-
-    Never raises, except for a storage refusal. ``None`` keeps a deployment with no policy file
-    byte-identical in its run summary.
-    """
-    try:
-        store.directory("wiki", location=location)
-    except (AttributeError, TypeError, ValueError):
-        # An unusable store argument; this token never raises (athenaeum#3956).
-        return None
-    try:
-        policy = load_relevance_policy(store, location=location)
-    except RelevancePolicyError:
-        return "invalid"
-    except _REFUSALS:
-        raise
-    except OSError:
-        return None
-    return policy.canonical_hash()[:8] if policy.present else None
 
 
 def render_policy(policy: RelevancePolicy) -> str:
@@ -838,41 +756,6 @@ def gate_raw_content(
     return RelevanceGateResult(tuple(drops), "".join(kept), len(items), tuple(overrides))
 
 
-def filter_relevance_never(
-    files: Iterable[Any],
-    policy: RelevancePolicy | None,
-) -> tuple[list[Any], list[tuple[Any, RelevanceGateResult]]]:
-    """Partition auto-memory files into ``(kept, refused)`` (athenaeum#2644).
-
-    A file is refused only when EVERY item it declares is covered by a
-    ``never`` rule. Auto-memory files belong to the host tool, never to this
-    pipeline, so a mixed file cannot be rewritten: it is kept whole. Nothing
-    is ever deleted here. An unreadable file is kept (it could not be
-    compiled either). A no-op returning every file when *policy* is empty.
-    """
-    if policy is None or not policy.rules:
-        return list(files), []
-    kept: list[Any] = []
-    refused: list[tuple[Any, RelevanceGateResult]] = []
-    for am in files:
-        try:
-            data = storage.read_file(am.path)
-            text = None if data is None else data.decode("utf-8")
-        except _REFUSALS:
-            raise
-        except (OSError, UnicodeDecodeError):
-            text = None
-        if text is None:
-            kept.append(am)
-            continue
-        gate = gate_raw_content(policy, text)
-        if gate.fully_dropped:
-            refused.append((am, gate))
-        else:
-            kept.append(am)
-    return kept, refused
-
-
 def declared_facts(meta: dict[str, object]) -> tuple[str | None, list[str], str | None]:
     """The ``(type, tags, uid)`` a rule is matched against, from a metadata mapping.
 
@@ -880,90 +763,6 @@ def declared_facts(meta: dict[str, object]) -> tuple[str | None, list[str], str 
     judges a wiki page's own frontmatter (athenaeum#2647) reads it the same way.
     """
     return _declared(meta)
-
-
-@dataclass(frozen=True)
-class NeverMatch:
-    """One existing wiki page a ``never`` rule covers (athenaeum#2650)."""
-
-    path: str
-    rule: RuleLike
-    type: str | None
-    tags: tuple[str, ...]
-    uid: str | None
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "path": self.path,
-            "rule": self.rule.number,
-            "line": self.rule.line,
-            "describe": self.rule.describe(),
-            "type": self.type,
-            "tags": list(self.tags),
-            "uid": self.uid,
-        }
-
-
-_REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)
-
-
-def _top_level_pages(
-    store: StorageFacade, *, location: str | None = None
-) -> list[tuple[str, str]]:
-    """``(file name, text)`` of each top-level ``wiki/*.md`` page, sorted by name.
-
-    The ``_``-prefixed queue, index and archive files are not pages, and a page that
-    cannot be read or decoded is left out. A storage refusal propagates.
-    """
-    pages = storage.dir_view(store.directory("wiki", location=location)).pages
-    found: list[tuple[str, str]] = []
-    for meta in pages.list(hidden=True):
-        name = meta.key.name
-        if "/" in name:
-            continue
-        try:
-            data = pages.read(name)
-            text = None if data is None else data.decode("utf-8")
-        except _REFUSALS:
-            raise
-        except (OSError, UnicodeDecodeError):
-            continue
-        if text is not None:
-            found.append((name, text))
-    return found
-
-
-def report_never_matches(
-    policy: RelevancePolicy,
-    store: StorageFacade,
-    *,
-    location: str | None = None,
-) -> list[NeverMatch]:
-    """Existing wiki pages whose LAST matching rule is a ``never`` rule.
-
-    Read-only: reads each top-level ``wiki/*.md`` page's frontmatter (the
-    ``_``-prefixed queue, index and archive files are not pages) and matches
-    its declared ``type`` / ``tags`` / ``uid`` exactly as the deterministic
-    gate matches a raw's, via :func:`declared_facts` and
-    :meth:`RelevancePolicy.match`. A page an ``always`` exception rescues is
-    not listed. A ``never`` rule applies forward only, so this is the operator's
-    list of what it would have covered; nothing is changed.
-    """
-    if not policy.rules:
-        return []
-    out: list[NeverMatch] = []
-    for name, text in _top_level_pages(store, location=location):
-        try:
-            meta, _ = parse_frontmatter(text)
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not isinstance(meta, dict):
-            continue  # a list/scalar frontmatter declares nothing to match
-        type_, tags, uid = declared_facts(meta)
-        decision = decide(Description(type_, tuple(tags), uid), policy)
-        if decision.capture == CAPTURE_DROP and decision.rule is not None:
-            out.append(NeverMatch(name, decision.rule, type_, tuple(tags), uid))
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -992,34 +791,3 @@ def protecting_rule(
     return rule if isinstance(rule, RelevanceRule) else None
 
 
-class AlwaysMatch(NeverMatch):
-    """One existing wiki page an ``always`` rule protects from removal."""
-
-
-def report_always_matches(
-    policy: RelevancePolicy,
-    store: StorageFacade,
-    *,
-    location: str | None = None,
-) -> list[AlwaysMatch]:
-    """Existing wiki pages :func:`protecting_rule` protects, one entry per page.
-
-    The ``always`` counterpart of :func:`report_never_matches`: read-only, same
-    page scan, so an operator sees how many live pages each ``always`` rule
-    protects from retirement.
-    """
-    if not policy.rules:
-        return []
-    out: list[AlwaysMatch] = []
-    for name, text in _top_level_pages(store, location=location):
-        try:
-            meta, _ = parse_frontmatter(text)
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not isinstance(meta, dict):
-            continue
-        rule = protecting_rule(policy, meta)
-        if rule is not None:
-            type_, tags, uid = declared_facts(meta)
-            out.append(AlwaysMatch(name, rule, type_, tuple(tags), uid))
-    return out
