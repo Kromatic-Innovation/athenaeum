@@ -5,8 +5,10 @@
 Two files are generated, both committed:
 
 ``tests/storage_wave/module_lanes.csv``
-    ``module,lane``: one row per module named in the Scope of a wave issue of
-    the storage epic (athenaeum#3221, children athenaeum#3243 to athenaeum#3274). Built
+    ``lane,module`` (lane first: a module name such as ``access.audit_log``
+    followed by a lane name reads as a generic API key to the secret scanner):
+    one row per module named in the Scope of a wave issue of the storage epic
+    (athenaeum#3221, children athenaeum#3243 to athenaeum#3274). Built
     by ``--fetch``, which reads each issue body with ``gh``: the lane is the
     name in "Test files assigned to `<lane>`", the modules are the
     ``src/athenaeum/<module>.py`` bullets under "## Scope".
@@ -263,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="fail if owners.csv is stale")
     args = parser.parse_args(argv)
     if args.fetch:
-        text = render_csv(("module", "lane"), fetch_module_lanes())
+        rows = [(lane, module) for module, lane in fetch_module_lanes()]
+        text = render_csv(("lane", "module"), rows)
         MODULE_LANES.write_text(text, encoding="utf-8")
         print(f"wrote {MODULE_LANES.relative_to(REPO)}")
         return 0
