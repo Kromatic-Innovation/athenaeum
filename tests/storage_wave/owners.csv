@@ -237,6 +237,7 @@ wb06-answers,tests/test_answer_pass_cost.py
 wb06-answers,tests/test_answer_rebinding_4194.py
 wb06-answers,tests/test_answer_writeback_dead_page.py
 wb06-answers,tests/test_answers.py
+wb06-answers,tests/test_answers_survive_a_kill.py
 wx-shared,tests/test_anthropic_keyless.py
 wb25-ops-host,tests/test_attribution_567.py
 wa2-models,tests/test_attribution_context_checks.py
@@ -753,6 +754,7 @@ wb20-raise-witness,tests/test_raise_provenance.py
 wb20-raise-witness,tests/test_raise_retract.py
 wb08-corrections,tests/test_ratified_handle_target.py
 wa2-models,tests/test_raw_member_subject_population.py
+wa2-models,tests/test_raw_note_edited_while_compiled.py
 wa1-config,tests/test_raw_retention.py
 wb14-intake,tests/test_raw_root_subfolder.py
 wx-shared,tests/test_read_blob_callers.py
@@ -980,6 +982,7 @@ wb17-recall-surfaces,tests/test_turn_context.py
 wx-shared,tests/test_two_clone_harness.py
 wb16-search-index,tests/test_type_filter.py
 wb18-relevance-rules,tests/test_type_guidance_2590.py
+wb06-answers,tests/test_typed_answers_kept.py
 wl1-wl3-librarian,tests/test_uid_bind_1982.py
 wb11-fold-repair,tests/test_uid_collision_lint.py
 wb05-mcp-memory,tests/test_uid_lookup_reads.py
