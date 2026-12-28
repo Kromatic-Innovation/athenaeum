@@ -8,11 +8,13 @@ the one a store with only those pages gives.
 
 from __future__ import annotations
 
+import inspect
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum import search
 from athenaeum.search import DegradedIndexError, FTS5Backend
@@ -206,3 +208,96 @@ def test_a_name_lookup_that_cannot_be_ordered_finds_nothing(every_page: Store) -
     with sqlite3.connect(every_page.cache / "wiki-index.db") as conn:
         conn.execute("UPDATE wiki_docsize SET sz = NULL")
     assert search._exact_name_candidates("Tide Table", every_page.cache, lambda _: True) == []
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+@pytest.mark.parametrize("hidden", [0, 3, 45])
+def test_a_vector_search_without_chromadb_is_answered_the_same_way(
+    tmp_path: Path,
+    issuer: _FakeIssuer,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    hybrid: bool,
+    hidden: int,
+) -> None:
+    def missing(_self: Any) -> Any:
+        raise ImportError("no chromadb")
+
+    monkeypatch.setattr(search.VectorBackend, "_get_chromadb", missing)
+    both = Store(tmp_path / "both", issuer, _with_side_pages(hidden))
+    alone = Store(tmp_path / "alone", issuer, _with_side_pages(0))
+    for store in (both, alone):  # indexed as fts5, which needs no chromadb
+        store.config.update(search_backend="vector", recall={"hybrid": hybrid})
+        (store.knowledge / "athenaeum.yaml").write_text(yaml.safe_dump(store.config))
+        store._serve()
+    for shape, query in QUERIES.items():
+        got = both.ask(MAIN_READER, "recall", query=query, top_k=10)
+        assert got == alone.ask(OWNER, "recall", query=query, top_k=10), shape
+    assert "(score" in both.ask(MAIN_READER, "recall", query="lantern")
+
+
+def test_every_engine_takes_the_pages_the_caller_may_read() -> None:
+    for name, engine in {"protocol": search.SearchBackend, **search._BACKENDS}.items():
+        parameter = inspect.signature(engine.query).parameters.get("readable")
+        assert parameter is not None and parameter.default is None, name
+
+
+def test_an_engine_that_does_not_take_them_does_not_answer_a_reader(
+    every_page: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    query = FTS5Backend.query
+
+    def older(self: Any, text: str, cache_dir: Path, **options: Any) -> Any:
+        if "readable" in options:
+            raise TypeError("unexpected keyword argument 'readable'")
+        return query(self, text, cache_dir, **options)
+
+    monkeypatch.setattr(FTS5Backend, "query", older)
+    assert "(score" in every_page.ask(OWNER, "recall", query="lantern")
+    failed, text = every_page.call(MAIN_READER, "recall", query="lantern")
+    assert failed and "score" not in text
+
+
+class _Collection:
+    """A chromadb collection that ranks *rows*, ``(file name, distance)``, as given."""
+
+    def __init__(self, rows: list[tuple[str, float]]) -> None:
+        self.rows = rows
+
+    def get_collection(self, _name: str) -> _Collection:
+        return self
+
+    def count(self) -> int:
+        return len(self.rows)
+
+    def query(self, *, n_results: int, **_options: Any) -> dict[str, Any]:
+        rows = self.rows[:n_results]
+        return {
+            "ids": [[name for name, _ in rows]],
+            "metadatas": [[{"name": name} for name, _ in rows]],
+            "distances": [[distance for _, distance in rows]],
+        }
+
+
+def test_whether_a_vector_index_ranks_is_judged_on_the_readable_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask(rows: list[tuple[str, float]], readable: Any = None) -> Any:
+        monkeypatch.setattr(search, "_open_client", lambda *_: _Collection(rows))
+        return search.VectorBackend().query("q", tmp_path, n=3, readable=readable)
+
+    monkeypatch.setattr(search.VectorBackend, "_get_chromadb", lambda _self: None)
+    monkeypatch.setattr(search.VectorBackend, "_refresh_on_reindex", lambda *_: None)
+    monkeypatch.setattr(search, "_vector_dir_present", lambda _: True)
+
+    def mine(name: str) -> bool:
+        return not name.startswith("side/")
+
+    others = [(f"side/{n}.md", 0.5) for n in range(20)]
+    ranked = [(f"{n}.md", 0.6 + n / 10) for n in range(4)]
+    assert ask(others + ranked, mine) == ask(ranked)
+    with pytest.raises(DegradedIndexError):
+        ask(others + ranked)  # who may read all: the first three are level
+    level = [(f"{n}.md", 0.7) for n in range(4)]
+    for rows in (level, [("side/a.md", 0.1), *level]):
+        with pytest.raises(DegradedIndexError):
+            ask(rows, mine)

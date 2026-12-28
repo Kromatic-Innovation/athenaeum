@@ -1738,7 +1738,6 @@ def _recall_via_backend(
     from athenaeum.push_metrics import estimate_tokens
     from athenaeum.search import (
         DegradedIndexError,
-        FTS5Backend,
         apply_relevance_cap,
         find_personal_page_by_exact_name,
         fts5_index_available,
@@ -1776,8 +1775,8 @@ def _recall_via_backend(
     )
 
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
-        if may_show is not None and isinstance(engine, FTS5Backend):
-            # Its scores depend on the pages they are computed over.
+        if may_show is not None:
+            # Whatever the engine: one that does not take it fails.
             options["readable"] = functools.partial(_may_show_page, may_show)
 
         def search(n: int) -> list[tuple[str, str, float]]:

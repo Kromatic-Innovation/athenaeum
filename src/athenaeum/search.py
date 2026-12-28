@@ -265,8 +265,15 @@ class SearchBackend(Protocol):
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Search the index.
+
+        ``readable`` is given for a caller who may read only some of the indexed pages,
+        and says which by index file name. The answer (hits, scores, order, and whether
+        the index counts as degraded) must be that of an index of those pages alone. An
+        engine that hands a query to another one passes it on; one that cannot honor it
+        must raise. ``None`` means every page.
 
         ``metadata_only`` (issue athenaeum#1789 cross-lane regression, tracked
         against athenaeum#1800) restricts the query to a page's identity
@@ -3065,6 +3072,7 @@ def _hits_from_query_results(
     n: int,
     *,
     type_narrowed: bool = False,
+    readable: Callable[[str], bool] | None = None,
 ) -> list[tuple[str, str, float]]:
     """Turn a chromadb ``collection.query`` result into ranked recall hits.
 
@@ -3088,6 +3096,9 @@ def _hits_from_query_results(
     built to catch a *global, unfiltered* query returning uniformly flat
     scores, not a legitimately narrow one. Skips the guard in that case only;
     an unfiltered (or exclude-only) query is checked exactly as before.
+
+    With ``readable``, the first *n* results it answers true for are the result set, for
+    the check as for the hits.
     """
     ids_rows = results.get("ids") or []
     if not ids_rows or not ids_rows[0]:
@@ -3099,6 +3110,11 @@ def _hits_from_query_results(
     dist_row = dist_rows[0] if dist_rows else []
 
     distances = [dist_row[i] if i < len(dist_row) else 0.0 for i in range(len(id_row))]
+    if readable is not None:
+        kept = [i for i, doc_id in enumerate(id_row) if readable(doc_id)][:n]
+        id_row = [id_row[i] for i in kept]
+        meta_row = [meta_row[i] if i < len(meta_row) else None for i in kept]
+        distances = [distances[i] for i in kept]
     if (
         not type_narrowed
         and len(distances) >= 2
@@ -3823,6 +3839,7 @@ class VectorBackend:
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Query the chromadb collection with semantic search.
 
@@ -3866,6 +3883,7 @@ class VectorBackend:
                 wiki_location=wiki_location,
                 type_filter=type_filter,
                 metadata_only=metadata_only,
+                readable=readable,
             )
         del wiki_store, wiki_location  # Vector reads the pre-built chromadb collection
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
@@ -3947,13 +3965,23 @@ class VectorBackend:
                 n_results=fetch_n,
                 where=where,
             )
+            while readable is not None and fetch_n < count:
+                found = (results.get("ids") or [[]])[0]
+                if len(found) < fetch_n or sum(map(readable, found)) >= n:
+                    break
+                fetch_n = min(fetch_n * 4, count)
+                results = collection.query(
+                    query_texts=[query],
+                    n_results=fetch_n,
+                    where=where,
+                )
 
             # athenaeum#489 AC3/AC4: guard None metadata (no 'NoneType'.get crash) and
             # surface a degenerate flat-score result set as an explicit error —
             # unless a type filter (athenaeum#964) legitimately narrowed the candidate
             # set, in which case a coincidental distance tie is not a signal.
             return _hits_from_query_results(
-                results, n, type_narrowed=normalized_types is not None
+                results, n, type_narrowed=normalized_types is not None, readable=readable
             )
         except Exception as exc:
             # The per-prompt hook swallows this and serves keyword results.
@@ -4221,6 +4249,7 @@ class KeywordBackend:
         type_filter: str | Sequence[str] | None = None,
         store: Store | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Score every non-underscore wiki page and return the top-n hits.
 
@@ -4285,6 +4314,8 @@ class KeywordBackend:
                 continue
             rel = rel_path.as_posix()
             if rel in excluded:
+                continue
+            if readable is not None and not readable(rel):
                 continue
             try:
                 with scan_checks(once):
