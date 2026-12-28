@@ -106,9 +106,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- Erasing or redacting a page also removes the undo copies filed before the page was renamed. Before, a copy was matched by its old path only, and stayed in the local undo area until the window ended. A page without a `uid` is still matched by name only (athenaeum#4359).
 - An answer about a lost note is no longer held because `raw/` or an extra intake folder was compiled. Files that Athenaeum itself removed on this machine are not counted as missing, neither after the 24 hours nor for the 30 days that follow a fuller time. Files that went away in any other way count as missing and hold the answer when they are more than a tenth, and files that arrive later do not make up for them. The held line now names the folder and says how many files are missing (athenaeum#4412).
 - A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
-- Erasing or redacting a page also removes the undo copies filed before the page was renamed. Before, a copy was matched by its old path only, and stayed in the local undo area until the window ended. A page without a `uid` is still matched by name only (athenaeum#4359).
 
 ## [0.38.0] - 2026-12-27
 
