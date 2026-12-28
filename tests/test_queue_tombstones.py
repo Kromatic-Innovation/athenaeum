@@ -10,12 +10,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum._cmd_pending import _resolve_fold_question
-from athenaeum.answers import (
-    IngestAnswersReport,
-    ingest_answers,
-    parse_pending_questions,
-    resolve_by_id,
-)
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
+from athenaeum.answers import parse_pending_questions, resolve_by_id
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main
 from athenaeum.comparator import page_from_text, record_comparison

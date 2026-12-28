@@ -16,10 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from athenaeum.answers import (
-    _extract_members_involved_refs,
-    ingest_answers,
-)
+from athenaeum.answer_ingest import _extract_members_involved_refs, ingest_answers
 
 _OFFENDING = "current primary venture"
 

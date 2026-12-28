@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.auto_memory_prune import discover_auto_pages
+from athenaeum._cmd_recovery_yield import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
 from tests.store_support import unopened_store, wiki_store

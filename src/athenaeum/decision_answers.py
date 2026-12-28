@@ -7,7 +7,7 @@ into one outbound queue. The path back IN was still per-type: three MCP
 tools (``resolve_question``, ``resolve_merge``, ``review_audit_item``) each
 mutated their own store directly and immediately. This module makes the
 inbound path uniform too, extending the existing ``raw/answers/*.md``
-raw-intake convention (:mod:`athenaeum.answers`) with the fields needed to
+raw-intake convention (:mod:`athenaeum.answer_ingest`) with the fields needed to
 name *which* decision an answer resolves:
 
 - ``decision_id`` — the id being resolved (from ``list_pending_decisions``).
@@ -37,7 +37,7 @@ answered once. ``client=None`` (every pre-athenaeum#2515 caller, and every
 other decision type) keeps this branch exactly as deterministic as before —
 see :func:`_judge_scope_sameness`'s ``client is None`` fallback. A file with NO
 ``decision_id`` is a legacy ``pending_question_answer`` provenance record
-(:mod:`athenaeum.answers`'s existing output format) or any other file that
+(:mod:`athenaeum.answer_ingest`'s existing output format) or any other file that
 happens to live alongside them — :func:`apply_decision_answers` leaves it
 untouched, exactly as it parses today; there was never a consumer for it and
 this module does not become one.
@@ -206,7 +206,7 @@ VALID_DECISION_TYPES: frozenset[str] = frozenset(
 )
 
 #: Frontmatter ``source:`` tag stamped on every decision-answer file, distinct
-#: from :mod:`athenaeum.answers`'s ``pending_question_answer`` legacy tag so
+#: from :mod:`athenaeum.answer_ingest`'s ``pending_question_answer`` legacy tag so
 #: the two formats are distinguishable at a glance even before checking for
 #: ``decision_id``.
 DECISION_ANSWER_SOURCE_TAG = "decision_answer"
@@ -874,7 +874,7 @@ def write_decision_answer(
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
-    mirrors :func:`athenaeum.answers.ingest_answers`'s collision handling.
+    mirrors :func:`athenaeum.answer_ingest.ingest_answers`'s collision handling.
     Returns the path written.
 
     ``origin_decision_type`` (issue athenaeum#1996): see
@@ -1351,7 +1351,7 @@ def _decision_is_open(
     block's checkbox in place, so right after
     :func:`apply_decision_answers` alone, :func:`preflight_question` still
     reports ``already_answered`` for it — but the FULL ``ingest-answers``
-    tick runs :func:`athenaeum.answers.ingest_answers` immediately after,
+    tick runs :func:`athenaeum.answer_ingest.ingest_answers` immediately after,
     which (when the block's source resolves — the common case for a real
     question; a coordinate item's synthetic ``coordinate-batch:`` source
     never resolves, so it is NEVER archived this way and stays

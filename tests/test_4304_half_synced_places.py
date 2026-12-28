@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 
 from athenaeum import answers
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.answer_targets import Places
-from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.cli import main
 from athenaeum.config import resolve_cache_dir
 from athenaeum.gone_merges import archive_gone_merges

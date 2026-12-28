@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum.answers import ingest_answers, parse_pending_questions
+from athenaeum.answer_ingest import ingest_answers
+from athenaeum.answers import parse_pending_questions
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.tiers import (

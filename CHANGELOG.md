@@ -91,12 +91,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Removed
 
 - `athenaeum.config.restore_operator_dimension` is removed; no command, document or MCP tool reached it (athenaeum#3343). The other writers that lived in `athenaeum.config` moved, with no alias left behind: `resolve_dimensions` to `athenaeum.dimensions`, `write_dimensions_config` and `render_dimensions_yaml_block` to `athenaeum.dimension_admin`, `write_owner_config` to `athenaeum.owner_page`, `write_default_config` and `default_llm_provider_for_new_config` to `athenaeum.init`, and `write_storage_intake_roots` to `athenaeum.storage.intake_roots`.
+- Internal: the module `athenaeum.auto_memory_prune`. Its page listing, all that was left of it, moved into `athenaeum recovery-yield`, the one command that used it. No command, setting or output changes (athenaeum#3354).
 
 ### Changed
 
 - `batch.execute_batch` and the request, result and error classes it uses are now in `batch_transport`, so `athenaeum audit --batch` no longer loads the run's batch code. Import them from `batch_transport`: `batch` no longer defines them, and the four `BATCH_` polling and size limits are gone from it. None is exported from the package root (athenaeum#3327).
 - An answer to a question whose note is gone is no longer dropped when it says something by itself, such as "Same person: fold page `aaaa1111` into `bbbb2222`". Its text goes into intake as a new note, once, with whoever answered as its source, and `athenaeum ingest-answers` counts and names these answers. An answer that asks for nothing (`dismiss`, or `dismiss: <why>`) now creates no note even when the question stored text. See [When the note a question came from is gone](docs/guides/decisions.md#when-the-note-a-question-came-from-is-gone) (athenaeum#4416).
 - Text embedding moved from `athenaeum.search` to the new `athenaeum.embedding` (athenaeum#3345): import `embed_texts` and `default_embedder_id` from there, as `search` no longer defines them. Its warnings are now logged under `athenaeum.embedding`. `off_corpus.build_off_corpus_index` and `erase_off_corpus_record` now require `build_fts5_index=` and `build_vector_index=`, and `query_off_corpus` requires `get_backend=` and `degraded_error=`: pass the `athenaeum.search` functions of those names and `DegradedIndexError`. Vectors, indexes and recall results are unchanged.
+- Internal: the code that carries out an answered question moved from `athenaeum.answers` to a new module, `athenaeum.answer_ingest`, with no alias left behind: `ingest_answers`, `IngestAnswersReport` and the helpers only they use. `athenaeum.answers` keeps the question records. None was in `athenaeum.__all__`. The moved code's log lines now carry the logger name `athenaeum.answer_ingest` (athenaeum#3332).
 
 ### Added
 
@@ -104,6 +106,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- An answer about a lost note is no longer held because `raw/` or an extra intake folder was compiled. Files that Athenaeum itself removed on this machine are not counted as missing, neither after the 24 hours nor for the 30 days that follow a fuller time. Files that went away in any other way count as missing and hold the answer when they are more than a tenth, and files that arrive later do not make up for them. The held line now names the folder and says how many files are missing (athenaeum#4412).
 - A person reviewing a sampled triage answer now answers `confirm` or `overturn`. Before, any text that was not the whole stored answer, `confirm` included, was recorded as an overturn and counted toward the two-per-quarter review threshold. Other text is refused with `invalid_audit_verdict`. Each new triage sample records the kind of item, the answer class, the confidence and the researcher version; `athenaeum triage report` counts sampled, reviewed and overturned per kind; the item names the pages still on disk; and `calibration review` accepts a triage item without the reasoning-tier opt-in. Reviews already recorded are not changed. Audits from other tiers are answered as before (athenaeum#4358).
 
 ## [0.38.0] - 2026-12-27

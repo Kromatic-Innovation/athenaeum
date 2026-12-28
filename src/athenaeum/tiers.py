@@ -5235,7 +5235,7 @@ def attach_contradiction_writeback_copy(
     claim would have merged into — and ``conflicting_claims`` becomes a
     bounded copy of both sides of the conflict (the new raw observation and
     the page's current body). This lets the human answer be applied later
-    (:func:`athenaeum.answers._writeback_compiled_page`) even after the raw
+    (:func:`athenaeum.answer_ingest._writeback_compiled_page`) even after the raw
     source (``escalation.raw_ref``) is deleted by the librarian's normal
     intake-consumption schedule — which this issue leaves completely
     unchanged (its AC3): a raw file with an open question against it is
@@ -9123,7 +9123,7 @@ def tier4_escalate(
     Each block is rendered with a leading checkbox line directly under the
     header so the user (or the ``resolve_question`` MCP tool) can flip
     ``[ ]`` -> ``[x]`` to mark an answer; ``athenaeum ingest-answers`` then
-    converts the block to a raw intake file. See ``athenaeum.answers``.
+    converts the block to a raw intake file. See ``athenaeum.answer_ingest``.
 
     Issue athenaeum#156 — auto-apply lane: when ``config`` enables auto-apply and
     an item carries a :class:`~athenaeum.resolutions.ResolutionProposal`
@@ -9345,12 +9345,12 @@ def tier4_escalate(
     # Archived/[x] blocks are deliberately excluded — a previously-answered
     # pair that re-fires deserves a fresh block (resurrection case).
     from athenaeum.answers import (
-        _ID_SALT_PREFIX,
-        _parse_block,
-        _split_blocks,
+        ID_SALT_PREFIX,
         mint_unique_block_id,
+        parse_block,
         render_conflicting_claims_field,
         render_observation_field,
+        split_question_blocks,
     )
 
     open_index: dict[tuple[str, ...], str] = {}
@@ -9372,8 +9372,8 @@ def tier4_escalate(
     # write at the end replaces only this version, so it covers the parse.
     read_text, read_version = _read_text_versioned(pending_path)
     if read_text is not None:
-        for idx, block_text in enumerate(_split_blocks(read_text), start=1):
-            pq = _parse_block(block_text, block_index=idx)
+        for idx, block_text in enumerate(split_question_blocks(read_text), start=1):
+            pq = parse_block(block_text, block_index=idx)
             if pq is None:
                 continue
             seen_ids.add(pq.id)
@@ -9525,7 +9525,7 @@ def tier4_escalate(
             header_line, question, item.description, seen_ids
         )
         seen_ids.add(_new_block_id)
-        id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
+        id_salt_line = f"{ID_SALT_PREFIX} {id_salt}\n"
         return (
             f"{header_line}\n"
             f"- [ ] {one_line(question)}\n\n"
@@ -10132,7 +10132,7 @@ def archive_pending_blocks(
     del questions
     if not raw_blocks:
         return 0
-    from athenaeum.answers import _split_blocks, join_question_blocks
+    from athenaeum.answers import join_question_blocks, split_question_blocks
 
     archived: list[str] = []
 
@@ -10141,7 +10141,7 @@ def archive_pending_blocks(
         if text is None:
             raise FileNotFoundError(pending_path)
         parts = ["# Pending Questions"]
-        for block in _split_blocks(text):
+        for block in split_question_blocks(text):
             if block in raw_blocks:
                 archived.append(block)
                 continue
@@ -10287,10 +10287,10 @@ def _reresolve_open_questions_impl(
         return 0
 
     from athenaeum.answers import (
-        _parse_block,
-        _split_blocks,
         join_question_blocks,
+        parse_block,
         parse_pending_questions,
+        split_question_blocks,
     )
     from athenaeum.models import ContradictionResult
     from athenaeum.resolutions import (
@@ -10648,8 +10648,8 @@ def _reresolve_open_questions_impl(
             fresh, version = _read_text_versioned(pending_path)
             snapshot = [
                 parsed
-                for idx, block in enumerate(_split_blocks(fresh or ""), start=1)
-                if (parsed := _parse_block(block, block_index=idx)) is not None
+                for idx, block in enumerate(split_question_blocks(fresh or ""), start=1)
+                if (parsed := parse_block(block, block_index=idx)) is not None
             ]
             # A block another writer changed or removed is no longer the block
             # that was resolved: leave it as it now is (the next run sees it
@@ -10689,7 +10689,7 @@ def _append_dropped_to_archive(
 ) -> None:
     """Append auto-dropped not-a-conflict blocks to the archive (newest-first).
 
-    Mirrors :func:`athenaeum.answers.ingest_answers`'s archive append so the
+    Mirrors :func:`athenaeum.answer_ingest.ingest_answers`'s archive append so the
     on-disk format stays uniform: a header, ``---``-separated blocks, newest
     at the top. Each block gets an auto-dropped trailer for the audit trail.
     De-duplicates against blocks already present in the archive.

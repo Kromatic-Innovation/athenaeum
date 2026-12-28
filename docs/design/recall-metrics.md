@@ -175,6 +175,10 @@ print(report.to_dict())                            # counts and rates only
 
 `rm.score(gold, observations)` takes prepared `TaskObservation` sets directly.
 
+From the command line, `athenaeum measure push-floor-sweep` loads a gold set
+with this module and uses its estimates to compare relevance floors; see the
+[CLI reference](../reference/cli.md#athenaeum-measure-push-floor-sweep).
+
 ## Measuring recall on a host with no per-turn hook
 
 Claude Code has a per-turn hook, so the metrics above see every push. ChatGPT,

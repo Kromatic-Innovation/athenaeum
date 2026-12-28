@@ -127,6 +127,7 @@ access.vocab 0 foundation
 access.writers 3 access
 access.xqueue 3 access
 adapter_provenance 4 records
+answer_ingest 7 orchestration
 answer_targets 4 records
 answers 4 records
 answers_closed 4 records
@@ -139,7 +140,6 @@ audit_settings 1 settings
 authority 0 foundation
 auto_apply 6 routines
 auto_apply_proposals 6 routines
-auto_memory_prune 6 routines
 axiom_governance 6 routines
 backlog_price_sheet 7 orchestration
 batch 7 orchestration
