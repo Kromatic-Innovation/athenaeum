@@ -89,9 +89,9 @@ later, in which case supersession applies instead of precedence.
 
   There are two exceptions, both off by default.
 
-  **The first is T2.** When `reasoning_tier_t2_auto_apply_enabled` is on, a safe-class approve writes the pending-merge block and then immediately
-  resolves it `approve` with `auto_applied=True`. The block passes *through* the queue file
-  rather than waiting in it, and no human sees it. That is the escape hatch — it is why the
+  **The first is T2.** When `reasoning_tier_t2_auto_apply_enabled` is on, a safe-class
+  approve writes the pending-merge block and then immediately resolves it `approve` with
+  `auto_applied=True`. The block passes *through* the queue file rather than waiting in it, and no human sees it. That is the escape hatch — it is why the
   setting is opt-in and separate from T1's.
 
   **The second is the triage lane.** When `triage.auto_settle` lists `merge`, `athenaeum
