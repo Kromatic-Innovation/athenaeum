@@ -12,8 +12,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1378,6 +1380,42 @@ class TestCommandWiring:
         finally:
             sleeper.kill()  # also ends a stopped process
             sleeper.communicate(timeout=30)
+
+    def test_a_stuck_holder_is_named_by_status_and_doctor_until_it_lets_go(
+        self, tmp_path: Path, open_test_store: Callable[..., Any]
+    ) -> None:
+        from athenaeum.doctor import check_run_lock
+        from athenaeum.status import format_status, status
+
+        root = self._make_knowledge_dir(tmp_path)
+        store = open_test_store(root)
+        lockfile = root / runlock.LOCKFILE_NAME
+        old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()  # threshold: 2 h
+
+        def said() -> list[str]:
+            found = check_run_lock(root, {})
+            info = status(store, scan=False)
+            line = info["run_lock_stuck"]
+            assert (found.status == "warn") is (line is not None)
+            assert ("holds the run lock" in format_status(info)) is (line is not None)
+            return [f"{found.detail} {found.fix}", line] if line else []
+
+        assert said() == []  # no lockfile
+        assert not lockfile.exists()
+        with RunLock(root):
+            assert said() == []  # held and fresh
+            text = lockfile.read_text()
+            lockfile.write_text(re.sub(r"(timestamp|heartbeat): \S+", rf"\1: {old}", text))
+            before = lockfile.read_bytes()
+            texts = said()
+            assert len(texts) == 2
+            for shown in texts:
+                assert f"PID {os.getpid()}" in shown and old in shown and "--force" in shown
+            assert check_run_lock(root, {"librarian": {"lock_warn_stale_after": 0}}).status == "ok"
+            assert lockfile.read_bytes() == before
+        assert said() == []  # an old lockfile nobody holds, with a pid that still runs
+        with RunLock(root):  # looking left nothing locked
+            pass
 
     def test_readonly_command_does_not_acquire_lock(self, tmp_path: Path) -> None:
         root = self._make_knowledge_dir(tmp_path)

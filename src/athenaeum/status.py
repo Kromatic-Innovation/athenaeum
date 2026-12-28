@@ -357,6 +357,9 @@ class StatusInfo(TypedDict):
     # Stores this clone cannot evaluate (``store_id``, ``reason``): shallow history that
     # holds a removal. Shown as a warning; their writers are not listed as new.
     writer_refusals: list[dict[str, Any]]
+    # A live process that holds the run lock with an old heartbeat, as one line, or
+    # ``None``. It blocks every writing command until a person acts.
+    run_lock_stuck: str | None
 
 
 #: Printed for a :data:`StatusInfo` ``page_recompile`` field whose producer
@@ -1395,6 +1398,11 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: writer notices skipped (%s): %s", type(exc).__name__, exc)
 
+    from athenaeum.config import resolve_lock_warn_stale_after
+    from athenaeum.storage.runlock import stale_holder
+
+    stuck_lock = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
+
     return {
         "raw_pending": raw_pending,
         "held_drops": _held_drop_count(store, config, read=scan),
@@ -1440,6 +1448,9 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "new_writers": new_writers,
         "writer_clone_flags": writer_clone_flags,
         "writer_refusals": writer_refusals,
+        "run_lock_stuck": (
+            f"{stuck_lock.describe()}. To fix: {stuck_lock.fix()}" if stuck_lock else None
+        ),
     }
 
 
@@ -1546,6 +1557,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     every pre-athenaeum#2536 caller keeps the counts-only output it had.
     """
     lines = ["Athenaeum Status", "=" * 40]
+    if info.get("run_lock_stuck"):
+        lines.append(f"WARNING: {info['run_lock_stuck']}")
     unknown = _NOT_READABLE if info.get("scan_failed") else _NOT_MEASURED
     if info.get("no_pages"):
         unknown = "no pages yet"

@@ -465,6 +465,7 @@ It also ships five eval-harness changes; none changes behaviour.
   used to after 6 hours (`librarian.lock_break_stale_after`), so a laptop that slept that long during a run could wake to
   two commands writing the same store. The setting keeps its name and default but now only says when a warning is logged.
   A run that hangs for good must be ended, or its lock broken with `--force`; a run that crashes still frees its lock at once.
+  `athenaeum status` and `athenaeum doctor` (`run_lock`) name a holder that shows no sign of life for 2 hours (`librarian.lock_warn_stale_after`).
 - Two internal checks that run before a store exists take the knowledge folder rather than a store (athenaeum#3919): `init.check_copy_destination(dest, knowledge_dir, *, what=...)`, which `athenaeum init` runs before it creates the store, and `layout_migrate.cache_dir_inside_store_message(knowledge_dir)`, which `athenaeum run` and `athenaeum storage migrate` run before they open one. Neither is in an `__all__`.
 
 ### Added
@@ -500,7 +501,7 @@ It also ships five eval-harness changes; none changes behaviour.
 - `remember` no longer lists every indexed folder to refresh the search index: it indexes the note it wrote. Its time grew with the number of pages and notes. A change made by anyone else is picked up by the next run or `reindex` (the vector index takes the same path). Such a refresh does not count as a fresh build: the index keeps its earlier build time, and a recorded refresh failure stays.
 - `ingest --if-triggered` at a reached per-day spending limit no longer skips the whole tick: answered questions and decision answers that need no model call are applied, and `held_for_spend_limit` in the summary counts what waits (athenaeum#3406).
 - The owner's local work (command line, hooks, scheduled runs, a local MCP server on the machine that holds the store) is no longer refused, with or without an `access:` policy, when an access ledger cannot be opened or written; the lost rows are counted, warned about once and shown by `doctor`. A caller over HTTP, and anyone who is not the owner, is still refused (athenaeum#4160).
-- A `store.lease(...)` whose renewals were late (a machine asleep, a starved process) stays with its holder while that process runs on this machine; another process could take it once its time to live had passed. The holder's next renewal revives it, and one failed renewal no longer ends a hold older than its time to live.
+- The Claude Code session-end rebuild no longer logs "partial progress committed" when `session-end` was refused the run lock (also exit 75), and tries again at the next trigger.
 - A linked folder under `raw/` that `storage.intake_roots` does not declare no longer ends `ingest`; it is read and named in a warning.
 - Front matter nested very deeply is now treated as unreadable front matter. It could end the process while being parsed.
 - A page or raw file that cannot be read no longer makes the whole listing of its folder fail when it was changed in the last 20 ms or its modification time is ahead of the clock. A run or a command then saw an error, or no pages or intake at all. The file is listed with a version that says it is unknown, so nothing caches it or writes over it, and reading it still fails (athenaeum#4280).

@@ -46,22 +46,13 @@ root is a repository, so the two agree on one record).
   needs mutual exclusion *between threads* takes its own :class:`threading.Lock`; a lease
   excludes other processes (and other kinds of holder), not other threads.
 * **Dead holders.** A holder whose process died on this machine is taken over at once; one
-  on another machine or in another container is held until its record expires. "On this
-  machine" means the holder name carries this host's *identity*
+  on another machine, in another container, or that merely stopped, is held until its record
+  expires. "On this machine" means the holder name carries this host's *identity*
   (:func:`local_identity`: the boot id and, on Linux, the pid namespace) as well as its
   hostname and pid. Two containers sharing a hostname (host networking) and a bind-mounted
   root have different pid namespaces, so neither can take the other's live pid for a dead
   one; a holder written without an identity (an older version, or a platform that cannot
   name one) is never proven gone and is held until its record expires.
-* **Live holders.** A holder that is still running on this machine is *not* taken over when
-  its record runs out: a laptop that slept, a stopped process or a starved renewal thread
-  misses renewals without having let go, and goes on writing when it resumes. The holder name
-  also carries the process's start time (:func:`_process_start`), so a pid that now belongs
-  to another process is not taken for the holder; such a record, like one from an older
-  version, is held until it expires. The TTL therefore decides only about a holder nobody
-  here can look at (another machine, another container). When a holder resumes and nobody took
-  its record, the next renewal revives it under the same fence. Until then a fenced write
-  still refuses an expired record.
 
 Layering: the storage seam (tier 3).
 """
@@ -137,8 +128,6 @@ GUARDED_PREFIX = "guarded"
 _FILES_JOURNAL_DIRECTORY = ".athenaeum/journal"
 _GIT_JOURNAL_DIRECTORY = "athenaeum/journal"
 _PROCESS_TOKEN = uuid.uuid4().hex[:8]
-#: Separates the process token from the process start time in a holder name.
-_START_MARK = ".s"
 
 
 def lease_key(name: str) -> Key:
@@ -342,10 +331,10 @@ def _move_journal(root: Path, git: Path, legacy: Path, target: Path) -> None:
         if rel.parts[0] != "lease":
             continue
         dest = target / rel
-        held_legacy = _lease_file_held(source, when)
+        held_legacy = _lease_file_expires(source) > when
         if held_legacy or (
             dest.is_file()
-            and _lease_file_held(dest, when)
+            and _lease_file_expires(dest) > when
             and _lease_file_fence(source) > _lease_file_fence(dest)
         ):
             raise JournalTransitionRefused(
@@ -381,21 +370,23 @@ def _move_journal(root: Path, git: Path, legacy: Path, target: Path) -> None:
         pass
 
 
-def _lease_file_fields(path: Path) -> tuple[str, int, float]:
+def _lease_file_fields(path: Path) -> tuple[int, float]:
     try:
         record = json.loads(path.read_bytes())
     except (OSError, ValueError):
-        return "", 0, 0.0
-    return _b._lease_fields(record) if isinstance(record, dict) else ("", 0, 0.0)
+        return 0, 0.0
+    if not isinstance(record, dict):
+        return 0, 0.0
+    _, fence, expires = _b._lease_fields(record)
+    return fence, expires
 
 
 def _lease_file_fence(path: Path) -> int:
+    return _lease_file_fields(path)[0]
+
+
+def _lease_file_expires(path: Path) -> float:
     return _lease_file_fields(path)[1]
-
-
-def _lease_file_held(path: Path, when: float) -> bool:
-    holder, _, expires = _lease_file_fields(path)
-    return expires > when or _lapsed_but_alive(expires, holder, when)
 
 
 def backend_for_git_dir(git_dir: Path | str) -> Backend:
@@ -465,71 +456,8 @@ def _holder_is_dead(holder: str) -> bool:
     return False
 
 
-def _process_start(pid: int) -> str | None:
-    """When the process *pid* started, as an opaque word, or ``None`` when unknown.
-
-    The same process always gives the same word, whatever the clock or the time zone did
-    since; two processes that had one pid in turn give different words. A zombie (exited,
-    not yet collected by its parent) runs nothing and gives ``None``.
-    """
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
-        fields = stat.rpartition(")")[2].split()  # the command name may hold spaces
-        return None if fields[0] in ("Z", "X") else fields[19]  # starttime, ticks since boot
-    except (OSError, IndexError):
-        pass
-    try:
-        out = subprocess.run(
-            ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
-        ).stdout.split(None, 1)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if len(out) != 2 or out[0][0] == "Z":
-        return None
-    return re.sub(r"[^A-Za-z0-9]+", "-", out[1].strip())
-
-
-@functools.lru_cache(maxsize=1)
-def _own_start(pid: int) -> str | None:
-    """This process's :func:`_process_start` (*pid* is the cache key: a fork changes it)."""
-    return _process_start(pid)
-
-
-def _holder_is_alive(holder: str) -> bool:
-    """Whether *holder* names a process proven to be still running on this host.
-
-    Needs this host's identity, a running pid *and* the start time recorded in the holder;
-    without all three the answer is "not proven", and the record's TTL decides. The
-    hostname is not compared: it can change when a laptop wakes on another network.
-    """
-    base, at, identity = holder.rpartition("@")
-    if not at or identity != local_identity():
-        return False
-    parts = base.split(":")
-    if len(parts) < 4 or not parts[-2].isdigit():
-        return False
-    _, marked, started = parts[-1].partition(_START_MARK)
-    return bool(marked) and started == _process_start(int(parts[-2]))
-
-
-def _lapsed_but_alive(expires: float, holder: str, when: float) -> bool:
-    """An unreleased record whose time ran out while its holder is still running here.
-
-    A released record has ``expires`` zero and is free whoever wrote it.
-    """
-    return 0.0 < expires <= when and _holder_is_alive(holder)
-
-
 def _holder_id(prefix: str) -> str:
-    pid = os.getpid()
-    started = _own_start(pid)
-    token = _PROCESS_TOKEN if started is None else f"{_PROCESS_TOKEN}{_START_MARK}{started}"
-    base = f"{prefix}:{socket.gethostname()}:{pid}:{token}"
+    base = f"{prefix}:{socket.gethostname()}:{os.getpid()}:{_PROCESS_TOKEN}"
     identity = local_identity()
     return base if identity is None else f"{base}@{identity}"
 
@@ -615,7 +543,9 @@ class LeaseHandle:
         if hold.lost:
             raise LeaseLostError(f"lease {hold.name} was lost while held")
         with _TABLE_LOCK:
-            _renew(hold, ttl_seconds or hold.ttl)
+            hold.lease = _b.renew_lease(
+                hold.backend, hold.lease, ttl_seconds or hold.ttl, now=hold.clock()
+            )
 
     def fenced_put(
         self,
@@ -712,9 +642,8 @@ def acquire(
     lease. *force* lets a guarded caller take a record from any holder. *holder*
     overrides the process's holder name (a test standing in for another process).
     While held the record is renewed from a daemon thread every third of the TTL
-    (*renew*), and a holder seen running on this machine keeps it even when renewals were
-    missed. A dead holder here is taken over at once, one elsewhere some TTL after its last
-    renewal. Of the plain holds, one ``"runlock"`` (and one ``"sync"``) may join,
+    (*renew*), so exclusion lasts as long as the holder lives and ends only some TTL
+    after it dies. Of the plain holds, one ``"runlock"`` (and one ``"sync"``) may join,
     so two distinct ``RunLock`` objects still exclude each other inside a lease.
     With *wait* > 0 a lease held by another holder is retried with backoff for up to
     that many seconds before :class:`LeaseHeldError` is raised.
@@ -780,11 +709,6 @@ def _acquire_once(
             lease = _takeover(backend, key, holder, ttl, when)
         else:
             try:
-                found = _b._read_lease(backend, key)
-                if found is not None:
-                    current, _, expires = _b._lease_fields(found[1])
-                    if current != holder and _lapsed_but_alive(expires, current, when):
-                        raise LeaseHeldError(key, current, expires)
                 lease = _b.acquire_lease(backend, key, holder, ttl, now=when)
             except LeaseHeldError as exc:
                 guarded = guard is not None and (
@@ -809,35 +733,6 @@ def _acquire_once(
     return handle
 
 
-def _renew(hold: _Hold, ttl: float) -> None:
-    """Push the record's expiry out, reviving one that ran out and that nobody took.
-
-    The caller holds ``_TABLE_LOCK``. Raises :class:`LeaseLostError` when the record is
-    another holder's, was released, or changes while it is revived (a compare-and-swap).
-    """
-    when = hold.clock()
-    try:
-        hold.lease = _b.renew_lease(hold.backend, hold.lease, ttl, now=when)
-    except LeaseLostError:
-        mine = hold.lease
-        found = _b._read_lease(hold.backend, mine.key)
-        if found is None:
-            raise
-        version, record = found
-        holder, fence, expires = _b._lease_fields(record)
-        if holder != mine.holder or fence != mine.fence or not 0.0 < expires <= when:
-            raise
-        try:
-            version = hold.backend.put(
-                mine.key, _b._lease_body(holder, fence, when + ttl), expect=version
-            )
-        except ConflictError as exc:
-            raise LeaseLostError(f"lease {mine.key} was taken over while renewing") from exc
-        hold.lease = Lease(mine.key, holder, fence, when + ttl, version)
-        log.warning("lease %s: renewed late (it had run out; nobody had taken it)", hold.name)
-    hold.last_renewed = time.monotonic()
-
-
 def _renew_loop(hold: _Hold) -> None:
     """Keep the record alive while the hold lasts; stop when it ends or is lost."""
     interval = max(hold.ttl / 3.0, 0.05)
@@ -846,7 +741,7 @@ def _renew_loop(hold: _Hold) -> None:
             with _TABLE_LOCK:
                 if hold.stop.is_set():
                     return
-                _renew(hold, hold.ttl)
+                hold.lease = _b.renew_lease(hold.backend, hold.lease, hold.ttl, now=hold.clock())
         except LeaseLostError:
             hold.lost = True
             log.warning("lease %s: LOST while held (taken over); no longer renewing", hold.name)

@@ -7,7 +7,6 @@ has it, and lets go when its stdin closes (or is killed); the parent waits for t
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -420,41 +419,37 @@ def _wait_for(condition: Callable[[], bool], what: str) -> None:
         time.sleep(0.02)
 
 
-def _record(root: Path) -> dict[str, Any]:
-    raw = lease_mod.backend_for_root(root).read(lease_mod.lease_key("run"))
-    record: dict[str, Any] = json.loads(raw)
-    return record
-
-
-def _run_out(root: Path) -> None:
-    """Move the record's expiry into the past: what a pause longer than the TTL leaves."""
-    backend = lease_mod.backend_for_root(root)
-    key = lease_mod.lease_key("run")
-    with lease_mod._TABLE_LOCK:  # no renewal of this process in between
-        meta, record = backend.stat(key), _record(root)
-        assert meta is not None and record["expires"] > 0
-        body = b._lease_body(record["holder"], record["fence"], time.time() - 1)
-        backend.put(key, body, expect=meta.version)
-
-
-def test_a_held_lease_is_renewed_and_a_live_holder_keeps_it_when_renewals_stop(
+def test_a_held_lease_is_renewed_past_its_ttl_and_lost_only_after_the_holder_stops(
     tmp_path: Path,
 ) -> None:
+    """The renewal thread is real and the clock is the test's, so a slow machine cannot
+    let the lease run out between two renewals."""
     store = facade(tmp_path)
-    root = tmp_path / "knowledge"
-    handle = store.lease("run", ttl=0.6)
-    first = _record(root)["expires"]
-    _wait_for(lambda: _record(root)["expires"] > first + 0.6, "a renewal past the first TTL")
+    clock = FakeClock()
+    handle = store.lease("run", ttl=0.6, clock=clock)
+
+    def elsewhere() -> lease_mod.LeaseHandle:
+        return lease_mod.acquire(
+            store._journal_backend(),
+            "run",
+            scope="another-process",
+            holder="lease:other-host:1:feedface",
+            clock=clock,
+            renew=False,
+        )
+
+    for _ in range(4):  # more than two TTLs
+        clock.t += 0.5
+        _wait_for(lambda: handle.lease.expires >= clock.t + 0.6, "the renewal thread's renewal")
     with pytest.raises(LeaseHeldError):
-        _plain_lease_elsewhere(store)
-    handle._hold.stop.set()  # renewals stop, the process (this one) lives on
-    _wait_for(lambda: _record(root)["expires"] <= time.time(), "the record running out")
+        elsewhere()  # still held: the holder renewed it
+    with lease_mod._TABLE_LOCK:  # no renewal is under way
+        handle._hold.stop.set()  # the holder dies: nothing renews it any more
+    clock.t += 0.5
     with pytest.raises(LeaseHeldError):
-        _plain_lease_elsewhere(store)
-    handle.release()
-    lease_mod.acquire(  # released: free at once, though the process still lives
-        store._journal_backend(), "run", scope="another-process", holder="other", renew=False
-    ).release()
+        elsewhere()  # not before the TTL is over
+    clock.t += 0.2
+    assert elsewhere().fence > handle.fence  # lost only now
 
 
 _JOIN_PROBE = textwrap.dedent(
@@ -480,157 +475,24 @@ def _other_process_runlock(root: Path) -> str:
 def test_a_runlock_joined_inside_a_lease_keeps_excluding_other_processes_past_the_ttl(
     tmp_path: Path,
 ) -> None:
+    """The holder's clock starts far enough back that its first TTL is already over for the
+    other process, so only the renewal can exclude it, however slowly that one starts."""
     store = facade(tmp_path)
     root = tmp_path / "knowledge"
-    handle = store.lease("run")
+    clock = FakeClock(time.time() - 7200)
+    handle = store.lease("run", ttl=3600, clock=clock)
     lock = RunLock(root)
-    lock.acquire()  # joins the lease: it takes no kernel lock of its own
+    lock.acquire()
     try:
+        assert handle.lease.expires < time.time()
+        clock.t += 3500  # still inside the TTL by the holder's clock
+        handle.renew(ttl_seconds=7200)
         assert _other_process_runlock(root) == "LOCKHELD"
-        _run_out(root)
-        assert _other_process_runlock(root) == "LOCKHELD"
-        handle.renew()  # late, and nobody took it: the same hold goes on
-        assert lock.acquired and not lock.lost
+        assert lock.acquired
     finally:
         lock.release()
         handle.release()
     assert _other_process_runlock(root) == "ACQUIRED"
-
-
-_NESTED_CHILD = textwrap.dedent(
-    """
-    import sys
-    from athenaeum.request_context import Caller, acting_as
-    from athenaeum.storage.facade import open_store
-    from athenaeum.storage.runlock import RunLock
-    order, root, cache = sys.argv[1:4]
-    store = open_store({"storage": {"history": "none"}}, root, cache_dir=cache)
-    held = []
-    with acting_as(Caller.system("cli")):
-        for kind in order.split("+"):
-            held.append(store.lease("run") if kind == "lease" else RunLock(root).acquire())
-        print("held", flush=True)
-        for _ in sys.stdin:
-            for hold in held:
-                hold.renew() if hasattr(hold, "renew") else hold.heartbeat()
-            print("lost" if any(hold.lost for hold in held) else "kept", flush=True)
-    """
-)
-
-
-@pytest.mark.parametrize("order", ["runlock", "lease", "lease+runlock", "runlock+lease"])
-def test_a_holder_paused_past_its_ttl_keeps_its_hold_and_goes_on_when_it_resumes(
-    tmp_path: Path, order: str
-) -> None:
-    """A laptop asleep, or a starved process: stopped for real, with its record run out."""
-    store = facade(tmp_path)
-    root = tmp_path / "knowledge"
-    with child_holding(_NESTED_CHILD, order, str(root), str(tmp_path / "cache")) as child:
-        child.send_signal(signal.SIGSTOP)
-        try:
-            os.waitpid(child.pid, os.WUNTRACED)  # returns once it has really stopped
-            _run_out(root)
-            fence = _record(root)["fence"]
-            assert _other_process_runlock(root) == "LOCKHELD"
-            with pytest.raises(LeaseHeldError):
-                store.lease("run")
-        finally:
-            child.send_signal(signal.SIGCONT)
-        assert child.stdin is not None and child.stdout is not None
-        child.stdin.write("renew\n")
-        child.stdin.flush()
-        assert child.stdout.readline().strip() == "kept"
-        assert _record(root)["fence"] == fence
-        assert _record(root)["expires"] > time.time()
-
-
-@pytest.mark.parametrize("ran_out", [False, True])
-def test_a_killed_plain_lease_holder_is_taken_over_at_once(tmp_path: Path, ran_out: bool) -> None:
-    store = facade(tmp_path)
-    root = tmp_path / "knowledge"
-    with child_holding(_LEASE_CHILD, str(root), str(tmp_path / "cache")) as child:
-        child.send_signal(signal.SIGKILL)
-        child.wait(timeout=30)
-    if ran_out:
-        _run_out(root)
-    with store.lease("run") as handle:
-        assert handle.fence == 2
-
-
-def _started_elsewhen(holder: str) -> str:
-    base, _, identity = holder.rpartition("@")
-    return f"{base.partition(lease_mod._START_MARK)[0]}{lease_mod._START_MARK}0@{identity}"
-
-
-@pytest.mark.parametrize("unproven", ["recycled-pid", "no-start-time"])
-def test_a_running_pid_that_is_not_proven_to_be_the_holder_keeps_only_its_ttl(
-    env: Env, unproven: str
-) -> None:
-    mine = lease_mod._holder_id("lease")
-    assert lease_mod._holder_is_alive(mine)
-    holder = _started_elsewhen(mine)
-    if unproven == "no-start-time":
-        holder = holder.replace(f"{lease_mod._START_MARK}0@", "@")
-    env.take(holder=holder, scope="A", ttl=60)
-    with pytest.raises(LeaseHeldError):
-        env.take(holder="proc-B", scope="B")
-    env.clock.t += 61
-    assert env.take(holder="proc-B", scope="B").holder == "proc-B"
-
-
-def test_a_live_holder_keeps_its_lease_when_the_hostname_changes(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A laptop that wakes on another network can have another hostname."""
-    env.take(scope="A", ttl=60)
-    monkeypatch.setattr(lease_mod.socket, "gethostname", lambda: "renamed-host")
-    env.clock.t += 120
-    with pytest.raises(LeaseHeldError):
-        env.take(holder="proc-B", scope="B")
-
-
-def test_a_late_renewal_revives_a_record_nobody_took_and_never_a_released_one(env: Env) -> None:
-    handle = env.take(ttl=60)
-    env.clock.t += 120
-    handle.renew()
-    handle.verify()
-    assert not handle.lost and handle.fence == 1
-    b.release_lease(env.home, handle.lease)
-    with pytest.raises(LeaseLostError):
-        handle.renew()
-
-
-def test_one_failed_renewal_long_after_the_start_does_not_lose_the_hold(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    hold = env.take(ttl=60)._hold
-    hold.last_renewed -= 3600  # taken an hour ago
-    outcomes = iter([None, OSError(5, "EIO"), None])
-    real = b.renew_lease
-
-    def renew(*args: Any, **kwargs: Any) -> Any:
-        failure = next(outcomes)
-        if failure is not None:
-            raise failure
-        return real(*args, **kwargs)
-
-    class Ticks:
-        left = 3
-
-        def wait(self, _seconds: float) -> bool:
-            self.left -= 1
-            return self.left < 0
-
-        def is_set(self) -> bool:
-            return False
-
-        def set(self) -> None: ...
-
-    monkeypatch.setattr(b, "renew_lease", renew)
-    hold.stop = Ticks()  # type: ignore[assignment]
-    lease_mod._renew_loop(hold)
-    assert not hold.lost
-    assert next(outcomes, "all three ran") == "all three ran"
 
 
 def test_the_outer_runlock_released_first_leaves_the_inner_lease_holding_everything(

@@ -1021,13 +1021,7 @@ def test_requeue_refuses_an_undecodable_journal_and_a_taken_id(env: Env) -> None
 def test_a_stale_recoverer_writes_nothing_into_quarantine(env: Env) -> None:
     env.home.put(Key("journal", "txn/p"), b"not json", expect=None)
     stale = lease_mod.acquire(
-        env.home,
-        "txn",
-        scope=env.scope,
-        clock=env.clock,
-        holder="lease:other-host:1:feedface",  # a live one on this machine keeps its lease
-        renew=False,
-        ttl=60.0,
+        env.home, "txn", scope=env.scope, clock=env.clock, renew=False, ttl=60.0
     )
     env.clock.t += 120
     env.take("txn", holder="proc-B", scope="B")  # a takeover (its own recovery quarantines p)

@@ -208,10 +208,12 @@ plausible path to the 6h default threshold, not a formal proof.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -414,6 +416,60 @@ def _age_str(iso_ts: str | None) -> str:
 #: references these by bare name, which Python resolves against THIS module's
 #: globals at call time regardless of where the function object was
 #: originally defined, so patching ``runlock.<name>`` still intercepts it.
+
+
+@dataclass(frozen=True)
+class StaleHolder:
+    """A process that holds the run lock and has not refreshed its heartbeat for long."""
+
+    pid: str
+    since: str  #: the last heartbeat, as written in the lockfile (ISO 8601, UTC)
+    age_seconds: float
+
+    def describe(self) -> str:
+        return (
+            f"PID {self.pid} holds the run lock and has shown no sign of life since "
+            f"{self.since} ({self.age_seconds / 3600:.1f}h): it is stopped or hung, or this "
+            "machine just woke up. No other writing command can run until it lets go"
+        )
+
+    @staticmethod
+    def fix() -> str:
+        return (
+            "wait a minute and look again; if the heartbeat stays old, end that process, or "
+            "run the next command with --force once you are sure it will not resume"
+        )
+
+
+def stale_holder(knowledge_root: Path | str, threshold: float | None) -> StaleHolder | None:
+    """Who holds the run lock of *knowledge_root* with a heartbeat older than *threshold*.
+
+    ``None`` when the lock is free, its holder is fresh, or *threshold* is unset. Read-only:
+    nothing is written or created. The lockfile stays behind after every run, so its age
+    alone says nothing; only when it is old is the kernel asked, with a shared lock given
+    back at once, whether somebody holds it.
+    """
+    lockfile = Path(knowledge_root) / LOCKFILE_NAME
+    age = heartbeat_age_seconds(lockfile)
+    if threshold is None or age is None or age <= threshold or fcntl is None:
+        return None
+    try:
+        fd = os.open(lockfile, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass  # held
+    except OSError:
+        return None
+    else:
+        return None
+    finally:
+        os.close(fd)
+    holder = read_holder(lockfile) or {}
+    since = holder.get("heartbeat") or holder.get("timestamp") or "unknown"
+    return StaleHolder(holder.get("pid", "unknown"), since, age)
 
 
 class JournalTransitionHeld(LockHeld):
