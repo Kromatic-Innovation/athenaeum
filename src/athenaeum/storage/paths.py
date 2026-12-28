@@ -1032,7 +1032,8 @@ def names_within(
         # A caller may name one root several times (as a live store and as a recorded one):
         # each spelling is looked at once per call, and the answer is never kept longer.
         answers: dict[str, list[str] | None] = {}
-        for root in map(os.fspath, roots):
+        texts = [os.fspath(root) for root in roots]
+        for root in texts:
             if root in answers:
                 continue
             try:
@@ -1048,7 +1049,7 @@ def names_within(
             depth = ids.index(_ident(st))
             down = _names_down(path, path_dir, path_rest, depth, root)
             answers[root] = down + list(path_rest)
-        found = [answers[os.fspath(root)] for root in roots]
+        found = [answers[text] for text in texts]
         return [None if names is None else list(names) for names in found]
     finally:
         os.close(path_dir)
