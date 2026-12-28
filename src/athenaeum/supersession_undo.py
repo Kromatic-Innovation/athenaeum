@@ -79,6 +79,7 @@ from athenaeum.models import (
     render_frontmatter,
     slugify,
 )
+from athenaeum.resolution_claims import default_resolution_claims_path
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SUPERSESSION_LEDGER_NAME,
@@ -159,7 +160,10 @@ def _rows_about(
     """The rows about the page as the loser, under this name or, by its uid, another one."""
     # A ledger that cannot be read raises here: taken for an empty one, it would say that
     # nothing else was changed.
-    storage.read_file(store.directory("wiki", location=location) / SUPERSESSION_LEDGER_NAME)
+    try:
+        store.ledgers.read(SUPERSESSION_LEDGER_NAME, location=location)
+    except storage.NotFoundError:
+        return []
     return [
         row
         for row in read_supersession_records(store, location=location)
@@ -213,7 +217,7 @@ class _Run:
 
     def __post_init__(self) -> None:
         self.pages = _Pages(self.store, self.location)
-        wiki = self.store.directory("wiki", location=self.location)
+        wiki = default_resolution_claims_path(self.store, location=self.location).parent
         self.pending = wiki / "_pending_questions.md"
         self.archive = wiki / "_pending_questions_archive.md"
         self.uids: dict[str, str] = {}
