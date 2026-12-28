@@ -91,6 +91,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Removed
 
 - `athenaeum.config.restore_operator_dimension` is removed; no command, document or MCP tool reached it (athenaeum#3343). The other writers that lived in `athenaeum.config` moved, with no alias left behind: `resolve_dimensions` to `athenaeum.dimensions`, `write_dimensions_config` and `render_dimensions_yaml_block` to `athenaeum.dimension_admin`, `write_owner_config` to `athenaeum.owner_page`, `write_default_config` and `default_llm_provider_for_new_config` to `athenaeum.init`, and `write_storage_intake_roots` to `athenaeum.storage.intake_roots`.
+- Internal: the module `athenaeum.auto_memory_prune`. Its page listing, all that was left of it, moved into `athenaeum recovery-yield`, the one command that used it. No command, setting or output changes (athenaeum#3354).
 
 ### Changed
 

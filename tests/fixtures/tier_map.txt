@@ -139,7 +139,6 @@ audit_settings 1 settings
 authority 0 foundation
 auto_apply 6 routines
 auto_apply_proposals 6 routines
-auto_memory_prune 6 routines
 axiom_governance 6 routines
 backlog_price_sheet 7 orchestration
 batch 7 orchestration

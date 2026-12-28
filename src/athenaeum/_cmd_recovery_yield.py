@@ -36,9 +36,9 @@ Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser`` — see
 ``cli.py``'s module docstring. This module owns presentation only: it reads
 :mod:`athenaeum.recovery_yield`'s state/evaluation and
-:mod:`athenaeum.auto_memory_prune`'s page discovery + :mod:`athenaeum.models`'s
-frontmatter parser, and does no counting logic of its own beyond assembling
-those into one JSON object.
+:mod:`athenaeum.models`'s frontmatter parser, finds the compiled auto-memory
+pages with :func:`discover_auto_pages`, and does no counting logic of its own
+beyond assembling those into one JSON object.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum import storage
-from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.recovery_yield import evaluate, load_state, resolve_threshold
@@ -57,6 +56,13 @@ from athenaeum.storage import dir_view, load_config, local
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
+
+# Compiled merged auto-memory pages are named ``auto-<topic-slug>.md`` (mirrors
+# :data:`athenaeum.merge.AUTO_WIKI_PREFIX`). Re-declared here so this read-only
+# command does not import the whole merge module for one constant.
+AUTO_WIKI_PREFIX = "auto-"
+
+AUTO_MEMORY_TYPE = "auto-memory"
 
 
 def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -84,13 +90,20 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
     parser.set_defaults(func=cmd_recovery_yield)
 
 
+def discover_auto_pages(store: StorageFacade) -> list[Path]:
+    """Return sorted ``wiki/auto-*.md`` files (shallow; skips subdirs)."""
+    root = store.directory("wiki")
+    if not local.probe(root).is_dir:
+        return []
+    found = dir_view(root).files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
+    return sorted(root / meta.key.name for meta in found)
+
+
 def _scan_corpus(store: StorageFacade) -> dict[str, object]:
     """AC4: count compiled ``type: auto-memory`` pages and their ``sources: []`` share.
 
-    Reuses :func:`athenaeum.auto_memory_prune.discover_auto_pages` (the SAME
-    ``wiki/auto-*.md`` discovery the prune driver uses) and
-    :func:`athenaeum.models.parse_frontmatter` rather than hand-rolling a
-    second YAML-frontmatter reader. Returns all-``None`` fields when
+    Reads frontmatter with :func:`athenaeum.models.parse_frontmatter` rather
+    than hand-rolling a second YAML-frontmatter reader. Returns all-``None`` fields when
     ``wiki/`` does not exist — distinct from a real zero, which is a
     legitimate corpus reading.
     """
