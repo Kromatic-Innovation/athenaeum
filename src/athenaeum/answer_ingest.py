@@ -1775,6 +1775,13 @@ def _entry_being_archived(raw_block: str) -> str | None:
     return entry + "\n" if block_digest(entry) == match.group("digest") else None
 
 
+def _without_stale_mark(block: str) -> str:
+    """*block* without the archiving lines, when it was edited after they were added."""
+    if not _ARCHIVING_RE.search(block) or _entry_being_archived(block) is not None:
+        return block
+    return _ARCHIVE_TRAILER_RE.sub("", _ARCHIVING_RE.sub("", block))
+
+
 def _written_note(
     store: storage.StorageFacade, slug: str, text: str, location: str | None = None
 ) -> str | None:
@@ -2054,6 +2061,9 @@ def ingest_answers(
     blocks = split_question_blocks(text)
     if not blocks:
         return 0
+    # The text to look for in the queue file, where it is not the text to work on.
+    in_file = {_without_stale_mark(block): block for block in blocks}
+    blocks = list(map(_without_stale_mark, blocks))
 
     # Issue athenaeum#1116: bound unconditionally (not only inside the
     # best-effort try block below) so the AC2 off-corpus routing check
@@ -3042,7 +3052,8 @@ def ingest_answers(
     # archived, and only then taken out of the queue. A later pass that finds a
     # marked block does the last two steps for it.
     if held_rewrites:
-        _rewrite_primary_after_conflict(pending_path, set(), held_rewrites)
+        rewrites = {in_file.get(old, old): new for old, new in held_rewrites.items()}
+        _rewrite_primary_after_conflict(pending_path, set(), rewrites)
     _add_to_archive(archive_path, archived_new)
     _rewrite_primary_after_conflict(pending_path, marked, {})
 
