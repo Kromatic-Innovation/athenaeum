@@ -55,8 +55,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import access as _access
 from athenaeum import storage
-from athenaeum.access import ServeAuth
 from athenaeum.config import (
     resolve_cache_dir,
 )
@@ -1227,7 +1227,7 @@ def create_server(
     indexed_roots: Sequence[IndexedRoot] | None = None,
     screening: dict | None = None,
     remote_policy: RemotePolicy | None = None,
-    serve_auth: ServeAuth | None = None,
+    serve_auth: _access.ServeAuth | None = None,
     jwks_http_client: Any | None = None,
     config: dict | None = None,
     transport: str | None = None,
@@ -1290,7 +1290,7 @@ def create_server(
             side (``tests/test_mcp_remote_profile.py`` asserts that).
         serve_auth: Resolved OAuth 2.1 resource-server pins (issue
             athenaeum#2384) from
-            :func:`athenaeum.access.serve_auth.build_serve_auth`. ``None`` (default)
+            :func:`access.serve_auth.build_serve_auth`. ``None`` (default)
             is every pre-athenaeum#2384 install and every ``stdio`` server:
             no auth provider is attached, no tool gains a scope check, and
             ``tools/list`` is byte-identical to before. A non-``None`` value
@@ -1345,11 +1345,11 @@ def create_server(
             is identical on both transports, by construction and by test.
         audit_log_path: Issue athenaeum#2603 — this process's resolved
             ``serve.audit_log`` location (``athenaeum.config.resolve_serve_audit_log``
-            folded with ``athenaeum.access.audit_log.resolve_audit_log_file``), or
+            folded with ``access.audit_log.resolve_audit_log_file``), or
             ``None``. Only consulted when *serve_auth* is set: every
             scope-gated tool dispatch and every token/identity refusal then
             appends one JSON line (never the token, never argument text,
-            never page bodies — see ``athenaeum.access.audit_log``'s module
+            never page bodies — see ``access.audit_log``'s module
             docstring). With *serve_auth* ``None`` — every ``stdio`` server
             and every unauthenticated HTTP one — this is inert even if set:
             there is no scope guard to wrap and no verifier to attribute a
@@ -1379,7 +1379,6 @@ def create_server(
     # the server object below so it outlives this call.
     _knowledge_root = store.directory()
     _store_config = config if config is not None else load_config(_knowledge_root)
-    from athenaeum import access as _access
 
     # The check is handed to the store it reads (``_server_store``, opened just below), so
     # it is given that store through a function called per check (athenaeum#3919).
@@ -1632,8 +1631,6 @@ def create_server(
         """
         from fastmcp.exceptions import ToolError
 
-        from athenaeum.access import record_tool_call
-
         # Every call site below only calls this when `audit_log_path is
         # not None` -- asserted rather than re-checked so mypy narrows
         # the `Path | None` parameter the same way the caller already
@@ -1643,7 +1640,7 @@ def create_server(
         # The id the access ledgers' rows for this call carry, so the two join.
         kwargs["request_id"] = None if caller is None else caller.request_id
         try:
-            record_tool_call(audit_log_path, **kwargs)
+            _access.record_tool_call(audit_log_path, **kwargs)
         except (OSError, storage.local.LocalRefusal):
             log.error(
                 "Failed to append a remote-audit-log record to %s "
@@ -1689,7 +1686,7 @@ def create_server(
         point for every scope-gated dispatch — the "wrap the guarded
         dispatch point once" the issue's plan names. Three outcomes, one
         record each, through ``_record_or_raise`` (below), which wraps
-        ``athenaeum.access.audit_log.record_tool_call``: ``refused`` when
+        ``access.audit_log.record_tool_call``: ``refused`` when
         *required_scope* is missing (covering both a narrower-than-needed
         token and the degenerate absent-token case above), ``error`` when
         *fn* raises (the exception's TYPE NAME is recorded as ``reason`` —
