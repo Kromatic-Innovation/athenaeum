@@ -847,6 +847,7 @@ class TestConditionsAlwaysFullyPopulated:
             "recorded_time_not_earlier",
             "asserter_route",
             "no_third_conflicting_live_claim",
+            "not_taken_back",
             "rate_limit_per_claim",
             "rate_limit_per_asserter",
             "route_a_same_asserter",
@@ -1307,15 +1308,23 @@ class TestAppendReadSupersessionRecords:
 class TestPublicAPIShape:
     def test_exported_names(self) -> None:
         assert set(supersession_mod.__all__) == {
+            "CLAIM_WITHHELD",
             "SUPERSESSION_APPLIED",
             "SUPERSESSION_LEDGER_NAME",
             "SUPERSESSION_QUEUE",
+            "SUPERSESSION_REVERSED",
             "SupersessionDecision",
             "SupersessionNotEnactable",
             "append_supersession_record",
+            "claim_for",
             "decide_supersession",
             "enact_supersession",
+            "is_claim_of",
+            "names_page",
+            "read_by_more",
             "read_supersession_records",
+            "records_between",
+            "uids_of",
         }
 
     def test_constants(self) -> None:
