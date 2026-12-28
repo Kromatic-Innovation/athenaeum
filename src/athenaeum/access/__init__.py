@@ -21,7 +21,16 @@ Exported:
   subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`);
   :class:`AuditUnsealed`, :func:`reseal_chain`, :class:`Reseal`,
   :func:`log_status`, :class:`LogStatus` and :func:`run_log_report` for a log
-  whose head record is behind (athenaeum#4160).
+  whose head record is behind (athenaeum#4160). :data:`TORN`,
+  :func:`reseal_would_repair` and :func:`closed_stray` are what ``athenaeum doctor``
+  needs to say what is wrong with such a log (athenaeum#3357).
+* :class:`ServeAuth`, :func:`build_serve_auth`, :func:`fetch_discovery_document` and
+  :data:`SIGNING_ALGORITHM` from :mod:`athenaeum.access.serve_auth`: bearer-token
+  verification for the served transport. The refusal it raises,
+  :class:`~athenaeum.serve_settings.ServeAuthError`, belongs to the settings module.
+* :func:`record_tool_call` and :func:`resolve_audit_log_file` from
+  :mod:`athenaeum.access.audit_log`: the log of remote tool calls, which is separate
+  from the decision log above.
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
@@ -102,6 +111,7 @@ if TYPE_CHECKING:
         xqueue,
     )
     from athenaeum.access.audit import (
+        TORN,
         UNSEALED_CAUTION,
         ArchiveStatus,
         AuditRefused,
@@ -114,16 +124,19 @@ if TYPE_CHECKING:
         append_decision,
         archive_due,
         archive_status,
+        closed_stray,
         export_head,
         log_decision,
         log_status,
         reseal_chain,
+        reseal_would_repair,
         run_archive,
         run_log_report,
         should_log,
         verify_archives,
         verify_chain,
     )
+    from athenaeum.access.audit_log import record_tool_call, resolve_audit_log_file
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import (
         AccessContext,
@@ -178,6 +191,12 @@ if TYPE_CHECKING:
         register_identity_provider,
         request_principal,
         startup_provider_name,
+    )
+    from athenaeum.access.serve_auth import (
+        SIGNING_ALGORITHM,
+        ServeAuth,
+        build_serve_auth,
+        fetch_discovery_document,
     )
     from athenaeum.access.vocab import (
         AsserterKind,
@@ -275,6 +294,15 @@ __all__ = [
     "contact_span_holders",
     "shared_reasons",
     "startup_refusal",
+    "SIGNING_ALGORITHM",
+    "ServeAuth",
+    "build_serve_auth",
+    "fetch_discovery_document",
+    "record_tool_call",
+    "resolve_audit_log_file",
+    "TORN",
+    "closed_stray",
+    "reseal_would_repair",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -307,8 +335,11 @@ _PROVIDER_NAMES = frozenset(
 
 _AUDIT_NAMES = frozenset(
     {
+        "TORN",
         "UNSEALED_CAUTION",
         "AuditUnsealed",
+        "closed_stray",
+        "reseal_would_repair",
         "LogStatus",
         "Reseal",
         "log_status",
@@ -331,6 +362,10 @@ _AUDIT_NAMES = frozenset(
     }
 )
 
+_AUDIT_LOG_NAMES = frozenset({"record_tool_call", "resolve_audit_log_file"})
+_SERVE_AUTH_NAMES = frozenset(
+    {"SIGNING_ALGORITHM", "ServeAuth", "build_serve_auth", "fetch_discovery_document"}
+)
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
@@ -374,6 +409,14 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import audit
 
         return getattr(audit, name)
+    if name in _AUDIT_LOG_NAMES:
+        from athenaeum.access import audit_log
+
+        return getattr(audit_log, name)
+    if name in _SERVE_AUTH_NAMES:
+        from athenaeum.access import serve_auth
+
+        return getattr(serve_auth, name)
     if name in _DECIDE_NAMES:
         from athenaeum.access import decision
 
