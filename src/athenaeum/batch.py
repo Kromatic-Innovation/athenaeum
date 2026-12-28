@@ -18,7 +18,7 @@ feature.
 
 Opt-in via ``--batch-mode`` / ``ATHENAEUM_BATCH_MODE`` /
 ``librarian.batch_mode`` (resolved by
-:func:`athenaeum.librarian.librarian_batch_mode`). When on, the entity-tier
+:func:`athenaeum.run_settings.librarian_batch_mode`). When on, the entity-tier
 loop is restructured into phased fan-out against the Anthropic Messages
 Batch API, which bills all token usage at a 50% discount and completes most
 batches within an hour (24h worst case) — well inside the nightly window:
@@ -81,6 +81,7 @@ from athenaeum import batch_state, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.authority import AuthorityManifest
+from athenaeum.batch_state import UNREADABLE_CLASSIFICATION
 from athenaeum.batch_transport import (
     BatchExecutionError,
     BatchOutcome,
@@ -781,31 +782,6 @@ def _estimate_batch_tokens(
 
     model = requests[0].params.get("model")
     return est_input, est_output, model if isinstance(model, str) else None
-
-
-#: Provider error types that say something about the request sent (athenaeum#4222).
-#: A classify answer that could not be read: about this file, like a bad request.
-UNREADABLE_CLASSIFICATION = "unreadable_classification"
-_REQUEST_ERROR_TYPES = frozenset(
-    {
-        "invalid_request",
-        "invalid_request_error",
-        "request_too_large",
-        UNREADABLE_CLASSIFICATION,
-    }
-)
-
-
-def is_about_the_request(error_type: str, message: str) -> bool:
-    """Whether a per-request error would recur for the same file (athenaeum#4222).
-
-    Overload, rate limit, server, credential and billing errors would not. An
-    exhausted balance arrives as an invalid request, so its message is read too.
-    """
-    text = message.lower()
-    return error_type in _REQUEST_ERROR_TYPES and not (
-        "credit balance" in text or "billing" in text
-    )
 
 
 def _live_call_error(raw: RawFile, exc: Exception) -> tuple[RawFile, str, str, str]:
@@ -1528,7 +1504,7 @@ def process_batch_run(
                     # Issue athenaeum#2363 addendum: record into the
                     # window-holdout ledger (never the stuck ledger -- a
                     # never-ingest refusal is never a failure) so a future
-                    # run's `_hold_out_unworkable_raw` can keep this file
+                    # run's `hold_out_unworkable_raw` can keep this file
                     # out of the `max_files` intake window without it ever
                     # being deleted or counted as stuck.
                     ni_holdout_updates[raw.ref] = {

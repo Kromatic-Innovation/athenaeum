@@ -11,7 +11,7 @@ root-caused once the run log rotated. This suite pins:
   ``APIStatusError`` (never the real SDK class — no live API, no network),
   unwraps a ``TransientAPIError``-shaped wrapper's ``last_error`` first,
   collapses whitespace, and caps at 500 characters.
-- :func:`athenaeum.librarian._record_stuck_failure`'s new keyword-only
+- :func:`athenaeum.run_bookkeeping.record_stuck_failure`'s new keyword-only
   ``error_detail`` parameter: sets ``entry["last_error_detail"]`` when given,
   removes any stale value when ``None``.
 - The **hard invariant**: ``last_error`` stays the bare exception class name
@@ -37,14 +37,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from athenaeum import run_bookkeeping
 from athenaeum._retry import TransientAPIError
-from athenaeum.librarian import (
-    STUCK_FILE_PREFIX,
-    _load_stuck_ledger,
-    _record_stuck_failure,
-    run,
-)
+from athenaeum.librarian import run
 from athenaeum.models import RawFile
+from athenaeum.run_bookkeeping import STUCK_FILE_PREFIX, record_stuck_failure
 from athenaeum.storage import facade_for
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
@@ -181,7 +178,7 @@ class TestErrorDetailHelper:
 
 
 # ---------------------------------------------------------------------------
-# _record_stuck_failure: set / clear error_detail; last_error stays the class name
+# record_stuck_failure: set / clear error_detail; last_error stays the class name
 # ---------------------------------------------------------------------------
 
 
@@ -189,7 +186,7 @@ class TestRecordStuckFailureErrorDetail:
     def test_sets_last_error_detail_when_given(self, content_reader) -> None:
         ledger: dict = {}
         raw = _make_raw("content", content_reader=content_reader)
-        entry = _record_stuck_failure(
+        entry = record_stuck_failure(
             ledger,
             raw,
             error="BadRequestError",
@@ -207,7 +204,7 @@ class TestRecordStuckFailureErrorDetail:
     def test_clears_stale_detail_when_none(self, content_reader) -> None:
         ledger: dict = {}
         raw = _make_raw("content", content_reader=content_reader)
-        _record_stuck_failure(
+        record_stuck_failure(
             ledger,
             raw,
             error="BadRequestError",
@@ -216,7 +213,7 @@ class TestRecordStuckFailureErrorDetail:
             error_detail="detail-1",
         )
         assert ledger[raw.ref]["last_error_detail"] == "detail-1"
-        _record_stuck_failure(
+        record_stuck_failure(
             ledger,
             raw,
             error="BadRequestError",
@@ -232,7 +229,7 @@ class TestRecordStuckFailureErrorDetail:
         tests/test_librarian_stuck_files.py)."""
         ledger: dict = {}
         raw = _make_raw("content", content_reader=content_reader)
-        entry = _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=1)
+        entry = record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=1)
         assert entry is not None
         assert "last_error_detail" not in entry
 
@@ -252,7 +249,7 @@ class TestHardInvariantUnchanged:
 
         with_detail: dict = {}
         for _ in range(2):
-            crossed = _record_stuck_failure(
+            crossed = record_stuck_failure(
                 with_detail,
                 raw,
                 error="BadRequestError",
@@ -266,7 +263,7 @@ class TestHardInvariantUnchanged:
 
         without_detail: dict = {}
         for _ in range(2):
-            _record_stuck_failure(
+            record_stuck_failure(
                 without_detail, raw, error="BadRequestError", action=None, threshold=2
             )
 
@@ -398,7 +395,7 @@ class TestRunHarnessCallSites:
         assert STUCK_FILE_PREFIX in caplog.text
         assert "detail=" in caplog.text
 
-        ledger = _load_stuck_ledger(open_test_store(root))
+        ledger = run_bookkeeping.load_stuck_ledger(open_test_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "_FakeProviderError"
         assert "last_action" not in ledger[ref]
@@ -447,7 +444,7 @@ class TestRunHarnessCallSites:
             assert expected in detail
         assert _SECRET_PAYLOAD_MARKER not in detail
 
-        ledger = _load_stuck_ledger(open_test_store(root))
+        ledger = run_bookkeeping.load_stuck_ledger(open_test_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "TransientAPIError:_FakeProviderError"
         assert ledger[ref]["last_error_detail"] == detail
@@ -456,7 +453,7 @@ class TestRunHarnessCallSites:
         self, tmp_path: Path, monkeypatch, caplog
     ) -> None:
         """A file already over threshold is held out of a LATER run's intake
-        window by ``_hold_out_unworkable_raw`` -- its warning must carry the
+        window by ``hold_out_unworkable_raw`` -- its warning must carry the
         detail too, not just the newly-stuck warning from the crossing run."""
         root = _seed_knowledge_root(tmp_path, n_files=1)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")

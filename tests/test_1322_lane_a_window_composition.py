@@ -182,8 +182,8 @@ class TestCallerScopedPinIsStillFairlyScheduled:
 
 def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3, content_reader) -> None:
     """Mark *refs* stuck, keyed on their real content hash (athenaeum#663 shape)."""
-    from athenaeum.librarian import _stuck_content_hash
     from athenaeum.models import RawFile
+    from athenaeum.run_bookkeeping import stuck_content_hash
 
     entries: dict[str, dict[str, object]] = {}
     for ref in refs:
@@ -197,7 +197,7 @@ def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3, conte
         )
         entries[ref] = {
             "failures": failures,
-            "hash": _stuck_content_hash(raw),
+            "hash": stuck_content_hash(raw),
             "escalated": True,
             "last_error": "BadRequestError",
             "last_failed": "2026-09-02T00:00:00Z",

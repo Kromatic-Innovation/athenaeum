@@ -34,16 +34,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import (
-    DEFAULT_STUCK_FILE_THRESHOLD,
-    STUCK_FILE_PREFIX,
-    _load_stuck_ledger,
-    _record_stuck_failure,
-    _write_stuck_ledger,
-    librarian_stuck_file_threshold,
-    run,
-)
+from athenaeum.librarian import run
 from athenaeum.models import EntityAction, RawFile
+from athenaeum.run_bookkeeping import (
+    STUCK_FILE_PREFIX,
+    load_stuck_ledger,
+    record_stuck_failure,
+    write_stuck_ledger,
+)
+from athenaeum.run_settings import DEFAULT_STUCK_FILE_THRESHOLD, librarian_stuck_file_threshold
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME
 from athenaeum.tiers import tier3_derive_actions
 from tests.test_batch_mode import (
@@ -184,12 +183,12 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
 def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path) -> None:
     entry = {"hash": "abc123", "failures": 2, "escalated": True, "last_action": "update:X"}
     store = _store_over(tmp_path)
-    _write_stuck_ledger(store, {"sessions/x.md": entry})
+    write_stuck_ledger(store, {"sessions/x.md": entry})
     assert (tmp_path / "wiki" / STUCK_MANIFEST_NAME).exists()
-    assert _load_stuck_ledger(store) == {"sessions/x.md": entry}
+    assert load_stuck_ledger(store) == {"sessions/x.md": entry}
 
     # An empty ledger removes the file so a recovered corpus leaves no stale record.
-    _write_stuck_ledger(store, {})
+    write_stuck_ledger(store, {})
     assert not (tmp_path / "wiki" / STUCK_MANIFEST_NAME).exists()
 
 
@@ -197,7 +196,7 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     (tmp_path / "wiki").mkdir()
     (tmp_path / "wiki" / STUCK_MANIFEST_NAME).write_text("{ not valid json", encoding="utf-8")
     # A corrupt ledger must never wedge a run — fail-open to "nothing stuck".
-    assert _load_stuck_ledger(_store_over(tmp_path)) == {}
+    assert load_stuck_ledger(_store_over(tmp_path)) == {}
 
 
 def test_a_wiki_that_names_no_usable_store_holds_nothing_out(
@@ -210,40 +209,40 @@ def test_a_wiki_that_names_no_usable_store_holds_nothing_out(
     """
     from types import SimpleNamespace
 
-    from athenaeum.librarian import _hold_out_unworkable_raw
+    from athenaeum.run_bookkeeping import hold_out_unworkable_raw
 
     ctx = SimpleNamespace(dry_run=True, wiki_root=Path("/nowhere/wiki"), wiki_res=None)
-    assert _hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
+    assert hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
     ctx.dry_run = False
     with caplog.at_level("WARNING"):
-        assert _hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
+        assert hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
     assert "no usable store" in caplog.text
 
 
 def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
     raw = _make_raw("payload", content_reader=content_reader)
-    assert _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2) is None
-    crossed = _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2)
+    assert record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2) is None
+    crossed = record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2)
     assert crossed is not None
     assert crossed["failures"] == 2
     assert crossed["escalated"] is True
     assert crossed["last_action"] == "update:X"
     # A file that STAYS stuck is not re-surfaced as "newly stuck" every night.
-    assert _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2) is None
+    assert record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2) is None
     assert ledger[raw.ref]["failures"] == 3
 
 
 def test_content_change_resets_consecutive_count(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
     raw1 = _make_raw("original content", content_reader=content_reader)
-    _record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
-    _record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
+    record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
+    record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
     assert ledger[raw1.ref]["failures"] == 2
 
     # Same ref (same path) but the author edited the file — a fresh attempt.
     raw2 = _make_raw("EDITED content, hopefully no longer times out", content_reader=content_reader)
-    _record_stuck_failure(ledger, raw2, error="E", action="update:X", threshold=3)
+    record_stuck_failure(ledger, raw2, error="E", action="update:X", threshold=3)
     assert ledger[raw1.ref]["failures"] == 1
 
 
@@ -308,7 +307,7 @@ def test_reliably_failing_file_becomes_stuck_and_is_then_skipped(
     stats1 = _run()
     assert stats1["stuck_files"] == []
     assert calls["n"] == 1
-    ledger = _load_stuck_ledger(_store_over(root))
+    ledger = load_stuck_ledger(_store_over(root))
     ref = next(iter(ledger))
     assert ledger[ref]["failures"] == 1
 

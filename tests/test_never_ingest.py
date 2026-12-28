@@ -891,7 +891,8 @@ class TestRunLevelNeverIngestSurvival:
         """
         import anthropic as anthropic_mod
 
-        from athenaeum.librarian import _load_stuck_ledger, run
+        from athenaeum.librarian import run
+        from athenaeum.run_bookkeeping import load_stuck_ledger
 
         root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
@@ -913,7 +914,7 @@ class TestRunLevelNeverIngestSurvival:
             )
             assert rc == 0
             assert stats["stuck_files"] == []
-            assert _load_stuck_ledger(store_at(root)) == {}
+            assert load_stuck_ledger(store_at(root)) == {}
             assert raw_path.exists()
 
         client.messages.create.assert_not_called()
@@ -923,13 +924,13 @@ class TestNeverIngestWindowStarvation:
     """Issue athenaeum#2363 addendum (Seer finding, coordinator-verified true
     positive). A never-ingest raw is retained on disk by design and
     deliberately excluded from the stuck-file ledger -- but
-    `_hold_out_unworkable_raw` (`athenaeum.librarian`, issue athenaeum#1322)
+    `hold_out_unworkable_raw` (`athenaeum.run_bookkeeping`, issue athenaeum#1322)
     only holds a file out of the `max_files` intake window when it is NAMED
     IN THE STUCK LEDGER. Opting never-ingest out of that ledger silently
     opted it out of the window-scheduling job too: before this fix, a
     never-ingest raw was rediscovered and consumed a window slot on every
     run, forever -- the exact athenaeum#1322 starvation pathology
-    (`_hold_out_unworkable_raw`'s own docstring: 50 permanently-stuck files
+    (`hold_out_unworkable_raw`'s own docstring: 50 permanently-stuck files
     filling a 50-slot window for six hours while 4,181 healthy records
     behind them never got a slot) arriving through a different door.
 
@@ -1012,6 +1013,6 @@ class TestNeverIngestWindowStarvation:
             assert p.read_text(encoding="utf-8") == _RUN_LEVEL_MATCHING_CONTENT
 
         # And no never-ingest raw was ever counted as stuck.
-        from athenaeum.librarian import _load_stuck_ledger
+        from athenaeum.run_bookkeeping import load_stuck_ledger
 
-        assert _load_stuck_ledger(store_at(root)) == {}
+        assert load_stuck_ledger(store_at(root)) == {}

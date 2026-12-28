@@ -61,15 +61,10 @@ from athenaeum.config import (
     resolve_cache_dir,
 )
 from athenaeum.intake import discover_raw_files
-from athenaeum.librarian import (
-    EXIT_LIBRARIAN_REFUSAL,
-    FALLBACK_ACCESS,
-    FALLBACK_TAGS,
-    librarian_batch_mode,
-    run,
-)
+from athenaeum.librarian import EXIT_LIBRARIAN_REFUSAL, FALLBACK_ACCESS, FALLBACK_TAGS, run
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
 from athenaeum.request_context import RequestContext
+from athenaeum.run_settings import librarian_batch_mode
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.tiers import tier1_programmatic_match
 from tests.store_support import wiki_index

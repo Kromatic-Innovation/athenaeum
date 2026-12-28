@@ -728,7 +728,7 @@ def resolve_model(
 ) -> str:
     """Resolve a model id from env > yaml ``models.<knob>`` > code default.
 
-    Issue athenaeum#232. Mirrors :func:`athenaeum.librarian.librarian_max_api_calls`:
+    Issue athenaeum#232. Mirrors :func:`athenaeum.run_settings.librarian_max_api_calls`:
     the env var wins over the yaml key so an operator can swap a model for a
     single run without editing config, and the yaml key is read only when
     the operator actually set it — no seed in ``_DEFAULTS`` (issue athenaeum#231).

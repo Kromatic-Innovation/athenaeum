@@ -27,18 +27,18 @@ from athenaeum.config import (
     resolve_raw_file_max_api_calls_by_source,
 )
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.librarian import (
-    QUARANTINE_CANDIDATE_MANIFEST_NAME,
-    _load_quarantine_candidates,
-    _record_bound_violation,
-    run,
-)
+from athenaeum.librarian import run
 from athenaeum.models import RawFile
 from athenaeum.quarantine import (
     list_pending_quarantine,
     quarantine_file,
     read_quarantine_ledger,
     requeue_legacy_quarantine,
+)
+from athenaeum.run_bookkeeping import (
+    QUARANTINE_CANDIDATE_MANIFEST_NAME,
+    _record_bound_violation,
+    load_quarantine_candidates,
 )
 from athenaeum.storage import facade_for
 from tests.test_librarian_deadline import _seed_knowledge_root
@@ -296,7 +296,7 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     # Attempt 1: bound 2 trips, retry scheduled, file stays in raw/.
     assert _run()["quarantined_files"] == []
     assert raw_file.exists()
-    entry = next(iter(_load_quarantine_candidates(_kstore(wiki)).values()))
+    entry = next(iter(load_quarantine_candidates(_kstore(wiki)).values()))
     assert entry["violations"] == 1 and entry["retry_after"] > "2026"
 
     # Inside the retry window: skipped, no LLM client call at all.

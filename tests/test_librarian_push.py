@@ -255,11 +255,8 @@ class TestPushFailureAlertState:
     ) -> None:
         from athenaeum import push_state
         from athenaeum.config import resolve_cache_dir
-        from athenaeum.librarian import (
-            DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD,
-            PUSH_FAILURE_ALERT_PREFIX,
-            git_push,
-        )
+        from athenaeum.librarian import PUSH_FAILURE_ALERT_PREFIX, git_push
+        from athenaeum.run_settings import DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD
 
         caplog.set_level("WARNING", logger="athenaeum")
         cache_dir = resolve_cache_dir()

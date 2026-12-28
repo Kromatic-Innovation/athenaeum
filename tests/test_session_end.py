@@ -36,6 +36,7 @@ from unittest.mock import MagicMock
 import athenaeum_witness
 import pytest
 
+from athenaeum import run_settings
 from athenaeum.cli import EXIT_LOCK_HELD, main
 from athenaeum.storage import facade_for
 
@@ -2347,8 +2348,8 @@ class TestSessionEndCLIDerivedBudgets:
         # (not coincidentally equal to DEFAULT_MAX_RUNTIME).
         monkeypatch.setenv("KNOWLEDGE_REBUILD_TIMEOUT", "300")
         monkeypatch.delenv("ATHENAEUM_SESSION_END_RUNTIME_MARGIN", raising=False)
-        expected_max_runtime = lib.session_end_max_runtime(load_config(root))
-        assert expected_max_runtime != lib.DEFAULT_MAX_RUNTIME
+        expected_max_runtime = run_settings.session_end_max_runtime(load_config(root))
+        assert expected_max_runtime != run_settings.DEFAULT_MAX_RUNTIME
         assert expected_max_runtime < 300
 
         captured: dict[str, object] = {}
@@ -2379,8 +2380,8 @@ class TestSessionEndCLIDerivedBudgets:
 
         assert rc == 0
         assert captured["max_runtime"] == expected_max_runtime
-        assert captured["max_files"] == lib.SESSION_END_MAX_FILES
-        assert captured["max_api_calls"] == lib.SESSION_END_MAX_API_CALLS
+        assert captured["max_files"] == run_settings.SESSION_END_MAX_FILES
+        assert captured["max_api_calls"] == run_settings.SESSION_END_MAX_API_CALLS
 
 
 class TestSessionEndDryRunDoesNotTouchTheWitnessLedger:
@@ -2560,11 +2561,8 @@ class TestSessionEndDerivedDeadlineGracefulStop:
     def test_derived_deadline_trips_graceful_stop_partial_commit(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.librarian import (
-            EXIT_GRACEFUL_PARTIAL,
-            session_end,
-            session_end_max_runtime,
-        )
+        from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, session_end
+        from athenaeum.run_settings import session_end_max_runtime
 
         # Same fixture shape (freeform, non-tier0 raw — routes through the
         # real entity loop) as the run()-level deadline test.

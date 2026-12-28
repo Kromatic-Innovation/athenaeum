@@ -269,7 +269,7 @@ def store_path(cache_dir: Path) -> Path:
 def content_hash(path: Path) -> str:
     """Stable short hash of a raw file's bytes, or ``""`` when unreadable.
 
-    Mirrors :func:`athenaeum.librarian._stuck_content_hash`'s fail-open
+    Mirrors :func:`athenaeum.run_bookkeeping.stuck_content_hash`'s fail-open
     contract: any read error hashes to the empty string, which simply means a
     later collect cannot prove the file is unchanged — never a raised error at
     claim time.
@@ -961,3 +961,28 @@ def read_reconcile_ledger(
         if isinstance(record, dict):
             out.append(record)
     return out
+
+
+#: Provider error types that say something about the request sent (athenaeum#4222).
+#: A classify answer that could not be read: about this file, like a bad request.
+UNREADABLE_CLASSIFICATION = "unreadable_classification"
+_REQUEST_ERROR_TYPES = frozenset(
+    {
+        "invalid_request",
+        "invalid_request_error",
+        "request_too_large",
+        UNREADABLE_CLASSIFICATION,
+    }
+)
+
+
+def is_about_the_request(error_type: str, message: str) -> bool:
+    """Whether a per-request error would recur for the same file (athenaeum#4222).
+
+    Overload, rate limit, server, credential and billing errors would not. An
+    exhausted balance arrives as an invalid request, so its message is read too.
+    """
+    text = message.lower()
+    return error_type in _REQUEST_ERROR_TYPES and not (
+        "credit balance" in text or "billing" in text
+    )

@@ -796,7 +796,7 @@ def _refresh_ingest_figures(
 
     try:
         from athenaeum.doctor import refresh_kept_figures
-        from athenaeum.librarian import librarian_max_runtime
+        from athenaeum.run_settings import librarian_max_runtime
 
         knowledge_root = (
             local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
@@ -1081,7 +1081,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # the unchanged-intake shortcut inside ``ingest``.
         run_limit: dict[str, Any] = {}  # run() keywords (max_runtime)
         if lock is not None and not isinstance(lock, int) and raw_targets is None:
-            from athenaeum.librarian import librarian_max_runtime
+            from athenaeum.run_settings import librarian_max_runtime
 
             limit = librarian_max_runtime(cfg)
             answers_started = time.monotonic()
@@ -1239,14 +1239,11 @@ def _evaluate_ingest_trigger(
     from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
     from athenaeum.intake_waiting import held_raw_refs
-    from athenaeum.librarian import (
-        REASONING_TRIGGER_STAMP_NAME,
-        _load_timestamp_stamp,
-        librarian_stuck_file_threshold,
-        request_error_waits,
-    )
+    from athenaeum.librarian import REASONING_TRIGGER_STAMP_NAME, _load_timestamp_stamp
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
+    from athenaeum.run_bookkeeping import request_error_waits
+    from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.storage import content_reader_for
 
     # athenaeum#3919: the raw intake is the store's own (its default location); the
@@ -1584,7 +1581,7 @@ def _answers_under_limit(
     ``None`` when there was nothing to do (no lock is taken then) or another run
     holds the lock: the answers wait either way.
     """
-    from athenaeum.librarian import librarian_max_runtime
+    from athenaeum.run_settings import librarian_max_runtime
 
     if not _answer_pass_due(before, every_time=False, hold_paid=True):
         return None
@@ -1848,11 +1845,10 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     """
     import json
 
-    from athenaeum.librarian import (
-        DEFAULT_KNOWLEDGE_ROOT,
+    from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, session_end
+    from athenaeum.run_settings import (
         SESSION_END_MAX_API_CALLS,
         SESSION_END_MAX_FILES,
-        session_end,
         session_end_max_runtime,
     )
     from athenaeum.storage import load_config

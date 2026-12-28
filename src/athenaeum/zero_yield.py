@@ -75,7 +75,7 @@ def load_state(cache_dir: Path) -> ZeroYieldState:
     A run must never fail because its OWN observability state is unreadable
     — a missing or corrupt sidecar reads exactly like "no history yet"
     (``consecutive=0``, no prior deferred refs), mirroring
-    :func:`athenaeum.librarian._load_stuck_ledger`'s fail-open contract.
+    :func:`athenaeum.run_bookkeeping.load_stuck_ledger`'s fail-open contract.
     """
     fresh: ZeroYieldState = {"consecutive": 0, "deferred_refs": []}
     try:

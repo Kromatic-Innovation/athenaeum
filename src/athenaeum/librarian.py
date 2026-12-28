@@ -90,7 +90,7 @@ import time
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, TypeVar, cast
 
@@ -128,11 +128,16 @@ from athenaeum.clusters import (
 from athenaeum.compile_file import process_one
 from athenaeum.compile_io import (
     STORAGE_REFUSALS,
+    file_stamp,
     path_exists,
     read_bytes,
     read_text,
+    remove_path,
     require_given,
     resolved_path,
+    run_raw,
+    run_resolved,
+    run_wiki,
     write_page_text,
     write_text,
 )
@@ -141,7 +146,6 @@ from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
 from athenaeum.config import (
-    DEFAULT_LIBRARIAN_MAX_FILES,
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
     preflight_model_rates,
@@ -151,7 +155,6 @@ from athenaeum.config import (
     resolve_authority_manifest_path,
     resolve_auto_apply_proposals_enabled,
     resolve_batch_failure_report_after,
-    resolve_batch_mode,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
     resolve_delta_max_affected_clusters,
@@ -167,8 +170,6 @@ from athenaeum.config import (
     resolve_hold_unscreened_raw,
     resolve_intake_runtime_floor,
     resolve_maintenance_scan_interval_hours,
-    resolve_max_api_calls,
-    resolve_max_files,
     resolve_model_rates,
     resolve_operational_markers,
     resolve_owner_bridge_memory_types,
@@ -252,11 +253,9 @@ from athenaeum.models import (
     parse_frontmatter,
     reset_blank_identity_pages,
 )
-from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import (
     NameCheckStopped,
     NameModelUnavailable,
-    NameVectorCache,
     embedder_installed,
 )
 from athenaeum.never_ingest import (
@@ -285,13 +284,10 @@ from athenaeum.provider import (
     build_llm_client,
     capabilities_for_knob,
     is_model_access_error,
-    names_model_access_error,
     preflight_provider,
     resolve_provider,
 )
 from athenaeum.provider_gate import store_allowed_providers
-from athenaeum.quarantine import quarantine_file as _quarantine_file
-from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.relevance_classify import (
     gate_auto_memory_classes,
 )
@@ -305,6 +301,48 @@ from athenaeum.rule_proposals import (
     run_rule_proposal_detection,
 )
 from athenaeum.rules import run_shape_rule_phase
+from athenaeum.run_bookkeeping import (
+    NAME_MODEL_WAITS,
+    STUCK_FILE_PREFIX,
+    clear_model_waits,
+    handle_bound_violation,
+    hold_out_unworkable_raw,
+    load_never_ingest_holdouts,
+    load_quarantine_candidates,
+    load_stuck_ledger,
+    log_only_held_files,
+    model_waits,
+    name_vector_cache,
+    quarantine_content_hash,
+    record_machine_failure,
+    record_model_wait,
+    record_request_errors,
+    record_stuck_failure,
+    rekey_content_records,
+    stuck_backoff_window_open,
+    stuck_content_hash,
+    surface_newly_stuck,
+    wiki_res_or_none,
+    write_never_ingest_holdouts,
+    write_quarantine_candidates,
+    write_stuck_ledger,
+)
+from athenaeum.run_settings import (
+    BATCHABLE_KNOBS,
+    librarian_batch_knob,
+    librarian_batch_mode,
+    librarian_entity_runtime_share,
+    librarian_max_api_calls,
+    librarian_max_files,
+    librarian_max_runtime,
+    librarian_push_failure_alert_threshold,
+    librarian_quarantine_threshold,
+    librarian_stuck_file_backoff_base_seconds,
+    librarian_stuck_file_threshold,
+    librarian_wiki_dedup_runtime_share,
+    librarian_zero_yield_alert_threshold,
+    unbatchable_knobs_enabled,
+)
 from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home now
     CORRECTIONS_BACKLOG_ALERT_PREFIX,
     CORRECTIONS_BACKLOG_GROWTH_THRESHOLD,
@@ -411,27 +449,6 @@ def _default_wiki_store(ctx: Any) -> "_storage.StorageFacade | None":
     return cast("_storage.StorageFacade", wiki.store)
 
 
-def _wiki_res(ctx: Any) -> _storage.Resolved:
-    """The run's wiki as the store that holds it and the location in it (athenaeum#3919).
-
-    A callee that takes a store and a location reaches the run's wiki whatever it is: the
-    default wiki of the store or a surface of it. :func:`run` always sets it; a context
-    without it raises :class:`TypeError` rather than turning the wiki folder into a store.
-    """
-    return _run_res(ctx, "wiki_res")
-
-
-def _run_res(ctx: Any, name: str) -> _storage.Resolved:
-    """*ctx*'s ``knowledge_res``, ``wiki_res`` or ``raw_res``; ``TypeError`` when unset."""
-    res = getattr(ctx, name, None)
-    if res is None:
-        raise TypeError(
-            f"the run context has no {name}: build it with the run's store and locations "
-            "(athenaeum#3919)"
-        )
-    return res
-
-
 @contextlib.contextmanager
 def _batch_knowledge_scope(
     ctx: Any, scope: _storage.StorageFacade, wiki: _storage.Resolved
@@ -456,45 +473,14 @@ def _batch_knowledge_scope(
         yield opened
 
 
-def _raw_res(ctx: Any) -> _storage.Resolved:
-    """The run's raw directory as a store and location; see :func:`_wiki_res`."""
-    return _run_res(ctx, "raw_res")
-
-
 def _raw_folder(ctx: Any) -> str | None:
     """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
 
     athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
-    corrections and the retention check take it beside :func:`_raw_res`, so refs and
+    corrections and the retention check take it beside :func:`run_raw`, so refs and
     ledger keys stay the ones a run over all of the intake gives.
     """
     return getattr(ctx, "raw_folder", None)
-
-
-def _wiki_res_or_none(ctx: Any) -> "_storage.Resolved | None":
-    """:func:`_wiki_res`, or ``None`` when the run's wiki names no usable store.
-
-    The ledger LOADS fail open on this (an unreadable ledger reads as empty); the writes
-    call :func:`_wiki_res` itself and so still raise (athenaeum#3919).
-    """
-    try:
-        return _wiki_res(ctx)
-    except (AttributeError, TypeError, ValueError) as exc:
-        log.warning("stuck ledgers unreadable: the wiki names no usable store (%s)", exc)
-        return None
-
-
-def _reap_for_run(
-    ledger: dict[str, dict[str, Any]], ctx: Any
-) -> tuple[dict[str, dict[str, Any]], int]:
-    """:func:`stuck_ledger_mod.reap_orphaned_entries` over the run's raw; keeps every entry
-    when the raw names no usable store (fail closed, as the reap does on any ambiguity)."""
-    try:
-        raw = _raw_res(ctx)
-    except (AttributeError, TypeError, ValueError) as exc:
-        log.warning("stuck ledger reap skipped: the raw names no usable store (%s)", exc)
-        return dict(ledger), 0
-    return stuck_ledger_mod.reap_orphaned_entries(ledger, *raw)
 
 
 def _knowledge_store(ctx: Any) -> Any:
@@ -503,7 +489,7 @@ def _knowledge_store(ctx: Any) -> Any:
     For a callee that is handed the wiki's and the raw side's store and location apart
     from it, so the wiki need not be ``<knowledge root>/wiki``.
     """
-    return _run_res(ctx, "knowledge_res").store
+    return run_resolved(ctx, "knowledge_res").store
 
 
 def _wiki_store(ctx: Any) -> Any:
@@ -528,27 +514,6 @@ def _path_is_dir(path: Path) -> bool:
     return _storage_local.probe(path).is_dir
 
 
-def _file_stamp(path: Path) -> Any:
-    """The ``size`` / ``mtime_ns`` stamp of the regular file at *path*; ``OSError`` if none."""
-    try:
-        found = _storage.dir_view(path.parent).files.stamp(path.name)
-    except STORAGE_REFUSALS as exc:
-        raise OSError(str(exc)) from exc
-    if found is None:
-        raise FileNotFoundError(2, "No such file or directory", str(path))
-    return found
-
-
-def _remove_path(path: Path) -> None:
-    """Remove the file at *path*; a missing file is an error as for ``unlink``."""
-    try:
-        removed = _storage.remove_file(path)
-    except STORAGE_REFUSALS as exc:
-        raise OSError(str(exc)) from exc
-    if not removed:
-        raise FileNotFoundError(2, "No such file or directory", str(path))
-
-
 # One undo copy per object: the explicit copy below (filed in the caller's cache
 # directory) is the operation's copy, so the storage layer does not file a second one
 # (athenaeum#3790).
@@ -570,7 +535,7 @@ def _remove_raw_with_undo(
         raise OSError(
             f"no undo copy of {path} ({type(exc).__name__}: {exc}); not removed"
         ) from exc
-    _remove_path(path)
+    remove_path(path)
 
 
 # Defaults — can be overridden via CLI args or the run() API.
@@ -581,43 +546,6 @@ def _remove_raw_with_undo(
 # used directly as real filesystem paths (function defaults below), so they must
 # be expanded here rather than left in tilde form.
 DEFAULT_KNOWLEDGE_ROOT = _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE.expanduser()
-
-# Run-level API call budget.
-# Raised 200 -> 800 (issue athenaeum#220): the 2026-06-11 nightly observed 404 calls
-# hit the 200 cap with intake remaining — now that the athenaeum#187 confirmation
-# pass runs at full coverage, a busy night legitimately needs more than 200
-# calls, and the budget-tripped run stopped early while reporting success.
-# The cap is a ceiling, not a target: quiet runs never approach it and pay
-# nothing extra. Operators can override via `librarian.max_api_calls`
-# (yaml), `ATHENAEUM_MAX_API_CALLS` (env), or `--max-api-calls` (CLI flag,
-# wins over both).
-# The budget is run-level: one TokenUsage is created at run start and
-# threaded through the cluster/merge/reresolve phases, so their API spend
-# counts against the cap. The entity-tier loop is the enforcement point —
-# it is the last phase, so it defers remaining intake when the budget is
-# spent. The merge-phase resolver additionally has its own per-run cap
-# (`contradiction.resolve_max_per_run`). The default is
-# `athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`, read through
-# `athenaeum.config.resolve_max_api_calls`.
-
-# Per-run intake batch size (issue athenaeum#232). Precedence: `--max-files` (CLI
-# flag, wins) > `ATHENAEUM_MAX_FILES` (env) > `librarian.max_files` (yaml)
-# > this default. Resolved by `librarian_max_files()` below.
-DEFAULT_MAX_FILES = DEFAULT_LIBRARIAN_MAX_FILES
-
-# Run-level wall-clock deadline in seconds (issue athenaeum#396). Budget caps
-# (`--max-files` / `--max-api-calls`) bound how MUCH a run does, but nothing
-# bounded how LONG it ran: a post-checkpoint phase that stopped making
-# progress (the athenaeum#396 incident: a hung `claude -p` merge subprocess) ran ~15h
-# holding the run-lock until externally killed. The nightly run's ~1h cap
-# came from an external `timeout` wrapper, not athenaeum itself, so any
-# un-wrapped run (a manual backlog drain) was unbounded. This default gives
-# every run an INTERNAL deadline of roughly the nightly external cap so a
-# manual/un-wrapped run is bounded by default. Precedence: `--max-runtime`
-# (CLI flag, wins) > `ATHENAEUM_MAX_RUNTIME` (env) > `librarian.max_runtime`
-# (yaml) > this default. Resolved by `librarian_max_runtime()` below. A
-# resolved value <= 0 disables the deadline (explicit opt-out escape hatch).
-DEFAULT_MAX_RUNTIME = 3600  # 1 hour
 
 # Issue athenaeum#897: distinct exit codes for a graceful internal stop vs a hard
 # external kill, so the SessionEnd wrapper (and any other rc-reading caller)
@@ -674,131 +602,10 @@ EXIT_EXTERNAL_KILL = 124
 # is the opt-out, the log line never is.
 EXIT_LIBRARIAN_REFUSAL = 3
 
-# SessionEnd path outer kill timeout + inner-runtime derivation (issue
-# athenaeum#896). A SessionEnd wrapper that invokes ``athenaeum session-end``
-# (the deployment's own hook script, not shipped here) may kill the process
-# externally after ``KNOWLEDGE_REBUILD_TIMEOUT`` seconds
-# (``timeout --signal=TERM``). Before this issue, ``cmd_session_end`` passed
-# no ``max_runtime``, so the INNER deadline resolved to ``DEFAULT_MAX_RUNTIME``
-# (3600s) — four times the wrapper's 900s outer default — so the
-# graceful-stop path (partial-progress commit, issue athenaeum#337/athenaeum#396) could
-# never win the race: every budget-tripped SessionEnd run was externally
-# SIGTERM'd instead of exiting cleanly through ``_stop_on_deadline``.
-#
-# ``KNOWLEDGE_REBUILD_TIMEOUT`` is read by BOTH sides — such a wrapper
-# script and :func:`session_end_outer_timeout` below — so the env var IS the
-# single definition: set it once and both the external kill and this
-# derivation move together. Documented in ``docs/reference/environment.md``.
-DEFAULT_SESSION_END_OUTER_TIMEOUT = 900  # matches the wrapper's REBUILD_TIMEOUT default
-
-# Slack subtracted from the outer timeout to get the inner deadline: time
-# reserved for the graceful-stop commit itself (``git_snapshot``, deferred
-# manifest write) plus the CLI's own startup/lock-acquire overhead to
-# complete AFTER the inner deadline trips but BEFORE the outer kill would
-# land. 120s comfortably covers both on the small, session-scoped diffs this
-# path handles. Precedence: ``ATHENAEUM_SESSION_END_RUNTIME_MARGIN`` (env) >
-# ``librarian.session_end_runtime_margin`` (yaml) > this default. Resolved
-# by :func:`session_end_runtime_margin` below.
-DEFAULT_SESSION_END_RUNTIME_MARGIN = 120
-
-# Per-run caps ``cmd_session_end`` passes explicitly (issue athenaeum#896) instead of
-# falling through to the nightly-run defaults (``DEFAULT_MAX_FILES`` = 50,
-# ``DEFAULT_LIBRARIAN_MAX_API_CALLS`` = 800). SessionEnd is INCREMENTAL and
-# SESSION-scoped (``session=`` narrows ``ingest``'s new/changed detection to
-# one ``originSessionId``) — a single session's raw intake is a handful of
-# files, not a whole night's backlog, so the nightly-sized windows are far
-# more headroom than this path ever needs and would let a runaway run spend
-# most of the (now much shorter, athenaeum#896) inner deadline before either cap
-# bites. Kept conservative: generous enough for a genuinely busy session,
-# small enough that the caps — not just the deadline — bound a runaway run.
-SESSION_END_MAX_FILES = 20
-SESSION_END_MAX_API_CALLS = 100
-
-# Fraction of ``max_runtime`` the ENTITY phase may spend claiming new files
-# (issue athenaeum#440). ``run_deadline`` is a single run-level budget shared by every
-# phase, and the entity loop only stops when that WHOLE budget is gone — so a
-# slow entity phase starves everything downstream of it. Measured on the live
-# corpus: entity consumed 3690s of a 3944s window (93.6%), and the C4
-# contradiction detector — which runs after it — got 0 seconds on every one of
-# 10+ consecutive nights. Reserving a tail makes the downstream phases'
-# budget structural instead of "whatever entity happens to leave": the entity
-# loop stops CLAIMING new files once ``share * max_runtime`` is spent, defers
-# the rest (resumable, exactly like the athenaeum#220 budget trip), and lets the run
-# fall through to the auto-memory / C2-C4 block.
-#
-# NOTE the granularity: the check sits at the per-file boundary, so a file
-# already started may overrun the share by its own duration. This bounds when
-# the phase stops TAKING work, not when it stops working.
-#
-# Precedence: ``ATHENAEUM_ENTITY_RUNTIME_SHARE`` (env) >
-# ``librarian.entity_runtime_share`` (yaml) > this default. A resolved value
-# outside ``0 < share < 1`` disables the reserve entirely (entity may use the
-# whole window) — the explicit opt-out that restores pre-athenaeum#440 behaviour.
-DEFAULT_ENTITY_RUNTIME_SHARE = 0.6
-
-# Fraction of ``max_runtime`` the wiki-dedup pass may spend, measured from the
-# START of that phase (its own budget, not the run's). The pass is diagnostic
-# and its pair backlog can be far larger than one night, so without its own
-# limit it consumed the whole run deadline and starved the entity and
-# auto-memory phases. 0.25 keeps it well inside the entity phase's own share
-# (``DEFAULT_ENTITY_RUNTIME_SHARE``, 0.6 of ``max_runtime`` from run start), so
-# those phases still start. Precedence: ``ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE``
-# (env) > ``librarian.wiki_dedup_runtime_share`` (yaml) > this default. A
-# numeric value outside ``0 < share < 1`` means no phase limit (dedup is
-# bounded only by the run deadline, the behaviour before athenaeum#4135).
-DEFAULT_WIKI_DEDUP_RUNTIME_SHARE = 0.25
-
 # Manifest written next to _pending_questions.md when a budget-tripped run
 # defers intake (issue athenaeum#220). Overwritten on every tripped run; removed by
 # the next clean run.
 DEFERRED_MANIFEST_NAME = "_deferred_work.md"
-
-# Issue athenaeum#663: a persistent, cross-run ledger of raw files whose processing has
-# failed on the same content N consecutive runs. A single reliably-failing LLM
-# call (e.g. an entity page large enough to time out every night) otherwise
-# makes a raw file a PERMANENT no-progress loop: it is retried whole every
-# night, does ~17 units of successful merge work, throws all of it away on the
-# one timeout, and is retried identically forever — silently. This ledger
-# counts consecutive failures per file (keyed by ref + content hash, so a
-# re-edited file gets a fresh count) so a file that has failed ``>=`` the
-# threshold can be SKIPPED (it stops burning the entity-phase budget every
-# night) and SURFACED as machine-detectable run state instead of vanishing
-# into a per-run warning. Written under wiki_root beside the deferred manifest;
-# the ``_`` prefix + ``.json`` suffix keep it out of ``rebuild_index`` (which
-# only globs ``*.md`` and skips ``_``-prefixed names). Removed when empty.
-#
-# Issue athenaeum#1597: the manifest name and the ledger load/write/hash
-# primitives moved to the :mod:`athenaeum.stuck_ledger` leaf so
-# ``status.py`` can read the SAME ledger without importing ``librarian.py``
-# (which would reopen the ``{librarian, drain, status}`` SCC athenaeum#640
-# dissolved). Issue athenaeum#2443 removed the test-only back-compat
-# re-export this module kept under the old name; read
-# :data:`athenaeum.stuck_ledger.STUCK_MANIFEST_NAME` directly instead.
-
-# Consecutive-failure count at which a raw file is treated as stuck (skipped +
-# surfaced) rather than retried again. Resolved via
-# :func:`librarian_stuck_file_threshold` (env > yaml > this default).
-DEFAULT_STUCK_FILE_THRESHOLD = 3
-
-# Issue athenaeum#1185: base backoff window (seconds) BETWEEN a raw file's
-# consecutive failures, BEFORE it crosses DEFAULT_STUCK_FILE_THRESHOLD and
-# becomes permanently stuck. Resolved via
-# :func:`librarian_stuck_file_backoff_base_seconds` (env > yaml > this
-# default). The window for a file's Nth consecutive failure is
-# ``base_seconds * 2 ** (N - 1)`` (exponential, doubling each failure) --
-# see ``_stuck_backoff_seconds``. 3600 (1 hour) is deliberately LONGER than
-# the ~30-minute run cadence, so a file's 2nd attempt is not simply "the
-# very next scheduled run" (which would be no backoff at all in practice) --
-# it genuinely skips at least one run, spacing the (still-bounded, still
-# exactly DEFAULT_STUCK_FILE_THRESHOLD-many) attempts before quarantine
-# across a wider window instead of three consecutive cadence ticks.
-DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS = 3600
-
-# Stable, machine-greppable prefix for the WARNING emitted when a file is
-# surfaced as stuck (crossing the threshold, or skipped on a later run). A
-# log-scraper / watchdog can grep this without parsing prose — the athenaeum#663
-# requirement that a permanently-stuck file be LOUD, not merely logged.
-STUCK_FILE_PREFIX = "librarian-stuck-file"
 
 # Stable, machine-greppable prefix for the WARNING emitted when a raw file
 # fails entity-phase processing (issue athenaeum#800). Before this, the failure
@@ -808,35 +615,6 @@ STUCK_FILE_PREFIX = "librarian-stuck-file"
 # captured at any level the operator's log sweep captured. This line carries
 # both the file path and the exception type/message at a WARNING level.
 ENTITY_FILE_FAILURE_PREFIX = "librarian-entity-file-failure"
-
-# Issue athenaeum#898: a persistent, cross-run ledger of raw files whose PER-FILE
-# byte/LLM-call/wall-clock BOUND has been exceeded on the same content N
-# consecutive runs. Mirrors STUCK_MANIFEST_NAME's shape exactly (ref +
-# content-hash keying, consecutive count, fail-open on corrupt/missing) but
-# is a DELIBERATELY SEPARATE ledger from it: a bound violation is a measured
-# resource fact (bytes read, calls spent, wall-clock spent), not a
-# processing EXCEPTION, and its disposition on crossing the threshold is
-# QUARANTINE (the file is physically moved out of the discovery set — see
-# :mod:`athenaeum.quarantine`) rather than the athenaeum#663 stuck-file skip-in-place.
-# Written under wiki_root beside the deferred/stuck manifests; the `_` prefix
-# + `.json` suffix keep it out of `rebuild_index` exactly like
-# STUCK_MANIFEST_NAME. Removed when empty.
-QUARANTINE_CANDIDATE_MANIFEST_NAME = "_quarantine_candidates.json"
-
-# Consecutive-bound-violation count at which a raw file is quarantined.
-# Resolved via :func:`librarian_quarantine_threshold` (env > yaml > this
-# default). Deliberately lower than DEFAULT_STUCK_FILE_THRESHOLD (issue
-# athenaeum#898 AC 3 calls for a default of 2): a bound violation is a resource
-# fact the run already measured directly, not an inferred-from-an-exception
-# failure, so it warrants a shorter leash before the file is pulled from the
-# discovery set entirely.
-DEFAULT_QUARANTINE_THRESHOLD = 2
-
-# Stable, machine-greppable prefix for the WARNING emitted when a raw file is
-# quarantined (crossed DEFAULT_QUARANTINE_THRESHOLD consecutive bound
-# violations). Mirrors STUCK_FILE_PREFIX's role for athenaeum#663 — a log-scraper /
-# watchdog can grep this without parsing prose.
-QUARANTINE_FILE_PREFIX = "librarian-quarantine-file"
 
 # Stable, machine-greppable prefix for the WARNING emitted when a run trips
 # the zero-yield predicate at finalize (issue athenaeum#899): it spent at least one
@@ -849,17 +627,6 @@ QUARANTINE_FILE_PREFIX = "librarian-quarantine-file"
 # (consecutive count + previous-run deferred set) this predicate reads and
 # updates.
 ZERO_YIELD_PREFIX = "librarian-zero-yield"
-
-# Issue athenaeum#1177 (AC2): consecutive-zero-yield count at which the ALERT
-# (distinct from the per-trip WARNING logged under ZERO_YIELD_PREFIX above,
-# which fires every zero-yield run regardless of streak length) escalates.
-# Resolved via :func:`librarian_zero_yield_alert_threshold` (env > yaml >
-# this default), mirroring DEFAULT_STUCK_FILE_THRESHOLD /
-# DEFAULT_QUARANTINE_THRESHOLD's precedence exactly. At the observed ~40
-# librarian runs/day, a default of 3 alerts within roughly two hours of
-# zero-yield runs starting — the four-day silent incident this issue exists
-# to prevent a recurrence of is ~160 runs; 3 is nowhere near that.
-DEFAULT_ZERO_YIELD_ALERT_THRESHOLD = 3
 
 # Stable, machine-greppable prefix for the ALERT line (distinct from
 # ZERO_YIELD_PREFIX's per-trip WARNING) emitted once a run's consecutive
@@ -881,18 +648,6 @@ ZERO_YIELD_ALERT_PREFIX = "librarian-zero-yield-alert"
 # :mod:`athenaeum.push_state` (see that module's docstring for why the
 # cache dir, not `wiki_root`).
 PUSH_FAILURE_ALERT_PREFIX = "librarian-push-failure-alert"
-
-# Consecutive-same-reason push failures at which the ALERT fires. 3 mirrors
-# DEFAULT_STUCK_FILE_THRESHOLD / DEFAULT_ZERO_YIELD_ALERT_THRESHOLD's own
-# default exactly: `push_after_run` is opt-in and typically runs once per
-# nightly librarian invocation, so 3 consecutive same-reason failures means
-# an operator is alerted within ~3 nightly cycles of a persistent problem
-# (a real misconfiguration or a hard limit like GH001) rather than after the
-# four-day / ~120-run silence the motivating incident actually ran to.
-# Resolved via :func:`librarian_push_failure_alert_threshold` (env override
-# only -- see that function's docstring for why `config` is not threaded
-# through `git_push`).
-DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD = 3
 
 # Fallback valid values if schema files are missing.
 #
@@ -2255,283 +2010,6 @@ def _run_reresolve_pass(
         return 0
 
 
-def librarian_max_api_calls(config: dict[str, object] | None = None) -> int:
-    """Resolve the run-level API call cap from env > config > default.
-
-    Issue athenaeum#220. Environment override wins over the YAML setting so an
-    operator can bump the cap on a single run without editing config.
-    Negative or non-numeric values fall back to
-    :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. Mirrors
-    :func:`athenaeum.resolutions.resolve_max_per_run`.
-    """
-    return resolve_max_api_calls(config)
-
-
-def librarian_max_files(config: dict[str, object] | None = None) -> int:
-    """Resolve the per-run intake batch size from env > config > default.
-
-    Issue athenaeum#232. Mirrors :func:`librarian_max_api_calls` (athenaeum#220): the
-    environment override wins over the YAML setting so a cron deployment
-    can tune the window on a single run without editing config or the
-    crontab command line. Negative or non-numeric values fall back to
-    :data:`DEFAULT_MAX_FILES`.
-    """
-    return resolve_max_files(config)
-
-
-def librarian_max_runtime(config: dict[str, object] | None = None) -> int:
-    """Resolve the run-level wall-clock deadline (seconds) from env > config > default.
-
-    Issue athenaeum#396. Mirrors :func:`librarian_max_files` (athenaeum#232): the
-    ``ATHENAEUM_MAX_RUNTIME`` env override wins over the YAML
-    ``librarian.max_runtime`` key so a cron deployment can tune the deadline
-    on a single run without editing config. The ``--max-runtime`` CLI flag
-    (resolved by the caller) wins over both. Non-numeric values fall back to
-    :data:`DEFAULT_MAX_RUNTIME`. Unlike the budget resolvers a non-positive
-    value is a VALID explicit choice — it disables the deadline entirely
-    (the escape hatch for an operator who wants an unbounded run) — so it is
-    returned verbatim rather than clamped to the default.
-    """
-    env = os.environ.get("ATHENAEUM_MAX_RUNTIME")
-    if env is not None:
-        try:
-            return int(env)
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("max_runtime")
-            # bool is an int subclass — `max_runtime: yes` in yaml must not
-            # silently become a 1-second deadline.
-            if isinstance(raw, int) and not isinstance(raw, bool):
-                return raw
-    return DEFAULT_MAX_RUNTIME
-
-
-def session_end_outer_timeout(config: dict[str, object] | None = None) -> int:
-    """Resolve the SessionEnd wrapper's OUTER kill timeout (issue athenaeum#896).
-
-    Reads ``KNOWLEDGE_REBUILD_TIMEOUT`` — the SAME env var, with the SAME
-    900s default, that a deployment's SessionEnd wrapper script (not shipped
-    in this repository) reads for its own
-    ``timeout --signal=TERM "$REBUILD_TIMEOUT"`` wrap. That shared env var —
-    not a constant duplicated in two places — is the "single definition both
-    the wrapper and the derivation read": set it once and both the external
-    kill and :func:`session_end_max_runtime` below move together.
-
-    ``config`` is accepted for signature parity with the other
-    ``librarian_*``/``session_end_*`` resolvers but is currently unused — the
-    outer timeout has no YAML key, only the env var the wrapper also reads.
-    A non-numeric env value falls back to
-    :data:`DEFAULT_SESSION_END_OUTER_TIMEOUT`.
-    """
-    del config  # unused — see docstring
-    env = os.environ.get("KNOWLEDGE_REBUILD_TIMEOUT")
-    if env is not None:
-        try:
-            return int(env)
-        except (TypeError, ValueError):
-            pass
-    return DEFAULT_SESSION_END_OUTER_TIMEOUT
-
-
-def session_end_runtime_margin(config: dict[str, object] | None = None) -> int:
-    """Resolve the margin subtracted from the outer timeout (issue athenaeum#896).
-
-    Precedence mirrors the other resolvers:
-    ``ATHENAEUM_SESSION_END_RUNTIME_MARGIN`` (env) >
-    ``librarian.session_end_runtime_margin`` (yaml) >
-    :data:`DEFAULT_SESSION_END_RUNTIME_MARGIN`. A negative or non-numeric
-    value is rejected (falls through to the next source) — unlike
-    ``max_runtime`` itself, a negative margin has no valid meaning here.
-    """
-    env = os.environ.get("ATHENAEUM_SESSION_END_RUNTIME_MARGIN")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("session_end_runtime_margin")
-            # bool is an int subclass — `session_end_runtime_margin: yes` in
-            # yaml must not silently become a 1-second margin.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-                return raw
-    return DEFAULT_SESSION_END_RUNTIME_MARGIN
-
-
-def session_end_max_runtime(config: dict[str, object] | None = None) -> int:
-    """Derive SessionEnd's INNER ``max_runtime`` from the OUTER kill timeout.
-
-    Issue athenaeum#896: before this, ``cmd_session_end`` passed no ``max_runtime``,
-    so the inner deadline fell through to :data:`DEFAULT_MAX_RUNTIME` (3600s)
-    — four times the wrapper's 900s outer default — so the graceful-stop
-    path could never win the race against the wrapper's external
-    ``timeout``. This mirrors the nightly path's existing
-    outer-minus-margin shape applied to the SessionEnd
-    wrapper's own outer value.
-
-    ``inner = outer - margin``, clamped so the result is ALWAYS strictly
-    positive and ALWAYS strictly less than ``outer`` for every ``outer >=
-    2``: a flat subtraction alone could drive the candidate to zero or
-    negative when the configured outer is small (or the margin is
-    oversized), so the floor falls back to half of ``outer`` (rounded down,
-    minimum 1s) rather than going non-positive, and a final clamp caps the
-    result at ``outer - 1``.
-
-    A resolved ``outer < 2`` — including ``<= 0``, meaning the wrapper's own
-    ``timeout`` is DISABLED (coreutils ``timeout 0`` never kills) — has no
-    external race to protect against and no meaningful margin to derive
-    from (no strictly-positive integer is both ``> 0`` and ``< 1``): this
-    falls back to :data:`DEFAULT_MAX_RUNTIME` rather than deriving a
-    near-zero deadline from a pathological configuration. Callers that need
-    the invariant to hold should not configure an outer timeout below 2s —
-    a realistic wrapper deadline is always far larger.
-
-    Out of scope (issue athenaeum#896): the nightly path computes its own inner
-    runtime from ITS OWN outer scheduler value and margin — untouched here.
-    """
-    outer = session_end_outer_timeout(config)
-    if outer < 2:
-        return DEFAULT_MAX_RUNTIME
-    margin = session_end_runtime_margin(config)
-    candidate = outer - margin
-    floor = max(1, outer // 2)
-    inner = candidate if candidate >= floor else floor
-    return min(inner, outer - 1)
-
-
-def librarian_entity_runtime_share(config: dict[str, object] | None = None) -> float:
-    """Resolve the entity phase's share of ``max_runtime`` from env > config > default.
-
-    Issue athenaeum#440. Mirrors :func:`librarian_max_runtime` (athenaeum#396) in precedence, but
-    the value is a FRACTION of the run deadline rather than a duration, so the
-    reserve scales automatically when an operator retunes ``max_runtime``.
-
-    Only ``0 < share < 1`` reserves anything. Any other resolved value —
-    including a non-numeric string, a bool (``entity_runtime_share: yes``
-    parses as ``True``, an int subclass, and must not become a 100% share), or
-    an out-of-range number — disables the reserve and is returned as ``0.0``,
-    restoring the pre-athenaeum#440 behaviour where the entity phase may consume the
-    entire window. That is a valid explicit choice, not an error.
-
-    In batch mode the share stops the applying of batch results between files;
-    it does not bound how many files a batch claims, which are all submitted
-    together (athenaeum#4159).
-    """
-
-    def _coerce(value: object) -> float | None:
-        # bool is an int subclass — reject it before the numeric check.
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-            return None
-        try:
-            share = float(value)
-        except (TypeError, ValueError):
-            return None
-        return share if 0.0 < share < 1.0 else 0.0
-
-    env = os.environ.get("ATHENAEUM_ENTITY_RUNTIME_SHARE")
-    if env is not None:
-        resolved = _coerce(env)
-        if resolved is not None:
-            return resolved
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict) and "entity_runtime_share" in cfg:
-            resolved = _coerce(cfg.get("entity_runtime_share"))
-            if resolved is not None:
-                return resolved
-    return DEFAULT_ENTITY_RUNTIME_SHARE
-
-
-def librarian_batch_mode(config: dict[str, object] | None = None) -> bool:
-    """Resolve the Batch API opt-in from env > config > default off.
-
-    Issue athenaeum#236. Mirrors :func:`librarian_max_files` (athenaeum#232): the
-    ``ATHENAEUM_BATCH_MODE`` env var wins over the yaml
-    ``librarian.batch_mode`` key so a cron deployment can flip the mode on
-    a single run; the CLI ``--batch-mode`` flag (resolved by the caller)
-    wins over both. Unrecognized env values log a warning and fall through to the yaml key;
-    non-bool yaml values fall through to the default (off).
-    """
-    return resolve_batch_mode(config)
-
-
-#: The knobs the Batch API transport actually batches (issue athenaeum#1175).
-#: Determined by reading ``batch.py``, not guessed: ``process_batch_run`` calls
-#: ``execute_batch(..., knob=...)`` exactly twice — ``classify`` for the tier-2
-#: batch and ``write`` for the tier-3 batch. Mirrors
-#: :data:`athenaeum.batch_state.KNOBS`, which names the same two for the same
-#: reason. Making a THIRD knob batchable is deliberately out of scope here;
-#: the point of this tuple is that a config naming any other knob is a
-#: mistake the operator gets told about rather than a silent no-op.
-BATCHABLE_KNOBS = ("classify", "write")
-
-
-def _librarian_batch_section(config: dict[str, object] | None) -> dict[str, object]:
-    """The raw ``librarian.batch`` mapping, or ``{}``.
-
-    Under the EXISTING ``librarian:`` parent — deliberately not a new
-    ``llm.batch``. Batch is a property of how the librarian run is executed,
-    not of the LLM routing layer, and putting it under ``llm.`` would separate
-    it from ``librarian.batch_mode``, which it must fall back to.
-    """
-    if not isinstance(config, dict):
-        return {}
-    cfg = config.get("librarian")
-    if not isinstance(cfg, dict):
-        return {}
-    section = cfg.get("batch")
-    return section if isinstance(section, dict) else {}
-
-
-def librarian_batch_knob(
-    config: dict[str, object] | None, knob: str, *, default: bool
-) -> bool:
-    """Whether *knob* is batched this run (issue athenaeum#1175).
-
-    Batch mode used to be GLOBAL — one flag for the whole run — but only two
-    knobs are ever batched, and they shared it. The consequence: an operator
-    could not batch the expensive ``write`` knob while keeping ``classify``
-    synchronous. ``write`` is the overwhelming majority of spend and exactly
-    where a 50% Batch API discount pays; ``classify`` is cheap and is the knob
-    whose latency an operator most wants to keep interactive. It was both or
-    neither.
-
-    Resolution: an explicit ``librarian.batch.<knob>`` boolean wins; absent
-    one, *default* — the run-level batch-mode value the caller already
-    resolved from ``--batch-mode`` / ``ATHENAEUM_BATCH_MODE`` /
-    ``librarian.batch_mode``. So a config that sets only ``batch_mode``
-    behaves exactly as it did before this key existed.
-    """
-    raw = _librarian_batch_section(config).get(knob)
-    return raw if isinstance(raw, bool) else default
-
-
-def unbatchable_knobs_enabled(config: dict[str, object] | None) -> list[str]:
-    """Knobs set ``librarian.batch.<knob>: true`` that CANNOT be batched.
-
-    Returned so the caller can refuse the run loudly. Enabling batching for a
-    knob no transport batches is a config ERROR, not a silent no-op: the
-    operator has stated an intent the system will not honour, and finding that
-    out from a spend report weeks later is the expensive way to learn it.
-
-    A knob set to ``false`` is not reported. It states an accurate fact —
-    that knob is not batched — and refusing it would break a config that
-    merely spells out the status quo.
-    """
-    return sorted(
-        knob
-        for knob, value in _librarian_batch_section(config).items()
-        if isinstance(knob, str) and knob not in BATCHABLE_KNOBS and value is True
-    )
-
-
 def librarian_run_type(
     config: dict[str, object] | None = None, *, default: str | None = None
 ) -> str:
@@ -2563,435 +2041,6 @@ def librarian_run_type(
     if env is not None and env.strip():
         return env.strip()
     return default if default is not None else spend.RUN_TYPE_LIBRARIAN
-
-
-def librarian_stuck_file_threshold(config: dict[str, object] | None = None) -> int:
-    """Resolve the consecutive-failure threshold before a raw file is stuck (athenaeum#663).
-
-    Mirrors :func:`librarian_max_files` (athenaeum#232): the
-    ``ATHENAEUM_STUCK_FILE_THRESHOLD`` env override wins over the yaml
-    ``librarian.stuck_file_threshold`` key so a cron deployment can tune it on
-    a single run. A file that has failed this many CONSECUTIVE runs on the same
-    content is treated as stuck — skipped (so it stops burning the entity-phase
-    budget every night) and surfaced as run state — rather than retried again.
-    Must be ``>= 1`` (a threshold below 1 would quarantine a file on its very
-    first transient failure, defeating the "N nights running" contract);
-    non-numeric, non-positive, or bool values fall back to
-    :data:`DEFAULT_STUCK_FILE_THRESHOLD`.
-    """
-    env = os.environ.get("ATHENAEUM_STUCK_FILE_THRESHOLD")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 1:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("stuck_file_threshold")
-            # bool is an int subclass — `stuck_file_threshold: yes` in yaml must
-            # not silently become a threshold of 1.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-                return raw
-    return DEFAULT_STUCK_FILE_THRESHOLD
-
-
-def librarian_stuck_file_backoff_base_seconds(
-    config: dict[str, object] | None = None,
-) -> int:
-    """Resolve the base exponential-backoff window (seconds) between a raw
-    file's consecutive failures, before it reaches
-    :func:`librarian_stuck_file_threshold` (issue athenaeum#1185).
-
-    Mirrors :func:`librarian_stuck_file_threshold` exactly: the
-    ``ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS`` env override wins over the
-    yaml ``librarian.stuck_file_backoff_base_seconds`` key. See
-    :func:`_stuck_backoff_seconds` for how the base combines with a file's
-    current failure count. Must be ``>= 0`` (``0`` disables backoff
-    entirely -- every cadence tick is retry-eligible, the pre-athenaeum#1185
-    behavior); non-numeric or bool values fall back to
-    :data:`DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS`.
-    """
-    env = os.environ.get("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("stuck_file_backoff_base_seconds")
-            # bool is an int subclass — `stuck_file_backoff_base_seconds: yes`
-            # in yaml must not silently become a base of 1 second.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-                return raw
-    return DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS
-
-
-def _stuck_backoff_seconds(failures: int, *, base_seconds: int) -> int:
-    """Exponential backoff window (seconds) after a file's *failures*-th
-    consecutive failure, before it is retry-eligible again (issue
-    athenaeum#1185).
-
-    ``base_seconds * 2 ** (failures - 1)`` — the 1st failure's window is
-    ``base_seconds``, the 2nd doubles it, and so on. ``failures <= 0``
-    (a file with no recorded failure yet) returns ``0``: a fresh file is
-    always immediately eligible, matching pre-athenaeum#1185 behavior. A
-    non-positive ``base_seconds`` (backoff disabled) also returns ``0``
-    regardless of ``failures``.
-    """
-    if failures <= 0 or base_seconds <= 0:
-        return 0
-    return base_seconds * (2 ** (failures - 1))
-
-
-def _stuck_backoff_window_open(
-    entry: dict[str, Any], *, base_seconds: int, now: datetime
-) -> bool:
-    """True when a stuck-ledger *entry* must NOT be retried yet (issue athenaeum#1185).
-
-    See :func:`_stuck_backoff_ends`.
-    """
-    return _stuck_backoff_ends(entry, base_seconds=base_seconds, now=now) is not None
-
-
-def _stuck_backoff_ends(
-    entry: dict[str, Any], *, base_seconds: int, now: datetime
-) -> datetime | None:
-    """When a stuck-ledger *entry*'s exponential backoff window ends (issue
-    athenaeum#1185), or ``None`` when it may be retried now.
-
-    Reads ``entry["last_failed"]`` — the same ISO-8601 UTC string
-    :func:`_record_stuck_failure` stamps on every failure — and compares
-    against *now* plus the window :func:`_stuck_backoff_seconds` computes
-    for this entry's current ``failures`` count. Fails OPEN (returns
-    ``None`` — immediately eligible) on a missing/unparseable
-    ``last_failed`` or a zero/negative window, rather than silently
-    withholding a file forever on a ledger read the caller has no way to
-    fix.
-    """
-    if "waits" in entry:  # athenaeum#4222: a batch request error
-        waits = batch_state.backoff_seconds(int(entry["waits"]) + 1)
-        window = waits if base_seconds > 0 else 0
-    else:
-        window = _stuck_backoff_seconds(
-            int(entry.get("failures", 0)), base_seconds=base_seconds
-        )
-    if window <= 0:
-        return None
-    last_failed = entry.get("last_failed")
-    if not isinstance(last_failed, str) or not last_failed:
-        return None
-    try:
-        last_failed_at = datetime.strptime(last_failed, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        )
-    except ValueError:
-        return None
-    since = now - last_failed_at
-    # A failure in the future means the clock moved backwards: due now, not at that
-    # date (as BatchHandle.backing_off).
-    if stamp_is_ahead(since) or since.total_seconds() >= window:
-        return None
-    try:
-        return last_failed_at + timedelta(seconds=window)
-    except OverflowError:  # doubled past the last date there is
-        return datetime.max.replace(tzinfo=timezone.utc)
-
-
-def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:
-    """Resolve the consecutive-bound-violation threshold before quarantine (athenaeum#898).
-
-    Mirrors :func:`librarian_stuck_file_threshold` (athenaeum#663) exactly: the
-    ``ATHENAEUM_QUARANTINE_THRESHOLD`` env override wins over the yaml
-    ``librarian.quarantine_threshold`` key so a cron deployment can tune it on
-    a single run. A file that has exceeded ANY of its per-file bounds (byte
-    size, LLM-call count, wall-clock — see :mod:`athenaeum.quarantine`) this
-    many CONSECUTIVE runs on the same content is quarantined — physically
-    moved out of the discovery set — rather than retried again. Must be
-    ``>= 1`` (a threshold below 1 would quarantine a file on its very first
-    over-bound run, defeating the "N runs running" contract, issue athenaeum#898 AC 3);
-    non-numeric, non-positive, or bool values fall back to
-    :data:`DEFAULT_QUARANTINE_THRESHOLD`.
-    """
-    env = os.environ.get("ATHENAEUM_QUARANTINE_THRESHOLD")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 1:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("quarantine_threshold")
-            # bool is an int subclass — `quarantine_threshold: yes` in yaml must
-            # not silently become a threshold of 1.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-                return raw
-    return DEFAULT_QUARANTINE_THRESHOLD
-
-
-def librarian_zero_yield_alert_threshold(
-    config: dict[str, object] | None = None
-) -> int:
-    """Resolve the consecutive-zero-yield count at which the ALERT fires (issue athenaeum#1177).
-
-    Mirrors :func:`librarian_stuck_file_threshold` (athenaeum#663) exactly: the
-    ``ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD`` env override wins over the yaml
-    ``librarian.zero_yield_alert_threshold`` key so a cron deployment can
-    tune it on a single run. Distinct from the existing per-trip WARNING
-    (``ZERO_YIELD_PREFIX``, logged every single zero-yield run) — this is
-    the escalation AC2 asks for: after N CONSECUTIVE zero-yield runs, a
-    louder, separately-greppable line fires. Must be ``>= 1`` (a threshold
-    below 1 could never distinguish "just tripped" from "escalated"),
-    non-numeric, non-positive, or bool values fall back to
-    :data:`DEFAULT_ZERO_YIELD_ALERT_THRESHOLD`.
-    """
-    env = os.environ.get("ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 1:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("zero_yield_alert_threshold")
-            # bool is an int subclass — `zero_yield_alert_threshold: yes` in
-            # yaml must not silently become a threshold of 1.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-                return raw
-    return DEFAULT_ZERO_YIELD_ALERT_THRESHOLD
-
-
-def librarian_push_failure_alert_threshold() -> int:
-    """Resolve the consecutive-same-reason push-failure count at which the
-    ALERT fires (issue athenaeum#1229 part 4).
-
-    Env-override only (``ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD`` >
-    :data:`DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD`) -- deliberately NOT
-    threaded through ``config`` like :func:`librarian_zero_yield_alert_threshold`
-    is. ``git_push`` (unlike the zero-yield predicate, which only ever runs
-    from inside ``_run_finalize_phase`` with a ``RunContext`` on hand) is a
-    small leaf helper called from several independent sites across a run
-    (the phase-boundary deadline trip, the finalize-phase push, a future
-    call site) and is also directly unit-tested with a bare bool-returning
-    fake standing in for it
-    (``tests/test_librarian_push.py::_patch_git_push``,
-    ``tests/test_librarian_deadline.py::_spy_git_push``) -- threading
-    ``config`` through it would widen its signature, and every one of those
-    test doubles, for a value an operator can already tune per-host via env
-    var without any of that churn. Non-numeric, non-positive, or bool
-    values fall back to :data:`DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD`,
-    mirroring :func:`librarian_zero_yield_alert_threshold`'s own validation.
-    """
-    env = os.environ.get("ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 1:
-                return value
-        except (TypeError, ValueError):
-            pass
-    return DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD
-
-
-def _stuck_content_hash(raw: Any) -> str:
-    """Stable short hash of a raw file's content (athenaeum#663 stuck-file ledger key).
-
-    Issue athenaeum#1597: delegates to
-    :func:`athenaeum.stuck_ledger.stuck_content_hash` — the shared leaf
-    implementation both this module and ``status.py`` use, so the two never
-    drift apart on what "held" means."""
-    return stuck_ledger_mod.stuck_content_hash(raw)
-
-
-def _load_stuck_ledger(
-    store: _storage.StorageFacade, location: str | None = None
-) -> dict[str, dict[str, Any]]:
-    """Load the persistent stuck-file ledger (athenaeum#663). Missing/corrupt → empty.
-
-    Issue athenaeum#1597: delegates to
-    :func:`athenaeum.stuck_ledger.load_stuck_ledger`."""
-    return stuck_ledger_mod.load_stuck_ledger(store, location)
-
-
-def _write_stuck_ledger(
-    store: _storage.StorageFacade,
-    ledger: dict[str, dict[str, Any]],
-    *,
-    config: dict[str, Any] | None = None,
-    location: str | None = None,
-) -> None:
-    """Persist the stuck-file ledger (athenaeum#663), or remove it when empty.
-
-    Issue athenaeum#1597: delegates to
-    :func:`athenaeum.stuck_ledger.write_stuck_ledger`."""
-    from athenaeum.store_decisions import open_store_scope
-
-    # The run-level file write is gated by the open store of the knowledge root, the
-    # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(Path(store.directory("wiki", location=location)).parent, config):
-        stuck_ledger_mod.write_stuck_ledger(store, ledger, location)
-
-
-def _load_never_ingest_holdouts(
-    store: _storage.StorageFacade, location: str | None = None
-) -> dict[str, dict[str, Any]]:
-    """Load the never-ingest window-holdout ledger (issue athenaeum#2363). Missing/corrupt -> empty.
-
-    Delegates to :func:`athenaeum.stuck_ledger.load_never_ingest_holdouts` —
-    same shared-leaf rationale as :func:`_load_stuck_ledger`."""
-    return stuck_ledger_mod.load_never_ingest_holdouts(store, location)
-
-
-def _write_never_ingest_holdouts(
-    store: _storage.StorageFacade,
-    ledger: dict[str, dict[str, Any]],
-    *,
-    config: dict[str, Any] | None = None,
-    location: str | None = None,
-) -> None:
-    """Persist the never-ingest window-holdout ledger (athenaeum#2363), or remove when empty.
-
-    Delegates to :func:`athenaeum.stuck_ledger.write_never_ingest_holdouts`."""
-    from athenaeum.store_decisions import open_store_scope
-
-    # The run-level file write is gated by the open store of the knowledge root, the
-    # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(Path(store.directory("wiki", location=location)).parent, config):
-        stuck_ledger_mod.write_never_ingest_holdouts(store, ledger, location)
-
-
-def _record_stuck_failure(
-    ledger: dict[str, dict[str, Any]],
-    raw: Any,
-    *,
-    error: str,
-    action: str | None,
-    threshold: int,
-    now: datetime | None = None,
-    error_detail: str | None = None,
-) -> dict[str, Any] | None:
-    """Increment a raw file's consecutive-failure count in the ledger (athenaeum#663).
-
-    Keyed by ``raw.ref`` + content hash: a content change (author re-edited the
-    file) resets the count. Returns the entry when this failure is the one that
-    CROSSES the threshold for the first time (so the caller surfaces it exactly
-    once), else ``None``. The ``escalated`` flag makes the crossing idempotent
-    across runs — a file that stays stuck is not re-surfaced as "newly stuck"
-    every night, only skipped.
-
-    *now* (issue athenaeum#1185) is the run's OWN clock — ``ctx.now`` when the
-    caller has one, else real wall-clock — threaded through so the
-    ``last_failed`` timestamp this stamps is comparable against the SAME
-    clock :func:`_stuck_backoff_window_open` reads it back with later.
-    ``None`` (every pre-athenaeum#1185 caller) falls back to real wall-clock,
-    byte-identical to before.
-
-    *error_detail* (issue athenaeum#1653) is the bounded, human-readable detail
-    from :func:`athenaeum.stuck_ledger.error_detail` — kept a SEPARATE field
-    (``last_error_detail``) from *error* (``last_error``) on purpose:
-    ``last_error`` must stay the bare exception class name forever, because
-    :func:`athenaeum.stuck_ledger.held_stuck_summary` groups on it and
-    ``_RETIRED_LAST_ERRORS`` matches it exactly. When given (non-``None``),
-    ``entry["last_error_detail"]`` is set to it. When ``None`` (the default,
-    and every pre-athenaeum#1653 caller), any stale value from a prior
-    failure is removed so the detail never outlives the ``last_error`` it
-    described — a caller that stops passing a detail (or a failure that
-    genuinely has none) must not leave a mismatched leftover behind.
-    """
-    key = raw.ref
-    content_hash = _stuck_content_hash(raw)
-    now_str = now_iso(now)
-    entry = ledger.get(key)
-    if not isinstance(entry, dict) or entry.get("hash") != content_hash:
-        # New file, or the content changed since the last failure — fresh count.
-        entry = {
-            "hash": content_hash,
-            "failures": 0,
-            "first_failed": now_str,
-            "escalated": False,
-        }
-    if error == "NameCheckStopped":
-        # athenaeum#4190: what a release may take back, and what it must not.
-        entry["cache_failures"] = _cache_failures(entry) + 1
-        if entry.get("last_error") not in (None, error):
-            entry["other_error"] = entry["last_error"]
-    entry["failures"] = int(entry.get("failures", 0)) + 1
-    entry.setdefault("first_failed", now_str)
-    entry.pop("no_model", None)
-    entry.pop("wrote_pages", None)
-    # athenaeum#4375: only an earlier version's entry may be released on load.
-    if names_model_access_error(
-        error.removeprefix(_BATCH_REQUEST_ERROR), error_detail or ""
-    ):
-        entry["counted_access_error"] = True
-    else:
-        entry.pop("counted_access_error", None)
-    entry.pop("waits", None)
-    entry.pop("faults", None)
-    entry["last_failed"] = now_str
-    entry["last_error"] = error
-    if error_detail is not None:
-        entry["last_error_detail"] = error_detail
-    else:
-        entry.pop("last_error_detail", None)
-    if action:
-        entry["last_action"] = action
-    ledger[key] = entry
-    if entry["failures"] >= threshold and not entry.get("escalated"):
-        entry["escalated"] = True
-        return entry
-    return None
-
-
-def _record_machine_failure(
-    ledger: dict[str, dict[str, Any]],
-    raw: Any,
-    exc: BaseException,
-    *,
-    threshold: int,
-    now: datetime | None,
-) -> dict[str, Any] | None:
-    """Record that the machine refused a write while *raw* compiled.
-
-    Nothing is counted toward the limit; the note waits as after a batch request error,
-    longer each time and one day at most. A try that had already written some of the
-    note's pages does count: the next one merges the note into them again, so it must
-    not go on for ever. Returns what :func:`_record_stuck_failure` does.
-    """
-    entry = ledger.get(raw.ref)
-    earlier = (
-        entry
-        if isinstance(entry, dict) and entry.get("hash") == _stuck_content_hash(raw)
-        else {}
-    )
-    failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
-    wrote = bool(getattr(exc, "athenaeum_pages_written", 0))
-    crossed = _record_stuck_failure(
-        ledger,
-        raw,
-        error=type(exc).__name__,
-        action=getattr(exc, "athenaeum_failing_action", None),
-        threshold=threshold if wrote else sys.maxsize,
-        now=now,
-        error_detail=stuck_ledger_mod.error_detail(exc),
-    )
-    if wrote:
-        ledger[raw.ref]["wrote_pages"] = True
-    else:
-        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
-    return crossed
 
 
 #: The file :func:`_wiki_refuses_write` writes and removes, and its size: more than a page.
@@ -3053,482 +2102,6 @@ def _writes_after_machine_stop(ctx: "RunContext", what: str) -> Iterator[None]:
         log.warning("librarian: %s could not be written: %s", what, exc)
 
 
-#: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.
-_BATCH_REQUEST_ERROR = "BatchRequestError:"
-
-
-def _record_request_errors(
-    ctx: "RunContext",
-    errors: dict[str, tuple[Any, str, str, str]],
-    done_refs: Iterable[str],
-) -> None:
-    """Put the files a batch gave no answer for into the stuck ledger (athenaeum#4222).
-
-    An error, an expiry or a cancellation makes the file wait, longer each time in
-    a row. Only an error about the request itself counts toward setting it aside,
-    and not one of a fault group (:meth:`~athenaeum.batch_transport.BatchResults.fault_of`)
-    unless every file of the group is already failing on its own request. What
-    does not count is counted in ``faults``, for a person to look at. A refused key
-    makes no file wait (athenaeum#4375). A file that compiled loses its entry.
-    """
-    from athenaeum.batch import is_about_the_request
-
-    ledger_wiki = _wiki_res_or_none(ctx)
-    if ctx.dry_run or ledger_wiki is None:
-        return
-    ledger = _load_stuck_ledger(*ledger_wiki)
-    cleared = [ref for ref in done_refs if ledger.pop(ref, None) is not None]
-    if not errors and not cleared:
-        return
-    threshold = librarian_stuck_file_threshold(ctx.config)
-    earlier: dict[str, dict[str, Any]] = {}
-    for ref, (raw, *_rest) in errors.items():
-        entry = dict(ledger.get(ref) or {})  # a copy: the calls below mutate
-        earlier[ref] = entry if entry.get("hash") == _stuck_content_hash(raw) else {}
-    # A group whose files were all failing on their own request already is those
-    # files come back together, not a fault.
-    faults = {
-        group
-        for ref, (_raw, _type, _message, group) in errors.items()
-        if group
-        and not (
-            str(earlier[ref].get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
-            and earlier[ref].get("failures", 0) > 0
-        )
-    }
-    for ref, (raw, error_type, message, group) in errors.items():
-        if names_model_access_error(error_type, message):
-            # athenaeum#4375: nobody could be asked; not about this file.
-            stuck_ledger_mod.record_model_access_failure(
-                ledger,
-                raw,
-                error=_BATCH_REQUEST_ERROR + error_type,
-                detail=message[:500] or None,
-                at=now_iso(ctx.now),
-            )
-            continue
-        previous = earlier[ref]
-        about = group not in faults and is_about_the_request(error_type, message)
-        crossed = _record_stuck_failure(
-            ledger,
-            raw,
-            error=_BATCH_REQUEST_ERROR + error_type,
-            action="batch request",
-            threshold=threshold if about else sys.maxsize,
-            now=ctx.now,
-            error_detail=message[:500] or None,
-        )
-        entry = ledger[ref]
-        if not about:
-            entry["failures"] = int(previous.get("failures", 0))
-        entry["waits"] = int(previous.get("waits", 0)) + 1
-        entry.pop("faults", None)
-        if not about:
-            entry["faults"] = int(previous.get("faults", 0)) + 1
-        if entry["failures"] < threshold:
-            ctx.request_error_waiting.add(ref)
-        if crossed is not None:
-            _surface_newly_stuck(ctx, raw, crossed)
-    _write_stuck_ledger(
-        ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location
-    )
-
-
-def request_error_waits(
-    store: _storage.StorageFacade, raws: list[Any], config: dict[str, object]
-) -> tuple[set[str], set[str]]:
-    """``(waiting, due)`` refs of files a batch request errored (athenaeum#4222).
-
-    *waiting* cannot be taken yet; *due* have finished their wait. A file set
-    aside, or edited since, is in neither.
-    """
-    ledger = _load_stuck_ledger(store)
-    threshold = librarian_stuck_file_threshold(config)
-    base = librarian_stuck_file_backoff_base_seconds(config)
-    now = datetime.now(timezone.utc)
-    waiting: set[str] = set()
-    due: set[str] = set()
-    for raw in raws:
-        entry = ledger.get(raw.ref)
-        if (
-            entry is None
-            or "waits" not in entry
-            or int(entry.get("failures", 0)) >= threshold
-            or entry.get("hash") != _stuck_content_hash(raw)
-        ):
-            continue
-        busy = _stuck_backoff_window_open(entry, base_seconds=base, now=now)
-        (waiting if busy else due).add(raw.ref)
-    return waiting, due
-
-
-def _surface_newly_stuck(ctx: "RunContext", raw: Any, entry: dict[str, Any]) -> None:
-    """Record + loudly log a raw file that just crossed the stuck threshold (athenaeum#663).
-
-    Appends a machine-detectable record to ``ctx.stuck_files`` (exported to
-    ``out_run_stats["stuck_files"]``) and emits the greppable
-    :data:`STUCK_FILE_PREFIX` WARNING naming the file and its failing action, so
-    a permanent no-progress loop surfaces the night it becomes one instead of
-    only after someone notices the silent starvation."""
-    ctx.stuck_files.append(
-        {
-            "ref": raw.ref,
-            "failures": int(entry.get("failures", 0)),
-            "action": entry.get("last_action"),
-            "error": entry.get("last_error"),
-            # Issue athenaeum#1653: bounded detail alongside the bare class
-            # name, so the run summary can root-cause without a log grep.
-            "error_detail": entry.get("last_error_detail"),
-        }
-    )
-    log.warning(
-        "%s: %s has now failed %d consecutive run(s) on action %s (%s) — STUCK; "
-        "it will be skipped until its content changes or a human intervenes "
-        "(issue athenaeum#663)%s",
-        STUCK_FILE_PREFIX,
-        raw.ref,
-        int(entry.get("failures", 0)),
-        entry.get("last_action") or "unknown",
-        entry.get("last_error") or "unknown",
-        f" detail={entry['last_error_detail']!r}" if entry.get("last_error_detail") else "",
-    )
-
-
-# ---------------------------------------------------------------------------
-# Issue athenaeum#898: per-file bound-violation ledger + quarantine. Mirrors the
-# athenaeum#663 stuck-file ledger's shape (content-hash-keyed, consecutive count,
-# fail-open, escalate-once) but is tracked in its own manifest — see
-# QUARANTINE_CANDIDATE_MANIFEST_NAME's module-level comment for why.
-# ---------------------------------------------------------------------------
-
-
-def _quarantine_content_hash(raw: Any, *, bound: str) -> str:
-    """Stable short "did this file change" fingerprint (athenaeum#898 quarantine-ledger key).
-
-    ``bound`` selects the fingerprint strategy — the two bound categories
-    have opposite constraints:
-
-    - ``"bytes"``: deliberately does NOT read ``raw.content`` the way
-      :func:`_stuck_content_hash` does. A file large enough to cross the
-      byte bound is EXACTLY the file this fingerprint must never read in
-      full — doing so would defeat the whole point of the bound (and,
-      worse, every oversized file's content read would raise
-      :class:`~athenaeum.models.RawFileTooLargeError` and fall back to
-      hashing the empty string, collapsing every distinct oversized file
-      onto the SAME ledger key). Fingerprints ``(size, mtime_ns)`` from a
-      single ``stat()`` call instead: cheap, and still changes when the
-      file is edited, even to a still-oversized replacement.
-    - ``"llm_calls"`` / ``"wall_clock"``: uses the FULL content hash
-      (mirrors :func:`_stuck_content_hash` exactly) — a file that violates
-      either of these bounds was, by construction, already read in full by
-      ``process_one`` to spend those calls / that wall-clock, so hashing it
-      here costs nothing additional. A stat-based fingerprint would be
-      actively WRONG for these two: anything that re-provisions the raw
-      checkout without preserving mtimes (a fresh clone, ``rsync`` without
-      ``-t``, a tar extract, a backup restore) changes ``(size, mtime_ns)``
-      for byte-IDENTICAL content and silently resets the violation count —
-      a genuinely pathological file would then never cross the consecutive
-      threshold in exactly the cron-style redeploy this repo targets.
-
-    Falls back to hashing the empty string on any read/stat failure (e.g.
-    the file vanished between discovery and this call) — fail-open, never
-    fail-quarantine.
-    """
-    if bound == "bytes":
-        try:
-            st = _file_stamp(raw.path)
-            payload = f"{st.size}:{st.mtime_ns}"
-        except OSError:
-            payload = ""
-    else:
-        try:
-            payload = raw.content
-        except Exception:  # noqa: BLE001 — an unreadable raw resets, not compounds
-            payload = ""
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
-
-
-def _load_quarantine_candidates(
-    store: _storage.StorageFacade,
-    *,
-    location: str | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Load the persistent bound-violation ledger (athenaeum#898). Missing/corrupt → empty.
-
-    Mirrors :func:`_load_stuck_ledger`: a corrupt ledger must never wedge a
-    run — a parse error is treated as "no violations known", so at worst a
-    genuinely-over-bound file gets one more run before it quarantines."""
-    wiki_root = root_arg(store, "wiki_root", location=location)
-    path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not path_exists(path):
-        return {}
-    try:
-        data = json.loads(read_text(path))
-    except (OSError, ValueError):
-        return {}
-    files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(files, dict):
-        return {}
-    return {
-        ref: entry
-        for ref, entry in files.items()
-        if isinstance(entry, dict) and isinstance(entry.get("violations"), int)
-    }
-
-
-def _write_quarantine_candidates(
-    store: _storage.StorageFacade,
-    ledger: dict[str, dict[str, Any]],
-    *,
-    config: dict[str, Any] | None = None,
-    location: str | None = None,
-) -> None:
-    """Persist the bound-violation ledger (athenaeum#898), or remove it when empty.
-
-    Mirrors :func:`_write_stuck_ledger`: written beside the deferred/stuck
-    manifests under wiki_root so it rides the run's git snapshot. An empty
-    ledger removes the file so a recovered corpus leaves no stale record."""
-    wiki_root = root_arg(store, "wiki_root", location=location)
-    path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    from athenaeum.store_decisions import open_store_scope
-
-    # The run-level file write is gated by the open store of the knowledge root, the
-    # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(wiki_root.parent, config):
-        if not ledger:
-            if path_exists(path):
-                _remove_path(path)
-            return
-        payload = {"updated": now_iso(), "files": ledger}
-        write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-
-
-def _record_bound_violation(
-    ledger: dict[str, dict[str, Any]],
-    raw: Any,
-    *,
-    bound: str,
-    detail: str,
-    threshold: int,
-    max_attempts: int | None = None,
-    retry_delays_days: list[int] | None = None,
-    now: datetime | None = None,
-    used: float | None = None,
-    limit: float | None = None,
-) -> dict[str, Any] | None:
-    """Increment a raw file's consecutive-bound-violation count (athenaeum#898).
-
-    Retry schedule (issue athenaeum#2075). When ``max_attempts`` is given and
-    ``bound`` is ``"llm_calls"`` or ``"wall_clock"``, a violation is one
-    tripped ATTEMPT instead of one step toward ``threshold``: the entry gets a
-    ``history`` row, a ``retry_after`` stamp ``retry_delays_days[attempt - 1]``
-    days out (the entity loop skips the file until then), and the entry is
-    returned for quarantine only once ``max_attempts`` attempts have tripped.
-    The FIRST wall-clock trip on given content is transient (host load,
-    network): it is recorded in ``history`` with ``outcome: "transient"`` but
-    neither counted nor delayed, and only a repeat counts. ``"bytes"`` and
-    callers that pass no ``max_attempts`` keep the plain contract below.
-
-    Mirrors :func:`_record_stuck_failure`'s contract exactly: keyed by
-    ``raw.ref`` + content hash (a content change resets the count), returns
-    the entry ONLY on the violation that CROSSES the threshold for the first
-    time (so the caller quarantines exactly once), else ``None``. Unlike the
-    stuck-file ledger's ``escalated`` flag — which keeps a stuck entry around
-    so a later run recognizes "already over, skip in place" — this ledger's
-    caller REMOVES the entry immediately on crossing (the file is physically
-    quarantined, not left in place), so ``escalated`` here is a defensive
-    idempotency guard rather than load-bearing steady-state, kept for
-    contract parity with the sibling ledger.
-    """
-    key = raw.ref
-    content_hash = _quarantine_content_hash(raw, bound=bound)
-    now_s = now_iso()
-    entry = ledger.get(key)
-    if not isinstance(entry, dict) or entry.get("hash") != content_hash:
-        # New file, or the content changed since the last violation — fresh count.
-        entry = {
-            "hash": content_hash,
-            "violations": 0,
-            "first_violated": now_s,
-            "escalated": False,
-        }
-    scheduled = max_attempts is not None and bound in ("llm_calls", "wall_clock")
-    if scheduled:
-        assert max_attempts is not None
-        history = entry.setdefault("history", [])
-        row: dict[str, Any] = {
-            "attempt": int(entry.get("violations", 0)) + 1,
-            "at": now_s,
-            "bound": bound,
-            "detail": detail,
-            "used": used,
-            "limit": limit,
-        }
-        entry["last_violated"] = now_s
-        entry["last_bound"] = bound
-        entry["last_detail"] = detail
-        if bound == "wall_clock" and not entry.get("wall_clock_seen"):
-            entry["wall_clock_seen"] = True
-            row["attempt"] = int(entry.get("violations", 0))
-            row["outcome"] = "transient"
-            entry.pop("retry_after", None)
-            history.append(row)
-            ledger[key] = entry
-            return None
-        entry["violations"] = row["attempt"]
-        if entry["violations"] >= max_attempts and not entry.get("escalated"):
-            row["outcome"] = "parked"
-            history.append(row)
-            entry["escalated"] = True
-            ledger[key] = entry
-            return entry
-        delays = retry_delays_days or [0]
-        delay = delays[min(entry["violations"] - 1, len(delays) - 1)]
-        base = now if now is not None else datetime.now(timezone.utc)
-        entry["retry_after"] = (base + timedelta(days=delay)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        row["outcome"] = "retry_scheduled"
-        row["retry_after"] = entry["retry_after"]
-        history.append(row)
-        ledger[key] = entry
-        return None
-    entry["violations"] = int(entry.get("violations", 0)) + 1
-    entry["last_violated"] = now_s
-    entry["last_bound"] = bound
-    entry["last_detail"] = detail
-    ledger[key] = entry
-    if entry["violations"] >= threshold and not entry.get("escalated"):
-        entry["escalated"] = True
-        return entry
-    return None
-
-
-def _quarantine_and_surface(
-    ctx: "RunContext", raw: Any, entry: dict[str, Any], *, bound: str, detail: str
-) -> bool:
-    """Physically quarantine *raw* after it crossed the violation threshold (athenaeum#898).
-
-    Calls :func:`athenaeum.quarantine.quarantine_file` (writes the
-    audit-ledger record, then moves the file out of the discovery set — see
-    that function's docstring for why the ledger write goes first — and is
-    the source :func:`athenaeum.decisions.quarantine_to_decision` renders —
-    AC 4/5), appends a machine-detectable record to ``ctx.quarantined_files``
-    (exported to ``out_run_stats["quarantined_files"]``, mirroring
-    ``ctx.stuck_files``), and emits the greppable :data:`QUARANTINE_FILE_PREFIX`
-    WARNING naming the file and the bound it exceeded — the athenaeum#663
-    ``_surface_newly_stuck`` shape, one step heavier (a physical move + a
-    pending decision instead of a skip-in-place log line).
-
-    Code-review finding (athenaeum#898): a bare, unguarded call here meant a
-    disk-full/permission error — or the SIGTERM this run's per-file loop
-    installs a handler for — landing mid-quarantine either killed the whole
-    nightly run (contradicting this codebase's stated fail-open philosophy)
-    or left ``entry`` popped from the caller's candidate ledger with no
-    audit trail. This now catches any exception from the quarantine attempt,
-    logs it loudly, and resets ``entry["escalated"] = False`` **in place**
-    (``entry`` is the SAME dict object the caller's ledger holds, so this
-    mutation is visible to it) so a FUTURE run's :func:`_record_bound_violation`
-    call is eligible to cross the threshold and retry, rather than the
-    consecutive count climbing forever with the crossing permanently
-    consumed. Returns ``True`` on success (the caller pops the now-terminal
-    candidate entry) or ``False`` on failure (the caller leaves it in place,
-    retry-eligible).
-    """
-    try:
-        wiki_res = _wiki_res(ctx)
-        raw_res = _raw_res(ctx)
-        record = _quarantine_file(
-            raw,
-            wiki_store=wiki_res.store,
-            raw_store=raw_res.store,
-            location=wiki_res.location,
-            raw_location=raw_res.location,
-            bound=bound,
-            detail=detail,
-            violations=int(entry.get("violations", 0)),
-            attempts=[
-                a for a in entry.get("history", []) if a.get("outcome") != "transient"
-            ]
-            or None,
-        )
-    except Exception:
-        log.exception(
-            "athenaeum#898: failed to quarantine %s (bound=%s, violations=%d) — "
-            "leaving it a pending candidate so the next run retries rather "
-            "than losing track of it silently",
-            raw.ref,
-            bound,
-            int(entry.get("violations", 0)),
-        )
-        entry["escalated"] = False
-        return False
-
-    ctx.quarantined_files.append(record)
-    log.warning(
-        "%s: %s exceeded its %s bound on %d %s (%s) — QUARANTINED; "
-        "moved out of the discovery set and a pending decision was created to "
-        "review it (issues athenaeum#898, athenaeum#2075)",
-        QUARANTINE_FILE_PREFIX,
-        raw.ref,
-        bound,
-        int(entry.get("violations", 0)),
-        "retry-schedule attempt(s)" if record.get("attempts") else "consecutive run(s)",
-        detail,
-    )
-    return True
-
-
-def _handle_bound_violation(
-    ctx: "RunContext",
-    candidates: dict[str, dict[str, Any]],
-    raw: Any,
-    *,
-    bound: str,
-    detail: str,
-    threshold: int,
-    max_attempts: int,
-    retry_delays_days: list[int],
-    used: float | None = None,
-    limit: float | None = None,
-) -> None:
-    """Record one bound violation and quarantine the file when its schedule is spent.
-
-    The single entry-loop call site for all three bounds (athenaeum#898), plus
-    the retry schedule (athenaeum#2075): ledgers the attempt in the
-    quarantine ledger (``kind: "attempt"``, AC2) and parks the file for a human
-    only once :func:`_record_bound_violation` says the schedule is exhausted.
-    """
-    crossed = _record_bound_violation(
-        candidates,
-        raw,
-        bound=bound,
-        detail=detail,
-        threshold=threshold,
-        max_attempts=max_attempts,
-        retry_delays_days=retry_delays_days,
-        now=ctx.now,
-        used=used,
-        limit=limit,
-    )
-    entry = candidates.get(raw.ref)
-    if entry and entry.get("history") and bound in ("llm_calls", "wall_clock"):
-        try:
-            wiki_res = _wiki_res(ctx)
-            _record_quarantine_attempt(
-                raw,
-                wiki_store=wiki_res.store,
-                location=wiki_res.location,
-                attempt={**entry["history"][-1], "max_attempts": max_attempts},
-            )
-        except Exception:
-            # Audit-trail write must never fail the run; the candidate
-            # manifest still carries the history.
-            log.exception("athenaeum#2075: failed to ledger attempt for %s", raw.ref)
-    if crossed is not None and _quarantine_and_surface(
-        ctx, raw, crossed, bound=bound, detail=detail
-    ):
-        candidates.pop(raw.ref, None)
-
-
 def _sweep_pending_batch_leases() -> None:
     """Release every EXPIRED pending-batch lease (issue athenaeum#1143 AC7).
 
@@ -3587,98 +2160,6 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     ctx.raw_files = kept
 
 
-def _name_vector_cache(ctx: "RunContext") -> NameVectorCache:
-    """The run's name embedding cache, stored in its cache dir (athenaeum#4190)."""
-    directory = _resolve_cache_dir(ctx.cache_dir)
-    return NameVectorCache(
-        connect=functools.partial(
-            _storage_local.sqlite,
-            NAME_VECTOR_KIND,
-            cache_dir=directory,
-            busy_timeout_ms=5_000,
-        ),
-        set_aside=functools.partial(
-            _storage_local.sqlite_set_aside, NAME_VECTOR_KIND, cache_dir=directory
-        ),
-    )
-
-
-#: Times one file's content is retried because the name cache works again; a cache
-#: that passes the test write and then fails each run would otherwise retry for ever.
-_NAME_CHECK_RELEASES = 2
-
-#: Runs a file waits for an installed embedding model that does not answer, before
-#: it is compiled with the documented no-match instead.
-_NAME_MODEL_WAITS = 3
-
-
-def _cache_failures(entry: dict[str, Any]) -> int:
-    """How many of a stuck-ledger entry's failures an unusable name cache caused."""
-    counted = entry.get("cache_failures")
-    if isinstance(counted, int):
-        return counted
-    # An entry from before the count was kept: only its last failure is known.
-    return 1 if entry.get("last_error") == "NameCheckStopped" else 0
-
-
-def _releases(entry: dict[str, Any]) -> int:
-    """Times a stuck-ledger entry has been released; 0 for anything but a number."""
-    count = entry.get("releases")
-    return count if isinstance(count, int) else 0
-
-
-def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any]]) -> int:
-    """Take back the failures recorded only because the name cache could not be used.
-
-    athenaeum#4190: once the cache takes writes again the file can get through,
-    so it is tried again, at most :data:`_NAME_CHECK_RELEASES` times. Failures of
-    any other kind stay counted. Returns the number of entries changed.
-    """
-    held = [
-        entry
-        for entry in ledger.values()
-        if _cache_failures(entry) > 0 and _releases(entry) < _NAME_CHECK_RELEASES
-    ]
-    if not held or not _name_vector_cache(ctx).usable():
-        return 0
-    threshold = librarian_stuck_file_threshold(ctx.config)
-    for entry in held:
-        entry["releases"] = _releases(entry) + 1
-        entry["failures"] = max(0, int(entry.get("failures", 0)) - _cache_failures(entry))
-        entry["cache_failures"] = 0
-        entry["escalated"] = bool(entry.get("escalated")) and entry["failures"] >= threshold
-        other = entry.pop("other_error", None)
-        if not entry["failures"]:
-            for key in ("last_failed", "last_error", "last_error_detail", "last_action"):
-                entry.pop(key, None)
-        elif entry.get("last_error") == "NameCheckStopped" and other:
-            entry["last_error"] = other
-            entry.pop("last_error_detail", None)
-    log.info(
-        "librarian: name embedding cache usable again; %d file(s) no longer held for it",
-        len(held),
-    )
-    return len(held)
-
-
-def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
-    """Runs the file at *raw*'s path has already waited for the embedding model.
-
-    Counted by path, not content, so a file edited before every run still gets
-    through.
-    """
-    count = ledger.get(raw.ref, {}).get("model_waits")
-    return count if isinstance(count, int) else 0
-
-
-def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
-    """The embedding model answered: no file is waiting for it any more."""
-    for ref, entry in list(ledger.items()):
-        if entry.pop("model_waits", None) and set(entry) <= {"hash", "failures", "escalated"}:
-            if not entry.get("failures"):
-                del ledger[ref]
-
-
 def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
     """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
     for entity in created:
@@ -3691,7 +2172,7 @@ def _save_uncompared(ctx: "RunContext") -> None:
     """Write the noted pages down. A failed write keeps them for a later attempt."""
     if not ctx.uncompared_unsaved:
         return
-    wiki = _wiki_res(ctx)
+    wiki = run_wiki(ctx)
     try:
         waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
         waiting.update(ctx.uncompared_unsaved)
@@ -3711,13 +2192,13 @@ def _queue_uncompared_pages(ctx: "RunContext") -> None:
     _save_uncompared(ctx)
     if ctx.deadline_exceeded():
         return
-    wiki = _wiki_res(ctx)
+    wiki = run_wiki(ctx)
     try:
         from athenaeum.name_collisions import queue_uncompared_names
 
         if not stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location):
             return
-        names = _name_vector_cache(ctx)
+        names = name_vector_cache(ctx)
         names.stop_at(run=ctx.run_deadline)
         cached = names.embedder(entity_resolution.embed_texts)
 
@@ -3741,16 +2222,6 @@ def _queue_uncompared_pages(ctx: "RunContext") -> None:
         log.exception("late duplicate-name check failed; continuing run")
 
 
-def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
-    """Count one wait. It is not a failure: it never makes a file stuck."""
-    entry = ledger.get(raw.ref)
-    waits = _model_waits(ledger, raw)
-    content_hash = _stuck_content_hash(raw)
-    if not entry or entry.get("hash") != content_hash:
-        entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
-    entry["model_waits"] = waits + 1
-
-
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
     """Every text the create-name check compares a new name of those types with.
 
@@ -3762,230 +2233,6 @@ def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
         for entity_type in dict.fromkeys([*entity_types, "reference"])
         for _uid, name, _path in index.pages_of_type(entity_type)
     ]
-
-
-def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
-    """Drop stuck / in-backoff / never-ingest raw files BEFORE the window fills.
-
-    Issues athenaeum#1322, athenaeum#2363.
-
-    athenaeum#663 skips a stuck file INSIDE the per-file loop, and
-    athenaeum#1185 does the same for a file that has failed at least once and
-    is still inside its exponential backoff window. Both skips happen AFTER
-    the ``max_files`` window has already been filled, so an unworkable file
-    still CONSUMES a slot -- free of LLM cost, but not free of scheduling
-    cost.
-
-    Measured on the reference deployment 2026-09-02: 50 permanently-stuck
-    files (48 ``mural-board-summary`` + 2 ``claude-session``) filled the
-    entire 50-slot window on every run for six hours -- ``files=0 calls=0
-    stuck=50 reason=completed`` -- while 4,181 healthy ``relationship-stub``
-    records behind them never received a single slot.
-
-    Holding them out HERE keeps every athenaeum#663 / athenaeum#1185
-    guarantee (the file stays on disk, the ledger still keys on content hash,
-    a content edit still resets the count, the skip is still surfaced LOUDLY
-    on ``ctx.stuck_files`` / ``ctx.backoff_skipped_files``) while making the
-    window a window of *workable* files. The per-file guards stay exactly
-    where they are as a no-op safety net, so a file that crosses either
-    threshold mid-run is still caught.
-
-    Only files NAMED in the ledger are content-hashed, so this costs at most
-    ``len(ledger)`` reads -- never a hash of the whole backlog.
-
-    Issue athenaeum#2363 addendum: a never-ingest-matched raw (issue
-    athenaeum#968) is retained on disk by design and deliberately excluded
-    from the ledger above (it must never accrue toward the athenaeum#663
-    threshold) -- but that means it was also silently excluded from THIS
-    window-scheduling job, reintroducing the exact athenaeum#1322 starvation
-    pathology through a different door: a permanently-refused-by-design file
-    rediscovered and consuming a slot every run, forever. The SEPARATE
-    never-ingest window-holdout ledger (`_load_never_ingest_holdouts`) is
-    checked here too, with the identical cost discipline -- only files
-    already named in THAT ledger are content-hashed, never a re-classify of
-    the whole backlog -- and the identical guarantees: the file stays on
-    disk, a content edit still re-evaluates it next run, and the hold-out is
-    surfaced on ``ctx.never_ingest_held_out_files`` rather than silently
-    swallowed. A file already held out for stuck/backoff reasons is not
-    double-counted against the never-ingest ledger.
-
-    Returns ``(n_stuck, n_backoff, n_never_ingest)``. A dry run holds nothing
-    out, mirroring the ``not ctx.dry_run`` condition on both per-file guards.
-    """
-    if ctx.dry_run:
-        return (0, 0, 0)
-    _wres = _wiki_res_or_none(ctx)
-    if _wres is None:
-        return (0, 0, 0)  # both ledgers read as empty
-    ledger = _load_stuck_ledger(_wres.store, _wres.location)
-    ni_ledger = _load_never_ingest_holdouts(_wres.store, _wres.location)
-    if not ledger and not ni_ledger:
-        return (0, 0, 0)
-    # Issue athenaeum#1604: an entry whose raw file no longer exists on disk
-    # (e.g. a `drive`-sourced import never re-materialized) can never be
-    # retried -- it will never again appear in `ctx.raw_files` for any check
-    # below to reach. Reaped HERE, at the one place this function already
-    # loads the ledger unconditionally on every non-dry-run call -- including
-    # the all-stuck case where `ctx.raw_files` empties out entirely and the
-    # entity loop's OWN `_load_stuck_ledger` / `_write_stuck_ledger` pair
-    # (inside the `if ctx.raw_files: ... else:` split further down) never
-    # runs at all this run. Persisted immediately so any later re-load THIS
-    # run reads the reaped ledger fresh off disk rather than racing a stale
-    # in-memory copy this function does not share with that loop. The
-    # never-ingest holdout ledger gets the identical treatment -- same
-    # orphan pathology, same leaf primitive.
-    ledger, n_reaped = _reap_for_run(ledger, ctx)
-    if n_reaped:
-        log.info(
-            "librarian-stuck-ledger-reap: dropped %d orphaned stuck-ledger "
-            "entr%s (raw file no longer on disk, issue athenaeum#1604)",
-            n_reaped,
-            "y" if n_reaped == 1 else "ies",
-        )
-        _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
-    if _release_name_check_holds(ctx, ledger):
-        _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
-    ni_ledger, n_ni_reaped = _reap_for_run(ni_ledger, ctx)
-    if n_ni_reaped:
-        log.info(
-            "librarian-never-ingest-holdout-reap: dropped %d orphaned "
-            "never-ingest holdout entr%s (raw file no longer on disk, "
-            "issue athenaeum#1604)",
-            n_ni_reaped,
-            "y" if n_ni_reaped == 1 else "ies",
-        )
-        _write_never_ingest_holdouts(
-            _wres.store, ni_ledger, config=ctx.config, location=_wres.location
-        )
-    if not ledger and not ni_ledger:
-        return (0, 0, 0)
-    threshold = librarian_stuck_file_threshold(ctx.config)
-    backoff_base = librarian_stuck_file_backoff_base_seconds(ctx.config)
-    now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
-    kept: list[RawFile] = []
-    n_stuck = 0
-    n_backoff = 0
-    n_never_ingest = 0
-    for raw in ctx.raw_files:
-        held = False
-        entry = ledger.get(raw.ref)
-        if entry is not None and entry.get("hash") == _stuck_content_hash(raw):
-            failures = int(entry.get("failures", 0))
-            if failures >= threshold:
-                ctx.stuck_files.append(
-                    {
-                        "ref": raw.ref,
-                        "failures": failures,
-                        "action": entry.get("last_action"),
-                        "error": entry.get("last_error"),
-                        # Issue athenaeum#1653: same detail field _surface_newly_stuck
-                        # attaches, so a file held out on a LATER run (not just the
-                        # run it first crossed threshold on) still carries it.
-                        "error_detail": entry.get("last_error_detail"),
-                    }
-                )
-                log.warning(
-                    "%s: holding %s out of this run's intake window — failed %d "
-                    "consecutive run(s) on action %s (%s); stuck, needs a human "
-                    "(issues athenaeum#663, athenaeum#1322)%s",
-                    STUCK_FILE_PREFIX,
-                    raw.ref,
-                    failures,
-                    entry.get("last_action") or "unknown",
-                    entry.get("last_error") or "unknown",
-                    (
-                        f" detail={entry['last_error_detail']!r}"
-                        if entry.get("last_error_detail")
-                        else ""
-                    ),
-                )
-                n_stuck += 1
-                held = True
-            elif (
-                ends := _stuck_backoff_ends(entry, base_seconds=backoff_base, now=now)
-            ) is not None:
-                ctx.backoff_skipped_files.append(raw.ref)
-                ctx.held_until.append(now_iso(ends))
-                log.info(
-                    "librarian-stuck-file-backoff: holding %s out of this run's "
-                    "intake window — %d consecutive failure(s), still within its "
-                    "backoff window (issues athenaeum#1185, athenaeum#1322)",
-                    raw.ref,
-                    failures,
-                )
-                n_backoff += 1
-                held = True
-            # Content unchanged but not (yet) stuck/in-backoff falls through
-            # to the never-ingest check below, same as a file with no stuck
-            # entry at all -- a file is never held out twice.
-        if (
-            held
-            and str((entry or {}).get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
-            and int((entry or {}).get("failures", 0)) < threshold  # not set aside
-        ):
-            ctx.request_error_waiting.add(raw.ref)
-        if not held:
-            ni_entry = ni_ledger.get(raw.ref)
-            if ni_entry is not None and ni_entry.get("hash") == _stuck_content_hash(raw):
-                ctx.never_ingest_held_out_files.append(
-                    {"ref": raw.ref, "detail": ni_entry.get("detail")}
-                )
-                log.info(
-                    "librarian-never-ingest-holdout: holding %s out of this "
-                    "run's intake window — refused by design on every run "
-                    "(%s); never counted as stuck, never deleted (issues "
-                    "athenaeum#2363, athenaeum#1322)",
-                    raw.ref,
-                    ni_entry.get("detail") or "never-ingest",
-                )
-                n_never_ingest += 1
-                held = True
-        if not held:
-            kept.append(raw)
-    if n_stuck or n_backoff or n_never_ingest:
-        log.info(
-            "Intake window: held %d stuck + %d in-backoff + %d never-ingest "
-            "raw file(s) out of selection so they cannot consume slots "
-            "(issues athenaeum#1322, athenaeum#2363)",
-            n_stuck,
-            n_backoff,
-            n_never_ingest,
-        )
-    ctx.raw_files = kept
-    return (n_stuck, n_backoff, n_never_ingest)
-
-
-def _log_only_held_files(ctx: "RunContext") -> bool:
-    """Say how many files are on hold, and until when, on a run that found no other.
-
-    athenaeum#4375. ``False``, with nothing logged, when no file is held.
-    """
-    waiting = len(ctx.backoff_skipped_files)
-    stuck = len(ctx.stuck_files)
-    refused = len(ctx.never_ingest_held_out_files)
-    if not waiting + stuck + refused:
-        return False
-    parts = []
-    if waiting:
-        when = sorted(ctx.held_until)
-        until = "later"
-        if when:
-            until = f"at the first run after {when[0]}"
-            if when[-1] != when[0]:
-                until += f" (the last of them after {when[-1]})"
-        parts.append(f"{waiting} failed before and will be tried again {until}")
-    if stuck:
-        parts.append(
-            f"{stuck} failed too many times and will not be tried again until edited"
-        )
-    if refused:
-        parts.append(f"{refused} matched a never-ingest rule and will not be compiled")
-    log.info(
-        "Nothing compiled: %d raw file(s) found, all on hold. %s.",
-        waiting + stuck + refused,
-        "; ".join(parts),
-    )
-    return True
 
 
 def _clear_stale_deferred_manifest(
@@ -4007,7 +2254,7 @@ def _clear_stale_deferred_manifest(
     wiki_root = root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
     if path_exists(stale):
-        _remove_path(stale)
+        remove_path(stale)
 
 
 def _spend_ceiling_keys() -> list[str]:
@@ -4851,7 +3098,7 @@ class RunContext:
     held_until: list[str] = field(default_factory=list)
     # Issue athenaeum#2363 addendum: raw refs held OUT of this run's intake
     # window because they are a never-ingest match already recorded in the
-    # window-holdout ledger (`_load_never_ingest_holdouts`) with a matching
+    # window-holdout ledger (`load_never_ingest_holdouts`) with a matching
     # content hash — distinct from ``stuck_files``/``backoff_skipped_files``
     # above: a never-ingest hold-out is never a failure, never counted
     # toward the athenaeum#663 threshold, and never subject to athenaeum#1185
@@ -5020,7 +3267,7 @@ class RunContext:
     audit_on_touch_model: str = ""
     #: athenaeum#3919: the run's store and the locations of its wiki and raw intake, so
     #: a phase hands a callee the store instead of the directory. :func:`run` always sets
-    #: them. On a ``RunContext`` built without them, :func:`_wiki_res`, :func:`_raw_res`
+    #: them. On a ``RunContext`` built without them, :func:`run_wiki`, :func:`run_raw`
     #: and :func:`_knowledge_store` raise ``TypeError``.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
@@ -5466,7 +3713,7 @@ class RunContext:
         # ever change an exit code, so any failure degrades to omitting the
         # key, never raises.
         try:
-            _frag_wiki = _wiki_res(self)
+            _frag_wiki = run_wiki(self)
             frag_state: "dict[str, tuple[str, bool]] | None" = schema_fragment_state(
                 _frag_wiki.store, location=_frag_wiki.location
             )
@@ -5483,7 +3730,7 @@ class RunContext:
         try:
             from athenaeum.relevance_policy_file import policy_hash_token
 
-            _hash_wiki = _wiki_res(self)
+            _hash_wiki = run_wiki(self)
             relevance_hash: "str | None" = policy_hash_token(
                 _hash_wiki.store, location=_hash_wiki.location
             )
@@ -6277,59 +4524,6 @@ def _resolve_run_config(ctx: RunContext) -> int | None:
     return None
 
 
-def _rekey_content_records(
-    store: _storage.StorageFacade,
-    rewrites: "list[raw_screening.RawRewrite]",
-    *,
-    config: dict[str, Any] | None = None,
-    location: str | None = None,
-) -> None:
-    """Carry records keyed on a raw file's content across a screening rewrite (athenaeum#3178).
-
-    The stuck-file ledger, the bound-violation ledger and the never-ingest
-    holdout ledger each store a hash of the file's content (or, for the byte
-    bound, of its size and mtime). A rewrite changes both, which would read as a
-    new file and reset a failure count; each entry that matched the old content
-    is moved to the new one. Nothing else about an entry changes.
-    """
-    from types import SimpleNamespace
-
-    if not rewrites:
-        return
-    def _fp_hash(fingerprint: str) -> str:
-        return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-    stuck = _load_stuck_ledger(store, location)
-    quarantine = _load_quarantine_candidates(store, location=location)
-    holdouts = _load_never_ingest_holdouts(store, location)
-    changed = {"stuck": False, "quarantine": False, "holdout": False}
-    for rw in rewrites:
-        old_hash = _stuck_content_hash(SimpleNamespace(content=rw.old_text))
-        new_hash = _stuck_content_hash(SimpleNamespace(content=rw.new_text))
-        for name, ledger, hashes in (
-            ("stuck", stuck, {old_hash: new_hash}),
-            ("holdout", holdouts, {old_hash: new_hash}),
-            (
-                "quarantine",
-                quarantine,
-                {
-                    old_hash: new_hash,
-                    _fp_hash(rw.old_fingerprint): _fp_hash(rw.new_fingerprint),
-                },
-            ),
-        ):
-            entry = ledger.get(rw.ref)
-            if isinstance(entry, dict) and entry.get("hash") in hashes:
-                entry["hash"] = hashes[entry["hash"]]
-                changed[name] = True
-    if changed["stuck"]:
-        _write_stuck_ledger(store, stuck, config=config, location=location)
-    if changed["quarantine"]:
-        _write_quarantine_candidates(store, quarantine, config=config, location=location)
-    if changed["holdout"]:
-        _write_never_ingest_holdouts(store, holdouts, config=config, location=location)
-
-
 def _run_raw_screen_phase(ctx: RunContext) -> None:
     """Screen raw intake first in the run, and arm the hold (athenaeum#3178).
 
@@ -6342,7 +4536,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_knowledge_store(ctx), _raw_res(ctx))
+    raw_screening.register_raw_root(_knowledge_store(ctx), run_raw(ctx))
     raw_screening.install_raw_hold(config, _knowledge_store(ctx))
     if not _storage.rules_configured(config):
         return
@@ -6354,11 +4548,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _knowledge_store(ctx), config, raw=_raw_res(ctx)
+                _knowledge_store(ctx), config, raw=run_raw(ctx)
             )
         ctx.raw_screen = report
-        _rekey_wiki = _wiki_res(ctx)
-        _rekey_content_records(
+        _rekey_wiki = run_wiki(ctx)
+        rekey_content_records(
             _rekey_wiki.store, report.rewritten, config=ctx.config, location=_rekey_wiki.location
         )
     except Exception as exc:  # noqa: BLE001 - the run goes on; the hold keeps values out
@@ -6776,7 +4970,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             )
 
         _shape_knowledge = _knowledge_store(ctx)
-        _unclaimed_raw = _raw_res(ctx)
+        _unclaimed_raw = run_raw(ctx)
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
             _unclaimed_raw.store,
             _shape_knowledge,
@@ -6787,8 +4981,8 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             raw_folder=_raw_folder(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
-        _shape_wiki = _wiki_res(ctx)
-        _shape_raw = _raw_res(ctx)
+        _shape_wiki = run_wiki(ctx)
+        _shape_raw = run_raw(ctx)
         summary = run_shape_rule_phase(
             knowledge_store=_shape_knowledge,
             wiki_store=_shape_wiki.store,
@@ -6863,8 +5057,8 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         else open_store_scope(ctx.knowledge_root, ctx.config)
     ):
         _audit_knowledge = _knowledge_store(ctx)
-        _audit_raw = _raw_res(ctx)
-        _audit_wiki = _wiki_res(ctx)
+        _audit_raw = run_raw(ctx)
+        _audit_wiki = run_wiki(ctx)
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
@@ -6916,7 +5110,7 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
     """
     summary: dict[str, Any]
     try:
-        _retention_raw = _raw_res(ctx)
+        _retention_raw = run_raw(ctx)
     except TypeError:
         # A raw root the store seam refuses degrades like a missing raw tree: the
         # all-zero summary (athenaeum#1269), as before the store conversion.
@@ -7038,8 +5232,8 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
 
     # The proposal ledger append is gated by the open store (athenaeum#3863).
     with open_store_scope(ctx.knowledge_root, ctx.config):
-        _rule_wiki = _wiki_res(ctx)
-        _rule_raw = _raw_res(ctx)
+        _rule_wiki = run_wiki(ctx)
+        _rule_raw = run_raw(ctx)
         summary = run_rule_proposal_detection(
             store=_rule_wiki.store,
             location=_rule_wiki.location,
@@ -7132,7 +5326,7 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
 
         # The re-audit write-back is gated by the open store (athenaeum#3859).
         with open_store_scope(ctx.knowledge_root, ctx.config):
-            _drain_wiki = _wiki_res(ctx)
+            _drain_wiki = run_wiki(ctx)
             summary = run_nightly_drain(
                 _drain_wiki.store,
                 location=_drain_wiki.location,
@@ -7285,7 +5479,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             max_retries=3,
             allowed_providers=ctx.allowed_providers,
         )
-        _wres = _wiki_res(ctx)
+        _wres = run_wiki(ctx)
         summary = run_nightly_page_recompile(
             _wres.store,
             location=_wres.location,
@@ -7461,7 +5655,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
             or resolve_dimension_proposals_dry_run(ctx.config)
         )
         # The proposal ledger append is gated by the open store (athenaeum#3863).
-        proposals_wiki = _wiki_res(ctx)
+        proposals_wiki = run_wiki(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_dimension_proposal_drafting(
                 shapes,
@@ -7522,7 +5716,7 @@ def _withdraw_tier_movement_proposals(ctx: RunContext) -> None:
         )
 
         with open_store_scope(ctx.knowledge_root, ctx.config):
-            _wres = _wiki_res(ctx)
+            _wres = run_wiki(ctx)
             count = withdraw_unanswerable_tier_movement_proposals(
                 store=_wres.store, location=_wres.location, now=ctx.now
             )
@@ -7588,7 +5782,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         dry_run = bool(ctx.dry_run) or resolve_signal_mining_dry_run(ctx.config)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
         with open_store_scope(ctx.knowledge_root, ctx.config):
-            _wres = _wiki_res(ctx)
+            _wres = run_wiki(ctx)
             summary = run_tier_movement_proposal_drafting(
                 store=_wres.store,
                 location=_wres.location,
@@ -7636,7 +5830,7 @@ def _withdraw_old_auto_apply_proposals(ctx: RunContext) -> None:
         from athenaeum.auto_apply_proposals import withdraw_old_rule_proposals
         from athenaeum.store_decisions import open_store_scope
 
-        proposals_wiki = _wiki_res(ctx)
+        proposals_wiki = run_wiki(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             withdraw_old_rule_proposals(
                 proposals_wiki.store, location=proposals_wiki.location, now=ctx.now
@@ -7727,7 +5921,7 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
 
         actions = sorted(DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
-        proposals_wiki = _wiki_res(ctx)
+        proposals_wiki = run_wiki(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_auto_apply_proposal_detection(
                 actions,
@@ -7769,7 +5963,7 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
 
         question_classes = sorted(QUESTION_CLASSES)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
-        proposals_wiki = _wiki_res(ctx)
+        proposals_wiki = run_wiki(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             attribution_summary = run_attribution_threshold_proposal_detection(
                 question_classes,
@@ -8138,7 +6332,7 @@ def _run_do_not_email_copy_phase(ctx: RunContext) -> None:
     be read is named and passed over, only a refusal of the caller stops the phase, and
     what the deadline leaves is done by a later run.
     """
-    wiki_at = _wiki_res(ctx)
+    wiki_at = run_wiki(ctx)
     deadline = _held_to_pre_entity(ctx, ctx.run_deadline)
     stopped: list[bool] = []
 
@@ -8414,7 +6608,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 and time.monotonic() >= corrections_deadline
             )
 
-        _idx_wiki = _wiki_res(ctx)
+        _idx_wiki = run_wiki(ctx)
         index = functools.partial(
             load_entity_index,
             _idx_wiki.store,
@@ -8422,8 +6616,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
             location=_idx_wiki.location,
         )
         _corrections_calls_before = ctx.usage.api_calls
-        _corr_raw = _raw_res(ctx)
-        _corr_wiki = _wiki_res(ctx)
+        _corr_raw = run_raw(ctx)
+        _corr_wiki = run_wiki(ctx)
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
@@ -8553,7 +6747,7 @@ def _phase_inputs(ctx: RunContext, phase: str | None) -> str:
     digest = hashlib.sha256(base.encode("utf-8"))
     for name in (PUSH_RECORDS_FILENAME, REFERENCE_RECORDS_FILENAME):
         try:
-            found = _file_stamp(_resolve_cache_dir(ctx.cache_dir) / name)
+            found = file_stamp(_resolve_cache_dir(ctx.cache_dir) / name)
             digest.update(f"{name}:{found.size}:{found.mtime_ns}".encode("utf-8"))
         except OSError:
             digest.update(f"{name}:absent".encode("utf-8"))
@@ -8774,7 +6968,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
         # cannot narrow a closed-over attribute access to non-Optional
         # even behind an `is not None` guard at the call site.
         _run_now = ctx.now
-        _nc_wiki = _wiki_res(ctx)
+        _nc_wiki = run_wiki(ctx)
         counts = resolve_name_collisions(
             _nc_wiki.store,
             location=_nc_wiki.location,
@@ -8846,7 +7040,7 @@ def _run_name_collision_automerge_phase(ctx: RunContext) -> None:
     try:
         from athenaeum.name_collisions import resolve_name_collisions
 
-        _nc_wiki = _wiki_res(ctx)
+        _nc_wiki = run_wiki(ctx)
         counts = resolve_name_collisions(
             _nc_wiki.store,
             location=_nc_wiki.location,
@@ -8908,7 +7102,7 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     try:
         from athenaeum.name_structure import propose_qualified_name_merges
 
-        _qn_wiki = _wiki_res(ctx)
+        _qn_wiki = run_wiki(ctx)
         counts = propose_qualified_name_merges(
             _qn_wiki.store,
             config=ctx.config,
@@ -8924,41 +7118,6 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     finally:
         _stop.done()
         ctx.run_profile.append(("qualified-names", time.monotonic() - _start, _fields))
-
-
-def librarian_wiki_dedup_runtime_share(config: dict[str, object] | None = None) -> float:
-    """Resolve the wiki-dedup phase's share of ``max_runtime`` from env > config > default.
-
-    Issue athenaeum#4135. Mirrors :func:`librarian_entity_runtime_share` exactly:
-    only ``0 < share < 1`` sets a phase limit. A numeric value outside that
-    range (``0``, ``1``, negative, above 1) returns ``0.0``, meaning the pass
-    has no limit of its own and is bounded only by the run deadline. An
-    unusable value (non-numeric string, a bool such as ``yes``, ``None``) is
-    ignored and the next source applies, ending at the default.
-    """
-
-    def _coerce(value: object) -> float | None:
-        # bool is an int subclass — reject it before the numeric check.
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-            return None
-        try:
-            share = float(value)
-        except (TypeError, ValueError):
-            return None
-        return share if 0.0 < share < 1.0 else 0.0
-
-    env = os.environ.get("ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE")
-    if env is not None:
-        resolved = _coerce(env)
-        if resolved is not None:
-            return resolved
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict) and "wiki_dedup_runtime_share" in cfg:
-            resolved = _coerce(cfg.get("wiki_dedup_runtime_share"))
-            if resolved is not None:
-                return resolved
-    return DEFAULT_WIKI_DEDUP_RUNTIME_SHARE
 
 
 def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
@@ -9328,7 +7487,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _w, _l = _wiki_res(ctx)
+        _w, _l = run_wiki(ctx)
         _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
@@ -9417,7 +7576,7 @@ def _raw_target_ref_in(ctx: Any, path: Path) -> str:
     failures do.
     """
     try:
-        raw = _raw_res(ctx)
+        raw = run_raw(ctx)
     except (AttributeError, TypeError, ValueError):
         return str(path)
     return _raw_target_ref(raw.store, path, location=raw.location)
@@ -9426,7 +7585,7 @@ def _raw_target_ref_in(ctx: Any, path: Path) -> str:
 def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
     """Report each named raw the lease / hold-out passes dropped as ``held`` (athenaeum#3223).
 
-    ``_hold_out_unworkable_raw`` (stuck, backoff, never-ingest) and
+    ``hold_out_unworkable_raw`` (stuck, backoff, never-ingest) and
     ``_apply_pending_batch_leases`` drop files from ``ctx.raw_files`` before the
     window fills. A targeted run names its files, so each one dropped here is
     reported with the reason instead of vanishing.
@@ -9514,8 +7673,8 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
     from athenaeum.batch import orphaned_refs, reconcile_batch_spend
 
     try:
-        reconcile_batch_spend(_wiki_res(ctx).store, config=ctx.config)
-        ctx.orphaned_refs = orphaned_refs(_wiki_res(ctx).store)
+        reconcile_batch_spend(run_wiki(ctx).store, config=ctx.config)
+        ctx.orphaned_refs = orphaned_refs(run_wiki(ctx).store)
     except Exception:  # bookkeeping must never stop a run
         log.exception("could not reconcile the batch spend records")
 
@@ -9537,10 +7696,10 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
         fields["orphan_held"] = len(ctx.orphaned_refs)
     if ctx.request_error_waiting:
         fields["request_error_waiting"] = len(ctx.request_error_waiting)
-    ledger_wiki = _wiki_res_or_none(ctx)
+    ledger_wiki = wiki_res_or_none(ctx)
     if ledger_wiki is not None:
         stalled = stuck_ledger_mod.request_errors_needing_a_person(
-            _load_stuck_ledger(*ledger_wiki),
+            load_stuck_ledger(*ledger_wiki),
             resolve_batch_failure_report_after(ctx.config),
         )
         if stalled:
@@ -9628,7 +7787,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     from athenaeum.batch import collect_pending_batches
     from athenaeum.store_decisions import open_store_scope
 
-    _wres = _wiki_res(ctx)
+    _wres = run_wiki(ctx)
     valid_types, valid_tags, valid_access = _resolve_schema_lists(
         _wres.store, ctx.content_reader(), location=_wres.location
     )
@@ -9641,7 +7800,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     assert ctx.max_api_calls is not None
     # The collected batches' page writes and raw moves are gated by the open store
     # (athenaeum#3860).
-    _collect_wiki = _wiki_res(ctx)
+    _collect_wiki = run_wiki(ctx)
     _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
     with (
         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
@@ -9698,7 +7857,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
-    _record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -9784,7 +7943,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # run summary.
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
-        _rstore, _rloc = _raw_res(ctx)
+        _rstore, _rloc = run_raw(ctx)
         _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
         ctx.raw_files = discover_raw_files(
             _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
@@ -9835,12 +7994,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # (athenaeum#1185) file is skipped inside the per-file loop below --
         # i.e. AFTER it has already won a `max_files` slot. Hold those files
         # out of the candidate set HERE so an unworkable file cannot consume
-        # a slot a workable one needed. See `_hold_out_unworkable_raw`.
+        # a slot a workable one needed. See `hold_out_unworkable_raw`.
         # `considered` is the count BEFORE the hold-out, so a run whose whole
         # candidate set was unworkable reads `considered=N window=0
         # held_stuck=N` rather than a bare, unexplained `considered=0`.
         total_intake = len(ctx.raw_files)
-        n_stuck_held, n_backoff_held, n_never_ingest_held = _hold_out_unworkable_raw(ctx)
+        n_stuck_held, n_backoff_held, n_never_ingest_held = hold_out_unworkable_raw(ctx)
         if ctx.targeted:
             _report_held_targeted(ctx, _targeted_named)
         # Issue athenaeum#1295: bound here (empty), OUTSIDE the `if
@@ -9868,15 +8027,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
-                _w, _l = _wiki_res(ctx)
+                _w, _l = run_wiki(ctx)
                 _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                 _sweep_pending_batch_leases()
             _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
-            if not _log_only_held_files(ctx):
+            if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
             if ctx.collected_refs and not ctx.dry_run:
-                _cwiki = _wiki_res(ctx)
+                _cwiki = run_wiki(ctx)
                 if ctx.total_created or ctx.total_updated:
                     rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
                 open_history_store(ctx.config, ctx.knowledge_root).snapshot(
@@ -10017,7 +8176,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ", ".join(ctx.starved_sources),
                 )
 
-            _schema_wiki = _wiki_res(ctx)
+            _schema_wiki = run_wiki(ctx)
             valid_types, valid_tags, valid_access = _resolve_schema_lists(
                 _schema_wiki.store, ctx.content_reader(), location=_schema_wiki.location
             )
@@ -10025,7 +8184,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # athenaeum#2617: the index also covers the indexed surfaces outside
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
-            _index_wiki = _wiki_res(ctx)
+            _index_wiki = run_wiki(ctx)
             # The person registry takes its pages from this scan rather than
             # reading them all again (athenaeum#4190).
             page_records: list[tuple[Path, PageIndexRecord]] = []
@@ -10038,7 +8197,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
-            index.name_vectors = _name_vector_cache(ctx)
+            index.name_vectors = name_vector_cache(ctx)
 
             # Issue athenaeum#1183: built once per run, mirroring `index` above —
             # threaded into `process_one` -> `tier0_passthrough`/
@@ -10093,7 +8252,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # An INVALID policy file raises (fail closed): a `never`
                     # rule that cannot be read must not silently stop being
                     # enforced. Nothing is deleted when it raises.
-                    _policy_wiki = _wiki_res(ctx)
+                    _policy_wiki = run_wiki(ctx)
                     relevance_policy = load_relevance_policy(
                         _policy_wiki.store, location=_policy_wiki.location
                     )
@@ -10108,7 +8267,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # The batch run's page writes and raw moves are gated by the open
                     # store (athenaeum#3860).
-                    _batch_wiki = _wiki_res(ctx)
+                    _batch_wiki = run_wiki(ctx)
                     _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
                     _base_skipped = ctx.total_skipped
                     # athenaeum#4298: the same marks, over one index for the run
@@ -10208,7 +8367,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
                     )
-                    _record_request_errors(
+                    record_request_errors(
                         ctx,
                         outcome.request_errors,
                         [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
@@ -10225,17 +8384,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # no-progress loop — it is skipped below (so it stops
                     # consuming the entity budget every night) and surfaced as
                     # run state, rather than retried identically forever.
-                    ledger_wiki = _wiki_res_or_none(ctx)
+                    ledger_wiki = wiki_res_or_none(ctx)
                     stuck_ledger = (
-                        _load_stuck_ledger(*ledger_wiki) if ledger_wiki is not None else {}
+                        load_stuck_ledger(*ledger_wiki) if ledger_wiki is not None else {}
                     )
                     # Issue athenaeum#2363 addendum: the window-scheduling
                     # sidecar ledger (never the stuck ledger above) a
                     # never-ingest refusal records into instead of
-                    # `_record_stuck_failure` -- see the `retain_raw_by_design`
-                    # branch below and `_hold_out_unworkable_raw`.
+                    # `record_stuck_failure` -- see the `retain_raw_by_design`
+                    # branch below and `hold_out_unworkable_raw`.
                     ni_holdout_ledger = (
-                        _load_never_ingest_holdouts(*ledger_wiki) if ledger_wiki is not None else {}
+                        load_never_ingest_holdouts(*ledger_wiki) if ledger_wiki is not None else {}
                     )
                     stuck_threshold = librarian_stuck_file_threshold(ctx.config)
                     # Issue athenaeum#1185: exponential backoff BETWEEN a file's
@@ -10250,8 +8409,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # file that exceeds its per-file byte/LLM-call/wall-clock bound
                     # on ``quarantine_threshold`` consecutive runs is quarantined
                     # below: physically moved out of the discovery set.
-                    quarantine_candidates = _load_quarantine_candidates(
-                        _wiki_res(ctx).store, location=_wiki_res(ctx).location
+                    quarantine_candidates = load_quarantine_candidates(
+                        run_wiki(ctx).store, location=run_wiki(ctx).location
                     )
                     quarantine_threshold = librarian_quarantine_threshold(ctx.config)
                     # Issue athenaeum#2075: the retry schedule for LLM-call /
@@ -10303,7 +8462,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # Issue athenaeum#2644: same once-per-run policy load as the
                     # batch branch above (fail closed on an invalid file).
-                    _policy_wiki = _wiki_res(ctx)
+                    _policy_wiki = run_wiki(ctx)
                     relevance_policy = load_relevance_policy(
                         _policy_wiki.store, location=_policy_wiki.location
                     )
@@ -10339,7 +8498,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # "deferred" and "failed") for a human to fix or remove; a
                         # content edit resets its count via the hash-keyed ledger.
                         _stuck = stuck_ledger.get(raw.ref)
-                        _raw_content_hash = _stuck_content_hash(raw)
+                        _raw_content_hash = stuck_content_hash(raw)
                         if (
                             not ctx.dry_run
                             and _stuck is not None
@@ -10385,7 +8544,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             and _stuck is not None
                             and _stuck.get("hash") == _raw_content_hash
                             and int(_stuck.get("failures", 0)) < stuck_threshold
-                            and _stuck_backoff_window_open(
+                            and stuck_backoff_window_open(
                                 _stuck,
                                 base_seconds=stuck_backoff_base_seconds,
                                 now=(
@@ -10412,7 +8571,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         _qc = quarantine_candidates.get(raw.ref)
                         _attempts_used = 0
                         if _qc is not None and _qc.get("history"):
-                            if _qc.get("hash") == _quarantine_content_hash(
+                            if _qc.get("hash") == quarantine_content_hash(
                                 raw, bound="llm_calls"
                             ):
                                 _attempts_used = int(_qc.get("violations", 0))
@@ -10549,7 +8708,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # spilled a large batch earlier must not then
                                 # spend the rest of the day's allowance
                                 # synchronously as if that batch were free.
-                                store=_wiki_res(ctx).store,
+                                store=run_wiki(ctx).store,
                             )
                             if _ceiling is not None:
                                 log.error(
@@ -10613,21 +8772,21 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         answered is False and embedder_installed()
                                     )
                                     if answered:
-                                        _clear_model_waits(stuck_ledger)
+                                        clear_model_waits(stuck_ledger)
                                 # A model that stopped answering during an
                                 # earlier file is down too (athenaeum#4190).
                                 if names.failed and embedder_installed():
                                     _name_model_down = True
                                 if _name_model_down:
                                     _unchecked.add(raw.ref)
-                                    if _model_waits(stuck_ledger, raw) < _NAME_MODEL_WAITS:
+                                    if model_waits(stuck_ledger, raw) < NAME_MODEL_WAITS:
                                         raise NameModelUnavailable
                                     log.warning(
                                         "librarian: %s waited %d runs for the embedding "
                                         "model; compiling it without the duplicate-name "
                                         "comparison",
                                         raw.ref,
-                                        _NAME_MODEL_WAITS,
+                                        NAME_MODEL_WAITS,
                                     )
                                 names.stop_at(
                                     run=run_deadline,
@@ -10685,7 +8844,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             entity_heartbeat.tick(raw.ref, error=1)
                             ctx.note_outcome(raw, "failed", "bytes-over-bound")
                             if not ctx.dry_run:
-                                _handle_bound_violation(
+                                handle_bound_violation(
                                     ctx,
                                     quarantine_candidates,
                                     raw,
@@ -10749,7 +8908,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             )
                             ctx.note_outcome(raw, "failed", f"{exc.bound}-over-bound")
                             if not ctx.dry_run:
-                                _handle_bound_violation(
+                                handle_bound_violation(
                                     ctx,
                                     quarantine_candidates,
                                     raw,
@@ -10769,7 +8928,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 raw.ref,
                             )
                             entity_heartbeat.tick(raw.ref)
-                            _record_model_wait(stuck_ledger, raw)
+                            record_model_wait(stuck_ledger, raw)
                             ctx.deferred_refs.append(raw.ref)
                             ctx.name_model_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-model-unavailable")
@@ -10795,7 +8954,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if exc.unavailable and not exc.stored and not ctx.dry_run:
                                 # Nothing is kept, so the next attempt starts over:
                                 # count it, so a file that never fits surfaces.
-                                _crossed = _record_stuck_failure(
+                                _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
                                     error="NameCheckStopped",
@@ -10805,7 +8964,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     error_detail=f"cache unavailable: {exc.unavailable}",
                                 )
                                 if _crossed is not None:
-                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                    surface_newly_stuck(ctx, raw, _crossed)
                             if exc.bound == "run":
                                 _why = "deadline" if ctx.deadline_exceeded() else "entity-share"
                                 ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
@@ -10867,7 +9026,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # night; a timeout surfaces here as TransientAPIError,
                             # see provider.py) crosses the threshold.
                             if not ctx.dry_run:
-                                _crossed = _record_stuck_failure(
+                                _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
                                     error=f"TransientAPIError:{type(exc.last_error).__name__}",
@@ -10879,7 +9038,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     error_detail=stuck_ledger_mod.error_detail(exc),
                                 )
                                 if _crossed is not None:
-                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                    surface_newly_stuck(ctx, raw, _crossed)
                             continue
                         except Exception as exc:
                             if isinstance(exc, ClaudeCliNotLoggedInError):
@@ -10925,7 +9084,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if ctx.dry_run:
                                 pass
                             elif stuck_ledger_mod.is_machine_failure(exc):
-                                _crossed = _record_machine_failure(
+                                _crossed = record_machine_failure(
                                     stuck_ledger,
                                     raw,
                                     exc,
@@ -10933,7 +9092,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     now=ctx.now,
                                 )
                                 if _crossed is not None:
-                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                    surface_newly_stuck(ctx, raw, _crossed)
                                 # One page, or another disk, may be all that is closed:
                                 # stop only when the wiki folder takes no write either.
                                 _refused = _wiki_refuses_write(ctx)
@@ -10957,7 +9116,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     at=now_iso(ctx.now),
                                 )
                             else:
-                                _crossed = _record_stuck_failure(
+                                _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
                                     error=type(exc).__name__,
@@ -10969,7 +9128,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     error_detail=stuck_ledger_mod.error_detail(exc),
                                 )
                                 if _crossed is not None:
-                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                    surface_newly_stuck(ctx, raw, _crossed)
                             continue
 
                         # Issue athenaeum#898: reaching here means process_one returned
@@ -11089,7 +9248,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # never-ingest file would otherwise inevitably
                             # cross it purely by being what it is.
                             if not getattr(result, "retain_raw_by_design", False):
-                                _crossed = _record_stuck_failure(
+                                _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
                                     error=result.skipped[-1]
@@ -11100,14 +9259,14 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     now=ctx.now,
                                 )
                                 if _crossed is not None:
-                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                    surface_newly_stuck(ctx, raw, _crossed)
                             else:
                                 # Issue athenaeum#2363 addendum: a by-design
                                 # retention (never-ingest) records into the
                                 # SEPARATE window-holdout ledger instead --
                                 # never the stuck ledger, so it can never
                                 # accrue toward the threshold above. This is
-                                # what lets `_hold_out_unworkable_raw` keep it
+                                # what lets `hold_out_unworkable_raw` keep it
                                 # out of NEXT run's `max_files` window without
                                 # it ever being "stuck" (issue athenaeum#1322).
                                 stuck_ledger_mod.record_never_ingest_holdout(
@@ -11286,7 +9445,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # Issue athenaeum#2363 addendum: a never-ingest
                             # holdout entry from a PRIOR run whose content has
                             # since changed enough to no longer match (so it
-                            # fell through `_hold_out_unworkable_raw`'s hash
+                            # fell through `hold_out_unworkable_raw`'s hash
                             # check and reached this normal-processing branch)
                             # is now stale -- drop it rather than leave it to
                             # wrongly gate a future identical edit.
@@ -11298,18 +9457,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # it when empty). Durable cross-run state, committed with the
                     # run's git snapshot exactly like the deferred manifest.
                     if not ctx.dry_run:
-                        _qwiki = _wiki_res(ctx)
+                        _qwiki = run_wiki(ctx)
                         with _writes_after_machine_stop(ctx, "the over-limit list"):
-                            _write_quarantine_candidates(
+                            write_quarantine_candidates(
                                 _qwiki.store,
                                 quarantine_candidates,
                                 config=ctx.config,
                                 location=_qwiki.location,
                             )
                         if ledger_wiki is None:
-                            ledger_wiki = _wiki_res(ctx)  # raises, as the write always did
+                            ledger_wiki = run_wiki(ctx)  # raises, as the write always did
                         with _writes_after_machine_stop(ctx, "the list of failed notes"):
-                            _write_stuck_ledger(
+                            write_stuck_ledger(
                                 ledger_wiki.store,
                                 stuck_ledger,
                                 config=ctx.config,
@@ -11319,7 +9478,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # window-holdout ledger alongside, same cross-run
                         # durability contract as the stuck ledger above.
                         with _writes_after_machine_stop(ctx, "the never-ingest list"):
-                            _write_never_ingest_holdouts(
+                            write_never_ingest_holdouts(
                                 ledger_wiki.store,
                                 ni_holdout_ledger,
                                 config=ctx.config,
@@ -11390,7 +9549,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     if not ctx.targeted and _raw_folder(ctx) is None:
                         with _writes_after_machine_stop(ctx, "the list of deferred notes"):
                             manifest_path = _write_deferred_manifest(
-                                _wiki_res(ctx).store,
+                                run_wiki(ctx).store,
                                 ctx.deferred_refs,
                                 api_calls=ctx.usage.api_calls,
                                 budget=ctx.max_api_calls,
@@ -11398,7 +9557,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 failed_refs=ctx.failed_files,
                                 reason=manifest_reason,
                                 config=ctx.config,
-                                location=_wiki_res(ctx).location,
+                                location=run_wiki(ctx).location,
                             )
                     log.warning(
                         "Done (DEGRADED — %s): %d created, %d updated, "
@@ -11426,7 +9585,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _w, _l = _wiki_res(ctx)
+                        _w, _l = run_wiki(ctx)
                         _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
@@ -11445,7 +9604,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 # observe. Recording here would drop all of it. Both moved to
                 # the finalize section below so they reflect the WHOLE run.
                 if not ctx.dry_run and (ctx.total_created > 0 or ctx.total_updated > 0):
-                    _rwiki = _wiki_res(ctx)
+                    _rwiki = run_wiki(ctx)
                     with _writes_after_machine_stop(ctx, "the wiki index page"):
                         rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
 
@@ -11547,7 +9706,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # beside it carry the magnitude.
             _entity_exit_reason = "all-slots-skipped"
             if ctx.raw_files:  # held inside the loop, so not reported above
-                _log_only_held_files(ctx)
+                log_only_held_files(ctx)
         else:
             _entity_exit_reason = "completed"
         # Issue athenaeum#1135: mirror onto ``ctx`` (not just the local var / the
@@ -12136,7 +10295,7 @@ def _bridge_owner_memories(
         if _raw_folder(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = _knowledge_store(ctx)
-        _bridge_wiki = _wiki_res(ctx)
+        _bridge_wiki = run_wiki(ctx)
         return bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
@@ -12232,7 +10391,7 @@ def _write_transcript_receipts(
                 )
             )
             return
-        _receipts_res = _wiki_res(ctx)
+        _receipts_res = run_wiki(ctx)
         stats = write_receipts_for_files(
             _receipts_res.store,
             auto_memory_files,
@@ -12316,7 +10475,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # covered file is excluded from THIS run's compilation and ledgered as a
     # drop; like never-ingest it is NEVER deleted (these files belong to the
     # host tool) and is simply re-evaluated next run. Invalid policy raises.
-    _policy_wiki = _wiki_res(ctx)
+    _policy_wiki = run_wiki(ctx)
     relevance_policy = load_relevance_policy(
         _policy_wiki.store, location=_policy_wiki.location
     )
@@ -12412,7 +10571,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         # each pass reported a store it could not open: these passes never raise.
         stamp_wiki: "_storage.Resolved | None" = None
         try:
-            stamp_wiki = _wiki_res(ctx)
+            stamp_wiki = run_wiki(ctx)
         except Exception as exc:  # noqa: BLE001 - the stamp passes never raise
             if ctx.classify_client is not None and auto_memory_files:
                 for stamp_pass in ("claim_kind", "decay_bucket"):
@@ -12987,7 +11146,7 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
     try:
         from athenaeum.witness_readout import build_readout
 
-        _readout_wiki = _wiki_res(ctx)
+        _readout_wiki = run_wiki(ctx)
         summary = build_readout(_readout_wiki.store, location=_readout_wiki.location)
         class_counts = summary.incident_class_counts()
         for incident_class, count in class_counts.items():
@@ -13059,7 +11218,7 @@ def _archive_gone_merge_questions(ctx: RunContext) -> None:
         from athenaeum.gone_merges import archive_gone_merges
 
         started = time.monotonic()
-        wiki = _wiki_res(ctx)
+        wiki = run_wiki(ctx)
         archived = archive_gone_merges(
             ctx.wiki_root / "_pending_merges.md",
             raw=ctx.raw_root,
@@ -13273,7 +11432,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             _reopen = None
             if ctx.lock is not None:
-                _swept_wiki = _wiki_res(ctx)
+                _swept_wiki = run_wiki(ctx)
                 _reopen = functools.partial(
                     reopen_pairs,
                     _swept_wiki.store,
@@ -13311,7 +11470,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         from athenaeum.decision_notify import maybe_notify
 
         try:
-            _notify_res = _wiki_res(ctx)
+            _notify_res = run_wiki(ctx)
         except TypeError as exc:  # the notifier never breaks the tick (athenaeum#3919)
             log.warning("decision notify: skipped after unexpected error: %s", exc)
         else:
@@ -13378,7 +11537,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         _pf_bytes = resolve_page_flag_bytes(ctx.config)
         _threshold_chars = resolve_page_size_threshold_chars(ctx.config)
         _ceiling_chars = resolve_oversize_hard_ceiling_chars(ctx.config)
-        _page_res = _wiki_res(ctx)
+        _page_res = run_wiki(ctx)
         _page_walk = scan_page_backlog(
             _page_res.store,
             location=_page_res.location,
@@ -13429,7 +11588,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.pending_merges import revalidate_pending_merges
 
             _merges_path = ctx.wiki_root / "_pending_merges.md"
-            _reval_wiki = _wiki_res(ctx)
+            _reval_wiki = run_wiki(ctx)
             _reval = revalidate_pending_merges(
                 _merges_path,
                 store=_reval_wiki.store,
@@ -13474,7 +11633,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 # store (athenaeum#3859), scoped to this block so the sync's own commits
                 # stay gated as before.
                 with open_store_scope(ctx.knowledge_root, ctx.config):
-                    _wiki = _wiki_res(ctx)
+                    _wiki = run_wiki(ctx)
                     ensure_ledger_initialized(_wiki.store, lock=ctx.lock, location=_wiki.location)
                     _duty = note_run_night(_wiki.store, lock=ctx.lock, location=_wiki.location)
                 if _duty:
@@ -13511,7 +11670,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.config import resolve_drain_warn_days
             from athenaeum.drain_advisor import build_advisory
 
-            _advisory_raw = _raw_res(ctx)
+            _advisory_raw = run_raw(ctx)
             _advisory = build_advisory(
                 backlog=len(
                     discover_raw_files(
@@ -14979,7 +13138,7 @@ def _raw_hash_snapshot(
             if len(_parts) > 1 and _parts[0] in skip_sources:
                 continue
         try:
-            st = _file_stamp(fpath)
+            st = file_stamp(fpath)
         except OSError:
             continue
         mtime_ns, size = st.mtime_ns, st.size
@@ -15464,15 +13623,15 @@ def _split_raws_by_takeable(
                 location=wiki_at.location,
             )
         )
-        ledger = _load_stuck_ledger(wiki_at.store, wiki_at.location)
+        ledger = load_stuck_ledger(wiki_at.store, wiki_at.location)
         base = librarian_stuck_file_backoff_base_seconds(config)
         now = datetime.now(timezone.utc)
         for raw in raws:
             entry = ledger.get(raw.ref)
             if (
                 entry is not None
-                and entry.get("hash") == _stuck_content_hash(raw)
-                and _stuck_backoff_window_open(entry, base_seconds=base, now=now)
+                and entry.get("hash") == stuck_content_hash(raw)
+                and stuck_backoff_window_open(entry, base_seconds=base, now=now)
             ):
                 busy.add(raw.ref)
         held = {resolved_path(r.path) for r in raws if r.ref in busy}

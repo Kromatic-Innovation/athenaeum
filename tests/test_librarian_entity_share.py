@@ -24,12 +24,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from athenaeum.librarian import (
-    DEFAULT_ENTITY_RUNTIME_SHARE,
-    EXIT_GRACEFUL_PARTIAL,
-    librarian_entity_runtime_share,
-    run,
-)
+from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, run
+from athenaeum.run_settings import DEFAULT_ENTITY_RUNTIME_SHARE, librarian_entity_runtime_share
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,

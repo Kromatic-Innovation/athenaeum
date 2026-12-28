@@ -107,7 +107,7 @@ class TestFreshAttemptCount:
         """A release leaves no per-file attempt state: the stuck-bound counter is
         dropped when a file is parked, so the next violation is attempt 1 and a
         later quarantine of the same file carries no inherited history."""
-        from athenaeum.librarian import _record_bound_violation
+        from athenaeum.run_bookkeeping import _record_bound_violation
 
         rec = _scheduled(tmp_path, content_reader)
         assert rec["attempts"]

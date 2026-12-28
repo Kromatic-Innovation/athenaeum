@@ -195,8 +195,6 @@ intake_check,load_vocabulary,1
 intake_destination,resolve_destination,1
 layout_migrate,open_context,1
 layout_migrate,refuse_if_migration_pending,1
-librarian,_write_never_ingest_holdouts,1
-librarian,_write_stuck_ledger,1
 mcp_server,_corpus_relative_saved_reply,1
 mcp_server,_refresh_extra_root_index,1
 mcp_server,create_server,2
@@ -357,6 +355,8 @@ rules,preserve_raw_file,1
 rules,preserved_log_source_pointer,1
 rules,run_shape_rule_phase,1
 rules,write_correction_batch,1
+run_bookkeeping,write_never_ingest_holdouts,1
+run_bookkeeping,write_stuck_ledger,1
 schedule,generate_cron_line,1
 schedule,generate_launchd_plist,1
 schedule,generate_systemd_service,1

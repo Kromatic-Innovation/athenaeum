@@ -45,7 +45,6 @@ import pytest
 from athenaeum import zero_yield
 from athenaeum.config import resolve_cache_dir
 from athenaeum.librarian import (
-    DEFAULT_ZERO_YIELD_ALERT_THRESHOLD,
     DEGRADED_NO_API_KEY_PREFIX,
     EXIT_GRACEFUL_PARTIAL,
     ZERO_YIELD_ALERT_PREFIX,
@@ -53,10 +52,13 @@ from athenaeum.librarian import (
     RunContext,
     _run_finalize_phase,
     _zero_yield_tripped,
-    librarian_zero_yield_alert_threshold,
     run,
 )
 from athenaeum.models import TokenUsage
+from athenaeum.run_settings import (
+    DEFAULT_ZERO_YIELD_ALERT_THRESHOLD,
+    librarian_zero_yield_alert_threshold,
+)
 from tests.conftest import FakeLLMClient
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)

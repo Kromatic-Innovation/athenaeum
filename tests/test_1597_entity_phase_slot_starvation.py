@@ -25,8 +25,8 @@ Scope of THIS file (AC1 and AC5 are out — see the PR body):
   for AC2 — there is no AC2 behaviour change in this PR for that rule to
   apply to. It is committed anyway, clearly labelled, as a regression pin:
   the hold-out mechanism athenaeum#1322 added
-  (:func:`athenaeum.librarian._hold_out_unworkable_raw`, defined at
-  ``librarian.py:3853`` and applied at ``librarian.py:6519`` —
+  (:func:`athenaeum.run_bookkeeping.hold_out_unworkable_raw`, applied
+  in ``librarian._run_entity_tier_phase`` —
   immediately after ``total_intake = len(ctx.raw_files)`` is snapshotted,
   comment: "Hold those files out of the candidate set HERE so an
   unworkable file cannot consume a slot a workable one needed") already
@@ -135,8 +135,8 @@ def _write_scaled_stuck_ledger(
     production shape (athenaeum#1597's live ledger), scaled down. Reuses the
     same 30 ``ProviderRefusalError`` / 5 ``BadRequestError`` proportion
     as ``tests/fixtures/athenaeum_1597/stuck_files_shape.json``."""
-    from athenaeum.librarian import _stuck_content_hash
     from athenaeum.models import RawFile
+    from athenaeum.run_bookkeeping import stuck_content_hash
 
     ledger_path = root / "wiki" / STUCK_MANIFEST_NAME
     existing: dict[str, dict[str, object]] = {}
@@ -153,7 +153,7 @@ def _write_scaled_stuck_ledger(
         )
         existing[ref] = {
             "failures": failures,
-            "hash": _stuck_content_hash(raw),
+            "hash": stuck_content_hash(raw),
             "escalated": escalated,
             "last_error": error,
             "last_failed": "2026-09-02T00:00:00Z",
@@ -169,7 +169,7 @@ def _write_scaled_stuck_ledger(
 # NOT AC2 EVIDENCE. Every test below PASSES against unmodified `develop` —
 # confirmed directly before this PR was written. AC2 ("escalated files must
 # not consume the entity phase's intake-window slots") was already shipped
-# by athenaeum#1322 (`librarian.py:3853`, applied at `librarian.py:6519`).
+# by athenaeum#1322 (`run_bookkeeping.hold_out_unworkable_raw`).
 # This class is committed anyway as an explicit, labelled regression pin for
 # that already-shipped behaviour at athenaeum#1597's larger, production-like
 # stuck/workable ratio — it is not a failing-then-passing test and must not
@@ -461,8 +461,8 @@ class TestStuckBacklogWarningOnStatus:
         # hash (the fixture's own `hash` values are placeholders — a fresh
         # git checkout's file bytes won't match them), preserving every other
         # field (error, escalated, failures) unchanged.
-        from athenaeum.librarian import _stuck_content_hash
         from athenaeum.models import RawFile
+        from athenaeum.run_bookkeeping import stuck_content_hash
 
         rekeyed = {}
         for ref, entry in fixture["files"].items():
@@ -474,7 +474,7 @@ class TestStuckBacklogWarningOnStatus:
                 uuid8="aabbccdd",
                 reader=content_reader,
             )
-            rekeyed[ref] = {**entry, "hash": _stuck_content_hash(raw_obj)}
+            rekeyed[ref] = {**entry, "hash": stuck_content_hash(raw_obj)}
         (wiki / STUCK_MANIFEST_NAME).write_text(
             json.dumps({"files": rekeyed, "updated": fixture["updated"]}),
             encoding="utf-8",

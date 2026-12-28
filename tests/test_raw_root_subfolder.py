@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import drain, librarian, storage
+from athenaeum import drain, librarian, run_bookkeeping, storage
 from athenaeum.cli import main
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.corrections import find_correction_batches
@@ -73,7 +73,7 @@ def _compiled_refs(
         max_runtime=0,
         out_run_stats=stats,
     )
-    keys = set(librarian._load_stuck_ledger(held))
+    keys = set(run_bookkeeping.load_stuck_ledger(held))
     assert keys == {entry["ref"] for entry in stats["stuck_files"]}
     return seen, keys
 

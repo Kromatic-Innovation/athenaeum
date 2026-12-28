@@ -10,10 +10,10 @@ that inflates every entry-count figure an operator reads off the ledger
 relative to the CURRENT backlog, and the file grows without bound.
 
 This file pins the fix: :func:`athenaeum.stuck_ledger.reap_orphaned_entries`,
-called from :func:`athenaeum.librarian._hold_out_unworkable_raw` (the one
+called from :func:`athenaeum.run_bookkeeping.hold_out_unworkable_raw` (the one
 place that already loads the ledger unconditionally on every non-dry-run
 call — including the all-stuck case where the entity loop's OWN
-``_load_stuck_ledger`` / ``_write_stuck_ledger`` pair never runs at all,
+``load_stuck_ledger`` / ``write_stuck_ledger`` pair never runs at all,
 because ``ctx.raw_files`` empties out before reaching that branch).
 
 Scope: read-only structural cleanup of the ledger. Does NOT touch
@@ -42,8 +42,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from athenaeum.librarian import _stuck_content_hash, run
+from athenaeum.librarian import run
 from athenaeum.models import RawFile
+from athenaeum.run_bookkeeping import stuck_content_hash
 from athenaeum.storage import facade_for
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
@@ -78,7 +79,7 @@ def _ledger_entry_for(
     )
     return {
         "failures": failures,
-        "hash": _stuck_content_hash(raw),
+        "hash": stuck_content_hash(raw),
         "escalated": True,
         "last_error": error,
         "last_failed": "2026-09-02T00:00:00Z",
@@ -135,7 +136,7 @@ class TestReapOrphanedEntriesUnit:
 
 
 class TestOrphanReapedOnLibrarianRun:
-    """Integration: a real ``run()`` reaps orphans via ``_hold_out_unworkable_raw``.
+    """Integration: a real ``run()`` reaps orphans via ``hold_out_unworkable_raw``.
 
     THE failing-then-passing behavior change. Before this fix, an orphaned
     ledger entry (raw file already deleted from disk) survives every run
@@ -214,7 +215,7 @@ class TestOrphanReapedOnLibrarianRun:
         # are held out, so `ctx.raw_files` empties out and the entity loop's
         # OWN stuck-ledger load/write pair (inside the `if ctx.raw_files:
         # ... else:` split) never runs this call. The reap must still fire --
-        # it lives in `_hold_out_unworkable_raw`, which always runs.
+        # it lives in `hold_out_unworkable_raw`, which always runs.
         root = _seed(tmp_path, workable_names=["held.md"])
 
         ledger_path = root / "wiki" / STUCK_MANIFEST_NAME

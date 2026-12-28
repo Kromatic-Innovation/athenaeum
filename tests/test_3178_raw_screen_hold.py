@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import raw_screening, sensitivity, storage
+from athenaeum import raw_screening, run_bookkeeping, sensitivity, storage
 from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import (
@@ -635,7 +635,6 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
     open_test_store,
     tmp_path: Path, content_reader
 ) -> None:
-    from athenaeum import librarian
     from athenaeum.models import RawFile
 
     cfg = _cfg(tmp_path / "vault")
@@ -645,25 +644,25 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
     def _raw() -> RawFile:
         return RawFile(path=raw_path, source="src", timestamp="", uuid8="", reader=content_reader)
 
-    ledger = librarian._load_stuck_ledger(open_test_store(kb))
-    librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=5)
-    librarian._write_stuck_ledger(open_test_store(kb), ledger)
+    ledger = run_bookkeeping.load_stuck_ledger(open_test_store(kb))
+    run_bookkeeping.record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=5)
+    run_bookkeeping.write_stuck_ledger(open_test_store(kb), ledger)
     quarantine = {"src/" + raw_path.name: {
-        "hash": librarian._quarantine_content_hash(_raw(), bound="llm_calls"),
+        "hash": run_bookkeeping.quarantine_content_hash(_raw(), bound="llm_calls"),
         "violations": 1,
     }}
-    librarian._write_quarantine_candidates(open_test_store(kb), quarantine)
+    run_bookkeeping.write_quarantine_candidates(open_test_store(kb), quarantine)
 
     report = raw_screening.screen_raw_intake(open_test_store(kb), cfg)
     assert len(report.rewritten) == 1
-    librarian._rekey_content_records(open_test_store(kb), report.rewritten)
+    run_bookkeeping.rekey_content_records(open_test_store(kb), report.rewritten)
 
-    ledger = librarian._load_stuck_ledger(open_test_store(kb))
-    entry = librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=2)
+    ledger = run_bookkeeping.load_stuck_ledger(open_test_store(kb))
+    entry = run_bookkeeping.record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=2)
     assert ledger["src/" + raw_path.name]["failures"] == 2
     assert entry is not None  # crossed the threshold: it was counted as the same file
-    q = librarian._load_quarantine_candidates(open_test_store(kb))["src/" + raw_path.name]
-    assert q["hash"] == librarian._quarantine_content_hash(_raw(), bound="llm_calls")
+    q = run_bookkeeping.load_quarantine_candidates(open_test_store(kb))["src/" + raw_path.name]
+    assert q["hash"] == run_bookkeeping.quarantine_content_hash(_raw(), bound="llm_calls")
 
 
 # ---------------------------------------------------------------------------

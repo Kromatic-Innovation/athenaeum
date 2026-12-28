@@ -237,7 +237,7 @@ def resolve_intake_runtime_floor(config: dict[str, Any] | None) -> float:
 
     Reserves a MINIMUM share of ``max_runtime`` for the intake path that
     feeds C4 (auto-memory C2 cluster / C3 merge / C4 contradiction-detect /
-    resolve) — the phase :func:`athenaeum.librarian.librarian_entity_runtime_share`
+    resolve) — the phase :func:`athenaeum.run_settings.librarian_entity_runtime_share`
     (athenaeum#440) *caps* the entity phase against, but never itself
     *guarantees* anything to the phases after it. athenaeum#608 needs an
     honest per-contract LLM schema-mismatch rate and cannot compute one: the
@@ -275,7 +275,7 @@ def resolve_intake_runtime_floor(config: dict[str, Any] | None) -> float:
     malformed value rather than swallowing it silently). AC7: a floor ``>= 1.0``
     (reserving the WHOLE window or more) is REFUSED, not clamped — it falls
     through to disabled exactly like any other out-of-range value, mirroring
-    :func:`athenaeum.librarian.librarian_entity_runtime_share`'s own
+    :func:`athenaeum.run_settings.librarian_entity_runtime_share`'s own
     ``0 < share < 1`` guard. Refusing (rather than clamping to some
     less-than-1 ceiling) means a misconfigured floor can never invert the
     starvation this issue fixes by starving the ENTITY phase instead — the

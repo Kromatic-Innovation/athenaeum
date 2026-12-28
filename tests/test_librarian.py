@@ -2400,11 +2400,8 @@ class TestStoreArgument:
         self, store: object, tmp_path: Path, folder: str
     ) -> None:
         """No folder is turned into a store any more: the error names the replacement."""
-        from athenaeum.librarian import (
-            _auto_memory_hash_snapshot,
-            _load_quarantine_candidates,
-            resolve_raw_targets,
-        )
+        from athenaeum.librarian import _auto_memory_hash_snapshot, resolve_raw_targets
+        from athenaeum.run_bookkeeping import load_quarantine_candidates
         from athenaeum.wiki_index import rebuild_index
 
         path = tmp_path / folder
@@ -2416,12 +2413,13 @@ class TestStoreArgument:
         with pytest.raises(TypeError, match="takes the open store.*athenaeum#3919"):
             call()
         with pytest.raises(TypeError, match="takes the open store"):
-            _load_quarantine_candidates(tmp_path / "wiki")
+            load_quarantine_candidates(tmp_path / "wiki")
 
     def test_wiki_and_raw_of_the_store(self, tmp_path: Path, store) -> None:
-        from athenaeum.librarian import _load_quarantine_candidates, resolve_raw_targets
+        from athenaeum.librarian import resolve_raw_targets
+        from athenaeum.run_bookkeeping import load_quarantine_candidates
 
-        assert _load_quarantine_candidates(store) == {}
+        assert load_quarantine_candidates(store) == {}
         raw = tmp_path / "raw"
         (raw / "s").mkdir(parents=True)
         (raw / "s" / "x.md").write_text("x")
