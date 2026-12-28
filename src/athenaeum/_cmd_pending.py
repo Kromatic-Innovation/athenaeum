@@ -517,6 +517,7 @@ def _resolve_fold_question(
             if pq.answered_by_agent
             else "an unidentified answerer" if pq.answerer_unknown else "operator"
         )
+        asked = f"Fold question {pq.id} (athenaeum#2518): "
         try:
             write_pending_merge(
                 merges_path,
@@ -524,11 +525,7 @@ def _resolve_fold_question(
                 merge_target_name=merge_target_name,
                 display_name=display_name,
                 sources=sources,
-                rationale=(
-                    f'Fold question {pq.id} (athenaeum#2518): '
-                    f"{answerer} answered "
-                    f'"{answer_token}" via ingest-answers.'
-                ),
+                rationale=f'{asked}{answerer} answered "{answer_token}" via ingest-answers.',
                 # The canonical page's current text, verbatim — a fold's value
                 # is alias bookkeeping + source tombstoning, never a body
                 # rewrite (same default `merges propose-fold` uses with no
@@ -576,11 +573,13 @@ def _resolve_fold_question(
             if error_code == "already_resolved":
                 # athenaeum#4462: this answer decided nothing. Both pages are live, so
                 # nothing was folded either. The same rejection, given before, stands.
-                earlier = {
-                    pm.decision for pm in parse_pending_merges(merges_path) if pm.id == merge_id
-                }
+                blocks = [pm for pm in parse_pending_merges(merges_path) if pm.id == merge_id]
+                earlier = {pm.decision for pm in blocks}
                 if decision == "reject" and earlier == {"reject"}:
                     return "rejected", f"merge {merge_id} already resolved"
+                if earlier == {"reject"} and all(pm.rationale.startswith(asked) for pm in blocks):
+                    # This answer was held, and its own proposal was rejected since.
+                    return "closed", f"merge {merge_id}, queued by this answer, was rejected"
                 return "held", (
                     f"merge {merge_id} was decided before "
                     f"({', '.join(sorted(d or 'no decision' for d in earlier))}) and is not "
