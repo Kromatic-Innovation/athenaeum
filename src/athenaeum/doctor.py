@@ -80,6 +80,7 @@ import sqlite3
 import sys
 import time
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -1583,6 +1584,50 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
         status="ok",
         detail=f"raw files set aside: {listed}; names in {names_in}",
     )
+
+
+def check_held_notes(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about notes that failed too often to be tried again, and about notes the
+    machine (a full, read-only or closed disk) kept from compiling at the last try."""
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
+    from athenaeum.librarian import librarian_stuck_file_threshold
+    from athenaeum.storage import content_reader_for
+    from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
+
+    ledger = load_stuck_ledger(store)
+    if not ledger:
+        return CheckResult("held_notes", "ok", "no note is held")
+    raws = discover_raw_files(
+        store, config, reader=content_reader_for(store.directory(), config)
+    )
+    reasons = held_raw_refs(
+        store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
+    )
+    held = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
+    refused = machine_failures(ledger, raws)
+    parts, fixes = [], []
+    if held:
+        kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
+        listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+        parts.append(
+            f"{len(held)} note(s) held: they failed too many times in a row ({listed}) "
+            "and are not tried again until their text changes"
+        )
+        fixes.append(
+            "`last_error_detail` in wiki/_stuck_files.json says why; edit a note to "
+            "have it tried again"
+        )
+    if refused:
+        parts.append(
+            f"{len(refused)} note(s) not compiled because this machine refused the write "
+            f"at {refused[0]['at']} ({refused[0]['detail'] or refused[0]['error']}); "
+            "they are tried again by themselves"
+        )
+        fixes.append("free disk space, or make the knowledge folder writable")
+    if not parts:
+        return CheckResult("held_notes", "ok", "no note is held")
+    return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
 
 
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
@@ -3238,6 +3283,7 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        _refusable("held_notes", lambda: check_held_notes(store, config)),
         check_batch_request_errors(store, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),

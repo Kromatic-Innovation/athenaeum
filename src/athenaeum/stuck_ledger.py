@@ -27,6 +27,7 @@ and ``status.py`` (reader) import at top level.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -84,6 +85,40 @@ _RETIRED_VALUE_ERROR_DETAIL_PREFIX = "response_text: no text block found"
 _RETIRED_VALUE_ERROR_BEFORE = "2026-10-24"
 
 
+#: What the file system answers when the whole disk takes no write: it is full, over
+#: its quota, or read-only. The next note would fail the same way.
+_DISK_WIDE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS})
+#: No permission, or an I/O error: the machine's fault too, but perhaps of one file only.
+_ONE_FILE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EIO})
+
+#: How ``str()`` of an ``OSError`` that carries an ``errno`` starts.
+_ERRNO_DETAIL = re.compile(r"\[Errno (\d+)\]")
+_OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
+
+
+def is_machine_failure(exc: BaseException) -> bool:
+    """Whether *exc* is the file system refusing, which is no fault of the note.
+
+    Only an ``errno`` says so. A refusal of the store itself (``AccessDenied`` without
+    one) and a name that is too long are about the note, and still count.
+    """
+    return isinstance(exc, OSError) and exc.errno in _DISK_WIDE_ERRNOS | _ONE_FILE_ERRNOS
+
+
+def is_disk_wide_failure(exc: BaseException) -> bool:
+    """Whether *exc* is a machine failure that every other note would meet as well."""
+    return isinstance(exc, OSError) and exc.errno in _DISK_WIDE_ERRNOS
+
+
+def _names_machine_failure(entry: dict[str, Any]) -> bool:
+    found = _ERRNO_DETAIL.match(str(entry.get("last_error_detail") or ""))
+    return (
+        entry.get("last_error") in _OS_ERROR_NAMES
+        and found is not None
+        and int(found[1]) in _DISK_WIDE_ERRNOS | _ONE_FILE_ERRNOS
+    )
+
+
 def _is_retired_entry(entry: dict[str, Any]) -> bool:
     if entry.get("last_error") in _RETIRED_LAST_ERRORS:
         return True
@@ -93,6 +128,10 @@ def _is_retired_entry(entry: dict[str, Any]) -> bool:
     if not entry.get("counted_access_error") and names_model_access_error(
         str(entry.get("last_error", "")).removeprefix("BatchRequestError:"), str(detail or "")
     ):
+        return True
+    # An earlier version counted a full or closed disk against the note. This version
+    # never does: its own such entries are waits, so an entry without one is old.
+    if "waits" not in entry and _names_machine_failure(entry):
         return True
     return (
         entry.get("last_error") == "ValueError"
@@ -475,11 +514,58 @@ def record_model_access_failure(
     It is not a failure of the file: the count and any hold the file already has stay
     as they are, and a file without one gets none. ``athenaeum status`` reads the note.
     """
+    _note_other_cause(ledger, raw, "no_model", error=error, detail=detail, at=at)
+
+
+def record_machine_failure(
+    ledger: dict[str, dict[str, Any]], raw: Any, *, error: str, detail: str | None, at: str
+) -> None:
+    """Note that *raw* was not compiled because the disk took no write.
+
+    Like :func:`record_model_access_failure`: nothing is counted and nothing is held.
+    ``athenaeum status`` and ``athenaeum doctor`` read the note.
+    """
+    _note_other_cause(ledger, raw, "machine", error=error, detail=detail, at=at)
+
+
+def machine_failures(
+    ledger: dict[str, dict[str, Any]], raw_files: list[Any]
+) -> list[dict[str, Any]]:
+    """``{"at", "error", "detail"}`` per note in *raw_files* that the machine, not the
+    note, kept from compiling at the last try; the newest first."""
+    pending = {raw.ref for raw in raw_files}
+    found = []
+    for ref, entry in ledger.items():
+        if ref not in pending:
+            continue
+        note = entry.get("machine")
+        if isinstance(note, dict) and isinstance(note.get("at"), str):
+            found.append(note)
+        elif "waits" in entry and _names_machine_failure(entry):
+            found.append(
+                {
+                    "at": str(entry.get("last_failed", "")),
+                    "error": entry.get("last_error"),
+                    "detail": entry.get("last_error_detail"),
+                }
+            )
+    return sorted(found, key=lambda note: note["at"], reverse=True)
+
+
+def _note_other_cause(
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+    key: str,
+    *,
+    error: str,
+    detail: str | None,
+    at: str,
+) -> None:
     content_hash = stuck_content_hash(raw)
     entry = ledger.get(raw.ref)
     if not isinstance(entry, dict) or entry.get("hash") != content_hash:
         entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
-    entry["no_model"] = {"at": at, "error": error, "detail": detail}
+    entry[key] = {"at": at, "error": error, "detail": detail}
 
 
 def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:
@@ -489,9 +575,10 @@ def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:
         found.append(
             (entry["last_failed"], entry.get("last_error"), entry.get("last_error_detail"))
         )
-    note = entry.get("no_model")
-    if isinstance(note, dict) and isinstance(note.get("at"), str):
-        found.append((note["at"], note.get("error"), note.get("detail")))
+    for key in ("no_model", "machine"):
+        note = entry.get(key)
+        if isinstance(note, dict) and isinstance(note.get("at"), str):
+            found.append((note["at"], note.get("error"), note.get("detail")))
     return max(found, key=lambda row: row[0], default=None)
 
 
