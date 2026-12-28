@@ -681,6 +681,7 @@ def propose_qualified_name_merges(
     ``queued`` is 0 on a dry run, and
     ``splits == queued + unfoldable + ruled_out`` on a real one.
     """
+    from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.name_collisions import union_page_text
     from athenaeum.pending_merges import write_pending_merge
 
@@ -769,6 +770,7 @@ def propose_qualified_name_merges(
         get_t1_census().record_unscreened(T1_UNSCREENED_NAME_STRUCTURE)
         written = write_pending_merge(
             merges_path,
+            audit=audit_on_touch,
             merge_target_name=split.bare_path.stem,
             display_name=split.bare_name,
             sources=split.sources,

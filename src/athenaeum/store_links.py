@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -358,6 +358,34 @@ def _vault_link_violations(
                 )
             )
     return found
+
+
+def link_index_for(
+    store: storage.StorageFacade,
+    locator: PageLocator,
+    page_paths: Iterable[Path],
+    *,
+    location: str | None = None,
+) -> EntityIndex | None:
+    """The index :func:`admit_page_write` would build for a write to one of *page_paths*.
+
+    Building it reads the whole wiki, so a run that writes many pages builds it once and
+    passes it as ``index``. *locator* is the one of the wiki at *location*
+    (:func:`~athenaeum.store_boundary.locator_for`). ``None``, and no page is read, when
+    every one of the pages is on a rank-0 surface, where the guard needs no index.
+    """
+    if not locator.surfaces:
+        return None
+    knowledge_root = locator.wiki_root.parent
+    cfg = load_config(knowledge_root)
+    if all(surface_visibility(surface_name_of(locator, p), cfg) <= 0 for p in page_paths):
+        return None
+    return load_entity_index(
+        store,
+        resolve_locator_surfaces(knowledge_root, cfg),
+        reader=content_reader_for(knowledge_root, cfg),
+        location=location,
+    )
 
 
 def admit_page_write(

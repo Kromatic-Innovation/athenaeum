@@ -1100,9 +1100,9 @@ class TestRewriteReferences:
         report = merge_duplicate_persons([pair], apply=False, store=_wiki_store(wiki_root))
         assert report.dry_run is True
         assert report.merged == 1
-        # Dry-run leaves absorbed file in place, so the sweep sees its
-        # self-reference too: siblings C + D + the absorbed wiki = 3.
-        assert report.references_rewritten == 3
+        # The absorbed page is still on disk, but a real run would have deleted it:
+        # siblings C + D, as test_apply_rewrites_body_and_frontmatter counts.
+        assert report.references_rewritten == 2
         # Files unchanged.
         assert sibling_c.read_text() == before_c
         assert sibling_d.read_text() == before_d

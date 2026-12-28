@@ -550,32 +550,24 @@ def rebuild_recall_index(
     the same ``args`` shape (see ``add_decay_subparser`` / ``add_retire_subparser``,
     which both add those two flags). A rebuild failure is reported but
     never fails the caller's mutating command (the git commit already
-    landed).
+    landed). Which indexes that covers is
+    :func:`athenaeum.search.refresh_search_indexes`'s to say (athenaeum#4418).
     """
     from athenaeum.config import resolve_search_backend
-    from athenaeum.search import build_fts5_index, build_vector_index
+    from athenaeum.search import refresh_search_indexes
 
-    knowledge_dir = store.directory()
     # Issue athenaeum#2458: ONE resolution rule for `search_backend` —
     # `resolve_search_backend` (yaml > shipped default), never an inline
     # `.get(..., "fts5")` whose fallback fired on any config dict that did
     # not come from `load_config`. An explicit `--backend` still wins.
     backend = getattr(args, "backend", None) or resolve_search_backend(cfg)
     cache_dir = local.probe(resolve_cache_dir(getattr(args, "cache_dir", None))).resolved
-    from athenaeum.storage import resolve_indexed_surfaces
-
-    indexed_roots = resolve_indexed_surfaces(knowledge_dir, cfg)
     local.ensure_cache_root(cache_dir)
     try:
-        if backend == "vector":
-            count = build_vector_index(
-                store, cache_dir, indexed_roots=indexed_roots, config=cfg
-            )
-        else:
-            count = build_fts5_index(
-                store, cache_dir, indexed_roots=indexed_roots, config=cfg
-            )
-        print(f"  recall index rebuilt ({backend}): {count} page(s).")
+        built = refresh_search_indexes(store, cache_dir, backend=backend, config=cfg)
+        if built.vector_unavailable is not None:
+            backend = built.backend
+        print(f"  recall index rebuilt ({backend}): {built.pages} page(s).")
     except Exception as exc:  # noqa: BLE001 - rebuild failure must not fail the caller
         print(
             f"  WARN recall index rebuild failed ({type(exc).__name__}): {exc}",
@@ -608,15 +600,21 @@ def refresh_index_after_run(
     store's own wiki.
     """
     from athenaeum.librarian import reindex
-    from athenaeum.search import reindex_would_change
+    from athenaeum.search import refresh_exact_name_index, reindex_would_change
     from athenaeum.storage import load_config, location_of
 
     try:
         config = load_config(store.directory())
         location = None if wiki is None else location_of(store, wiki, "wiki")
-        if not reindex_would_change(
+        pending = reindex_would_change(
             store, wiki_location=location, cache_dir=cache_dir, config=config, backend=None
-        ):
+        )
+        if not pending:
+            return
+        if getattr(pending, "only_fts5", False):
+            refresh_exact_name_index(
+                store, resolve_cache_dir(cache_dir), config=config, wiki_location=location
+            )
             return
         reindex(
             store,

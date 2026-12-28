@@ -911,6 +911,7 @@ class Rebuild:
         self.runner = runner
         self.log_text = local.text("rebuild_log", cache_dir=cache_dir)
         self.ingest_degraded = False
+        self.compile_off = False
 
     # -- logging ------------------------------------------------------------
 
@@ -1035,6 +1036,8 @@ class Rebuild:
         if self.force:
             self.log("force flag set — bypassing change-gate")
             return True
+        from athenaeum.search import fts5_behind_vector
+
         stamp = _cache_path("rebuild_stamp", self.cache_dir)
         last = _mtime(stamp)
         corpus = self.corpus_newest()
@@ -1044,6 +1047,8 @@ class Rebuild:
             self.log("no prior successful-build stamp — building")
         elif backend == "vector" and _refresh_failed(self.cache_dir):
             self.log("the last vector index refresh failed — rebuilding")
+        elif backend == "vector" and (behind := fts5_behind_vector(self.cache_dir)):
+            self.log(f"{behind} — rebuilding")
         elif corpus <= last:
             self.log(
                 f"no corpus change since last build (corpus={corpus} <= build={last}), skipping"
@@ -1068,6 +1073,7 @@ class Rebuild:
         rc, out = self.run(args, self.timeout)
         self.raw_log(out)
         if rc == 0:
+            self.compile_off = re.search(r'"reason":\s*"disabled"', out) is not None
             return re.search(r'"reindexed":\s*true', out) is not None
         if rc == EXIT_GRACEFUL_PARTIAL:
             self.raw_log(
@@ -1089,48 +1095,20 @@ class Rebuild:
             raise RebuildAborted(f"reindex fallback failed (rc={rc})")
         return True
 
-    def retry_vector_refresh(self) -> bool:
+    def retry_vector_refresh(self) -> None:
         """Reindex to settle a failed refresh ``session-end`` saw no reason to
         redo (an edit since reverted leaves nothing to reindex)."""
         rc, out = self.run(["reindex", *self.common()], self.timeout)
         self.raw_log(out)
         if rc != 0:
             raise RebuildAborted(f"vector refresh retry failed (rc={rc})")
-        return True
 
-    def fts5_secondary(self, did_reindex: bool) -> None:
-        """Refresh the FTS5 index the vector backend's hybrid recall also reads.
-
-        Gated on its own stamp against the corpus, never on whether the ingest
-        reported a reindex.
-        """
-        stamp = _cache_path("fts5_secondary_stamp", self.cache_dir)
-        corpus = self.corpus_newest()
-        last = _mtime(stamp)
-        reason = ""
-        if self.force:
-            reason = "force flag set"
-        elif not local.probe(_cache_path("wiki_index", self.cache_dir)).exists:
-            reason = "no existing fts5 index"
-        elif last == 0:
-            reason = "no fts5-secondary stamp"
-        elif corpus > last:
-            reason = f"corpus newer than fts5 secondary (corpus={corpus} > fts5={last})"
-        if not reason:
-            self.raw_log(
-                f"[{_utc()}] rebuild: fts5 secondary current (corpus={corpus} <= fts5={last}) — "
-                f"skipping (session-end did_reindex={str(did_reindex).lower()})"
-            )
-            return
-        self.raw_log(
-            f"[{_utc()}] rebuild: rebuilding fts5 secondary — {reason} "
-            f"(session-end did_reindex={str(did_reindex).lower()}, not consulted)"
-        )
+    def refresh_fts5_while_compile_is_off(self) -> None:
+        """``session-end`` did nothing: keep at least names and words current."""
         rc, out = self.run(["reindex", "--backend", "fts5", *self.common()], self.timeout)
         self.raw_log(out)
         if rc != 0:
-            raise RebuildAborted(f"fts5 secondary failed (rc={rc})")
-        local.text("fts5_secondary_stamp", cache_dir=self.cache_dir).write(f"{_utc()}\n")
+            raise RebuildAborted(f"fts5 refresh failed (rc={rc})")
 
     def execute(self) -> int:
         """The whole run. 0 for a clean run or a skip, 1 when the rebuild aborted."""
@@ -1155,9 +1133,9 @@ class Rebuild:
             started = time.monotonic()
             did_reindex = self.ingest()
             if backend == "vector" and not did_reindex and _refresh_failed(self.cache_dir):
-                did_reindex = self.retry_vector_refresh()
-            if backend == "vector":
-                self.fts5_secondary(did_reindex)
+                self.retry_vector_refresh()
+            if backend == "vector" and self.compile_off:
+                self.refresh_fts5_while_compile_is_off()
             self.raw_log(f"[{_utc()}] rebuild: done duration={int(time.monotonic() - started)}s")
         except RebuildAborted as exc:
             self.log(f"aborted: {exc} — stamp NOT advanced, next trigger retries")

@@ -282,6 +282,7 @@ def _resolve_fold_question(
     """
     from athenaeum.answer_ingest import parse_correction_answer
     from athenaeum.answers import answer_body
+    from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.comparator_answers import moot_reason
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
@@ -495,6 +496,7 @@ def _resolve_fold_question(
         try:
             write_pending_merge(
                 merges_path,
+                audit=audit_on_touch,
                 merge_target_name=merge_target_name,
                 display_name=display_name,
                 sources=sources,
