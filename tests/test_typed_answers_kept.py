@@ -89,7 +89,7 @@ def test_an_answer_under_the_checkbox_is_applied_whole(
     assert [q.entity for q in parse_pending_questions_text(queue)] == ["zeta"]
     assert split_question_blocks(queue) == [ZETA]
     for kept in answer.splitlines():
-        assert kept in note.splitlines() or f"> {kept}" in note.splitlines()
+        assert kept in [line.removeprefix("> ") for line in note.splitlines()]
         assert kept in archive.splitlines()
     assert archive.count(FIELDS) == 1
 
