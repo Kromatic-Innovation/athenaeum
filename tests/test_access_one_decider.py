@@ -118,7 +118,7 @@ LABEL_LINE = re.compile(r"""\A\s*["']?athenaeum_source["']?\s*:""")
 #: (``history``, ``sync``, ``repository``, ``content_reader``, ``directory`` -- each call on
 #: the handle passes the authorizer), a path or flag, or a registry. ``migrate_legacy_ledger``
 #: does its one move through a directory view of an open store, so the view passes the
-#: authorizer; it answers with nothing (athenaeum#3353).
+#: authorizer (a denied caller moves nothing: ``tests/storage/test_authorization_point.py``).
 FACADE_NON_CONTENT_METHODS = frozenset(
     {
         "capabilities",

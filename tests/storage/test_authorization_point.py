@@ -412,6 +412,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "requeue_journal",
         # Asks the authorizer whether the caller may read a location; returns the reason.
         "read_refusal",
+        # Moves one file through a directory view, which asks the authorizer (below).
+        "migrate_legacy_ledger",
     }
     store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
     public = {n for n in dir(store) if not n.startswith("_")}
@@ -457,6 +459,13 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     assert store.list("pages") == []
     assert store.recall("q") == []
     assert store.read_refusal() is not None and store.read_refusal("vault") is not None
+    # Refused, it moves nothing: the ledger stays where it was (athenaeum#3353).
+    leftover = store.directory("wiki") / "batch_reservations.jsonl"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_text("{}\n", encoding="utf-8")
+    moved = tmp_path / "cache" / leftover.name
+    _as_named(lambda: store.migrate_legacy_ledger(leftover.name, moved))
+    assert leftover.read_text(encoding="utf-8") == "{}\n" and not moved.exists()
     assert calls == []
     # an unknown name is not forwarded to the legacy store
     with pytest.raises(AttributeError):

@@ -125,11 +125,10 @@ def migrate_legacy_ledger(
     # root cannot share it with an open store (a machine-local ledger may not
     # live inside a store location). There the steps run as they always did.
     knowledge_root = os.path.abspath(legacy_path.parent.parent)
-    if current_caller() is not None and not os.path.abspath(new_path).startswith(
-        knowledge_root + os.sep
-    ):
+    if current_caller() is not None:
         try:
-            open_store(knowledge_root)
+            if not local.is_within(new_path, knowledge_root):
+                open_store(knowledge_root)
         except (OSError, BackendError, local.LocalRefusal, ValueError) as exc:
             log.warning(
                 "could not open the store for the legacy ledger %s (%s: %s) — "
