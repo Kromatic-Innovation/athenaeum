@@ -22,9 +22,9 @@ import pytest
 from athenaeum import cli, spend, storage, triage_measure, triage_researcher
 from athenaeum.answers import parse_pending_questions_text
 from athenaeum.calibration import record_audit_review, sample_triage_decision
-from athenaeum.config import resolve_dimensions
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.dimensions import resolve_dimensions
 from athenaeum.pending_merges import parse_pending_merges_text
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config

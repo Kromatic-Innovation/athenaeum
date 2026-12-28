@@ -33,8 +33,8 @@ from athenaeum import spend, storage
 from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
-    resolve_dimensions,
 )
+from athenaeum.dimensions import resolve_dimensions
 from athenaeum.killswitch import DisabledError
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import TokenUsage, cache_usage_counts, model_has_price
