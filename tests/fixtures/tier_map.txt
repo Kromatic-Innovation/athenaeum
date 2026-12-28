@@ -90,6 +90,7 @@ _cmd_viewer 8 surfaces
 _cmd_writers 8 surfaces
 _lint 0 foundation
 _retry 3 provider
+_rights_port 0 foundation
 _yesno_worker 3 provider
 access 3 access
 access.acts 3 access
@@ -414,7 +415,6 @@ storage.place 3 storage
 storage.placement 3 storage
 storage.raw_hold 3 storage
 storage.registry 3 storage
-storage.rights_slot 3 storage
 storage.routing 3 storage
 storage.runlock 3 storage
 storage.scan 3 storage

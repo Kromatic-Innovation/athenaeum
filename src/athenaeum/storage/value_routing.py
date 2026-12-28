@@ -33,9 +33,8 @@ corpus, or any failure writing a record. Its message carries non-secret metadata
 only (ref, class, span, exception type). A discarded class (``to: []``) writes no
 record; its value is replaced by the fixed discard marker.
 
-Layering: the storage seam. It resolves :mod:`athenaeum.sensitivity` by name at call
-time (that module imports the storage package), and it must not import
-:mod:`athenaeum.sensitivity_routing`.
+Layering: the storage seam. It must not import :mod:`athenaeum.sensitivity_routing`,
+which imports this package.
 """
 
 from __future__ import annotations

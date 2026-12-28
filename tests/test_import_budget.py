@@ -58,8 +58,9 @@ _HEAVY_ATHENAEUM = frozenset(
     }
 )
 FORBIDDEN_HEAVY_IMPORTS: dict[str, frozenset[str]] = {
-    # The lazy root imports nothing at all: every public name resolves through
-    # PEP 562 `__getattr__` on first access.
+    # The lazy root imports one leaf that imports nothing of the package
+    # (athenaeum#3352): every public name resolves through PEP 562 `__getattr__`
+    # on first access.
     "athenaeum": _HEAVY_ATHENAEUM | {"athenaeum.config", "athenaeum.search"},
     "athenaeum.search": _HEAVY_ATHENAEUM,
     "athenaeum.push_metrics": _HEAVY_ATHENAEUM,
@@ -307,7 +308,9 @@ class TestPublicApiSurvivesLazyReExport:
             env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
         )
         assert proc.returncode == 0, proc.stderr
-        assert json.loads(proc.stdout) == ["athenaeum"]
+        # The root installs the store-rights provider in this leaf, which imports
+        # nothing of the package (athenaeum#3352).
+        assert json.loads(proc.stdout) == ["athenaeum", "athenaeum._rights_port"]
 
     def test_repeated_access_is_cached_not_reimported(self) -> None:
         """First access caches into globals(); the second must be a plain lookup."""

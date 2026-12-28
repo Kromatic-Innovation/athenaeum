@@ -93,6 +93,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from athenaeum._rights_port import install_store_rights
+
 # Issue athenaeum#1899 -- the one piece of behaviour this file carries, because
 # it only works if it runs before anything imports onnxruntime, and every
 # athenaeum submodule import executes this package root first. onnxruntime's
@@ -107,12 +109,16 @@ del os  # keep `dir(athenaeum)` to the advertised surface
 
 
 def _store_rights_provider() -> Any:
-    # The composition of storage and access: :mod:`athenaeum.storage.rights_slot`
-    # adopts this, because storage must not import the access seam. It imports
-    # nothing until called, so `import athenaeum` stays free.
+    # Storage asks for the declared rights of a store but must not import the access
+    # seam, so the root joins the two through :mod:`athenaeum._rights_port`. Nothing is
+    # imported until a check asks.
     from athenaeum import store_rights
 
     return store_rights
+
+
+install_store_rights(_store_rights_provider)
+del install_store_rights  # keep `dir(athenaeum)` to the advertised surface
 
 if TYPE_CHECKING:
     # Re-stated for type checkers and IDEs only: these names resolve at runtime

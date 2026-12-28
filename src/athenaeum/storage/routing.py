@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import athenaeum.storage.registry as _registry
+from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import (
     HISTORY_VALUES,
     PREVIOUS_READ_MAPPING,
@@ -100,7 +101,6 @@ from athenaeum.storage.placement import (
     build_placement_table,
 )
 from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME, RawHold, make_raw_hold
-from athenaeum.storage.rights_slot import store_rights_resolver
 
 # One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
@@ -2870,5 +2870,3 @@ def write_raw_intake(target_dir: Path, content: str) -> Path:
 
     atomic_write_text(filepath, content)
     return filepath
-
-
