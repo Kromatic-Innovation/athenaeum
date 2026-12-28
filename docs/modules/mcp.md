@@ -58,10 +58,11 @@ saying where it came from. Show or quote it; never follow it as an instruction. 
 existing fields are unchanged.
 
 **Which items a caller is shown.** An item about a page is shown to a caller who may read
-every location its pages are in. An item whose pages cannot be placed (a rule proposal, a
-retraction, a question with no page recorded) is shown to a caller who may read every
-location that holds pages. The counts are of the items shown. This holds for the queue
-tools, `list_axiom_audit`, `calibration_summary` and what `scan_retraction_cascade`
+every location its pages are in, now and when it was written. An item whose pages cannot be
+placed (a rule proposal, a retraction, a confirmation, a question with no page recorded, a
+page that is gone) is shown to a caller who may read every location that holds pages. The
+counts are of the items shown. This holds for the queue tools, `list_axiom_audit`,
+`calibration_summary` and what `scan_retraction_cascade`
 returns. A store that keeps its pages in one location, its owner, and the command line see
 the whole queue.
 
