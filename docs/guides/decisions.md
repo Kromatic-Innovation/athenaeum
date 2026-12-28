@@ -11,7 +11,7 @@ human decision queue. This guide is about clearing that queue.
 ```bash
 athenaeum decisions count            # "7 decisions pending (3 questions, 4 merges; oldest 30d)"
 #   with more: "1 decision pending (0 questions, 1 merge); 2 more cannot be answered yet; oldest pending 30d"
-athenaeum decisions list --json      # both queues, each tagged type, oldest first; held answers last
+athenaeum decisions list --json      # the whole queue, each tagged type, oldest first; held answers last
 athenaeum decisions next             # the single oldest decision
 ```
 
@@ -90,9 +90,10 @@ per-user file: a `decisions.notify` block in a knowledge directory's `athenaeum.
 is refused with a warning and never run, because a shared knowledge directory must
 not be able to run commands on your machine.
 
-`athenaeum decisions` unifies the two human-decision queues Athenaeum
-accumulates — **questions** (contradiction detector) and **merges**
-(resolver merge proposals) — so there's one place to look instead of two.
+`athenaeum decisions` unifies the human-decision queues Athenaeum
+accumulates, so there's one place to look. The two largest are **questions**
+(contradiction detector) and **merges** (resolver merge proposals); the others,
+such as `coordinate`, `audit` and `confirmation` items, are listed with them.
 Each merge item is rendered as an answerable question: the source pages
 are named by their frontmatter `name:` (not the uuid-slug) with a
 one-line gist each, because cosine topic-similarity alone doesn't tell you
@@ -111,20 +112,35 @@ two legacy sidecar files, with every id and disposition carried over unchanged �
 useful for anything that wants to read the whole queue in one shape without
 re-deriving it from two different file formats.
 
-## Recommendations from the triage lane
+## Letting the triage lane work through the queue
 
-`athenaeum triage run` walks the queue once. Besides answering an item or
-leaving it to you, a researcher plugged into it may **recommend** an answer to a
-`merge`, `question` or `coordinate` item: a value, a confidence band (`high`,
-`medium` or `low`), a rationale and quotes from the pages it read. The default
-researcher recommends nothing; the page reader below does.
+`athenaeum triage run` walks the queue once and looks at the items that need judgement.
+Items that need your authority are always left to you. Two researchers can look at an item:
 
-The lane submits no answer for a fold question (a `question` with conflict type
-`duplicate`); it can only recommend on it. It submits none for a `merge` item either,
-unless you list `merge` in `triage.auto_settle`, and then only the
+- **The default researcher** makes no model call. It answers a `coordinate` item whose
+  pages already carry every value that is asked for, by repeating those values, and leaves
+  everything else.
+- **The page reader** is off by default. It reads the pages an item names with a model and
+  **recommends** an answer to a `merge`, `question` or `coordinate` item. You still decide,
+  unless you let it settle two narrow kinds of item.
+
+| Question | Where |
+|---|---|
+| How do I turn it on? | [Turning on the page reader](#turning-on-the-page-reader) |
+| What does it cost? | [What the page reader costs](#what-the-page-reader-costs) |
+| What may it answer alone? | [Letting triage settle an item without you](#letting-triage-settle-an-item-without-you): nothing by default |
+| How is agreement with me measured? | [Measuring how often the page reader agrees with you](#measuring-how-often-the-page-reader-agrees-with-you) |
+| How do I reverse an answer? | [Taking back an answer that triage gave](#taking-back-an-answer-that-triage-gave) |
+
+An answer that triage gives reaches the pages at the next `athenaeum ingest-answers`. A
+`coordinate` answer re-runs the comparator there. Triage never answers a `question` item or
+an `audit` item, and answers a `merge` item only with the
 [approval of a small merge](#approving-small-merges-without-you).
-That is the whole guarantee: a `coordinate` answer it does submit re-runs the
-comparator, and a widen answer can complete a fold you had already approved.
+
+### What a recommendation holds
+
+A recommendation is a value, a confidence band (`high`, `medium` or `low`), a rationale
+and quotes from the pages it rests on.
 
 - `decisions list` and `decisions review` show a recommendation, and the digest
   offers items with none, or a `low` one, first. A `--with-proposal` view of a
@@ -156,8 +172,7 @@ with these empty.
 
 ### Turning on the page reader
 
-The page reader reads the pages an item names with a model and recommends an
-answer. It is off by default.
+Set the researcher in `athenaeum.yaml`:
 
 ```yaml
 triage:
@@ -177,53 +192,27 @@ review, or an `audit` item. An item with a page that is gone, retired, marked as
 personal data or otherwise unusable is declined without a model call. The page
 text is sent to the provider as fenced data.
 
-**What it costs.** Up to one model call per item. The model is the `triage` knob
-(`models.triage` or `ATHENAEUM_TRIAGE_MODEL`); it defaults to the writer's
-model. The two limits above are checked before each call, so a run can pass the
-dollar limit by the cost of one call. The usual per-run and per-day
-[spend limits](../reference/configuration.md) apply too. With `claude-cli`,
-which bills nothing, the dollar limit counts what the same tokens would cost at
-API prices. Each run that calls a model writes one spend-ledger row with run
-type `triage`. A model with no price, or no usable client, means the run says so
-and uses the default researcher.
-
 **What the report says.** Items read, recommended, declined, failed, resolved
 and not reached, and the cost. An item not reached because of a limit stores
 nothing and is read by the next run. A failed call, an empty reply or a reply
 that is not valid counts as a failure for that item, stores nothing and is tried
 again next run.
 
-**What it will not do.** The page reader submits no answer unless you turn on
-[settling without you](#letting-triage-settle-an-item-without-you); the default
-researcher still answers the `coordinate` items it can, as before. It runs only
-when you run `athenaeum triage run`, not from the nightly run. A change of
-model or prompt makes its stored results stale.
+**When it runs.** Only when you run `athenaeum triage run`, not from the nightly
+run. A change of model or prompt makes its stored results stale.
 
-### Reviewing a sampled triage answer
+### What the page reader costs
 
-A share of the answers the lane submits comes back to you as an `audit` item
-(`librarian.audit_sample_rate_agent_triage`). Answer it with one of two words:
-`confirm` if the answer was right, `overturn` if it was wrong. Case and
-surrounding space are ignored; any other text is refused with
-`invalid_audit_verdict` and the item stays open.
-
-```bash
-athenaeum decisions answer --id <id> --type audit --answer '{"verdict": "confirm"}'
-athenaeum calibration review --id <id> --verdict overturn
-```
-
-`decisions review` offers the same two choices. An agent's answer is stored as a
-recommendation, not a review. An overturn is counted but does not undo the
-applied answer, so correct the pages by hand. The item names the pages the
-answer was about that are still on disk.
-
-`athenaeum triage report` shows sampled, reviewed and overturned in total and
-for each kind of item; a sample with no recorded kind counts as `unknown`. Two
-overturns in a quarter are flagged there, and stop triage from
-[settling anything without you](#letting-triage-settle-an-item-without-you).
-
-Audit items from other sources are answered differently: there, only the item's
-own verdict confirms.
+Up to one model call per item. The model is the `triage` knob
+(`models.triage` or `ATHENAEUM_TRIAGE_MODEL`). It defaults to `claude-sonnet-5`
+and does not follow `models.write`. The limits `triage.max_items_per_run` and
+`triage.max_usd_per_run` are checked before each call, so a run can pass the
+dollar limit by the cost of one call. The usual per-run and per-day
+[spend limits](../reference/configuration.md) apply too. With `claude-cli`,
+which bills nothing, the dollar limit counts what the same tokens would cost at
+API prices. Each run that calls a model writes one spend-ledger row with run
+type `triage`. A model with no price, or no usable client, means the run says so
+and uses the default researcher.
 
 ### Measuring how often the page reader agrees with you
 
@@ -411,31 +400,9 @@ and cannot lower it. Confirm an answer that was not sampled with:
 athenaeum triage confirm-settled <answer id>
 ```
 
-It shows what the answer says and needs a terminal. It does not lift an overturn: take
-such an answer back, as described below.
+It shows what the answer says and needs a terminal. It does not lift an overturn:
+[take such an answer back](#taking-back-an-answer-that-triage-gave) instead.
 Settled answers never count as your own answers in the agreement figures.
-
-**Taking an answer back.** This is for a `coordinate` answer;
-[a merge](#approving-small-merges-without-you) is unfolded instead.
-
-```bash
-athenaeum decisions challenge-coordinate <item id>
-```
-
-Run it on the machine that applied the answer: the record of what was written can
-be read only there. It is done when the command ends with exit code 0: nothing of the
-answer is left, and its pages may be folded automatically again. If anything is left,
-for example a field somebody has changed since, the command names it, ends with exit
-code 1, and the pages stay protected; run it again once that is settled. If a page of
-the answer was folded, the page that was kept counts instead: the command names each
-value of the answer it still has, also where the fold kept one as an alias. Once you
-have removed or replaced those, run it again and the page is free. A kept page that is
-not found keeps the hold. Before the answer is applied, the command cancels it.
-
-A challenge puts back every field and the text of a page, not the bytes of its
-frontmatter: comments, quotes and the layout may differ, as after any change
-athenaeum makes to a page. The answer you take back counts as a disagreement in the
-agreement figures. Triage leaves the question about that pair to you from then on.
 
 #### Approving small merges without you
 
@@ -467,7 +434,70 @@ applied. If one was edited in between, the merge stays open for you. Until you a
 its pages are held from automatic folds. Your own answer to the merge goes first and
 frees them.
 
-To undo such a merge, unfold each page that was folded away:
+To undo such a merge, see
+[Taking back an answer that triage gave](#taking-back-an-answer-that-triage-gave).
+To stop approving merges, take `merge` out of `triage.auto_settle`; approvals that wait
+are then not applied.
+
+An approval by any agent, or by an answerer whose kind is not known, is recorded as not
+given by a person (`auto_applied` in `athenaeum decisions provenance`). A fold that only a
+person may widen, for example of two pages with different subjects, is refused to it and
+stays in the queue for you.
+
+### Reviewing a sampled triage answer
+
+A share of the answers the lane submits comes back to you as an `audit` item
+(`librarian.audit_sample_rate_agent_triage`). Answer it with one of two words:
+`confirm` if the answer was right, `overturn` if it was wrong. Case and
+surrounding space are ignored; any other text is refused with
+`invalid_audit_verdict` and the item stays open.
+
+```bash
+athenaeum decisions answer --id <id> --type audit --answer '{"verdict": "confirm"}'
+athenaeum calibration review --id <id> --verdict overturn
+```
+
+`decisions review` offers the same two choices. An agent's answer is stored as a
+recommendation, not a review. An overturn is counted but does not undo the
+applied answer: [take it back](#taking-back-an-answer-that-triage-gave) as well.
+The item names the pages the answer was about that are still on disk.
+
+`athenaeum triage report` shows sampled, reviewed and overturned in total and
+for each kind of item; a sample with no recorded kind counts as `unknown`. Two
+overturns in a quarter are flagged there, and stop triage from
+[settling anything without you](#letting-triage-settle-an-item-without-you).
+
+Audit items from other sources are answered differently: there, only the item's
+own verdict confirms.
+
+### Taking back an answer that triage gave
+
+**A `coordinate` answer that triage settled** is challenged:
+
+```bash
+athenaeum decisions challenge-coordinate <item id>
+```
+
+[I want to take back an answer about where a page belongs](#i-want-to-take-back-an-answer-about-where-a-page-belongs)
+says what the command does and what can be left. Run it on the machine that applied the
+answer: the record of what was written can be read only there. It is done when the command ends with exit code 0: nothing of the
+answer is left, and its pages may be folded automatically again. If anything is left,
+for example a field somebody has changed since, the command names it, ends with exit
+code 1, and the pages stay protected; run it again once that is settled. If a page of
+the answer was folded, the page that was kept counts instead: the command names each
+value of the answer it still has, also where the fold kept one as an alias. Once you
+have removed or replaced those, run it again and the page is free. A kept page that is
+not found keeps the hold. Before the answer is applied, the command cancels it.
+
+A challenge puts back every field and the text of a page, not the bytes of its
+frontmatter: comments, quotes and the layout may differ, as after any change
+athenaeum makes to a page. The answer you take back counts as a disagreement in the
+agreement figures. Triage leaves the question about that pair to you from then on.
+
+An answer of the default researcher is challenged with the same command. It only repeated
+values that the pages already had, so a wrong value stays: correct the page as well.
+
+**A merge that triage approved** is unfolded, one folded page at a time:
 
 ```bash
 athenaeum decisions unfold <page> --apply
@@ -479,13 +509,7 @@ held. As with [any fold](#i-want-to-work-through-the-merge-proposal-queue), that
 directly while the page they were folded into is unchanged and the undo window
 (`librarian.undo_window_days`, 7 days by default) has not passed, so look at the audit
 items within that time. If two folded pages were linked from the same third page, the
-command names that page, and you set its links by hand. To stop approving merges, take
-`merge` out of `triage.auto_settle`; approvals that wait are then not applied.
-
-An approval by any agent, or by an answerer whose kind is not known, is recorded as not
-given by a person (`auto_applied` in `athenaeum decisions provenance`). A fold that only a
-person may widen, for example of two pages with different subjects, is refused to it and
-stays in the queue for you.
+command names that page, and you set its links by hand.
 
 ## I want to answer a contradiction question
 

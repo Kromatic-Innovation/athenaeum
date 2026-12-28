@@ -3,13 +3,14 @@
 
 - ``run``     one pass over the unified decision queue
               (:func:`athenaeum.triage.run_triage`): authority items are
-              prepared (never answered), competence ``question`` items are
-              offered to the default researcher and submitted through the
-              same ``athenaeum decisions answer`` interface when resolved.
+              prepared (never answered), competence ``coordinate`` items the
+              default researcher resolves are submitted through the
+              same ``athenaeum decisions answer`` interface.
               ``--dry-run`` reports what WOULD happen without submitting or
               sampling anything. With ``triage.researcher: page-reader`` (or
               ``--researcher``) a model also reads the pages of the items left
-              and recommends an answer (athenaeum#4355).
+              and recommends an answer (athenaeum#4355); what
+              ``triage.auto_settle`` allows is submitted (athenaeum#4361).
 - ``report``  read-only summary of the agent-triage calibration channel:
               per the SAME ``calibration summary`` shape
               (:func:`athenaeum.calibration.calibration_summary`), plus the
@@ -618,7 +619,8 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Walk the pending-decisions queue once: prepare authority "
             "items for the human, submit whatever the default researcher "
-            "resolves, and store what a researcher only recommends."
+            "resolves and what triage.auto_settle allows, and store what a "
+            "researcher only recommends."
         ),
     )
     run_p.add_argument(

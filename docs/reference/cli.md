@@ -190,7 +190,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum triage measure`](#athenaeum-triage-measure) (command) — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - [`athenaeum triage place-audit`](#athenaeum-triage-place-audit) (command) — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
 - [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader matched your own answers, per kind of item.
-- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
+- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves and what triage.auto_settle allows, and store what a researcher only recommends.
 - [`athenaeum uid-collision-lint`](#athenaeum-uid-collision-lint) (command) — Read-only: list every uid carried by more than one page inside a single surface (tombstones count). The same uid on two different surfaces is not reported. Exits 2 when any collision is found.
 - [`athenaeum usage-report`](#athenaeum-usage-report) (command) — Per-claim usage report (pushed / referenced / last-referenced) computed from the push-metrics ledgers — ids-only, no content.
 - [`athenaeum verdicts`](#athenaeum-verdicts) (group) — Inspect the verdict ledger (`wiki/_verdicts/`) — pairwise comparison verdicts with their justification basis. Four modes: count, list-by-verdict, show-one-pair, show-stale.
@@ -2424,7 +2424,7 @@ Subcommands:
 - `athenaeum triage measure` — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - `athenaeum triage place-audit` — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
 - `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader matched your own answers, per kind of item.
-- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
+- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves and what triage.auto_settle allows, and store what a researcher only recommends.
 
 ## `athenaeum triage accept-version`
 
@@ -2498,7 +2498,7 @@ Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-r
 
 ## `athenaeum triage run`
 
-Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
+Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves and what triage.auto_settle allows, and store what a researcher only recommends.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
