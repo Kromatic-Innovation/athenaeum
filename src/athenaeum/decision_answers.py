@@ -596,10 +596,11 @@ def is_settled_answer(answer: DecisionAnswer) -> bool:
     return answer.channel.get("adapter") == SETTLED_ADAPTER
 
 
-def persons_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
-    """Whether a person's answer to *decision_id* is on disk, whatever its state.
+def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
+    """Whether anybody has answered *decision_id*, apart from triage settling it.
 
-    One that cannot be read counts: it may be a person's.
+    Whatever state that answer is in: a person's must never be overtaken, and one that
+    names nobody, or cannot be read, may be a person's.
     """
     for path in _answer_md_files(store) if _answers_present(store) else []:
         try:
@@ -608,8 +609,9 @@ def persons_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
             if decision_id in path.name:
                 return True
             continue
-        if answer is not None and answer.decision_id == decision_id and _from_a_person(answer):
-            return True
+        if answer is not None and answer.decision_id == decision_id:
+            if not is_settled_answer(answer):
+                return True
     return False
 
 
@@ -624,7 +626,7 @@ def settled_refusal(
     """Why *answer*, given by triage without a person, may not be applied now, or ``""``.
 
     Everything that let triage give it has to hold still (:mod:`athenaeum.triage_gate`),
-    and a person's answer goes first, whichever is newer. An error is a refusal.
+    and every other answer goes first, whichever is newer. An error is a refusal.
     """
     from athenaeum import triage_gate as gate
     from athenaeum.dimensions import resolve_dimensions
@@ -634,8 +636,8 @@ def settled_refusal(
         given = read_settled(store.directory("wiki", location=location)).get(answer.decision_id)
         if given is None or _from_a_person(answer):
             return "nothing records that it was settled"
-        if persons_answer_on_disk(store, answer.decision_id):
-            return "a person has answered the item"
+        if other_answer_on_disk(store, answer.decision_id):
+            return "somebody else has answered the item"
         why, _figure = gate.standing(
             store,
             kind=given.kind,
@@ -5163,14 +5165,14 @@ def apply_decision_answers(
     # "oldest-first" in this function's contract is now actually true.
     loaded.sort(key=lambda entry: _answer_order_key(entry[0], entry[1]))
     newest_answer_for: dict[str, Path] = {}
-    by_persons = {
+    by_others = {
         parsed.decision_id
         for _path, parsed, _load_exc in loaded
-        if parsed is not None and _from_a_person(parsed)
+        if parsed is not None and not is_settled_answer(parsed)
     }
     for path, parsed, _load_exc in loaded:
-        if parsed is not None and parsed.decision_id in by_persons and is_settled_answer(parsed):
-            continue  # athenaeum#4361: it never goes before a person's answer
+        if parsed is not None and parsed.decision_id in by_others and is_settled_answer(parsed):
+            continue  # athenaeum#4361: it never goes before somebody else's answer
         if parsed is not None:
             # The walk is oldest-first, so the last writer wins.
             newest_answer_for[parsed.decision_id] = path
@@ -5357,7 +5359,7 @@ __all__ = [
     "write_decision_answer",
     "validate_coordinate_answer",
     "is_settled_answer",
-    "persons_answer_on_disk",
+    "other_answer_on_disk",
     "settled_refusal",
     "preflight_question",
     "preflight_merge",

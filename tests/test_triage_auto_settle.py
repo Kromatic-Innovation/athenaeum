@@ -843,7 +843,7 @@ def test_a_persons_answer_is_never_overtaken(
             got = apply_decision_answer_file(
                 live, newer, config=load_config(root), lock=lock
             )
-        assert got.error_code == "settled_answer_refused" and "person" in got.message
+        assert got.error_code == "settled_answer_refused" and "somebody else" in got.message
 
 
 def test_a_persons_waiting_answer_keeps_triage_away(

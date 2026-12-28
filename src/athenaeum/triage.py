@@ -288,7 +288,7 @@ from athenaeum.decision_answers import (
     _recorded_actor_refusal,
     check_pending_conflicts,
     is_settled_answer,
-    persons_answer_on_disk,
+    other_answer_on_disk,
     preflight_answer_record,
     settled_refusal,
     surface_channel,
@@ -1330,7 +1330,7 @@ class _Settling:
         shown = str(item.get("fingerprint") or "")
         fingerprint = shown if shown in current else min(current)
         if (
-            persons_answer_on_disk(store, decision_id)
+            other_answer_on_disk(store, decision_id)
             or _answer_waiting(store, decision_id, decision_type, config)[0]
         ):
             return NOT_SETTLED_ANSWERED, given, ""
@@ -1732,7 +1732,10 @@ def _run_pass(
 
         own: TriageResolution | None = resolution
         if not deterministic:
-            own = coordinate_request_researcher(item, store, config=config, pages=pages)
+            try:
+                own = coordinate_request_researcher(item, store, config=config, pages=pages)
+            except (OSError, ValueError):  # a page that cannot be read
+                own = None
         if own is None or own.verdict != resolution.verdict:
             # Not what the pages already say, so the exemption does not cover it.
             why, settled = settling.settle(

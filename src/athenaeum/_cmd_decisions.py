@@ -419,13 +419,17 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
+        try:
+            settled = was_settled(store, args.answer_id)
+        except (ValueError, OSError):
+            settled = True  # it may have been
         result = challenge_answer(store, args.answer_id, lock=lock, config=cfg)
         mark_proposals_stale_for_decision(
             store, args.answer_id, reason="coordinate answer challenged"
         )
         # athenaeum#4361: a person has to look at whatever is left of such an answer.
         unfinished = False
-        if was_settled(store, args.answer_id):
+        if settled:
             if reversal_is_done(result):
                 append_reversed(store, args.answer_id)
             else:
