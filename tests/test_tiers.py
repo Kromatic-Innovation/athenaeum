@@ -6585,12 +6585,27 @@ class TestReresolveConflict:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         count, pending = self._run(
-            tmp_path, monkeypatch, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
+            tmp_path,
+            monkeypatch,
+            lambda t: t.rstrip()
+            + '\n\n---\n\n## [2026-04-20] Entity: "New" (from x.md)\n- [x] New?\n',
         )
         assert count == 1
         archive = tmp_path / "wiki" / "_pending_questions_archive.md"
         assert "Auto-dropped" in archive.read_text(encoding="utf-8")
         assert "- [ ]" not in pending.read_text(encoding="utf-8")
+        assert "- [x] New?" in pending.read_text(encoding="utf-8")
+
+    def test_text_typed_below_the_last_question_is_kept_with_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No question follows the divider, so the text is about the one above it."""
+        count, pending = self._run(
+            tmp_path, monkeypatch, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
+        )
+        assert count == 0
+        text = pending.read_text(encoding="utf-8")
+        assert "- [ ]" in text and "concurrent note" in text
 
     def test_changed_same_block_is_left_alone_and_not_counted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
