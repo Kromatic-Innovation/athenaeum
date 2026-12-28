@@ -5,7 +5,7 @@ Grades :mod:`athenaeum.relatedness` with issue athenaeum#1570's measure
 (:mod:`tests.evals.relatedness`) against issue athenaeum#1570's corpus. The
 writer is reached through :func:`tests.evals.relatedness_writer.compile_corpus`,
 which replays a librarian run over the corpus via the SAME
-``stamp_related_edges`` entry point ``librarian._apply_tier3_results`` calls --
+``stamp_related_edges`` entry point ``compile_file._apply_tier3_results`` calls --
 so a divergence between what is graded here and what production writes is not
 expressible.
 

@@ -381,7 +381,7 @@ def test_librarian_orchestration_is_designated_not_covered_by_one_token_entry() 
     """
     surface = _load_surface()
     assert "src/athenaeum/librarian.py" not in surface
-    assert "src/athenaeum/librarian.py::process_one" in surface
+    assert "src/athenaeum/compile_file.py::process_one" in surface
 
 
 def test_the_large_modules_are_not_listed_whole() -> None:

@@ -78,6 +78,7 @@ cluster_comparator,wb10-merge-dedupe
 clusters,wb10-merge-dedupe
 codex_adapter,wb05-mcp-memory
 comparator,wb10-merge-dedupe
+compile_file,wl1-wl3-librarian
 compile_io,wl1-wl3-librarian
 compile_routing,wb21-storage-ops
 compiled_exempt,wb18-relevance-rules

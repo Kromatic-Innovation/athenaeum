@@ -38,11 +38,9 @@ from athenaeum.bounce_contract import (
     UNSUPPORTED_SOURCE_TYPE,
     check_tier0_bounce_verdict_conformance,
 )
+from athenaeum.compile_file import process_one
 from athenaeum.contact_patterns import (
     detect_bounce_verdict_fact,
-)
-from athenaeum.librarian import (
-    process_one,
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root

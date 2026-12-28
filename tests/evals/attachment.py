@@ -6,7 +6,7 @@ wiki that ALREADY HAS a page for X, and a new raw source that is about X, does
 the librarian land the source on X's page -- or mint a second page?
 
 Everything here is offline and deterministic. The metered half (running
-``librarian.process_one`` against a real tier chain) lives in
+``compile_file.process_one`` against a real tier chain) lives in
 ``tests/evals/test_attachment_eval.py``; this module only takes a BEFORE and
 an AFTER picture of a materialized wiki and says what moved. Splitting it
 that way is what lets the grader itself be unit-tested in ordinary CI

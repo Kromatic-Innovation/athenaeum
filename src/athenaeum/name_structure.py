@@ -905,7 +905,7 @@ def collect_create_name_variant_candidates(
     that predicate.
 
     **Import-boundary note.** This is the canonical implementation, called
-    directly from :func:`athenaeum.librarian.process_one` (the ONLY module
+    directly from :func:`athenaeum.compile_file.process_one` (the ONLY module
     among this issue's call sites that can safely import
     :mod:`athenaeum.name_structure` — see :mod:`athenaeum.tiers`'s own
     ``gate_create_name_classifications`` docstring for why ``tiers`` and

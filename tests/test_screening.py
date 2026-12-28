@@ -221,7 +221,7 @@ class TestScreenerAccessPropagation:
         """
         import anthropic as anthropic_mod
 
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
         from athenaeum.models import RawFile
 
         wiki_root = tmp_path / "wiki"

@@ -20,7 +20,7 @@ record, and access-control gating on the matched class's ``read_policy``
 (AC2, and the issue's own athenaeum#1024 comment thread "AC14" — the drift
 guard between this path and the existing uid-keyed one).
 
-Deliberately out of scope here: any `librarian.process_one` wiring
+Deliberately out of scope here: any `compile_file.process_one` wiring
 (athenaeum#1025) — neither function is called from anywhere else in this
 repo yet. All values below are synthetic; nothing here ever touches a live
 vault.

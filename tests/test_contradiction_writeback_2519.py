@@ -35,7 +35,7 @@ import pytest
 
 from athenaeum.answer_ingest import _block_source_refs, _writeback_source
 from athenaeum.answers import PendingQuestion, parse_pending_questions
-from athenaeum.librarian import process_one
+from athenaeum.compile_file import process_one
 from athenaeum.models import ClassifiedEntity, EntityAction, RawFile
 from athenaeum.tiers import (
     MAX_CONFLICTING_CLAIMS_CHARS,
@@ -338,7 +338,7 @@ class TestRawConsumptionUnchanged:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(

@@ -2,7 +2,7 @@
 """Tier-2 person-hint candidates, shared by both intake transports (athenaeum#2653).
 
 One helper, :func:`build_person_hints`, decides which existing people the tier-2
-classifier is offered for a raw file. Both :func:`athenaeum.librarian.process_one`
+classifier is offered for a raw file. Both :func:`athenaeum.compile_file.process_one`
 (synchronous transport) and :func:`athenaeum.batch.process_batch_run` (Batch
 API transport) call it, so the same raw file on the same corpus yields the same
 candidates on either transport. :func:`cap_hint_claims` and

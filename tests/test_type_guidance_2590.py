@@ -21,7 +21,8 @@ import pytest
 
 from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
-from athenaeum.librarian import _render_run_summary, process_one
+from athenaeum.compile_file import process_one
+from athenaeum.librarian import _render_run_summary
 from athenaeum.models import EntityAction, RawFile, TokenUsage
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,

@@ -6,7 +6,7 @@ Companion to the tiers.py-level unit tests in
 ``tests/test_tiers.py::TestPersonHintClassifyPrompt`` /
 ``TestPersonHintClassifyParsing`` / ``TestPersonHintMerge`` (the request
 shape, the parse drop rules, and the merge verify decisions). This file
-drives ``athenaeum.librarian.process_one`` directly (not the full
+drives ``athenaeum.compile_file.process_one`` directly (not the full
 ``librarian.run()`` pipeline — no audit-on-touch, no git snapshot, faster
 and narrower) to pin the PIPELINE-level acceptance criteria: a hinted file
 reaches tier 2 and processes the rest of the file normally (AC1), a
@@ -27,8 +27,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.compile_file import process_one
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
-from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
 from tests.store_support import wiki_index, wiki_store

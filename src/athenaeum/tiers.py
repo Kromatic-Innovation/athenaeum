@@ -1052,7 +1052,7 @@ def resolve_address_named_classifications(
     """Stop tier-2 from minting a NEW entity named after a bare email address (athenaeum#1126).
 
     Sits immediately after :func:`partition_code_artifact_classifications` at
-    both transports (``librarian.process_one`` and ``batch.process_batch_run``),
+    both transports (``compile_file.process_one`` and ``batch.process_batch_run``),
     same gate shape and same "shared by both transports" contract that
     function established for the athenaeum#680 code-artifact gate.
 
@@ -1111,7 +1111,7 @@ def resolve_address_named_classifications(
     ``_pending_questions.md`` — that escalation is what makes the decline
     *loud* rather than silent, and is a hard part of this contract, not an
     optional extra. (This function itself does not build the escalation —
-    see ``librarian.process_one`` / ``batch.process_batch_run`` for where the
+    see ``compile_file.process_one`` / ``batch.process_batch_run`` for where the
     ``declined`` tuples returned here become :class:`~athenaeum.models.EscalationItem`\\ s.)
 
     Args:
@@ -1131,7 +1131,7 @@ def resolve_address_named_classifications(
             (issue athenaeum#2180), threaded straight through to
             :func:`resolve_handle_query` so a candidate's uid->page lookup
             reuses it instead of building a fresh full index per candidate.
-            Both call sites (``librarian.process_one`` /
+            Both call sites (``compile_file.process_one`` /
             ``batch.process_batch_run``) already hold exactly this object as
             their own ``index`` parameter and already thread it to sibling
             calls in the same scope (e.g. ``pii_attribution.
@@ -2252,7 +2252,7 @@ def gate_create_name_classifications(
     """Stop tier-2 from minting unusable entity NAMES at create (issue athenaeum#1173).
 
     Sits immediately after :func:`resolve_address_named_classifications` at
-    both transports (``librarian.process_one`` and
+    both transports (``compile_file.process_one`` and
     ``batch.process_batch_run``) — same "shared by both transports, applied
     BEFORE any EntityAction is built" contract that function and
     :func:`partition_code_artifact_classifications` already established.
@@ -2347,7 +2347,7 @@ def gate_create_name_classifications(
     *client* (which continues to serve only ``validate_create_name``'s
     issue athenaeum#1615 meaning-based-fallback confirmation, unchanged): when
     ``variant_client`` is not given, it falls back to *client* — the sync
-    transport (``librarian.process_one``) needs no new argument, since it
+    transport (``compile_file.process_one``) needs no new argument, since it
     already passes one shared classify-tier ``client`` for both purposes.
     The batch transport (``batch.process_batch_run``) passes
     ``variant_client`` explicitly (wrapped via
@@ -3333,7 +3333,7 @@ class Tier2ParseStats:
     ``hint_drops`` (issue athenaeum#1866) — one entry per person-hint
     candidate uid :func:`parse_tier2_entities` dropped THIS response
     (never overwritten across files sharing one accumulator: the caller,
-    ``athenaeum.librarian.process_one``, reads this off a per-file
+    ``athenaeum.compile_file.process_one``, reads this off a per-file
     ``Tier2ParseStats`` instance, not a run-wide one, unlike
     ``degraded``/``truncated``/``repaired`` above). The value is the drop
     reason, in the same closed vocabulary
@@ -8578,7 +8578,7 @@ def tier3_derive_actions(
     default so every existing caller — the ~10 test files that call this
     function directly — is byte-identical): forwarded to :func:`tier3_create`
     and :func:`tier3_merge` below, which only run the prose-compile scrub
-    when given a real context. :func:`athenaeum.librarian.process_one`, the
+    when given a real context. :func:`athenaeum.compile_file.process_one`, the
     one real caller, passes one built from the ``EntityIndex`` it already
     has in hand (same sharing :func:`athenaeum.batch.process_batch_run` uses
     for the batch transport) — without that, a plain synchronous run never
@@ -8598,15 +8598,15 @@ def tier3_derive_actions(
     would close that cycle (see ``tests/test_import_graph_acyclic.py``).
     The real hook (a small closure binding the audit client/model/counters/
     freshness window) is built by the caller —
-    :func:`athenaeum.librarian.process_one` — which sits outside that
+    :func:`athenaeum.compile_file.process_one` — which sits outside that
     cycle. ``audit_hook=None`` (every pre-athenaeum#1627 caller, and every
     test that calls this function directly) disables the hook entirely —
     byte-identical behavior to before this issue.
 
     Makes every Tier-3 LLM call and writes NOTHING itself (issue athenaeum#898)
     -- the caller flushes ``pending_updates`` once every action has landed.
-    :func:`athenaeum.librarian.process_one` is the real synchronous caller;
-    it flushes through :func:`athenaeum.librarian._apply_tier3_results`, the
+    :func:`athenaeum.compile_file.process_one` is the real synchronous caller;
+    it flushes through :func:`athenaeum.compile_file._apply_tier3_results`, the
     flush path the librarian actually uses (``batch.py``'s two
     synchronous-merge sites flush the same ``pending_updates`` shape
     independently, via their own loop). Calling this function directly,
@@ -8639,7 +8639,7 @@ def tier3_derive_actions(
     error) discards everything derived so far for this raw file -- this
     function writes nothing itself, and the caller only ever flushes
     ``pending_updates`` AFTER this function returns cleanly (see
-    :func:`athenaeum.librarian._apply_tier3_results` and ``batch.py``'s own
+    :func:`athenaeum.compile_file._apply_tier3_results` and ``batch.py``'s own
     flush loop), so a raise here guarantees the flush never happens at all.
     A raw file's action set is re-derived from scratch on every run by the
     non-deterministic LLM tiers (Tier 2 classification), and a failed file

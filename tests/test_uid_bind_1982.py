@@ -13,7 +13,7 @@ bare first name shared by several pages), name resolution either picks the
 wrong page or cannot pick one at all and escalates the file as ambiguous —
 even though the file already named its target unambiguously via ``uid:``.
 
-:func:`athenaeum.librarian.process_one`'s uid-bind step (issue athenaeum#1982)
+:func:`athenaeum.compile_file.process_one`'s uid-bind step (issue athenaeum#1982)
 resolves the declared uid via a plain, LLM-free :meth:`~athenaeum.models.
 EntityIndex.get_by_uid` lookup BEFORE any of those name-resolving tiers run,
 and short-circuits straight to Tier 3's write-merge when it hits.
@@ -52,7 +52,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import process_one, run
+from athenaeum.compile_file import process_one
+from athenaeum.librarian import run
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
@@ -132,7 +133,7 @@ class TestUidBindPicksRightPage:
             return [], [(target, new_content)], ["pat-002"], []
 
         monkeypatch.setattr(
-            "athenaeum.librarian.tier3_derive_actions", _fake_tier3_derive_actions
+            "athenaeum.compile_file.tier3_derive_actions", _fake_tier3_derive_actions
         )
 
         usage = TokenUsage()
@@ -195,7 +196,7 @@ class TestUidBindUnknownFallsBack:
             return []
 
         monkeypatch.setattr(
-            "athenaeum.librarian.tier2_classify", _fake_tier2_classify
+            "athenaeum.compile_file.tier2_classify", _fake_tier2_classify
         )
 
         usage = TokenUsage()
@@ -249,7 +250,7 @@ class TestUidBindNameMismatch:
             return [], [(target, new_content)], ["pat-002"], []
 
         monkeypatch.setattr(
-            "athenaeum.librarian.tier3_derive_actions", _fake_tier3_derive_actions
+            "athenaeum.compile_file.tier3_derive_actions", _fake_tier3_derive_actions
         )
 
         usage = TokenUsage()

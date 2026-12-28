@@ -16,7 +16,6 @@ import yaml
 
 from athenaeum import storage_move
 from athenaeum.cli import main
-from athenaeum.librarian import tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.storage import (
@@ -29,6 +28,7 @@ from athenaeum.storage import (
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
 )
+from athenaeum.structured_upsert import tier0_structured_upsert
 from tests.conftest import disable_git_background_work
 from tests.store_support import wiki_index
 

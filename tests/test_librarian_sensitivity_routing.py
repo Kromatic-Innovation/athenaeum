@@ -4,7 +4,7 @@
 Slice 4/4 of athenaeum#949's design note (`docs/design/sensitivity-value-routing.md`)
 — the actual raw-sweep hook: :func:`athenaeum.sensitivity_routing.route_sensitive_values`
 (slices 2/3, athenaeum#1023/athenaeum#1024) called at the top of
-:func:`athenaeum.librarian.process_one`, before Tier 0's passthrough write
+:func:`athenaeum.compile_file.process_one`, before Tier 0's passthrough write
 and before Tier 1/2/3 read ``raw.content`` at all.
 
 Mirrors ``tests/test_screening.py``'s ``process_one``-level coverage style
@@ -28,7 +28,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import process_one
+from athenaeum.compile_file import process_one
 from athenaeum.models import RawFile, parse_frontmatter
 from tests.store_support import wiki_index, wiki_store
 

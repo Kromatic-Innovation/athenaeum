@@ -180,7 +180,7 @@ point, never at discovery:**
   `athenaeum.librarian._run_auto_memory_phase` immediately after
   `discover_auto_memory_files` and before clustering. A refused file is
   excluded from that run's `auto_memory_files` list.
-- **Entity tier** (`raw/<source>/...`) — `athenaeum.librarian.process_one`
+- **Entity tier** (`raw/<source>/...`) — `athenaeum.compile_file.process_one`
   checks the SAME classifier, via the shared
   `athenaeum.never_ingest.check_and_refuse` primitive, at the very start of
   processing each raw file (right after its frontmatter is parsed, before

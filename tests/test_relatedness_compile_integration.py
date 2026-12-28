@@ -14,7 +14,7 @@ stays green.
 gap either -- it only catches a ONE-SIDED removal, since two paths that both
 write nothing are still identical.
 
-So this file drives the real ``librarian._apply_tier3_results`` against a real
+So this file drives the real ``compile_file._apply_tier3_results`` against a real
 wiki directory and reads the bytes that land on disk.
 """
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from athenaeum.librarian import _apply_tier3_results
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity, parse_frontmatter
 from athenaeum.relatedness import DEFAULT_MIN_INDEX_PAGES, ROLE_TERM_OVERLAP, reset_run_index
 from tests.store_support import wiki_index

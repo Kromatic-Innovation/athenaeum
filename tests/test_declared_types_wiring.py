@@ -105,7 +105,7 @@ def test_handle_upsert_passes_declared_types(
 def test_tier3_create_passes_declared_types(
     tmp_path: Path, content_reader, open_test_store
 ) -> None:
-    from athenaeum.librarian import _apply_tier3_results
+    from athenaeum.compile_file import _apply_tier3_results
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()

@@ -40,6 +40,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import pii
+from athenaeum.compile_file import process_one
 from athenaeum.compile_routing import (
     CORRESPONDENT_EMAIL_KEY,
     DIVERGENCE_LOGGED,
@@ -49,7 +50,6 @@ from athenaeum.compile_routing import (
     page_uid,
     resolved_correspondent_uid,
 )
-from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
@@ -231,7 +231,7 @@ class TestCorrespondentReader:
 
 
 # ---------------------------------------------------------------------------
-# End to end through athenaeum.librarian.process_one
+# End to end through athenaeum.compile_file.process_one
 # ---------------------------------------------------------------------------
 
 
@@ -278,7 +278,7 @@ def _compile(
     )
 
     monkeypatch.setattr(
-        "athenaeum.librarian.tier2_classify", lambda *_a, **_k: list(classified)
+        "athenaeum.compile_file.tier2_classify", lambda *_a, **_k: list(classified)
     )
 
     classify_client = MagicMock()

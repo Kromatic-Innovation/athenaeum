@@ -21,8 +21,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import sensitivity_routing
+from athenaeum.compile_file import process_one
 from athenaeum.init import init_knowledge_dir
-from athenaeum.librarian import process_one
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile
 from athenaeum.storage import facade_for

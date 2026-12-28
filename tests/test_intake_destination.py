@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.intake_decision import (
     PERSONAL,
     REASON_EXPLICIT,
@@ -25,7 +26,6 @@ from athenaeum.intake_destination import (
     decide_destination,
     destination_for_entity,
 )
-from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (

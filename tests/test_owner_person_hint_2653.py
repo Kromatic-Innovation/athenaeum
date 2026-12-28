@@ -3,7 +3,7 @@
 
 Drives the shared candidate helper (:mod:`athenaeum.person_hints`), the
 classify/verify prompt rendering, and both intake transports
-(:func:`athenaeum.librarian.process_one` and
+(:func:`athenaeum.compile_file.process_one` and
 :func:`athenaeum.batch.process_batch_run`) with a queued fake LLM backend --
 no live API. All fixtures are synthetic.
 """
@@ -18,8 +18,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.batch import process_batch_run
+from athenaeum.compile_file import process_one
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
-from athenaeum.librarian import process_one
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import ClassifiedEntity, EntityAction, EntityIndex, RawFile, TokenUsage
 from athenaeum.person_hints import (
