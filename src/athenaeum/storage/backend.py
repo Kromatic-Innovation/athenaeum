@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import zlib
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -75,6 +77,7 @@ __all__ = [
     "fenced_put",
     "list_all",
     "object_size",
+    "page_changes",
     "logical_name",
     "move",
     "name_sort_key",
@@ -809,3 +812,75 @@ def changes(
         elif previous.get(name) != current[name]:
             found.append(Change("put", Key(namespace, name), current[name]))
     return ChangeSet(tuple(found), _encode_snapshot(current))
+
+
+# ---------------------------------------------------------------------------
+# Telling a command that it changed a page
+# ---------------------------------------------------------------------------
+
+
+class PageChanges:
+    """Tells a command that it changed a page or a note, so that it refreshes the index.
+
+    Every engine that changes a file of a store calls :meth:`note` (one file) or
+    :meth:`note_tree` (git moved the working tree). Outside a :meth:`recording` block
+    both do nothing.
+
+    The state is the process's, not the context's: a compile writes from worker
+    threads, which do not inherit a context variable.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._on_change: Callable[[], None] | None = None
+        self._every = False
+        self._pending = False
+
+    @contextmanager
+    def recording(self, on_change: Callable[[], None], *, every: bool = False) -> Iterator[None]:
+        """Record changes until the block ends.
+
+        *on_change* is called before the first change, and before the first one after
+        each :meth:`settled`; with *every*, before each change. It must not raise and
+        must not change a page.
+        """
+        with self._lock:
+            outer = self._on_change, self._every, self._pending
+            self._on_change, self._every, self._pending = on_change, every, False
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._on_change, self._every, self._pending = outer
+
+    def note(self, name: str) -> None:
+        """The file *name* is about to be written or removed.
+
+        Only a file an index can hold counts: a Markdown file whose name does not start
+        with ``_`` or ``.``. One that turns out not to be indexed costs one comparison.
+        """
+        leaf = name.rpartition("/")[2]
+        if leaf.endswith(".md") and leaf[0] not in "._":
+            self.note_tree()
+
+    def note_tree(self) -> None:
+        """Any file of a store may be about to change."""
+        if self._on_change is None or (self._pending and not self._every):
+            return
+        with self._lock:
+            if self._on_change is not None and (self._every or not self._pending):
+                self._pending = True
+                self._on_change()
+
+    def pending(self) -> bool:
+        """Whether this command changed something since the index was last refreshed."""
+        return self._on_change is not None and self._pending
+
+    def settled(self) -> None:
+        """The index holds every change noted so far."""
+        with self._lock:
+            self._pending = False
+
+
+#: The one recorder of the process.
+page_changes = PageChanges()
