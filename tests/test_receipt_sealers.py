@@ -51,6 +51,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
+from athenaeum import memory_passes
 from athenaeum.config import ReceiptSealerConfigError
 from athenaeum.models import AutoMemoryFile
 from athenaeum.receipt_sealers import (
@@ -1047,7 +1048,6 @@ class TestLibrarianThreadsTheSelector:
     def test_write_transcript_receipts_passes_the_configured_sealer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import librarian as librarian_mod
         from athenaeum import transcript_receipts as tr_mod
 
         seen: dict[str, Any] = {}
@@ -1072,14 +1072,13 @@ class TestLibrarianThreadsTheSelector:
             }
             run_profile: list[Any] = []
 
-        librarian_mod._write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
+        memory_passes.write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
 
         assert isinstance(seen.get("sealer"), SigningSealer)
 
     def test_default_config_still_threads_the_noop_sealer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import librarian as librarian_mod
         from athenaeum import transcript_receipts as tr_mod
 
         seen: dict[str, Any] = {}
@@ -1098,7 +1097,7 @@ class TestLibrarianThreadsTheSelector:
             config: dict[str, Any] = {"librarian": {"transcript_receipts_enabled": True}}
             run_profile: list[Any] = []
 
-        librarian_mod._write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
+        memory_passes.write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
 
         assert isinstance(seen.get("sealer"), NoopSealer)
 
@@ -1250,7 +1249,6 @@ class TestSeerReviewFindings:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A typo in a security knob must not read like a transient writer error."""
-        from athenaeum import librarian as librarian_mod
 
         class _Ctx:
             dry_run = False
@@ -1267,7 +1265,7 @@ class TestSeerReviewFindings:
 
         ctx = run_roots(_Ctx())
         with caplog.at_level(logging.ERROR):
-            librarian_mod._write_transcript_receipts(ctx, [])  # type: ignore[arg-type]
+            memory_passes.write_transcript_receipts(ctx, [])  # type: ignore[arg-type]
 
         assert len(ctx.run_profile) == 1
         name, _elapsed, fields = ctx.run_profile[0]

@@ -262,6 +262,7 @@ memory_class 0 foundation
 memory_class_backfill 6 routines
 memory_discovery 6 routines
 memory_index 4 records
+memory_passes 6 routines
 merge 6 routines
 merge_drop_guard 4 records
 merge_provenance 4 records
@@ -326,6 +327,7 @@ push_state 4 records
 push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
+queue_access 4 records
 queue_text 4 records
 queue_tombstones 6 routines
 quiesce 1 settings

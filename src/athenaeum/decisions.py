@@ -112,11 +112,11 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
@@ -365,6 +365,17 @@ def source_info(
 #: description (:mod:`athenaeum.pending_merges` writes it) -- the only link
 #: from that question back to the merge proposal, and so to the pages folded.
 _PROPOSAL_REF_RE = re.compile(r"\(proposal (?P<id>[0-9a-f]{6,})\)")
+
+
+class QueueView(Protocol):
+    """What a listing asks about the caller it answers (:mod:`athenaeum.queue_access`)."""
+
+    owner: bool
+
+    @property
+    def reads_everything(self) -> bool: ...
+
+    def shows(self, item: Mapping[str, Any]) -> bool: ...
 
 
 class SubjectResolver:
@@ -1584,6 +1595,7 @@ def _list_pending_decisions_unresolved(
     limit: int | None,
     stats: dict[str, int] | None = None,
     include_held: bool = False,
+    view: QueueView | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1595,7 +1607,9 @@ def _list_pending_decisions_unresolved(
         max_sources_per_merge=max_sources_per_merge,
         stats=stats,
         include_held=include_held,
+        view=view,
     )
+    narrowed = view is not None and not view.reads_everything
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
     # point every item passes through, so no item can enter the queue unframed
     # or carrying an over-cap context bundle. Because this is downstream of
@@ -1607,7 +1621,9 @@ def _list_pending_decisions_unresolved(
     # for its exact (id, state_digest); an unframed or changed item gets the
     # deterministic template framing in-process and that is persisted here,
     # on the read, fail-soft (same posture as the queue store sync above).
-    stored = load_presentations(store, location=location)
+    # A stored one may carry a recommendation drawn from any page, so a caller who may not
+    # read them all is given the plain framing.
+    stored = {} if narrowed else load_presentations(store, location=location)
     fresh: dict[str, dict] = {}
     framed_items: list[dict] = []
     for d in decisions:
@@ -1620,14 +1636,18 @@ def _list_pending_decisions_unresolved(
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
         framed_items.append(framed)
     decisions = framed_items
-    save_presentations(
-        store,
-        stored,
-        fresh,
-        prune=True,
-        live_ids={d["id"] for d in decisions if isinstance(d.get("id"), str)},
-        location=location,
-    )
+    if not narrowed:  # else the list is a part of the queue, and would prune the rest
+        try:
+            save_presentations(
+                store,
+                stored,
+                fresh,
+                prune=True,
+                live_ids={d["id"] for d in decisions if isinstance(d.get("id"), str)},
+                location=location,
+            )
+        except storage.AccessDenied:
+            log.debug("decisions: the caller may not store the framing; listed without it")
     # athenaeum#4195: what can be answered comes first, so held items never
     # push new work off the first page.
     decisions.sort(key=lambda d: (d.get("state") == STATE_HELD, d["created_at"] or ""))
@@ -1700,6 +1720,7 @@ def collect_unframed_decisions(
     stats: dict[str, Any] | None = None,
     include_held: bool = False,
     hide_gone: bool = True,
+    view: QueueView | None = None,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1713,7 +1734,14 @@ def collect_unframed_decisions(
     pages left, as the nightly run judges it
     (:class:`~athenaeum.gone_merges.GoneMerges`). The answer path passes
     ``False``: an answer already on its way must still find its item.
+
+    *view* is the caller of the server this listing answers. An item it does not show
+    is left out here, before anything is counted, and other stores' items are listed
+    for the owner only. For a caller it holds something back from, nothing is written:
+    the stored queue is everybody's. ``None``: the whole queue, for the command line
+    and the engine's own runs.
     """
+    narrowed = view is not None and not view.reads_everything
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_root = store.directory("wiki", location=location)
@@ -1742,10 +1770,14 @@ def collect_unframed_decisions(
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         resolver=resolver,
+        persist=not narrowed,
+        refusal_ok=True,
     )
     migrated = (
         load_migrated_queue(store, location=location) if report.persisted else report.records
     )
+    if view is not None and narrowed:
+        migrated = [r for r in migrated if view.shows(r["item"])]
 
     # athenaeum#4154: an item whose every pair names a page that is no longer
     # live is never listed, whether or not a sweep has archived it yet.
@@ -1765,7 +1797,8 @@ def collect_unframed_decisions(
             and check.look(r["id"], r["sources"])[0] == SHORT
         }
     if stats is not None:
-        stats["not_applied"] = read_closed_answers(wiki_root)  # athenaeum#4242
+        # athenaeum#4242. A closed answer names its item only by id, so it cannot be placed.
+        stats["not_applied"] = [] if narrowed else read_closed_answers(wiki_root)
         stats["hidden_total"] = sum(
             1 for r in migrated if r.get("disposition") == "pending" and r.get("id") in hidden
         )
@@ -1878,7 +1911,10 @@ def collect_unframed_decisions(
     # proposal types above: a restricted caller sees no store's queue.
     # athenaeum#3919: *store*'s own configuration names the other stores, so they are
     # joined through *store*, for its default wiki and for a surface alike.
-    decisions += _store_decisions(store)
+    if view is not None and narrowed:
+        decisions = [d for d in decisions if view.shows(d)]
+    if view is None or view.owner:
+        decisions += _store_decisions(store)
     decisions = _list_held_fold_once(decisions)
     if include_held:
         return decisions
@@ -1942,6 +1978,7 @@ def list_pending_decisions_page(
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
     location: str | None = None,
+    view: QueueView | None = None,
 ) -> dict:
     """Bounded, self-describing page of :func:`list_pending_decisions`.
 
@@ -1976,6 +2013,8 @@ def list_pending_decisions_page(
     page only, after the slice, so a vault value is read -- and the per-vault
     check of athenaeum#3220 asked and audited -- only for an item the caller
     actually receives.
+
+    *view* is the caller the page is for: see :func:`collect_unframed_decisions`.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -1990,6 +2029,7 @@ def list_pending_decisions_page(
         offset=0,
         limit=None,
         include_held=True,
+        view=view,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     envelope["held"] = sum(d.get("state") == STATE_HELD for d in all_decisions)
@@ -2126,8 +2166,15 @@ def migrate_legacy_queues(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     resolver: SubjectResolver | None = None,
+    persist: bool = True,
+    refusal_ok: bool = False,
 ) -> MigrationReport:
     """Migrate every legacy merge + question + audit record into the unified schema.
+
+    With *refusal_ok*, a caller who may read the store but not write it gets the records,
+    not persisted, as for any other failed write; a listing passes it. Without it (the
+    command that was asked to migrate) the refusal is raised. *persist* ``False`` writes
+    nothing.
 
     Issue athenaeum#717's AC group 1 (slice athenaeum#1992) requires this
     module to stop being a read-only view and become the actual queue for
@@ -2337,14 +2384,16 @@ def migrate_legacy_queues(
     # error, or a full disk must degrade PERSISTENCE, never the read: the
     # caller still gets ``records`` (see :attr:`MigrationReport.records`),
     # just not durably mirrored to disk this time.
-    persisted = True
+    persisted = persist
     try:
-        storage.dir_view(wiki_root).files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
+        if persist:
+            storage.dir_view(wiki_root).files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
     except OSError as exc:
-        if isinstance(exc, storage.AccessDenied):
-            raise
         persisted = False
-        log.warning("decisions: failed to persist unified queue store %s: %s", out_path, exc)
+        if not isinstance(exc, storage.AccessDenied):
+            log.warning("decisions: failed to persist unified queue store %s: %s", out_path, exc)
+        elif not refusal_ok:
+            raise
 
     return MigrationReport(
         path=out_path,

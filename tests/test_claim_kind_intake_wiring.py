@@ -2,7 +2,7 @@
 """Tests for wiring ``claim_kind.stamp_claim_kind`` into the intake path (issue athenaeum#742).
 
 Covers the production call site added in
-:func:`athenaeum.librarian._stamp_unclassified_claim_kinds` (invoked from
+:func:`athenaeum.memory_passes.stamp_unclassified_claim_kinds` (invoked from
 :func:`athenaeum.librarian._run_auto_memory_phase`, right after C1 discovery
 and before the C2 cluster pass):
 
@@ -43,7 +43,8 @@ import pytest
 
 from athenaeum.contradictions import ContradictionResult
 from athenaeum.intake import tier0_passthrough
-from athenaeum.librarian import _stamp_unclassified_claim_kinds, discover_auto_memory_files
+from athenaeum.librarian import discover_auto_memory_files
+from athenaeum.memory_passes import stamp_unclassified_claim_kinds
 from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
 from tests.store_support import run_roots, wiki_index
@@ -152,7 +153,7 @@ class TestAC1CallSiteFires:
 
         client = _client('{"claim_kind": "opinion"}')
         usage = TokenUsage()
-        _stamp_unclassified_claim_kinds(files, client, None, usage)
+        stamp_unclassified_claim_kinds(files, client, None, usage)
 
         client.messages.create.assert_called_once()
         assert files[0].claim_kind == "opinion"
@@ -168,12 +169,12 @@ class TestAC1CallSiteFires:
             scope, "feedback_x.md", name="X", body="Some claim."
         )
         files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
-        _stamp_unclassified_claim_kinds(files, None, None, None)
+        stamp_unclassified_claim_kinds(files, None, None, None)
         assert files[0].claim_kind == ""
 
     def test_empty_file_list_is_noop(self) -> None:
         client = _client('{"claim_kind": "opinion"}')
-        _stamp_unclassified_claim_kinds([], client, None, None)
+        stamp_unclassified_claim_kinds([], client, None, None)
         client.messages.create.assert_not_called()
 
 
@@ -203,7 +204,7 @@ class TestAC2NeverOverwritesAuthorSupplied:
         # Even if the classifier would say something else, it must never be
         # consulted for an already-classified file.
         client = _client('{"claim_kind": "opinion"}')
-        _stamp_unclassified_claim_kinds(files, client, None, None)
+        stamp_unclassified_claim_kinds(files, client, None, None)
 
         client.messages.create.assert_not_called()
         assert files[0].claim_kind == "fact"
@@ -291,7 +292,7 @@ class TestAC3RoundTripIntegration:
 
         files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         client = _client('{"claim_kind": "opinion"}')
-        _stamp_unclassified_claim_kinds(files, client, None, None)
+        stamp_unclassified_claim_kinds(files, client, None, None)
 
         # Re-discover from scratch (a fresh process boundary in production —
         # the NEXT run's C1 discovery, or this same run's reresolve path)
@@ -325,7 +326,7 @@ class TestAC4AttributeBothOnAutoStampedPair:
         assert {f.claim_kind for f in files} == {""}
 
         client = _responder_client({"Tabs win.": "opinion", "Spaces win.": "opinion"})
-        _stamp_unclassified_claim_kinds(files, client, None, None)
+        stamp_unclassified_claim_kinds(files, client, None, None)
         assert {f.claim_kind for f in files} == {"opinion"}
 
         by_name = {f.name: f for f in files}
@@ -391,7 +392,7 @@ class TestAC8StampedNonOpinionBlocksAttribution:
         client = _responder_client(
             {"abc123": "fact", "xyz789": "fact"}
         )
-        _stamp_unclassified_claim_kinds(files, client, None, None)
+        stamp_unclassified_claim_kinds(files, client, None, None)
         assert {f.claim_kind for f in files} == {"fact"}
 
         by_name = {f.name: f for f in files}
@@ -430,26 +431,29 @@ class TestAC8StampedNonOpinionBlocksAttribution:
 
 class TestAC6NoHotPathLazyImport:
     def test_call_site_imports_claim_kind_lazily_not_at_module_scope(self) -> None:
-        """athenaeum.librarian must NOT import athenaeum.claim_kind at module
-        scope — only inside _stamp_unclassified_claim_kinds (or another
-        function body), matching the deferred-import pattern already used
-        for athenaeum.batch.process_batch_run in the same module.
+        """Neither athenaeum.librarian nor athenaeum.memory_passes, which it
+        imports, may import athenaeum.claim_kind at module scope — only inside
+        stamp_unclassified_claim_kinds (or another function body), matching the
+        deferred-import pattern already used for athenaeum.batch.process_batch_run
+        in athenaeum.librarian.
         """
-        src = Path(__file__).resolve().parent.parent / "src" / "athenaeum" / "librarian.py"
-        tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
+        package = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
         module_level_imports: set[str] = set()
-        for node in tree.body:  # top-level statements ONLY
-            if isinstance(node, ast.ImportFrom) and node.module:
-                module_level_imports.add(node.module)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    module_level_imports.add(alias.name)
+        for src in (package / "librarian.py", package / "memory_passes.py"):
+            tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
+            for node in tree.body:  # top-level statements ONLY
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    module_level_imports.add(node.module)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        module_level_imports.add(alias.name)
+        assert "athenaeum.memory_passes" in module_level_imports
         assert "athenaeum.claim_kind" not in module_level_imports
 
         # It IS imported somewhere (inside the stamping function) — confirm
         # the deferred edge exists at all, so this test cannot pass by the
         # wiring silently being removed.
-        full_src = src.read_text(encoding="utf-8")
+        full_src = (package / "memory_passes.py").read_text(encoding="utf-8")
         assert "from athenaeum.claim_kind import stamp_claim_kind" in full_src
 
     def test_recall_hot_path_never_imports_claim_kind_or_llm_schemas(self) -> None:
@@ -520,7 +524,7 @@ class TestRunAutoMemoryPhaseInvokesStamping:
         helper in isolation) far enough to prove IT calls the stamper with
         ``ctx.classify_client`` (issue athenaeum#841 — the ``classify`` knob's
         client; ``claim_kind`` stamping shares that knob) before compile
-        runs. ``_compile_auto_memory`` and the reresolve pass are stubbed to
+        runs. ``compile_auto_memory`` and the reresolve pass are stubbed to
         no-ops — this test's job is to pin the phase function's own
         wiring/ordering, not to re-exercise clustering/merge (covered
         elsewhere).
@@ -538,8 +542,8 @@ class TestRunAutoMemoryPhaseInvokesStamping:
 
         client = _client('{"claim_kind": "opinion"}')
 
-        monkeypatch.setattr(librarian, "_compile_auto_memory", lambda *a, **kw: [])
-        monkeypatch.setattr(librarian, "_run_reresolve_pass", lambda *a, **kw: 0)
+        monkeypatch.setattr(librarian, "compile_auto_memory", lambda *a, **kw: [])
+        monkeypatch.setattr(librarian, "run_reresolve_pass", lambda *a, **kw: 0)
 
         ctx = librarian.RunContext(
             raw_root=knowledge_root / "raw",
@@ -574,7 +578,7 @@ class TestRunAutoMemoryPhaseInvokesStamping:
 
         # Exactly ONE claim_kind call. Counted by system prompt rather than by
         # total call count because athenaeum#1837 added a sibling pass
-        # (``_stamp_unbucketed_auto_memory``) that shares this very client —
+        # (``stamp_unbucketed_auto_memory``) that shares this very client —
         # so a bare ``assert_called_once`` would now be counting both
         # contracts and would stop being a claim_kind assertion at all.
         claim_kind_calls = [

@@ -39,7 +39,8 @@ import pytest
 from athenaeum.clusters import DEFAULT_CLUSTER_THRESHOLD
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.delta import compute_affected_clusters
-from athenaeum.librarian import _compile_auto_memory, discover_auto_memory_files
+from athenaeum.librarian import discover_auto_memory_files
+from athenaeum.memory_passes import compile_auto_memory
 from athenaeum.merge import read_cluster_rows, resolve_cluster_output_path
 from athenaeum.storage import load_config
 from tests.store_support import scratch_store
@@ -180,13 +181,13 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_read
     """Drive the exact auto-memory compile run() uses, on the client=None path.
 
     ``changed=None`` → whole-corpus; a set → delta (run's own D5/F6 gates apply
-    inside ``_compile_auto_memory``).
+    inside ``compile_auto_memory``).
     """
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(root)))
     config = load_config(root)
     with scratch_store(root) as store:
         files = discover_auto_memory_files(store, config=config, reader=content_reader)
-        _compile_auto_memory(
+        compile_auto_memory(
             files,
             store,
             config=config,

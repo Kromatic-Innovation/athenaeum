@@ -45,7 +45,7 @@ are NOT librarian<->sibling cycle back-edges and stay deferred:
 - ``_run_retire_pass``: local ``from athenaeum.retire import
   run_retire_pass``. ``retire.py`` never imports librarian back; deferred so
   a retire failure stays best-effort/isolated.
-- ``_run_reresolve_pass``: local ``from athenaeum.tiers import
+- ``run_reresolve_pass``: local ``from athenaeum.tiers import
   reresolve_open_questions``. ``tiers.py`` no longer imports librarian back
   (its ``discover_auto_memory_files`` now comes from ``intake`` at top level);
   deferred to keep the reresolve pass isolated.
@@ -118,12 +118,6 @@ from athenaeum.clock import log_step_done, now_iso, phase_clock, stamp_is_ahead
 from athenaeum.clusters import (
     EMBEDDER_CHROMADB_DEFAULT,
     EMBEDDER_FALLBACK_HASHING,
-    cluster_auto_memory_files,
-    prune_cluster_rotations,
-    resolve_cluster_output_path,
-    resolve_cluster_threshold,
-    resolve_rotation_retention,
-    write_cluster_report,
 )
 from athenaeum.compile_file import process_one
 from athenaeum.compile_io import (
@@ -135,8 +129,9 @@ from athenaeum.compile_io import (
     remove_path,
     require_given,
     resolved_path,
+    run_knowledge_store,
     run_raw,
-    run_resolved,
+    run_subdir,
     run_wiki,
     write_page_text,
     write_text,
@@ -157,8 +152,6 @@ from athenaeum.config import (
     resolve_batch_failure_report_after,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
-    resolve_delta_max_affected_clusters,
-    resolve_delta_max_affected_members,
     resolve_dimension_proposals_dry_run,
     resolve_dimension_proposals_enabled,
     resolve_drop_action,
@@ -172,7 +165,6 @@ from athenaeum.config import (
     resolve_maintenance_scan_interval_hours,
     resolve_model_rates,
     resolve_operational_markers,
-    resolve_owner_bridge_memory_types,
     resolve_page_recompile_mode,
     resolve_person_registry_root,
     resolve_pre_entity_runtime_share,
@@ -203,11 +195,6 @@ from athenaeum.corrections import (
     store_pending_value,
 )
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.delta import (
-    _relpath_for,
-    compute_affected_clusters,
-    splice_cluster_report,
-)
 from athenaeum.entity_resolution import normalize_name
 from athenaeum.erasure import key_source_from_config
 from athenaeum.intake import (
@@ -232,11 +219,18 @@ from athenaeum.intake_waiting import (
     never_claimable_auto_memory,
 )
 from athenaeum.logconf import run_id_var
+from athenaeum.memory_passes import (
+    compile_auto_memory,
+    run_owner_memory_bridge,
+    run_reresolve_pass,
+    run_retire,
+    stamp_unbucketed_auto_memory,
+    stamp_unclassified_claim_kinds,
+    write_transcript_receipts,
+)
 from athenaeum.merge import (
     RunDeadlineExceeded,
-    derive_topic_slug,
     merge_clusters_to_wiki,
-    read_cluster_rows,
 )
 from athenaeum.models import (
     ACCESS_LEVELS,
@@ -261,12 +255,6 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
-from athenaeum.owner_memory_bridge import (
-    bridge_owner_memories,
-)
-from athenaeum.person_hints import (
-    owner_uid_from_config,
-)
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
     PII_ENTITY_CLASS,
@@ -277,7 +265,6 @@ from athenaeum.pii import (
 from athenaeum.progress import DeadlineWatch, PhaseHeartbeat
 from athenaeum.provider import (
     ClaudeCliNotLoggedInError,
-    LLMBackend,
     LLMClientCache,
     ProviderConfigError,
     TransientAPIError,
@@ -473,25 +460,6 @@ def _batch_knowledge_scope(
         yield opened
 
 
-def _raw_folder(ctx: Any) -> str | None:
-    """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
-
-    athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
-    corrections and the retention check take it beside :func:`run_raw`, so refs and
-    ledger keys stay the ones a run over all of the intake gives.
-    """
-    return getattr(ctx, "raw_folder", None)
-
-
-def _knowledge_store(ctx: Any) -> Any:
-    """The run's knowledge root as a store (athenaeum#3919).
-
-    For a callee that is handed the wiki's and the raw side's store and location apart
-    from it, so the wiki need not be ``<knowledge root>/wiki``.
-    """
-    return run_resolved(ctx, "knowledge_res").store
-
-
 def _wiki_store(ctx: Any) -> Any:
     """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
 
@@ -501,7 +469,7 @@ def _wiki_store(ctx: Any) -> Any:
     """
     if Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
         raise ValueError("the wiki is not <knowledge root>/wiki; no store names it")
-    return _knowledge_store(ctx)
+    return run_knowledge_store(ctx)
 
 
 def _path_is_file(path: Path) -> bool:
@@ -1510,506 +1478,6 @@ def _compile_store(ctx: Any) -> Iterator[tuple[_storage.StorageFacade, str | Non
         yield opened, _storage.location_of(opened, ctx.wiki_root, "wiki")
 
 
-def _write_cluster_report_and_prune(
-    clusters: list,
-    output_path: Path,
-    store: _storage.StorageFacade,
-    resolved_config: dict[str, object] | None,
-) -> None:
-    """Write *clusters* to the canonical report and prune old rotations (athenaeum#311)."""
-    knowledge_root = root_arg(store, "knowledge_root")
-    from athenaeum.store_decisions import open_store_scope
-
-    # The report write and the rotation prune are gated by the open store (athenaeum#3863).
-    with open_store_scope(knowledge_root, resolved_config):
-        canonical, timestamped = write_cluster_report(clusters, output_path)
-        log.info(
-            "cluster report written: %s (rotated copy: %s)",
-            canonical,
-            timestamped,
-        )
-        if timestamped is not None:
-            retention = resolve_rotation_retention(
-                store, config=resolved_config
-            )
-            try:
-                pruned = prune_cluster_rotations(output_path, keep=retention)
-                if pruned:
-                    log.info(
-                        "pruned %d old cluster rotation(s) (retention=%d)",
-                        len(pruned),
-                        retention,
-                    )
-            except Exception as exc:  # noqa: BLE001 — rotation prune is non-fatal
-                log.warning("cluster rotation prune failed (non-fatal): %s", exc)
-
-
-def _run_cluster_pass(
-    auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StorageFacade,
-    *,
-    config: dict[str, object] | None = None,
-    dry_run: bool = False,
-    changed_paths: set[Path] | None = None,
-    out_embedder_counts: dict[str, int] | None = None,
-) -> set[str] | None:
-    """Cluster discovered auto-memory files and write the JSONL report.
-
-    Reuses the recall-index chromadb collection via
-    :class:`athenaeum.search.VectorBackend`; falls back to a hashing-
-    trick vector if the index is unavailable.
-
-    ``out_embedder_counts`` (issue athenaeum#1279) is threaded straight through to
-    every :func:`athenaeum.clusters.cluster_auto_memory_files` call this
-    function makes (whole-corpus and, via :func:`_delta_cluster_pass`, the
-    delta pool) — see that function's own ``out_embedder_counts`` docstring.
-    ``None`` (the default) skips it entirely.
-
-    Returns:
-        - ``None`` in the whole-corpus mode (the merge pass should recompile
-          every cluster), including the dry-run, empty-input, and
-          no-extra-roots short circuits, AND every delta fallback (D1-D3/D2).
-        - ``set[str]`` when the delta path (issue athenaeum#370 PR2) engaged: the NEW
-          cluster ids that were (re)clustered and written this pass, so the
-          merge pass can recompile ONLY those and leave every unaffected
-          ``wiki/auto-*.md`` untouched.
-
-    ``changed_paths`` (issue athenaeum#370 PR2) is the set of absolute auto-memory paths
-    that changed this run. When provided AND delta is viable, only those files
-    and their affected clusters are re-clustered + spliced into the existing
-    report. ``None`` (the default) preserves the whole-corpus behaviour
-    byte-for-byte.
-    """
-    knowledge_root = root_arg(store, "knowledge_root")
-    if not auto_memory_files:
-        return None
-
-    resolved_config = config if config is not None else load_config(knowledge_root)
-    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
-    if not indexed_roots:
-        log.info("cluster pass: no extra intake roots configured — skipping")
-        return None
-
-    threshold = resolve_cluster_threshold(
-        store, config=resolved_config
-    )
-
-    # Issue athenaeum#370: a dry-run must not cluster at all — ``cluster_auto_memory_files``
-    # opens the chromadb collection (loading ONNX) to fetch embeddings. Return
-    # BEFORE that call so a dry-run stays a cheap preview even if some other
-    # caller reaches this pass under dry_run (defense-in-depth: ``run()`` also
-    # guards the call site, and ``ingest(dry_run=True)`` no longer invokes run).
-    if dry_run:
-        log.info(
-            "  [DRY RUN] cluster pass: %d auto-memory file(s) — skipping "
-            "clustering (no chromadb/model load)",
-            len(auto_memory_files),
-        )
-        return None
-
-    cache_dir = _resolve_cache_dir_config()
-    output_path = resolve_cluster_output_path(
-        store, config=resolved_config
-    )
-
-    # Issue athenaeum#370 PR2: delta-scoped cluster pass. Only reachable when a caller
-    # threads ``changed_paths`` (ingest / session_end); the nightly ``run``
-    # never does, so it always takes the whole-corpus path below. An EMPTY set
-    # is a valid delta ("no auto-memory changed this run") — distinct from
-    # ``None`` (whole-corpus) — and resolves to a no-op merge that rewrites
-    # nothing, so an entity-only ingest never churns the auto-memory wiki.
-    if changed_paths is not None:
-        affected_ids = _delta_cluster_pass(
-            auto_memory_files,
-            changed_paths,
-            output_path,
-            indexed_roots=indexed_roots,
-            cache_dir=cache_dir,
-            threshold=threshold,
-            store=store,
-            resolved_config=resolved_config,
-            out_embedder_counts=out_embedder_counts,
-        )
-        if affected_ids is not None:
-            return affected_ids
-        # else: a fallback trigger fired (already logged) — fall through to the
-        # whole-corpus compile below, which is always correct.
-
-    clusters = cluster_auto_memory_files(
-        auto_memory_files,
-        indexed_roots=indexed_roots,
-        cache_dir=cache_dir,
-        threshold=threshold,
-        out_embedder_counts=out_embedder_counts,
-    )
-
-    log.info(
-        "cluster pass: %d auto-memory file(s) → %d cluster(s) at cos>=%.2f",
-        len(auto_memory_files),
-        len(clusters),
-        threshold,
-    )
-
-    _write_cluster_report_and_prune(
-        clusters, output_path, store, resolved_config
-    )
-    return None
-
-
-def _delta_cluster_pass(
-    auto_memory_files: list[AutoMemoryFile],
-    changed_paths: set[Path],
-    output_path: Path,
-    *,
-    indexed_roots: list[Path],
-    cache_dir: Path,
-    threshold: float,
-    store: _storage.StorageFacade | None = None,
-    resolved_config: dict[str, object] | None,
-    out_embedder_counts: dict[str, int] | None = None,
-) -> set[str] | None:
-    """Delta-scoped cluster pass (issue athenaeum#370 PR2). ``None`` = fall back to full.
-
-    Reads the prior cluster report, computes the affected scope, re-clusters
-    only the affected pool, splices the result back into the report, and returns
-    the NEW cluster ids for the merge pass to recompile. Any fallback trigger
-    (D1-D3/D2) returns ``None`` after logging its reason.
-    """
-    if store is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    prior_rows = read_cluster_rows(output_path)
-    scope = compute_affected_clusters(
-        changed_paths,
-        prior_rows,
-        auto_memory_files,
-        indexed_roots=indexed_roots,
-        cache_dir=cache_dir,
-        threshold=threshold,
-        max_affected_clusters=resolve_delta_max_affected_clusters(resolved_config),
-        max_affected_members=resolve_delta_max_affected_members(resolved_config),
-    )
-    if scope is None:
-        return None
-
-    new_partial = cluster_auto_memory_files(
-        scope.pool,
-        indexed_roots=indexed_roots,
-        cache_dir=cache_dir,
-        threshold=threshold,
-        out_embedder_counts=out_embedder_counts,
-    )
-    spliced = splice_cluster_report(prior_rows, scope.affected_ids, new_partial)
-
-    # Issue athenaeum#681: complete-linkage formation splits a re-clustered pool into
-    # several cliques, most of which are byte-identical to their prior rows
-    # (a change usually re-partitions only one corner of a component). The
-    # merge pass rewrites the wiki entry for every cluster id we return here,
-    # so returning the WHOLE pool would churn untouched entries (new mtime,
-    # identical bytes) — diverging from a full run, which only rewrites what
-    # actually changed. Return exactly the cliques that are genuinely new /
-    # re-partitioned (a content-addressed id absent from the prior report) OR
-    # whose membership is unchanged but contains a file whose body changed
-    # (same path-derived id, new content). Everything else is left untouched.
-    prior_ids = {str(row.get("cluster_id", "")) for row in prior_rows}
-    changed_relpaths = {_relpath_for(p, indexed_roots) for p in changed_paths}
-    recompile_ids = {
-        c.cluster_id
-        for c in new_partial
-        if c.cluster_id not in prior_ids
-        or any(mp in changed_relpaths for mp in c.member_paths)
-    }
-
-    log.info(
-        "delta cluster pass: %d changed file(s), %d pooled member(s) → "
-        "%d affected cluster(s) re-clustered, %d changed clique(s) to recompile; "
-        "%d total cluster(s) in report",
-        len(changed_paths),
-        len(scope.pool),
-        len(new_partial),
-        len(recompile_ids),
-        len(spliced),
-    )
-    _write_cluster_report_and_prune(
-        spliced, output_path, store, resolved_config
-    )
-    return recompile_ids
-
-
-def _delta_slug_collision(
-    store: _storage.StorageFacade,
-    config: dict[str, object] | None,
-    affected_ids: set[str],
-) -> bool:
-    """F6 guard: does any affected cluster's slug collide run-globally?
-
-    A full merge resolves topic-slug collisions run-globally — the first row (in
-    report order) with a given base slug keeps it, later ones are suffixed. A
-    delta merge only writes the affected subset, so if an affected entry's
-    derived base slug also belongs to ANOTHER corpus cluster (affected or not),
-    a subset merge could assign a different final slug than the whole-corpus
-    merge would. Detecting that here lets :func:`run` fall back to a full
-    whole-corpus compile (always correct) rather than risk a divergent slug.
-    ``derive_topic_slug`` is pure over ``member_paths`` + ``cluster_id``, so this
-    reads the (already spliced) report and needs no re-clustering.
-    """
-    output_path = resolve_cluster_output_path(
-        store, config=config
-    )
-    rows = read_cluster_rows(output_path)
-    slug_to_ids: dict[str, set[str]] = {}
-    for row in rows:
-        cid = str(row.get("cluster_id", ""))
-        member_paths = [str(m) for m in row.get("member_paths", [])]
-        slug = derive_topic_slug(member_paths, cid)
-        slug_to_ids.setdefault(slug, set()).add(cid)
-    for ids in slug_to_ids.values():
-        if len(ids) > 1 and ids & affected_ids:
-            return True
-    return False
-
-
-def _compile_auto_memory(
-    auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StorageFacade,
-    *,
-    config: dict[str, object] | None,
-    dry_run: bool,
-    client: Any,
-    changed_paths: set[Path] | None,
-    deadline: float | None = None,
-    full_compile_due: bool = False,
-    out_delta_taken: dict[str, bool] | None = None,
-    out_merge_stats: dict | None = None,
-    out_embedder_counts: dict[str, int] | None = None,
-) -> list:
-    """Cluster (C2) + merge (C3) the auto-memory corpus. Returns the entries.
-
-    ``client`` decides the delta posture only: a ``None`` client is the
-    deterministic path, a live one the live-client delta path (below). Issue
-    athenaeum#1256 retired C4, so this pass no longer forwards a per-knob
-    client, a token-usage accumulator, an API-call budget or a heartbeat to
-    :func:`athenaeum.merge.merge_clusters_to_wiki` — that pass makes no LLM
-    call and accepts none of them.
-
-    Issue athenaeum#370 PR2: this is the single choke point for the delta-scoped compile,
-    extracted from :func:`run` so the equivalence test can drive the EXACT
-    orchestration on the deterministic ``client=None`` path (run's own
-    pre-flight refuses a keyless ``api``-provider full pipeline, so the test
-    cannot reach this logic through run()).
-
-    Delta cadence contract (issue athenaeum#463, slice D of athenaeum#460, supersedes the
-    original athenaeum#370 PR2 D5 fallback): the deterministic ``client is None`` path
-    (session_end / ingest tier0, no LLM) is always delta-eligible
-    (athenaeum#2461 — the ``librarian.delta.enabled`` off switch was removed).
-    The nightly LLM run — a live client — is ALSO always delta-eligible
-    (athenaeum#2461 removed ``librarian.delta.live_client`` too), gated only
-    by ``not full_compile_due``. ``full_compile_due`` is ``True`` when the
-    periodic whole-corpus
-    reconciliation cadence (:func:`athenaeum.config.
-    resolve_full_compile_every_days`, default every 7 days — see :func:`run`'s
-    ``full_compile_due`` computation) is due, or when the caller forces it
-    (``--full-compile`` / ``full_compile=True``). This periodic full compile is
-    the corpus-consistency backstop for the live-client delta path: it is the
-    ONLY mechanism that re-enters TTL-decayed (athenaeum#251) auto ``not_a_conflict``
-    suppressions and reconciles any drift a scoped delta merge could not see
-    (the cross-scope contradiction sweep, run-global slug resolution, etc.).
-    Issue athenaeum#251 TTL expiry does NOT, by itself, force affected-cluster
-    re-detection on an otherwise-eligible delta night — only the scheduled
-    full-compile reconciliation does. All existing delta fallbacks (F6 slug
-    collision, the D2 affected-cluster/member caps inside
-    :func:`_run_cluster_pass`, the empty-delta no-op) are unchanged and still
-    apply on the live-client delta path exactly as they do on the deterministic
-    path — any uncertainty in the delta closure still falls back to a full
-    whole-corpus compile. All new params default to the whole-corpus
-    behaviour, so a call with ``changed_paths=None`` (or
-    ``full_compile_due=False`` with no live client) is byte-identical to the
-    pre-athenaeum#370 pipeline.
-
-    ``out_delta_taken`` (issue athenaeum#463) is an optional mutable out-param
-    (mirrors :func:`_raw_hash_snapshot`'s ``out_stats`` convention): when
-    given, this function sets ``out_delta_taken["taken"]`` to whether the
-    merge that just ran was ACTUALLY delta-scoped (``only_cluster_ids is not
-    None`` at the merge call site) rather than whole-corpus. This is the one
-    reliable signal for "whole-corpus ran" — it reflects every fallback
-    (ineligible gate, D1-D3 inside :func:`_run_cluster_pass`, F6 slug
-    collision) uniformly, unlike re-deriving it from the input arguments.
-    ``run()`` uses it to decide whether to reset the full-compile cadence
-    stamp. ``None`` (the default) skips the out-param write entirely.
-
-    ``out_merge_stats`` (issue athenaeum#464, slice E of athenaeum#460) is threaded straight
-    through as :func:`athenaeum.merge.merge_clusters_to_wiki`'s ``out_stats``
-    out-param, so the caller gets the detector/resolver call-count breakdown
-    (``haiku_calls``, ``resolve_calls``, ``chunks_run``,
-    ``pairs_added_via_similarity``, ``entries_merged``,
-    ``escalations_written``) without recomputing it. ``None`` (the default)
-    skips the out-param write entirely.
-
-    ``out_embedder_counts`` (issue athenaeum#1279) is threaded straight through to
-    :func:`_run_cluster_pass` (see its own docstring) — a per-file
-    ``{EMBEDDER_*: count}`` tally of this run's cluster-pass embedding
-    resolution. On the F6 slug-collision fallback below, the dict is
-    CLEARED before the whole-corpus re-run: that re-run supersedes the
-    discarded delta attempt's clustering entirely, so counting both would
-    double-count the same files. ``None`` (the default) skips it entirely.
-
-    """
-    knowledge_root = root_arg(store, "knowledge_root")
-    live_delta_enabled = not full_compile_due
-    delta_eligible = (
-        not dry_run
-        and changed_paths is not None
-        and (client is None or live_delta_enabled)
-    )
-    if changed_paths is not None and not delta_eligible and not dry_run:
-        if client is not None and full_compile_due:
-            log.info(
-                "delta: periodic full-compile reconciliation due "
-                "(librarian.full_compile_every_days) — whole-corpus compile"
-            )
-
-    only_cluster_ids = _run_cluster_pass(
-        auto_memory_files,
-        store,
-        config=config,
-        dry_run=dry_run,
-        changed_paths=changed_paths if delta_eligible else None,
-        out_embedder_counts=out_embedder_counts,
-    )
-
-    # F6: run-global slug-collision guard. If any affected entry's slug would
-    # collide with another corpus entry, a subset merge could assign a different
-    # final slug than the whole-corpus merge — fall back to a full compile, which
-    # resolves the collision deterministically.
-    if only_cluster_ids is not None and _delta_slug_collision(
-        store, config, only_cluster_ids
-    ):
-        log.warning(
-            "delta: affected slug collides run-globally (F6) — re-running "
-            "whole-corpus cluster + merge"
-        )
-        if out_embedder_counts is not None:
-            # Issue athenaeum#1279: the discarded delta attempt's tally must not
-            # survive into the whole-corpus re-run's total — see this
-            # function's own out_embedder_counts docstring above.
-            out_embedder_counts.clear()
-        _run_cluster_pass(
-            auto_memory_files,
-            store,
-            config=config,
-            dry_run=dry_run,
-            out_embedder_counts=out_embedder_counts,
-        )
-        only_cluster_ids = None
-
-    # Issue athenaeum#463: report whether this compile actually took the delta path
-    # (reflects every fallback uniformly — see the ``out_delta_taken`` docstring
-    # above) BEFORE the merge call, since ``only_cluster_ids`` is fully settled
-    # here.
-    if out_delta_taken is not None:
-        out_delta_taken["taken"] = only_cluster_ids is not None
-
-    # C3: merge clusters into canonical wiki/auto-*.md entries. Issue
-    # athenaeum#1256 retired C4, so this pass makes no LLM call of its own and
-    # takes no client, usage, call-budget or heartbeat argument any more.
-    # When ``only_cluster_ids`` is set (delta path), only the affected entries
-    # are merged + written; every unaffected wiki page is left untouched.
-    from athenaeum.store_decisions import open_store_scope
-
-    # The merged pages are gated by the open store (athenaeum#3861); a dry run writes
-    # nothing, so it opens nothing.
-    with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
-        return merge_clusters_to_wiki(
-            store,
-            auto_memory_files=auto_memory_files,
-            config=config,
-            dry_run=dry_run,
-            only_cluster_ids=only_cluster_ids,
-            deadline=deadline,
-            out_stats=out_merge_stats,
-        )
-
-
-def _run_retire(
-    merged_entries: list,
-    store: _storage.StorageFacade,
-    *,
-    config: dict[str, object] | None,
-    dry_run: bool,
-    projects_root: Path | None,
-    live_session_guard: bool | None = None,
-):
-    """Run the move-then-retire pass (issue athenaeum#261) over the merged entries.
-
-    Thin wrapper around :func:`athenaeum.retire.run_retire_pass` so the run
-    loop stays readable. Lazy-imports ``retire`` to avoid a hard import cycle
-    (retire imports merge, not librarian). A retire hiccup must never abort the
-    nightly compile — the held raw simply stays in the queue for the next run —
-    so the exception is caught, but it is logged at ERROR with the traceback
-    (Quine C1) so a persistently-failing retire is visible to monitoring rather
-    than buried in a WARNING. Returns the :class:`RetireReport` on success, or
-    ``None`` when the pass raised.
-
-    ``live_session_guard`` (issue athenaeum#1728) is the CLI ``--no-live-session-guard``
-    / yaml ``librarian.live_session_guard`` override, threaded straight
-    through to :func:`~athenaeum.retire.run_retire_pass` -- ``None`` resolves
-    there via config (default on).
-    """
-    knowledge_root = root_arg(store, "knowledge_root")
-    from athenaeum.retire import run_retire_pass
-    from athenaeum.store_decisions import open_store_scope
-
-    try:
-        # The pass's deletes, index sweep and page writes are gated by the open store
-        # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
-        with open_store_scope(knowledge_root, config):
-            # The store this scope opened: facade_for returns the newest live store on
-            # the root, so the pass reuses it rather than opening a second
-            # (athenaeum#3919).
-            return run_retire_pass(
-                merged_entries,
-                _storage.facade_for(knowledge_root, config),
-                config=config,
-                dry_run=dry_run,
-                projects_root=projects_root,
-                live_session_guard=live_session_guard,
-            )
-    except Exception:
-        log.exception(
-            "retire pass failed; leaving raw intake in place (nothing retired)"
-        )
-        return None
-
-
-def _run_reresolve_pass(
-    store: _storage.StorageFacade,
-    *,
-    config: dict[str, object] | None,
-    client: LLMBackend | None,
-    usage: TokenUsage | None = None,
-) -> int:
-    """Re-resolve open, proposal-less pending questions (issue athenaeum#188).
-
-    Thin wrapper around :func:`athenaeum.tiers.reresolve_open_questions` so the
-    nightly librarian self-heals transient cap-hit / offline escalations on a
-    later, budgeted run. No-op (returns 0) when the pending file is absent or
-    when ``client`` is ``None`` (offline → leave blocks raw, re-resolvable).
-    Failures are swallowed: a re-resolve hiccup must never block the run.
-    """
-    knowledge_root = root_arg(store, "knowledge_root")
-    from athenaeum.tiers import reresolve_open_questions
-
-    pending_path = knowledge_root / "wiki" / "_pending_questions.md"
-    if not path_exists(pending_path):
-        return 0
-    try:
-        return reresolve_open_questions(
-            pending_path, store=store, client=client, config=config, usage=usage
-        )
-    except Exception as exc:  # noqa: BLE001 — heal pass must not fail the run
-        log.warning("reresolve pass failed (%s); leaving questions untouched", exc)
-        return 0
-
-
 def librarian_run_type(
     config: dict[str, object] | None = None, *, default: str | None = None
 ) -> str:
@@ -2422,7 +1890,7 @@ def _write_deferred_manifest(
 # reresolve) and snapshots `usage.api_calls` before/after each phase for a
 # call-count delta; the auto-memory phase's detector/resolver/similarity-
 # sweep breakdown comes from `merge_clusters_to_wiki`'s `out_stats` (threaded
-# via `_compile_auto_memory`'s `out_merge_stats`), not from re-deriving it.
+# via `compile_auto_memory`'s `out_merge_stats`), not from re-deriving it.
 # The stable ``librarian-run-summary`` prefix lets a watchdog / log-scraper
 # grep it out of a busy nightly log without parsing prose. No phase logic,
 # ordering, or exit code is affected by any of this.
@@ -3268,11 +2736,11 @@ class RunContext:
     #: athenaeum#3919: the run's store and the locations of its wiki and raw intake, so
     #: a phase hands a callee the store instead of the directory. :func:`run` always sets
     #: them. On a ``RunContext`` built without them, :func:`run_wiki`, :func:`run_raw`
-    #: and :func:`_knowledge_store` raise ``TypeError``.
+    #: and :func:`run_knowledge_store` raise ``TypeError``.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
-    #: The folder under the raw intake a run is limited to (see :func:`_raw_folder`).
+    #: The folder under the raw intake a run is limited to (see :func:`run_subdir`).
     raw_folder: str | None = None
 
     def content_reader(self) -> ContentReader:
@@ -3608,7 +3076,7 @@ class RunContext:
         self.summary_emitted = True
         # athenaeum#3293: the dropped files left alone, each named once a run.
         try:
-            held = _knowledge_store(self).raw.held(self.config)
+            held = run_knowledge_store(self).raw.held(self.config)
             if held:
                 log.warning(
                     "librarian-held-drops count=%d files=%s -- left in place: access: "
@@ -3951,7 +3419,7 @@ class RunContext:
             # which runs before any deadline check can fire; bool(None) → False is a
             # defensive floor for a RunContext constructed directly in a test.
             _maybe_push_after_run(
-                _knowledge_store(self),
+                run_knowledge_store(self),
                 config=self.config,
                 push_after_run=bool(self.push_after_run),
                 dry_run=self.dry_run,
@@ -4536,11 +4004,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_knowledge_store(ctx), run_raw(ctx))
-    raw_screening.install_raw_hold(config, _knowledge_store(ctx))
+    raw_screening.register_raw_root(run_knowledge_store(ctx), run_raw(ctx))
+    raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
     if not _storage.rules_configured(config):
         return
-    raw_screening.emit_hold_messages(config, _knowledge_store(ctx))
+    raw_screening.emit_hold_messages(config, run_knowledge_store(ctx))
     try:
         from athenaeum.store_decisions import open_store_scope
 
@@ -4548,7 +4016,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _knowledge_store(ctx), config, raw=run_raw(ctx)
+                run_knowledge_store(ctx), config, raw=run_raw(ctx)
             )
         ctx.raw_screen = report
         _rekey_wiki = run_wiki(ctx)
@@ -4588,7 +4056,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     # the existing post-run push (issue athenaeum#284) only pushes commits THIS run
     # produced, not commits picked up by the pull.
     _maybe_pull_before_run(
-        _knowledge_store(ctx),
+        run_knowledge_store(ctx),
         config=ctx.config,
         pull_before_run=ctx.pull_before_run,
         dry_run=ctx.dry_run,
@@ -4604,7 +4072,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     ctx.head_at_start = _capture_head(ctx.knowledge_root) if not ctx.dry_run else None
     if not ctx.dry_run:
         _capture_surface_heads(
-            _knowledge_store(ctx), config=ctx.config, surface_sync=ctx.surface_sync
+            run_knowledge_store(ctx), config=ctx.config, surface_sync=ctx.surface_sync
         )
 
 
@@ -4969,7 +4437,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
                 and time.monotonic() >= shape_rules_deadline
             )
 
-        _shape_knowledge = _knowledge_store(ctx)
+        _shape_knowledge = run_knowledge_store(ctx)
         _unclaimed_raw = run_raw(ctx)
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
             _unclaimed_raw.store,
@@ -4978,7 +4446,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             reader=ctx.content_reader(),
             store=_shape_knowledge,
             raw_location=_unclaimed_raw.location,
-            raw_folder=_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = run_wiki(ctx)
@@ -4989,7 +4457,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
             raw_location=_shape_raw.location,
-            raw_folder=_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -5056,13 +4524,13 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         if ctx.dry_run
         else open_store_scope(ctx.knowledge_root, ctx.config)
     ):
-        _audit_knowledge = _knowledge_store(ctx)
+        _audit_knowledge = run_knowledge_store(ctx)
         _audit_raw = run_raw(ctx)
         _audit_wiki = run_wiki(ctx)
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
-            raw_folder=_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             wiki_store=_audit_wiki.store,
             wiki_location=_audit_wiki.location,
             knowledge_store=_audit_knowledge,
@@ -5125,7 +4593,7 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
             _retention_raw.store,
             ctx.config,
             location=_retention_raw.location,
-            raw_folder=_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
         )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
@@ -6105,7 +5573,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             context = pii_attribution.build_attribution_context(
-                _knowledge_store(ctx), ctx.config
+                run_knowledge_store(ctx), ctx.config
             )
             cap = resolve_attribution_max_escalations_per_run(ctx.config)
             summary = pii_attribution.escalate_shadow_suspects(
@@ -6134,7 +5602,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
                     ctx.wiki_root / "_pending_questions.md",
                     config=ctx.config,
                     projects_root=ctx.projects_root,
-                    store=_knowledge_store(ctx),
+                    store=run_knowledge_store(ctx),
                 )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
@@ -6220,7 +5688,7 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         # The decisions and archives it writes are gated by the open store (athenaeum#3864).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = dispatch_store_intake(
-                _knowledge_store(ctx),
+                run_knowledge_store(ctx),
                 ctx.config,
                 cache_dir=_resolve_cache_dir(None),
             )
@@ -6485,7 +5953,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # reference, the entity uid in place of the target as submitted (which
         # may be an email handle) and the reference in place of the id computed
         # from the value. No vault rule: the block is exactly what it was.
-        _pending_store = _knowledge_store(ctx)
+        _pending_store = run_knowledge_store(ctx)
         if result.entity_uid and result.field and result.op:
             try:
                 vault_targets = pending_vault_targets(
@@ -6562,7 +6030,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 pending_path,
                 config=ctx.config,
                 projects_root=ctx.projects_root,
-                store=_knowledge_store(ctx),
+                store=run_knowledge_store(ctx),
             )
         except Exception:
             if stored_ref is not None:
@@ -6621,10 +6089,10 @@ def _run_correction_phase(ctx: RunContext) -> None:
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
-            raw_folder=_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             wiki_store=_corr_wiki.store,
             wiki_location=_corr_wiki.location,
-            knowledge_store=_knowledge_store(ctx),
+            knowledge_store=run_knowledge_store(ctx),
             index=index,
             config=ctx.config,
             escalate_one=_escalate_one,
@@ -7236,7 +6704,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
 
             with open_store_scope(ctx.knowledge_root, ctx.config):
                 _decided_pairs = propose_wiki_page_merges(
-                    _knowledge_store(ctx),
+                    run_knowledge_store(ctx),
                     list_pending=list_pending_decisions,
                     config=ctx.config,
                     dry_run=ctx.dry_run,
@@ -7391,7 +6859,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             ctx.merged_entries = merge_clusters_to_wiki(
-                _knowledge_store(ctx),
+                run_knowledge_store(ctx),
                 config=ctx.config,
                 dry_run=ctx.dry_run,
                 deadline=ctx.run_deadline,  # issue athenaeum#396
@@ -7434,9 +6902,9 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     # Skipped entirely when retire is disabled (athenaeum#259 opt-out).
     if ctx.retire:
         _retire_start = time.monotonic()
-        _retire_report = _run_retire(
+        _retire_report = run_retire(
             ctx.merged_entries,
-            _knowledge_store(ctx),
+            run_knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -7468,8 +6936,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     if not ctx.dry_run:
         _reresolve_start = time.monotonic()
         _reresolve_calls_before = ctx.usage.api_calls
-        _run_reresolve_pass(
-            _knowledge_store(ctx),
+        run_reresolve_pass(
+            run_knowledge_store(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -7488,10 +6956,10 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
         _w, _l = run_wiki(ctx)
-        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
+        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
-        _knowledge_store(ctx),
+        run_knowledge_store(ctx),
         config=ctx.config,
         push_after_run=ctx.push_after_run,
         dry_run=ctx.dry_run,
@@ -7944,7 +7412,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = run_raw(ctx)
-        _where: dict[str, Any] = {"location": _rloc, "raw_folder": _raw_folder(ctx)}
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": run_subdir(ctx)}
         ctx.raw_files = discover_raw_files(
             _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
@@ -8028,9 +7496,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
                 _w, _l = run_wiki(ctx)
-                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
+                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
                 _sweep_pending_batch_leases()
-            _under = "" if _raw_folder(ctx) is None else f" under raw/{_raw_folder(ctx)}"
+            _under = "" if run_subdir(ctx) is None else f" under raw/{run_subdir(ctx)}"
             if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
@@ -8217,7 +7685,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
 
             # Issue athenaeum#841: two knob-routed clients, not one shared client —
             # ``classify_client`` serves tier2_classify (and, via
-            # ``_stamp_unclassified_claim_kinds``/the C4 detector elsewhere
+            # ``stamp_unclassified_claim_kinds``/the C4 detector elsewhere
             # in this run, the rest of the ``classify`` knob's call sites);
             # ``write_client`` serves tier3_create/tier3_merge.
             classify_client = ctx.classify_client
@@ -8375,7 +7843,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
-                                _knowledge_store(ctx), ctx.config, _raw.path
+                                run_knowledge_store(ctx), ctx.config, _raw.path
                             )
                 else:
                     # Issue athenaeum#663: the persistent stuck-file ledger for this
@@ -9425,7 +8893,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # without being processed is released by it.
                             if not ctx.dry_run and not _edited:
                                 raw_screening.mark_processed(
-                                    _knowledge_store(ctx), ctx.config, raw.path
+                                    run_knowledge_store(ctx), ctx.config, raw.path
                                 )
                             # Issue athenaeum#1295: per-source twin of
                             # `processed_count` above, read back once the loop
@@ -9546,7 +9014,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # the real backlog record; its deferrals ride
                     # ``file_outcomes`` instead.
                     manifest_path = None
-                    if not ctx.targeted and _raw_folder(ctx) is None:
+                    if not ctx.targeted and run_subdir(ctx) is None:
                         with _writes_after_machine_stop(ctx, "the list of deferred notes"):
                             manifest_path = _write_deferred_manifest(
                                 run_wiki(ctx).store,
@@ -9586,7 +9054,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 else:
                     if not ctx.dry_run and not ctx.targeted:
                         _w, _l = run_wiki(ctx)
-                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=_raw_folder(ctx))
+                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -10085,342 +9553,6 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
 
 
-def _stamp_unclassified_claim_kinds(
-    auto_memory_files: list[AutoMemoryFile],
-    client: Any,
-    config: dict[str, object] | None,
-    usage: TokenUsage | None,
-    *,
-    store: _storage.StorageFacade | None = None,
-    location: str | None = None,
-) -> None:
-    """Stamp ``claim_kind:`` onto each not-yet-classified auto-memory file (athenaeum#742).
-
-    Wires :func:`athenaeum.claim_kind.stamp_claim_kind` into the nightly
-    intake path: the single natural point where the run already holds a live
-    ``classify``-knob client (``ctx.classify_client``, issue athenaeum#841 — same
-    client the C4 contradiction detector uses, since both serve the
-    ``classify`` knob) AND iterates every raw auto-memory file exactly
-    once per run. Called from :func:`_run_auto_memory_phase` right after C1
-    discovery and BEFORE the C2 cluster pass, so a freshly-stamped
-    ``claim_kind`` is visible to clustering, C3 merge, and (via
-    :func:`athenaeum.resolutions._stance_attribution_verdict`) the C4
-    resolver in the SAME run it was stamped.
-
-    ``stamp_claim_kind`` is itself idempotent and fail-open (see
-    ``claim_kind.py``): a file that already carries a valid ``claim_kind:``
-    is skipped with NO LLM call (an author-supplied value is never
-    overwritten), and a classification failure leaves the file unstamped
-    rather than raising. This wrapper additionally short-circuits on
-    ``am.claim_kind`` (already populated by :func:`discover_auto_memory_files`
-    from the on-disk frontmatter) so an already-classified file costs not
-    even a frontmatter re-read.
-
-    On a successful stamp, updates ``am.claim_kind`` on the (mutable)
-    in-memory :class:`AutoMemoryFile` record directly — cheaper than
-    re-running discovery, and the in-memory record is what clustering/merge/
-    resolution consume for the rest of this run.
-
-    No-op when ``client`` is ``None`` (dry-run / keyless run) or the list is
-    empty. Never raises: a per-file stamp failure is logged by
-    ``stamp_claim_kind`` itself and simply leaves that file unclassified.
-    ``getattr(am, "claim_kind"/"path", ...)`` (rather than direct attribute
-    access) tolerates the ``SimpleNamespace(origin_scope=...)`` doubles
-    several pre-existing budget/deadline tests substitute for
-    ``discover_auto_memory_files`` — those tests exercise unrelated run-loop
-    machinery and never intended to opt into claim_kind stamping; a bare
-    double is treated the same as an already-classified/unpathed record
-    (skipped, no call, no crash).
-    """
-    if client is None or not auto_memory_files:
-        return
-    # Lazy import (issue athenaeum#742 AC): keeps the claim_kind classifier — and the
-    # athenaeum.llm_schemas / pydantic weight it pulls in via observe_claim_kind
-    # — off every import path that does not reach this run-loop phase,
-    # matching the deferred-import pattern already used for
-    # athenaeum.batch.process_batch_run just above in this module. In
-    # particular this must NEVER be imported at athenaeum.librarian module
-    # scope, since librarian is reachable (indirectly) from CLI startup.
-    from athenaeum.claim_kind import stamp_claim_kind
-    from athenaeum.store_decisions import open_store_scope
-
-    stamped = 0
-    with contextlib.ExitStack() as scope:
-        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
-        # With no wiki root there is no store to name and the pass runs as it did.
-        if store is not None:
-            try:
-                # Inside the guard: a value the store-argument seam refuses is
-                # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = root_arg(store, "wiki_root", location=location)
-                scope.enter_context(open_store_scope(wiki_root.parent, config))
-            except Exception as exc:  # noqa: BLE001 - this pass never raises
-                log.warning("claim_kind: the store could not be opened (%s); nothing stamped", exc)
-                return
-        for am in auto_memory_files:
-            if getattr(am, "claim_kind", ""):
-                continue
-            path = getattr(am, "path", None)
-            if path is None:
-                continue
-            try:
-                kind = stamp_claim_kind(path, client, config=config, usage=usage)
-            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
-                log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
-                continue
-            if kind:
-                am.claim_kind = kind
-                stamped += 1
-    if stamped:
-        log.info(
-            "claim_kind: stamped %d previously-unclassified auto-memory file(s)",
-            stamped,
-        )
-
-
-def _stamp_unbucketed_auto_memory(
-    auto_memory_files: list[AutoMemoryFile],
-    client: Any,
-    config: dict[str, object] | None,
-    usage: TokenUsage | None,
-    *,
-    store: _storage.StorageFacade | None = None,
-    location: str | None = None,
-) -> None:
-    """Stamp ``bucket:`` onto each not-yet-bucketed auto-memory file (athenaeum#1837).
-
-    Structural mirror of :func:`_stamp_unclassified_claim_kinds` directly
-    above, and deliberately a SECOND pass rather than a widened first one:
-    :func:`athenaeum.claim_kind.stamp_claim_kind` short-circuits on a file that
-    already carries ``claim_kind:``, and memory files written per the
-    operator's conventions already carry it — so folding decay into that
-    prompt would skip exactly the files that need buckets. Two prompts, two
-    independent idempotence gates.
-
-    Runs from :func:`_run_auto_memory_phase` right AFTER the claim_kind stamp
-    and still before the C2 cluster pass, so a freshly-stamped ``bucket`` is
-    visible to clustering and the C3 compile in the SAME run it was stamped —
-    which is the whole point, since intake already reads ``bucket``
-    (``intake.py``'s ``parse_bucket(meta_for_markers)``) and, before this
-    function existed, nothing ever wrote it.
-
-    ``stamp_decay_bucket`` is itself idempotent and fail-open (see
-    ``decay_bucket.py``): a file that already carries a valid ``bucket:`` is
-    skipped with NO LLM call (an author-supplied value is never overwritten),
-    and a classification failure leaves the file unstamped rather than raising
-    — and never falls back to ``durable``, because the stamp is permanent and
-    ``durable`` is already indistinguishable from unset for the sweep. This
-    wrapper additionally short-circuits on ``am.bucket`` (already populated by
-    :func:`discover_auto_memory_files` from the on-disk frontmatter) so an
-    already-bucketed file costs not even a frontmatter re-read.
-
-    On a successful stamp, updates ``am.bucket`` on the (mutable) in-memory
-    :class:`AutoMemoryFile` record directly — cheaper than re-running
-    discovery, and the in-memory record is what the rest of this run consumes.
-
-    No-op when ``client`` is ``None`` (dry-run / keyless run) or the list is
-    empty. Never raises: a per-file stamp failure is logged by
-    ``stamp_decay_bucket`` itself and simply leaves that file unbucketed.
-    ``getattr(am, "bucket"/"path", ...)`` (rather than direct attribute
-    access) tolerates the ``SimpleNamespace(origin_scope=...)`` doubles
-    several pre-existing budget/deadline tests substitute for
-    ``discover_auto_memory_files`` — those tests exercise unrelated run-loop
-    machinery and never intended to opt into bucket stamping; a bare double is
-    treated the same as an already-bucketed/unpathed record (skipped, no call,
-    no crash).
-    """
-    if client is None or not auto_memory_files:
-        return
-    # Lazy import (issue athenaeum#1837 AC): keeps the decay_bucket classifier —
-    # and the athenaeum.llm_schemas / pydantic weight it pulls in via
-    # observe_decay_bucket — off every import path that does not reach this
-    # run-loop phase, exactly as the claim_kind sibling above does. In
-    # particular this must NEVER be imported at athenaeum.librarian module
-    # scope, since librarian is reachable (indirectly) from CLI startup and
-    # from the ~3s recall hot path.
-    from athenaeum.decay_bucket import stamp_decay_bucket
-    from athenaeum.store_decisions import open_store_scope
-
-    stamped = 0
-    with contextlib.ExitStack() as scope:
-        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
-        # With no wiki root there is no store to name and the pass runs as it did.
-        if store is not None:
-            try:
-                # Inside the guard: a value the store-argument seam refuses is
-                # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = root_arg(store, "wiki_root", location=location)
-                scope.enter_context(open_store_scope(wiki_root.parent, config))
-            except Exception as exc:  # noqa: BLE001 - this pass never raises
-                log.warning(
-                    "decay_bucket: the store could not be opened (%s); nothing stamped", exc
-                )
-                return
-        for am in auto_memory_files:
-            if getattr(am, "bucket", ""):
-                continue
-            path = getattr(am, "path", None)
-            if path is None:
-                continue
-            try:
-                bucket = stamp_decay_bucket(path, client, config=config, usage=usage)
-            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
-                log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
-                continue
-            if bucket:
-                am.bucket = bucket
-                stamped += 1
-    if stamped:
-        log.info(
-            "decay_bucket: stamped %d previously-unbucketed auto-memory file(s)",
-            stamped,
-        )
-
-
-def _bridge_owner_memories(
-    ctx: RunContext, auto_memory_files: list[AutoMemoryFile]
-) -> int:
-    """Run the athenaeum#2690 owner-note bridge; return notes bridged this run.
-
-    Builds the entity index and person registry only when an owner is
-    configured and the type list is non-empty, so a run without an owner pays
-    nothing. Never raises: a failure is logged and the run continues.
-    """
-    if not resolve_owner_bridge_memory_types(ctx.config) or owner_uid_from_config(
-        ctx.config
-    ) is None:
-        return 0
-    try:
-        # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
-        if _raw_folder(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
-            raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
-        raw_store = _knowledge_store(ctx)
-        _bridge_wiki = run_wiki(ctx)
-        return bridge_owner_memories(
-            auto_memory_files,
-            config=ctx.config,
-            store=raw_store,
-            index=load_entity_index(
-                _bridge_wiki.store,
-                resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
-                reader=ctx.content_reader(),
-                location=_bridge_wiki.location,
-            ),
-            person_registry=PersonRegistry(
-                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001 — the bridge must not break the run
-        log.warning("owner bridge failed (non-fatal): %s", exc)
-        return 0
-
-
-def _write_transcript_receipts(
-    ctx: RunContext, auto_memory_files: list[AutoMemoryFile]
-) -> None:
-    """The athenaeum#753 transcript-receipt writer call, instrumented (athenaeum#2129).
-
-    One-line delegation to
-    :func:`athenaeum.transcript_receipts.write_receipts_for_files` (which
-    owns the ``librarian.transcript_receipts_enabled`` flag check itself —
-    see its docstring for why the check lives there and not here), plus the
-    two things athenaeum#2129 adds:
-
-    * ONE ``INFO`` line carrying the writer's counts on every run that
-      reaches the writer with the flag ON — **including when every count is
-      zero**. The pre-athenaeum#2129 call site logged only a non-zero
-      processed count, so the 2026-10-24/25 nightlies that processed nothing
-      with the flag on left no record at all, and "the writer found nothing"
-      was indistinguishable from "the flag is off".
-    * A ``"transcript-receipts"`` :attr:`RunContext.run_profile` entry
-      carrying the same counts (plus ``reason``), which flows automatically
-      into both :func:`_render_run_summary` and
-      :func:`athenaeum.run_summary_log.build_run_summary_ledger_record`
-      (``record["phases"]["transcript-receipts"]``), same as every other
-      phase's entry — that is the durable readout athenaeum#2048 AC4 asks for.
-
-    Three paths write NOTHING — no log line, no profile entry — leaving the
-    run summary byte-identical to a pre-athenaeum#2129 one: ``ctx.dry_run``, no
-    caller-held lock, and the flag off (``ReceiptsRunStats.flag_off``). The
-    flag-off case is deliberately silent rather than reported as a disabled
-    phase: this writer is an opt-in advisor that is off by default, so a
-    ``{"reason": "disabled"}`` entry would appear in every default run's
-    summary and ledger record.
-
-    Best-effort, like every other observability block in this module: the
-    pre-existing non-fatal ``WARNING`` stays, and a raising writer records
-    ``reason: failed`` rather than reading as a clean zero.
-    """
-    if ctx.dry_run or ctx.lock is None:
-        return
-    _start = time.monotonic()
-    try:
-        from athenaeum.config import ReceiptSealerConfigError
-        from athenaeum.receipt_sealers import select_sealer
-        from athenaeum.transcript_receipts import write_receipts_for_files
-
-        # issue athenaeum#2039: WHICH sealer is a config decision, resolved
-        # here (the one call site) rather than inside the ledger module —
-        # `transcript_receipts` owns the seam and deliberately not the
-        # selection. The default resolves to `NoopSealer`, so this is
-        # behaviour-neutral until `librarian.receipt_sealer` says otherwise,
-        # and with `signing` set but no credential reachable the sealer
-        # itself degrades to noop with one warning (never a blocked intake).
-        #
-        # A MISCONFIGURED sealer is the one case that writes no receipt at
-        # all this run, and it gets its own reason rather than the generic
-        # `failed` below (Seer review on PR athenaeum#2137): without that,
-        # a typo in a security knob reads in the run summary exactly like a
-        # transient writer error, and the operator has no reason to look at
-        # their config. Not raising is deliberate — an advisor phase must
-        # never break the run — but it must be unmistakable in the ledger.
-        try:
-            sealer = select_sealer(ctx.config)
-        except ReceiptSealerConfigError as exc:
-            log.error(
-                "transcript-receipts: librarian.receipt_sealer / "
-                "librarian.receipt_signing is invalid, so NO receipts were "
-                "written this run: %s",
-                exc,
-            )
-            ctx.run_profile.append(
-                (
-                    "transcript-receipts",
-                    time.monotonic() - _start,
-                    {"reason": "sealer-config-invalid"},
-                )
-            )
-            return
-        _receipts_res = run_wiki(ctx)
-        stats = write_receipts_for_files(
-            _receipts_res.store,
-            auto_memory_files,
-            location=_receipts_res.location,
-            config=ctx.config,
-            projects_root=ctx.projects_root,
-            lock=ctx.lock,
-            sealer=sealer,
-        )
-        if stats.flag_off:
-            return
-        log.info(
-            "transcript receipts: processed %d receipt(s) from %d auto-memory "
-            "file(s) (%d with an origin session; skipped %d no_origin, "
-            "%d transcript_missing, %d not_classified)",
-            stats.receipts_processed,
-            stats.files_seen,
-            stats.files_with_origin,
-            stats.skipped_no_origin,
-            stats.skipped_transcript_missing,
-            stats.skipped_not_classified,
-        )
-        _fields: dict[str, Any] = {"reason": "completed", **stats.as_profile_fields()}
-    except Exception as exc:  # noqa: BLE001 — advisor must never break a run
-        log.warning("transcript-receipts writer failed (non-fatal): %s", exc)
-        _fields = {"reason": "failed"}
-    ctx.run_profile.append(("transcript-receipts", time.monotonic() - _start, _fields))
-
-
 def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     """The auto-memory block: C1 discover + C2 cluster / C3 merge / C4
     detect, the post-compile deadline check, retire, and athenaeum#188 reresolve.
@@ -10442,7 +9574,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # on each record so the tier pipeline and the cluster pass both see
     # the same routing key.
     auto_memory_files = discover_auto_memory_files(
-        _knowledge_store(ctx),
+        run_knowledge_store(ctx),
         config=ctx.config,
         projects_root=ctx.projects_root,  # issue athenaeum#1452
         lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
@@ -10545,8 +9677,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # yields no receipt. Best-effort: never breaks a run.
     # Issue athenaeum#2129: counts are logged and summarised on EVERY run
     # that reaches the writer, including an all-zero one — see
-    # ``_write_transcript_receipts``.
-    _write_transcript_receipts(ctx, auto_memory_files)
+    # ``write_transcript_receipts``.
+    write_transcript_receipts(ctx, auto_memory_files)
 
     by_scope: dict[str, int] = {}
     for am in auto_memory_files:
@@ -10581,7 +9713,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                         exc,
                     )
         if stamp_wiki is not None:
-            _stamp_unclassified_claim_kinds(
+            stamp_unclassified_claim_kinds(
                 auto_memory_files,
                 ctx.classify_client,
                 ctx.config,
@@ -10595,7 +9727,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             # skips files that already declare claim_kind: — which is most of
             # them — and those are exactly the files that need a bucket. Also
             # a no-op with no LLM call when the run has no client.
-            _stamp_unbucketed_auto_memory(
+            stamp_unbucketed_auto_memory(
                 auto_memory_files,
                 ctx.classify_client,
                 ctx.config,
@@ -10610,7 +9742,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         # deterministic code: NO model call here. The entity loop's tier-2/3
         # calls on the derived note run on a LATER run, inside ``max_api_calls``.
         # Non-dry only (this branch), inert without a resolvable owner.
-        ctx.owner_bridged = _bridge_owner_memories(ctx, auto_memory_files)
+        ctx.owner_bridged = run_owner_memory_bridge(ctx, auto_memory_files)
 
     # Issue athenaeum#463 (slice D of athenaeum#460): the nightly run's own delta
     # baseline. A caller that already threads an explicit
@@ -10618,7 +9750,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # untouched — this only computes a baseline when the run wasn't
     # already given one, so every existing caller's behaviour is
     # unaffected. ``full_compile_due`` gates the live-client delta
-    # path (see :func:`_compile_auto_memory`); ``run_changed_paths``
+    # path (see :func:`compile_auto_memory`); ``run_changed_paths``
     # is threaded through instead of the raw ``changed_paths`` arg so
     # the manifest-stamp write below can tell whether THIS run
     # computed its own baseline.
@@ -10630,7 +9762,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             run_changed_paths = _auto_memory_changed_paths(
-                auto_memory_files, _knowledge_store(ctx), auto_memory_manifest_path
+                auto_memory_files, run_knowledge_store(ctx), auto_memory_manifest_path
             )
         except Exception as exc:  # noqa: BLE001 — stamp read must not break the run
             log.warning(
@@ -10659,7 +9791,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
 
     # C2 + C3: cluster and merge. Issue athenaeum#370 PR2 threads the
     # optional ``changed_paths`` delta through this one call — see
-    # :func:`_compile_auto_memory` for the delta-eligibility gate (issue
+    # :func:`compile_auto_memory` for the delta-eligibility gate (issue
     # athenaeum#463 cadence contract), the cluster pass, the F6 slug-collision guard,
     # and the merge. Issue athenaeum#396: ``deadline`` is threaded into the merge
     # pass's per-cluster loops (the athenaeum#396 wedge site); a trip there raises
@@ -10674,14 +9806,14 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if ctx.out_run_stats is not None and not ctx.dry_run:
         try:
             compiled_snapshot = _auto_memory_hash_snapshot(
-                auto_memory_files, _knowledge_store(ctx)
+                auto_memory_files, run_knowledge_store(ctx)
             )
         except Exception as exc:  # noqa: BLE001 — stamp input must not break the run
             log.warning("auto-memory hash snapshot failed (non-fatal): %s", exc)
     try:
-        ctx.merged_entries = _compile_auto_memory(
+        ctx.merged_entries = compile_auto_memory(
             auto_memory_files,
-            _knowledge_store(ctx),
+            run_knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             # Issue athenaeum#1256: C4 is retired, so only the ``classify``
@@ -10783,7 +9915,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # that just ran was ACTUALLY whole-corpus (``out_delta_taken`` —
     # covers every path: an ineligible gate, ``full_compile_due``, and
     # any mid-flight fallback such as D1-D3/F6 that made
-    # ``_compile_auto_memory`` fall back internally even though the
+    # ``compile_auto_memory`` fall back internally even though the
     # gate looked delta-eligible), also reset the full-compile cadence
     # stamp. A delta compile must NOT reset the full-compile stamp —
     # only a real whole-corpus pass resets the cadence clock.
@@ -10792,7 +9924,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             current_snapshot = _auto_memory_hash_snapshot(
-                auto_memory_files, _knowledge_store(ctx)
+                auto_memory_files, run_knowledge_store(ctx)
             )
             _write_auto_memory_manifest(auto_memory_manifest_path, current_snapshot)
         except Exception as exc:  # noqa: BLE001 — stamp write must not break the run
@@ -10822,9 +9954,9 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # (athenaeum#259 opt-out), and a no-op without a git repo.
     if ctx.retire and not ctx.cluster_only:
         _retire_start = time.monotonic()  # issue athenaeum#464
-        _retire_report = _run_retire(
+        _retire_report = run_retire(
             ctx.merged_entries,
-            _knowledge_store(ctx),
+            run_knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -10858,8 +9990,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run:
         _reresolve_start = time.monotonic()  # issue athenaeum#464
         _reresolve_calls_before = ctx.usage.api_calls
-        _run_reresolve_pass(
-            _knowledge_store(ctx),
+        run_reresolve_pass(
+            run_knowledge_store(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -11492,7 +10624,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     _maybe_run_nightly_anchor(ctx)
 
     _maybe_push_after_run(
-        _knowledge_store(ctx),
+        run_knowledge_store(ctx),
         config=ctx.config,
         push_after_run=ctx.push_after_run,
         dry_run=ctx.dry_run,
@@ -11678,7 +10810,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         ctx.config,
                         reader=ctx.content_reader(),
                         location=_advisory_raw.location,
-                        raw_folder=_raw_folder(ctx),
+                        raw_folder=run_subdir(ctx),
                     )
                 ),
                 ledger_records=spend.read_ledger(
@@ -12636,7 +11768,7 @@ def _run_pipeline(
         # narrows ``bool | None`` — never fires for a valid run).
         assert ctx.push_after_run is not None
         _maybe_push_after_run(
-            _knowledge_store(ctx),
+            run_knowledge_store(ctx),
             config=ctx.config,
             push_after_run=ctx.push_after_run,
             dry_run=dry_run,

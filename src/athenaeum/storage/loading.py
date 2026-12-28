@@ -110,6 +110,7 @@ def load_entity_index(
     read_records: (
         Callable[[PageLocator], Iterable[tuple[Path, PageIndexRecord]]] | None
     ) = None,
+    wiki: bool = True,
 ) -> EntityIndex:
     """Index every page of *store*'s wiki (and any extra *surfaces*) for name/alias lookup.
 
@@ -123,7 +124,7 @@ def load_entity_index(
 
     By default it covers the wiki only. Given *surfaces* (see :class:`PageLocator`)
     it also registers their pages, and a uid held on two different surfaces raises
-    :class:`~athenaeum.models.AmbiguousPageUidError`.
+    :class:`~athenaeum.models.AmbiguousPageUidError`. *wiki* is the locator's.
 
     *read_records* reads the pages the locator visits in place of a full scan
     (:func:`athenaeum.entity_index_cache.reusing_records`).
@@ -131,7 +132,9 @@ def load_entity_index(
     *observe* is called with every page read, in the order read, so a caller that
     needs the same facts does not read the pages a second time (athenaeum#4190).
     """
-    locator = PageLocator(store.directory("wiki", location=location), surfaces, reader=reader)
+    locator = PageLocator(
+        store.directory("wiki", location=location), surfaces, reader=reader, wiki=wiki
+    )
     records = (
         _read_page_records(locator, reader) if read_records is None else read_records(locator)
     )
@@ -194,6 +197,9 @@ class PageLocator:
     Wiki pages are keyed by their bare filename; a surface page by
     ``<prefix>/<relative path>``, mirroring the search index's naming, so a
     surface cannot collide with the wiki or another surface.
+
+    *wiki* ``False`` leaves the wiki's own pages out, for a caller who may read a
+    surface and not the wiki.
     """
 
     WIKI_SURFACE = "wiki"
@@ -204,7 +210,9 @@ class PageLocator:
         surfaces: "Iterable[Any]" = (),
         *,
         reader: ContentReader | None = None,
+        wiki: bool = True,
     ) -> None:
+        self._wiki = wiki
         # *reader* serves only :meth:`index`, :meth:`locate_uid` and
         # :meth:`locate_name`, which read pages. Walking the pages reads nothing.
         self._reader = reader
@@ -216,6 +224,9 @@ class PageLocator:
 
     def iter_pages(self) -> "Iterator[tuple[str, Path]]":
         """Yield ``(key, path)`` for every candidate page: wiki first, then each surface."""
+        if not self._wiki:
+            yield from self.iter_surface_pages()
+            return
         if in_memory(self.wiki_root):
             names = dir_view(self.wiki_root).files.list(recursive=False, pattern="*.md")
             candidates = [self.wiki_root / meta.key.name for meta in names]

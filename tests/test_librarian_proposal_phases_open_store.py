@@ -26,8 +26,8 @@ from athenaeum.librarian import (
     _run_rule_proposal_phase,
     _run_signal_mining_phase,
     _run_tier_movement_proposals_phase,
-    _write_cluster_report_and_prune,
 )
+from athenaeum.memory_passes import _write_cluster_report_and_prune
 from athenaeum.storage import facade as facade_mod
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes

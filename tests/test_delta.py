@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from athenaeum import librarian as lib
+from athenaeum import memory_passes
 from athenaeum.clusters import Cluster
 from athenaeum.delta import (
     AffectedScope,
@@ -195,8 +195,8 @@ def _capture_compile(monkeypatch):
         seen["only_cluster_ids"] = kwargs.get("only_cluster_ids")
         return []
 
-    monkeypatch.setattr(lib, "_run_cluster_pass", fake_cluster)
-    monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
+    monkeypatch.setattr(memory_passes, "_run_cluster_pass", fake_cluster)
+    monkeypatch.setattr(memory_passes, "merge_clusters_to_wiki", fake_merge)
     return seen
 
 
@@ -245,10 +245,10 @@ def test_d5_live_client_delta_eligible_by_default(
         seen["only_cluster_ids"] = kwargs.get("only_cluster_ids")
         return []
 
-    monkeypatch.setattr(lib, "_run_cluster_pass", fake_cluster)
-    monkeypatch.setattr(lib, "_delta_slug_collision", fake_collision)
-    monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
-    lib._compile_auto_memory(
+    monkeypatch.setattr(memory_passes, "_run_cluster_pass", fake_cluster)
+    monkeypatch.setattr(memory_passes, "_delta_slug_collision", fake_collision)
+    monkeypatch.setattr(memory_passes, "merge_clusters_to_wiki", fake_merge)
+    memory_passes.compile_auto_memory(
         files,
         open_test_store(root),
         config=config,
@@ -281,7 +281,7 @@ def test_d5_live_client_full_compile_due_forces_whole_corpus(
     config = load_config(root)
     files = discover_auto_memory_files(open_test_store(root), config=config, reader=content_reader)
     seen = _capture_compile(monkeypatch)
-    lib._compile_auto_memory(
+    memory_passes.compile_auto_memory(
         files,
         open_test_store(root),
         config=config,
@@ -336,10 +336,10 @@ def test_delta_live_client_key_removed_no_longer_forces_whole_corpus(
         seen["only_cluster_ids"] = kwargs.get("only_cluster_ids")
         return []
 
-    monkeypatch.setattr(lib, "_run_cluster_pass", fake_cluster)
-    monkeypatch.setattr(lib, "_delta_slug_collision", fake_collision)
-    monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
-    lib._compile_auto_memory(
+    monkeypatch.setattr(memory_passes, "_run_cluster_pass", fake_cluster)
+    monkeypatch.setattr(memory_passes, "_delta_slug_collision", fake_collision)
+    monkeypatch.setattr(memory_passes, "merge_clusters_to_wiki", fake_merge)
+    memory_passes.compile_auto_memory(
         files,
         open_test_store(root),
         config=config,
@@ -395,11 +395,11 @@ def test_delta_enabled_key_removed_no_longer_forces_whole_corpus(
         seen["only_cluster_ids"] = kwargs.get("only_cluster_ids")
         return []
 
-    monkeypatch.setattr(lib, "_run_cluster_pass", fake_cluster)
-    monkeypatch.setattr(lib, "_delta_slug_collision", fake_collision)
-    monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
+    monkeypatch.setattr(memory_passes, "_run_cluster_pass", fake_cluster)
+    monkeypatch.setattr(memory_passes, "_delta_slug_collision", fake_collision)
+    monkeypatch.setattr(memory_passes, "merge_clusters_to_wiki", fake_merge)
 
-    lib._compile_auto_memory(
+    memory_passes.compile_auto_memory(
         files,
         open_test_store(root),
         config=config,
@@ -446,11 +446,11 @@ def test_delta_engages_on_client_none(
         seen["only_cluster_ids"] = kwargs.get("only_cluster_ids")
         return []
 
-    monkeypatch.setattr(lib, "_run_cluster_pass", fake_cluster)
-    monkeypatch.setattr(lib, "_delta_slug_collision", fake_collision)
-    monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
+    monkeypatch.setattr(memory_passes, "_run_cluster_pass", fake_cluster)
+    monkeypatch.setattr(memory_passes, "_delta_slug_collision", fake_collision)
+    monkeypatch.setattr(memory_passes, "merge_clusters_to_wiki", fake_merge)
 
-    lib._compile_auto_memory(
+    memory_passes.compile_auto_memory(
         files,
         open_test_store(root),
         config=config,

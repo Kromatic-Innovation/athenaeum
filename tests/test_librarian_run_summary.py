@@ -651,7 +651,7 @@ class TestDeadlineExitSummary:
         )
         compile_calls: list[object] = []
         monkeypatch.setattr(
-            "athenaeum.librarian._compile_auto_memory",
+            "athenaeum.librarian.compile_auto_memory",
             lambda *a, **k: compile_calls.append((a, k)) or [],
         )
 
@@ -697,7 +697,7 @@ class TestDeadlineExitSummary:
             )
             raise RunDeadlineExceeded("C4 contradiction detector / resolver")
 
-        monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _boom)
+        monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _boom)
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(

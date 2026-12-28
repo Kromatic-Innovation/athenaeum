@@ -742,6 +742,7 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
+wb04-pending-merges,tests/test_queue_access.py
 wb06-answers,tests/test_queue_block_text.py
 wb06-answers,tests/test_queue_own_files.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
@@ -970,6 +971,7 @@ wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py
 wb01-tiers,tests/test_tiers_auto_apply_threshold_gating.py
 wb11-fold-repair,tests/test_tombstone_status_pairs_3541.py
+wa2-models,tests/test_tools_by_location.py
 wx-shared,tests/test_tracker_citation_prefixes.py
 wb11-fold-repair,tests/test_trailing_prose_3539.py
 wb11-fold-repair,tests/test_trailing_prose_3644.py
