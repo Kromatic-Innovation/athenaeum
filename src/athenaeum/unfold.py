@@ -941,6 +941,9 @@ def unfold_page(
         released = _release_canonical(record, canonical_path, cache_dir, untouched)
         if released:
             details["canonical"] = released
+        # Other pages of the same merge that are not restored yet (athenaeum#4362).
+        if others := _unfolded_slugs(record, dir_view(canonical_path.parent))[1]:
+            details["still_folded"] = others
         _record_unfold_outcome(cache_dir, direct=True)
         return UnfoldResult(
             action=UNFOLD_DIRECT,
@@ -988,25 +991,6 @@ def unfold_page(
     )
 
 
-def release_settled_merge(store: storage.StorageFacade, merge_id: str) -> bool:
-    """After an unfold: free the pages of *merge_id* if triage approved it without a person
-    and none of its sources is folded any more. Returns whether they are held still
-    (athenaeum#4362)."""
-    from athenaeum.triage_settled import release_answer, still_settled
-
-    if not still_settled(store, merge_id):
-        return False
-    wiki_path = store.directory("wiki")
-    folds = [
-        record
-        for record in merge_provenance.read_merge_provenance(wiki_path, merge_id=merge_id)
-        if record.get("write_kind") == "fold-into-existing" and record.get("applied") is not False
-    ]
-    if folds and not _unfolded_slugs(folds[-1], dir_view(wiki_path))[1]:
-        release_answer(store, merge_id)
-    return still_settled(store, merge_id)
-
-
 __all__ = [
     "UNFOLD_DIRECT",
     "UNFOLD_QUEUED",
@@ -1016,6 +1000,5 @@ __all__ = [
     "find_fold_record",
     "can_unfold_directly",
     "load_repair_debt_counters",
-    "release_settled_merge",
     "unfold_page",
 ]
