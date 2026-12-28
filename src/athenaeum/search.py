@@ -2266,7 +2266,13 @@ class FTS5Backend:
                 [fts_query, *params, *type_params],
                 readable,
                 n=n,
-                columns=self._RANKED_COLUMNS[:-1] if metadata_only else self._RANKED_COLUMNS,
+                weights={
+                    column: weight
+                    for column, weight in zip(
+                        self._RANKED_COLUMNS, self._BM25_WEIGHTS, strict=True
+                    )
+                    if not (metadata_only and column == "body")
+                },
             )
         score_expr = "bm25(wiki, " + ", ".join(str(w) for w in self._BM25_WEIGHTS) + ")"
         conn = _index_conn(cache_dir)
@@ -2292,14 +2298,15 @@ class FTS5Backend:
         readable: Callable[[str], bool],
         *,
         n: int,
-        columns: Sequence[str],
+        weights: Mapping[str, float],
     ) -> list[tuple[str, str, float]]:
         """The first *n* readable rows of *match_sql*, scored over the readable pages.
 
         SQLite's ``bm25()`` always takes the number of rows, their average length and
         the number of rows with each word from the whole table. This is the same formula
-        with the same weights, added up in the same order, over the rows whose file name
-        is *readable*; with every row readable the scores are those of ``bm25()``.
+        added up in the same order, over the rows whose file name is *readable*; with
+        every row readable the scores are those of ``bm25()``. *weights* has the columns
+        *match_sql* looks at, in table order, each with its weight.
 
         Raises :class:`DegradedIndexError` when the index does not give the numbers:
         there is no other score to fall back on.
@@ -2321,9 +2328,8 @@ class FTS5Backend:
                 if rowid in names
             }
             average = sum(sizes[rowid] for rowid in names) / len(names)
-            weights = dict(zip(self._RANKED_COLUMNS, self._BM25_WEIGHTS, strict=True))
             scores = dict.fromkeys(matched, 0.0)
-            for hits in _fts5_phrase_hits(conn, terms, {c: weights[c] for c in columns}, names):
+            for hits in _fts5_phrase_hits(conn, terms, weights, names):
                 idf = math.log((len(names) - len(hits) + 0.5) / (len(hits) + 0.5))
                 if idf <= 0.0:
                     idf = 1e-6  # as bm25() does for a word in more than half of the rows
@@ -2652,8 +2658,9 @@ def _exact_name_candidates(
     """Indexed pages whose name is *query*, or whose name or aliases hold it as a phrase.
 
     A candidate only: the index joins every alias into one string, so the caller
-    compares each one with the page's own frontmatter. *keep* is asked before the
-    phrase matches are cut to 50.
+    compares each one with the page's own frontmatter. With *keep*, the candidates and
+    their order are those of an index of the pages it answers true for; when that order
+    cannot be computed there are none.
     """
     phrase = '{name aliases}: "' + query.replace('"', '""') + '"'
     try:
@@ -2664,16 +2671,31 @@ def _exact_name_candidates(
         rows = conn.execute(
             "SELECT filename FROM wiki WHERE name = ? COLLATE NOCASE", (query,)
         ).fetchall()
-        rows += conn.execute(
-            "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT ?",
-            (phrase, 50 if keep is None else -1),
-        ).fetchall()
+        if keep is None:
+            rows += conn.execute(
+                "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT ?",
+                (phrase, 50),
+            ).fetchall()
     except sqlite3.OperationalError:
         return []
     finally:
         conn.close()
-    names = dict.fromkeys(row[0] for row in rows if isinstance(row[0], str))
-    return list(names) if keep is None else [name for name in names if keep(name)][:50]
+    names = [row[0] for row in rows if isinstance(row[0], str)]
+    if keep is not None:
+        try:
+            ranked = FTS5Backend()._query_readable(
+                cache_dir,
+                [query],
+                "SELECT rowid FROM wiki WHERE wiki MATCH ? ORDER BY rowid",
+                [phrase],
+                keep,
+                n=50,
+                weights={"name": 1.0, "aliases": 1.0},  # as ``rank`` weighs them
+            )
+        except DegradedIndexError:
+            return []
+        names = [name for name in names if keep(name)] + [hit[0] for hit in ranked]
+    return list(dict.fromkeys(names))
 
 
 def promote_exact_name_hits(

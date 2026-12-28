@@ -167,3 +167,42 @@ def test_without_the_numbers_to_score_with_a_reader_gets_an_error(
     assert "recall index unavailable" in answer
     assert "score" not in answer
     assert "(score" in before
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 3, 70])
+def test_pages_looked_up_by_name_are_those_of_a_store_of_the_readable_pages(
+    tmp_path: Path,
+    issuer: _FakeIssuer,  # noqa: F811
+    hidden: int,
+) -> None:
+    def fill(count: int) -> Any:
+        def pages(world: Store) -> None:
+            world.side_page.unlink()
+            for n in range(60):
+                # Short pages with the phrase once, long ones with it more than once.
+                aliases = ["Tide Table"] + [f"Tide Table {i}" for i in range(n % 4)]
+                body = "plain words " * (n * 7 % 60)
+                _page(world.wiki, f"dddd{n:04d}", f"Keeper {n}", body, "person", aliases=aliases)
+            _page(world.wiki, "eeee0001", "Tide Table", "By name.", "person")
+            for n in range(count):
+                body = "other words " * 400
+                _page(world.side, f"cccc{n:04d}", "Tide Table", body, "journal")
+
+        return pages
+
+    both = Store(tmp_path / "both", issuer, fill(hidden))
+    alone = Store(tmp_path / "alone", issuer, fill(0))
+    for query in ("Tide Table", "tide tables", "Keeper 7", 'a "quoted" name'):
+        got = search._exact_name_candidates(
+            query, both.cache, lambda name: not name.startswith("side/")
+        )
+        assert got == search._exact_name_candidates(query, alone.cache), query
+    assert len(search._exact_name_candidates("Tide Table", alone.cache)) >= 50
+    got = both.ask(MAIN_READER, "recall", query="Tide Table", top_k=60)
+    assert got == alone.ask(OWNER, "recall", query="Tide Table", top_k=60)
+
+
+def test_a_name_lookup_that_cannot_be_ordered_finds_nothing(every_page: Store) -> None:
+    with sqlite3.connect(every_page.cache / "wiki-index.db") as conn:
+        conn.execute("UPDATE wiki_docsize SET sz = NULL")
+    assert search._exact_name_candidates("Tide Table", every_page.cache, lambda _: True) == []
