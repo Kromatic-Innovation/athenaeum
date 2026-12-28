@@ -413,7 +413,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         # Moves one file through a directory view, which asks the authorizer (below).
         "migrate_legacy_ledger",
     }
-    store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
+    authorizer = RecordingAuthorizer(deny_all=True)
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=authorizer)
     public = {n for n in dir(store) if not n.startswith("_")}
     assert public == no_data | gated, public ^ (no_data | gated)
     calls: list[str] = []
@@ -457,12 +458,16 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     assert store.list("pages") == []
     assert store.recall("q") == []
     assert store.read_refusal() is not None and store.read_refusal("vault") is not None
-    # Refused, it moves nothing: the ledger stays where it was (athenaeum#3353).
+    # Refused by this store's own authorizer, it moves nothing (athenaeum#3353). The cache
+    # dir is outside the knowledge root, the case in which the move runs under a store.
     leftover = store.directory("wiki") / "batch_reservations.jsonl"
     leftover.parent.mkdir(parents=True, exist_ok=True)
     leftover.write_text("{}\n", encoding="utf-8")
     moved = tmp_path / "cache" / leftover.name
+    assert not moved.is_relative_to(store.directory())
+    authorizer.asked.clear()
     _as_named(lambda: store.migrate_legacy_ledger(leftover.name, moved))
+    assert [question[1:] for question in authorizer.asked] == [("read", "wiki-markdown-embedded")]
     assert leftover.read_text(encoding="utf-8") == "{}\n" and not moved.exists()
     assert calls == []
     # an unknown name is not forwarded to the legacy store
@@ -470,6 +475,27 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         store.iter_records
     with pytest.raises(AttributeError):
         store.read_only_surfaces
+
+
+def test_the_legacy_ledger_move_asks_the_stores_own_authorizer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Allowed, the move happens, each step asks this store, and no other store is opened."""
+    authorizer = RecordingAuthorizer()
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=authorizer)
+    leftover = store.directory("wiki") / "batch_reservations.jsonl"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_text("{}\n", encoding="utf-8")
+    moved = tmp_path / "cache" / leftover.name
+
+    def other_store(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a live store opened another one for its own ledger")
+
+    monkeypatch.setattr(facade_mod, "facade_for", other_store)
+    authorizer.asked.clear()
+    _as_named(lambda: store.migrate_legacy_ledger(leftover.name, moved))
+    assert moved.read_text(encoding="utf-8") == "{}\n" and not leftover.exists()
+    assert {question[1] for question in authorizer.asked} == {"read", "put", "delete"}
 
 
 def test_read_many_leaves_out_missing_objects(tmp_path: Path) -> None:

@@ -259,8 +259,6 @@ def record_merge_provenance(
         if _is_refusal(exc):
             # A storage refusal is a decision, not an I/O failure: it is never swallowed.
             raise
-        if _is_refusal(exc):
-            raise
         log.debug(
             "merge provenance ledger write skipped (%s): %s", type(exc).__name__, exc
         )

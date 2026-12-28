@@ -19,7 +19,7 @@ Design:
   :mod:`athenaeum.schemas`'s ``_validate_memory_class``, which is a pure,
   no-I/O per-value check). So this module mirrors the established
   "external-context lint" shape used by
-  :mod:`athenaeum.merge_type_gate` (:func:`athenaeum.wiki_dedupe.read_memory_class`): a plain
+  :func:`athenaeum.wiki_dedupe.read_memory_class`: a plain
   function a caller invokes with the page's slug + the ledger, separate
   from the pydantic boundary.
 - **Authorization: CLI acknowledgement, not the decisions-queue.**

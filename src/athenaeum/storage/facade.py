@@ -4256,13 +4256,18 @@ class StorageFacade:
     def migrate_legacy_ledger(self, name: str, new_path: Path) -> None:
         """Move the machine-local ledger *name* left in this store's wiki to *new_path*.
 
-        A no-op unless a populated file of that name is still there. The move goes
-        through a directory view under the open store, so the authorizer sees it. See
+        A no-op unless a populated file of that name is still there. Every step on it
+        goes through a directory view, which asks each live store that owns the path; a
+        live *self* is therefore the store asked, and no other is opened. A store that
+        was closed opens its root's own again. See
         :func:`athenaeum.storage.legacy_ledger.migrate_legacy_ledger`.
         """
         from athenaeum.storage.legacy_ledger import migrate_legacy_ledger
 
-        migrate_legacy_ledger(self.directory("wiki") / name, new_path, open_store=facade_for)
+        def bound(root: str) -> StorageFacade:
+            return self if self in _OPEN_FACADES else facade_for(root)
+
+        migrate_legacy_ledger(self.directory("wiki") / name, new_path, open_store=bound)
 
     def release_all_leases(self) -> None:
         """Drop every repository sync lease this process holds (the end of a run)."""
