@@ -119,8 +119,10 @@ leaving it to you, a researcher plugged into it may **recommend** an answer to a
 `medium` or `low`), a rationale and quotes from the pages it read. The default
 researcher recommends nothing; the page reader below does.
 
-The lane submits no answer for a `merge` item or for a fold question (a
-`question` with conflict type `duplicate`); it can only recommend on them.
+The lane submits no answer for a fold question (a `question` with conflict type
+`duplicate`); it can only recommend on it. It submits none for a `merge` item either,
+unless you list `merge` in `triage.auto_settle`, and then only the
+[approval of a small merge](#approving-small-merges-without-you).
 That is the whole guarantee: a `coordinate` answer it does submit re-runs the
 comparator, and a widen answer can complete a fold you had already approved.
 
@@ -344,12 +346,13 @@ item it may settle by itself:
 ```yaml
 triage:
   researcher: page-reader
-  auto_settle: [coordinate]    # default: empty
+  auto_settle: [coordinate]    # default: empty; or [coordinate, merge]
 ```
 
-Only `coordinate` can be listed. Any other kind stops the run with a message.
-`triage run` then submits a recommendation of the page reader, instead of only
-storing it, when all of this holds for that item at that moment:
+Only `coordinate` and [`merge`](#approving-small-merges-without-you) can be listed. Any
+other kind stops the run with a message. `triage run` then submits a recommendation of
+the page reader, instead of only storing it, when all of this holds for that item at that
+moment (for a merge, the first and the fifth point are replaced by what is said there):
 
 - The answer says that the pages of every pair are about different things
   (`apart`), and every value in it keeps them apart. Values that differ only in case,
@@ -369,8 +372,8 @@ storing it, when all of this holds for that item at that moment:
   answer about the pair.
 
 Otherwise the recommendation is stored for you, as before. The run says once for
-each listed kind when it cannot be settled now, with the reason and the counts, and
-how many items it left to you and why. `--dry-run` shows what would be settled.
+each listed kind when it cannot be settled now, with the reason and the counts, how many
+items of each kind it settled, and how many it left to you and why. `--dry-run` shows what would be settled.
 
 The default researcher does not need the bar. It makes no judgement: it only
 repeats values that both pages already carry. Triage works its answer out again
@@ -412,7 +415,8 @@ It shows what the answer says and needs a terminal. It does not lift an overturn
 such an answer back, as described below.
 Settled answers never count as your own answers in the agreement figures.
 
-**Taking an answer back.**
+**Taking an answer back.** This is for a `coordinate` answer;
+[a merge](#approving-small-merges-without-you) is unfolded instead.
 
 ```bash
 athenaeum decisions challenge-coordinate <item id>
@@ -432,6 +436,56 @@ A challenge puts back every field and the text of a page, not the bytes of its
 frontmatter: comments, quotes and the layout may differ, as after any change
 athenaeum makes to a page. The answer you take back counts as a disagreement in the
 agreement figures. Triage leaves the question about that pair to you from then on.
+
+#### Approving small merges without you
+
+With `merge` in `triage.auto_settle`, triage may approve a small merge. It is the only
+answer to a merge it ever gives: a rejection, `attach-as-subpage`, `already-merged` and an
+approval that gives up a value stay recommendations. The conditions above hold here too,
+except the two about the values of a `coordinate` answer. Instead, the merge has to be
+small and safe, which is decided exactly as in the
+[agreement figures](#measuring-how-often-the-page-reader-agrees-with-you):
+
+- at most three pages in all, the one they are folded into included, every one of them
+  live and none left out of the item;
+- no email address or phone number on the pages or in the draft, and no page marked as
+  personal data. Other personal data is not looked for;
+- the merged page loses no value.
+
+And, so that it can be undone:
+
+- it folds the pages into one that exists. A merge that writes a new page is left to you;
+- each page has a `uid` of its own, and no contact record outside the wiki;
+- no other unconfirmed answer of triage is about one of the pages, and you have not
+  unfolded a merge of two of them that triage approved.
+
+The bar is counted over approvals of small and safe merges alone. How often the page
+reader agrees with you on rejections, or on larger merges, does not help.
+
+The pages are checked before the approval is submitted and again just before it is
+applied. If one was edited in between, the merge stays open for you. Until you answer it,
+its pages are held from automatic folds. Your own answer to the merge goes first and
+frees them.
+
+To undo such a merge, unfold each page that was folded away:
+
+```bash
+athenaeum decisions unfold <page> --apply
+```
+
+The pages, and the links to them, are then as they were, the unfold counts as a
+disagreement in the agreement figures, and once every page is restored they are no longer
+held. As with [any fold](#i-want-to-work-through-the-merge-proposal-queue), that works
+directly while the page they were folded into is unchanged and the undo window
+(`librarian.undo_window_days`, 7 days by default) has not passed, so look at the audit
+items within that time. If two folded pages were linked from the same third page, the
+command names that page, and you set its links by hand. To stop approving merges, take
+`merge` out of `triage.auto_settle`; approvals that wait are then not applied.
+
+An approval by any agent, or by an answerer whose kind is not known, is recorded as not
+given by a person (`auto_applied` in `athenaeum decisions provenance`). A fold that only a
+person may widen, for example of two pages with different subjects, is refused to it and
+stays in the queue for you.
 
 ## I want to answer a contradiction question
 

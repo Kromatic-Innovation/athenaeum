@@ -1232,6 +1232,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     from athenaeum import supersession_undo, unfold
     from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
     from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+    from athenaeum.triage_kinds import KIND_MERGE
+    from athenaeum.triage_measure import count_taken_back
+    from athenaeum.triage_settled import release_answer, settled_kind, still_settled
 
     wiki_root = _resolve_wiki_root(args)
 
@@ -1282,6 +1285,20 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             result = unfold.unfold_page(path, store=store)
         except FoldBodyAgedOut as exc:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
+        said = f"{result.action}: {path.name} ({result.details})"
+        held: dict[str, Any] = {}
+        merge_id = str(result.details.get("merge_id") or "")
+        if settled_kind(store, merge_id) == KIND_MERGE and still_settled(store, merge_id):
+            # athenaeum#4362: triage approved it, and a person takes it back.
+            count_taken_back(store, merge_id)
+            if result.action == unfold.UNFOLD_DIRECT and "still_folded" not in result.details:
+                release_answer(store, merge_id)
+            held = {"held": still_settled(store, merge_id)}
+            said += f"\ntriage approved merge {merge_id} without a person; its pages are " + (
+                "still held from automatic folds, because not every page of it is restored"
+                if held["held"]
+                else "no longer held from automatic folds"
+            )
         return _emit(
             {
                 "ok": True,
@@ -1290,8 +1307,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 "applied": True,
                 "action": result.action,
                 "details": result.details,
+                **held,
             },
-            f"{result.action}: {path.name} ({result.details})",
+            said,
         )
     kind = "supersession"
     if apply:

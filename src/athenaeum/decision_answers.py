@@ -660,7 +660,7 @@ def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
 def settled_refusal(
     store: StorageFacade,
     answer: DecisionAnswer,
-    plan: "Plan",
+    plan: "Plan | None",
     config: dict | None,
     *,
     location: str | None = None,
@@ -668,15 +668,19 @@ def settled_refusal(
     """Why *answer*, given by triage without a person, may not be applied now, or ``""``.
 
     Everything that let triage give it has to hold still (:mod:`athenaeum.triage_gate`),
-    and every other answer goes first, whichever is newer. An error is a refusal.
+    and every other answer goes first, whichever is newer. An error is a refusal. *plan* is
+    what a coordinate answer writes, and ``None`` for the approval of a merge.
     """
     from athenaeum import triage_gate as gate
     from athenaeum.dimensions import resolve_dimensions
+    from athenaeum.triage_kinds import KIND_MERGE
+    from athenaeum.triage_merge_safety import MERGE_APPROVAL, settle_refusal
     from athenaeum.triage_settled import read_settled, states_of
 
     try:
         given = read_settled(store, location=location).get(answer.decision_id)
-        if given is None or _from_a_person(answer):
+        of_a_merge = given is not None and given.kind == KIND_MERGE
+        if given is None or _from_a_person(answer) or of_a_merge != (plan is None):
             return "nothing records that it was settled"
         if other_answer_on_disk(store, answer.decision_id):
             return "somebody else has answered the item"
@@ -688,6 +692,11 @@ def settled_refusal(
             researcher_version=given.researcher_version,
             config=config,
         )
+        if plan is None:
+            if answer.verdict != MERGE_APPROVAL:
+                return gate.NOT_REVERSIBLE
+            item = LiveQueue(store, config, location=location).item("merge", answer.decision_id)
+            return why or settle_refusal(item or {}, store, given.pages, config)
         why = why or gate.writes_refusal(plan, gate.read_meta, resolve_dimensions(config))
         states = states_of(store, given, location=location)
         why = why or gate.pages_as_judged(plan, states)
@@ -2285,6 +2294,19 @@ def _apply_merge_answer(
                 location=location,
             )
 
+    # athenaeum#4362: last, on the pages as they are now.
+    if is_settled_answer(answer) and (
+        why := settled_refusal(store, answer, None, config, location=location)
+    ):
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="settled_answer_refused",
+            message=f"given without a person, and not applied: {why}",
+        )
+
     result = resolve_merge(
         merges_path,
         merge_id=answer.decision_id,
@@ -2296,6 +2318,8 @@ def _apply_merge_answer(
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
         accept_loss=accept_loss,
+        # athenaeum#4362: only a person's approval counts as one.
+        auto_applied=decision == "approve" and not _from_a_person(answer),
         by_person=_known_person(answer),
     )
 
@@ -4627,6 +4651,11 @@ def _apply_loaded_answer(
         outcome = _apply_merge_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location
         )
+        if outcome.applied and _known_person(answer):
+            from athenaeum.triage_settled import release_answer
+
+            # athenaeum#4362: a person decided it, not the answer triage had given.
+            release_answer(store, answer.decision_id)
     elif answer.decision_type == "audit":
         outcome = _apply_audit_answer(store, answer, location=location, config=config)
     elif answer.decision_type == "coordinate":

@@ -98,6 +98,17 @@ def append_reversed(store: StorageFacade, decision_id: str) -> None:
     _append(store, {"at": now_iso(), "id": decision_id, "reversed": True})
 
 
+def release_answer(store: StorageFacade, decision_id: str) -> None:
+    """Free the pages of *decision_id*, if it was settled and stands. While the ledger cannot
+    be read nothing is written, and every page stays held."""
+    try:
+        stands = decision_id in read_settled(store)
+    except (*_UNREADABLE, KeyError, TypeError):
+        return
+    if stands:
+        append_reversed(store, decision_id)
+
+
 def append_written(store: StorageFacade, decision_id: str, pages: Mapping[str, str]) -> None:
     """Record how the pages, ``{uid: hash}``, read once *decision_id* has written them. Before
     the write, so that a pass that goes on from a crash knows them again."""
@@ -209,6 +220,16 @@ def still_settled(store: StorageFacade, decision_id: str) -> bool:
         return True
 
 
+def settled_kind(store: StorageFacade, decision_id: str) -> str:
+    """The kind of the item *decision_id* if it was ever settled, or ``""``, also when that
+    cannot be told."""
+    try:
+        given = read_settled(store, taken_back=True).get(decision_id)
+    except (*_UNREADABLE, KeyError, TypeError):
+        return ""
+    return given.kind if given else ""
+
+
 def was_settled(store: StorageFacade, decision_id: str) -> bool:
     """Whether *decision_id* was ever settled, also when that was taken back since, and
     ``True`` when that cannot be told."""
@@ -284,12 +305,14 @@ def confirmed_count(store: StorageFacade, kind: str, researcher_version: str) ->
     )
 
 
-def held_by(paths: Iterable[Path | None]) -> str:
+def held_by(paths: Iterable[Path | None], *, apart_from: str = "") -> str:
     """Why no page of *paths* may be folded or superseded without a person, or ``""``.
 
     The answer is the id of the settled item, or a text when the ledgers cannot be read.
     Any page counts, not only the two of one pair: a fold with a third page passes the
     settled value on as well. A page is known by its uid, so a rename does not free it.
+    *apart_from* is the merge that is being decided: its own row does not hold it back
+    (athenaeum#4362).
     """
     pages = [Path(path) for path in paths if path is not None]
     for folder in dict.fromkeys(path.parent for path in pages):
@@ -301,7 +324,7 @@ def held_by(paths: Iterable[Path | None]) -> str:
         except (*_UNREADABLE, KeyError, TypeError) as exc:
             return f"a ledger or a page cannot be read ({type(exc).__name__})"
         for answer, _said in held:
-            if any(answer.is_about(uid, name) for uid, name in known):
+            if answer.id != apart_from and any(answer.is_about(*page) for page in known):
                 return answer.id
     return ""
 
@@ -361,6 +384,8 @@ __all__ = [
     "held_answers",
     "held_by",
     "read_settled",
+    "release_answer",
+    "settled_kind",
     "states_of",
     "still_settled",
     "was_settled",

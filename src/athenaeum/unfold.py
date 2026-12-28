@@ -941,6 +941,9 @@ def unfold_page(
         released = _release_canonical(record, canonical_path, cache_dir, untouched)
         if released:
             details["canonical"] = released
+        # Other pages of the same merge that are not restored yet (athenaeum#4362).
+        if others := _unfolded_slugs(record, dir_view(canonical_path.parent))[1]:
+            details["still_folded"] = others
         _record_unfold_outcome(cache_dir, direct=True)
         return UnfoldResult(
             action=UNFOLD_DIRECT,
