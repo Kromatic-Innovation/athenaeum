@@ -275,6 +275,7 @@ prior_rulings,load_prior_rulings,1
 push_metrics,_pushed_page_texts,1
 push_metrics,build_coverage_worksheet,1
 quarantine,_resolve,2
+queue_access,QueueReader.__init__,1
 raise_acceptance,_pages_at_uid,1
 raise_provenance,scan_raised_from,1
 raw_screening,_fingerprint,1

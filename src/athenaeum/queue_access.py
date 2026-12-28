@@ -114,7 +114,7 @@ class QueueReader:
     def _names_a_refused_folder(self, text: str) -> bool:
         """Whether *text* spells a path in a location the caller may not read."""
         return any(
-            str(self._store.directory("wiki", location=name)).rstrip("/") + "/" in text
+            storage.spells_path_in(self._store, text, name)
             for name in self._store.locations()
             if name != storage.DEFAULT_ADAPTER_NAME and not self.may_read(name)
         )
@@ -129,11 +129,8 @@ class QueueReader:
         try:
             with internal_listing():
                 for name in storage.page_locations(self._store):
-                    view = storage.dir_view(self._store.directory("wiki", location=name))
-                    if view.present():
-                        found += [
-                            (Path(m.key.name).stem, name) for m in view.files.list(pattern="*.md")
-                        ]
+                    names = storage.page_file_names(self._store, name)
+                    found += [(Path(page).stem, name) for page in names]
         except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
             return None
         return found
@@ -263,8 +260,7 @@ class QueueReader:
             uids = [str(payload.get("uid") or ""), *_outline_uids(payload.get("outline"))]
             return self._allows([place for uid in uids for place in self._place_id(uid)])
         if kind == "quarantine":
-            # About a raw note, which it names by its path.
-            raw = self._store.directory("raw")
-            return self._allows(self._place(str(raw / str(payload.get("original_path") or ""))))
+            # About a raw note; those are all in the default location.
+            return self.may_read(storage.DEFAULT_ADAPTER_NAME)
         # A proposal, a retraction or another store's item names no page that can be placed.
         return False

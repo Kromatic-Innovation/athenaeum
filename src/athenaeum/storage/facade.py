@@ -1907,6 +1907,18 @@ def refused_locations(
     return frozenset(name for name in names if store.read_refusal(name) is not None)
 
 
+def page_file_names(store: StorageFacade, location: str) -> list[str]:
+    """The names of the page files in *location*, below its page folder; ``[]`` for none."""
+    view = dir_view(store.directory("wiki", location=location))
+    return [m.key.name for m in view.files.list(pattern="*.md")] if view.present() else []
+
+
+def spells_path_in(store: StorageFacade, text: str, location: str) -> bool:
+    """Whether *text* holds the path of something in *location*, as the store spells it."""
+    root = os.fspath(store.directory("wiki", location=location)).rstrip(os.sep)
+    return f"{root}{os.sep}" in text
+
+
 def locations_of_path(
     store: StorageFacade, path: str | os.PathLike[str]
 ) -> frozenset[str]:
