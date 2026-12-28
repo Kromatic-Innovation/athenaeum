@@ -742,12 +742,12 @@ class TestNoNewDefaultsSeeded:
 
 class TestTemplateAdvertisesNewKeys:
     def test_template_documents_max_files(self) -> None:
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "#   max_files: 50" in _DEFAULT_CONFIG_CONTENT
 
     def test_template_documents_models_section(self) -> None:
-        from athenaeum.config import _DEFAULT_CONFIG_CONTENT
+        from athenaeum.init import _DEFAULT_CONFIG_CONTENT
 
         assert "# models:" in _DEFAULT_CONFIG_CONTENT
         assert "#   classify:" in _DEFAULT_CONFIG_CONTENT

@@ -699,7 +699,7 @@ def _find_top_level_block(lines: list[str], key: str) -> tuple[int, int] | None:
     comment run between the block and the next top-level key (or between
     the block and EOF) is NOT part of the block's own span and must be
     preserved untouched by a caller that replaces ``[start, end)`` — see
-    :func:`write_dimensions_config`'s own "every comment elsewhere in the
+    :func:`athenaeum.dimension_admin.write_dimensions_config`'s own "every comment elsewhere in the
     file is left byte-identical" contract. The scan still has to look PAST
     blank/comment lines (not stop at the first one) because a comment line
     can legitimately sit BETWEEN two list items; it just never counts one
