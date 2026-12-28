@@ -150,7 +150,8 @@ A few callers still file their own copy with `put_undo` / `put_undo_for_path`, i
 `undo_operation()` so the storage layer does not file a second one. Each is listed, with its
 reason, in `EXPLICIT_UNDO_CALLERS` in `tests/storage/test_undo_by_storage.py`, and a test
 fails on any other `put_undo*` call outside `athenaeum/storage/`. The reasons are: the caller
-records the id before the write that needs it (the fold stub, the recompile ledger); it copies
+records the id before the write that needs it (the fold stub, the recompile ledger, the
+record of what a `coordinate` answer wrote); it copies
 a whole batch before the first removal so one failed copy removes nothing; a git-history store
 removes the file with `git rm`, which no storage write path sees; or it names its own undo
 area (a caller-chosen cache directory) where the storage layer would use the owning store's.

@@ -3756,6 +3756,7 @@ def _apply_coordinate_answer(
         page_from_path,
         record_comparison,
     )
+    from athenaeum.coordinate_undo import PageWrite, WriteNotRecorded, record_answer_writes
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.pending_merges import _write_coordinate
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
@@ -3909,9 +3910,45 @@ def _apply_coordinate_answer(
                             "conflict_type": "ambiguous",
                         }
 
+            new_a = render_frontmatter(meta_a) + body_a
+            new_b = render_frontmatter(meta_b) + body_b
+            writes = [
+                PageWrite(
+                    page_id,
+                    path,
+                    before,
+                    after,
+                    tuple(
+                        dimension
+                        for name, values in dims_for_pair.items()
+                        if page_id in values and (dimension := registry.get(name)) is not None
+                    ),
+                )
+                for page_id, path, before, after in (
+                    (id_a, path_a, text_a, new_a),
+                    (id_b, path_b, text_b, new_b),
+                )
+            ]
             try:
-                _write_text(path_a, render_frontmatter(meta_a) + body_a, expect=version_a)
-                _write_text(path_b, render_frontmatter(meta_b) + body_b, expect=version_b)
+                with storage.undo_operation():  # the recorded copy is the one undo copy
+                    # athenaeum#4359: recorded first, so a write is never without its record.
+                    record_answer_writes(
+                        store,
+                        decision_id=answer.decision_id,
+                        answer_file=answer.path.name,
+                        pair=pair_key,
+                        writes=writes,
+                        config=config,
+                        location=location,
+                    )
+                    _write_text(path_a, new_a, expect=version_a)
+                    _write_text(path_b, new_b, expect=version_b)
+            except WriteNotRecorded as exc:
+                return _refuse(
+                    "undo_record_failed",
+                    f"pair {pair_key!r} was not written, because the answer could not be "
+                    f"taken back later ({exc}); it is tried again on the next pass",
+                )
             except storage.ConflictError:
                 continue  # a page changed since it was read: re-read both and re-plan the pair
             break

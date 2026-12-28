@@ -169,6 +169,7 @@ from athenaeum.config import (
     resolve_auto_supersession_enabled,
     resolve_reversible_verdict_auto_apply_enabled,
 )
+from athenaeum.coordinate_undo import last_challenge_of
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
 from athenaeum.models import (
     TOMBSTONE_STATUS,
@@ -1090,6 +1091,11 @@ def queue_coordinate_batch(
             f'(A: {req["sides"]["a"]["id"]} "{req["sides"]["a"]["title"]}", '
             f'B: {req["sides"]["b"]["id"]} "{req["sides"]["b"]["title"]}")'
         )
+    # athenaeum#4359: a question asked again names the challenged answer. It also gives the
+    # item an id of its own, so the challenged answer file is not applied to it.
+    challenged = last_challenge_of(store, pair_keys, location=location)
+    if challenged:
+        lines.append(f"Asked again: the earlier answer {challenged} was challenged.")
     # Machine-parseable mirror of the bullet list above, so a caller that
     # only has the on-disk ``_pending_questions.md`` block (the inbound
     # coordinate-answer loop, issue athenaeum#1993, which runs in a later

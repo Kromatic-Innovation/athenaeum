@@ -538,6 +538,45 @@ This removes the link from both pages (whichever side(s) still carry it)
 so the pair becomes proposable again on the next run. Leave off `--apply`
 to see what would change first.
 
+## I want to take back an answer about where a page belongs
+
+An answer to a `coordinate` item writes values such as `claimed_scope:` or
+`subject:` into the pages it names. To take such an answer back:
+
+```bash
+athenaeum decisions challenge-coordinate <answer-id>
+```
+
+`<answer-id>` is the id of the item you answered. It works the same for your own
+answers and for an agent's. The command:
+
+- puts back the value each field held before the answer, or removes the field if
+  there was none, together with its `field_sources` entry;
+- marks the verdicts that rested on the answer as stale. The next comparison of
+  the two pages decides afresh and, if it still has to, asks again as a new item
+  that names the challenged answer.
+
+The output names each page and field, never a value. A field is left as it is, and
+listed as `NOT restored` with the reason, when:
+
+- it has changed since the answer, or a later answer wrote it (challenge that
+  answer too, in any order, and the field goes back to what it held before both);
+- the page has been folded into another page, or is gone. A page that was only
+  renamed is found by its `uid`;
+- the answer replaced a value and the copy of the old one has aged out. It is kept
+  in the [undo area](../design/undo-window.md) for `librarian.undo_window_days`
+  (7 by default). A field that the answer added can still be removed later;
+- more people may read the page now than when it held the old value;
+- the command runs on another machine than the answer did, or the erasure key was
+  purged since. A later change then cannot be ruled out.
+
+A second challenge of the same answer changes nothing and says so. If a challenge
+is interrupted, run it again. An answer applied by a version that did not yet
+record what it wrote only gets its verdicts marked; the command says that the
+values were not restored, and you correct the pages by hand.
+
+To undo a merge or a supersession, use `athenaeum decisions unfold`.
+
 ## See also
 
 - Guides — [Daily operation](daily-operation.md) · [Per-turn recall via hooks](sidecar.md)

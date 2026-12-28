@@ -175,6 +175,7 @@ context_schema 0 foundation
 contradictions 6 routines
 convergence 7 orchestration
 coordinate_coverage 7 orchestration
+coordinate_undo 6 routines
 corrections 6 routines
 corrections_envelope 0 foundation
 corrections_registry 4 records

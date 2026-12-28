@@ -394,61 +394,72 @@ def _cmd_digest(args: argparse.Namespace) -> int:
 
 
 def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
-    """``athenaeum decisions challenge-coordinate`` — revoke a previously
-    answered coordinate decision (issue athenaeum#1994, athenaeum#717 AC
-    group 3, "the coord_origins blast radius").
+    """``athenaeum decisions challenge-coordinate`` — take back a coordinate answer.
 
-    Stale-marks every live verdict whose ``basis.coord_origins`` names the
-    given answer id, via :func:`athenaeum.verdicts.challenge_coordinate_answer`.
-    This is the production wiring the AC needed: the selector
-    (:func:`athenaeum.verdicts.select_stale_for_coordinate_challenged`) and
-    the ledger primitive it composes with
-    (:func:`athenaeum.verdicts.mark_pairs_stale`) both already existed and
-    were already unit-tested — this command is their first production
-    caller, the "wherever a human or the triage agent challenges a prior
-    answer" entry point the issue names (a human runs this directly; a
-    future triage lane, issue athenaeum#1995, out of scope here, can call
-    the same function). A stale-marked pair is picked up by
-    :func:`athenaeum.comparator.record_comparison`'s existing memoization
-    the next time anything re-compares it — this command does not itself
-    decide a new verdict or re-queue anything, and it never unwrites the
-    coordinate value already in frontmatter.
+    Puts back the values the answer replaced and removes the ones it added
+    (:func:`athenaeum.coordinate_undo.challenge_answer`, athenaeum#4359), then
+    stale-marks every live verdict whose ``basis.coord_origins`` names the answer
+    (athenaeum#1994), so the next comparison decides the pair afresh. The output names
+    pages and fields, never a value. A field that could not be put back is named with the
+    reason; that is a report, not a failure, so the exit code stays 0.
     """
-    from athenaeum.verdicts import challenge_coordinate_answer
+    from athenaeum.coordinate_undo import challenge_answer
 
     knowledge_root = _resolve_knowledge_root(args)
     cfg = load_config(knowledge_root)
-    store = facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under it
+    store = facade_for(knowledge_root, cfg)  # athenaeum#3854: every write runs under it
     lock = _acquire_or_exit(facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:
-        result = challenge_coordinate_answer(store, args.answer_id, lock=lock)
+        result = challenge_answer(store, args.answer_id, lock=lock, config=cfg)
     finally:
         lock.release()
 
     if args.json:
         sys.stdout.write(json.dumps(result) + "\n")
-    elif result["marked_stale"]:
-        print(
+        return 0
+    for line in _challenge_lines(args.answer_id, result):
+        print(line)
+    return 0
+
+
+def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:
+    """The plain-text report of ``decisions challenge-coordinate``."""
+    values = result["values"]
+    lines: list[str] = []
+    if values["status"] == "already-challenged":
+        lines.append(f"answer {answer_id!r} was already challenged; no page was changed")
+    elif values["status"] == "not-recorded":
+        lines.append(
+            f"the values that answer {answer_id!r} wrote were not restored: it was applied "
+            "before they were recorded, so check the pages by hand"
+        )
+    for outcome, text in (
+        ("restored", "earlier value restored"),
+        ("removed", "removed (there was no value before)"),
+        ("unchanged", "already as it was before the answer"),
+        ("kept", "NOT restored"),
+    ):
+        for item in values[outcome]:
+            page = item["page"] + (f" (now {item['now']})" if "now" in item else "")
+            reason = f": {item['reason']}" if "reason" in item else ""
+            lines.append(f"{page}: {', '.join(item['fields'])}: {text}{reason}")
+    pairs = ", ".join(result["pairs"])
+    if result["marked_stale"]:
+        lines.append(
             f"{result['marked_stale']} verdict(s) stale-marked for challenged "
-            f"answer {args.answer_id!r}: {', '.join(result['pairs'])}"
+            f"answer {answer_id!r}: {pairs}"
         )
     elif result["pairs"]:
-        # Issue athenaeum#1994 (PR athenaeum#2010 review finding): `marked_stale
-        # == 0` does NOT mean "no match" -- every matching pair may simply
-        # have been ALREADY stale. Conflating the two reports "nothing to
-        # see here" when verdicts naming this answer id genuinely exist;
-        # `result["pairs"]` is the matched set regardless of staleness, so
-        # it is what distinguishes the two facts.
-        print(
+        # athenaeum#2010: 0 marked does not mean "no match"; they may all be stale already.
+        lines.append(
             f"{len(result['pairs'])} verdict(s) already stale for challenged "
-            f"answer {args.answer_id!r} (nothing new to mark): "
-            f"{', '.join(result['pairs'])}"
+            f"answer {answer_id!r} (nothing new to mark): {pairs}"
         )
     else:
-        print(f"no live verdict names answer {args.answer_id!r} in coord_origins")
-    return 0
+        lines.append(f"no live verdict names answer {answer_id!r} in coord_origins")
+    return lines
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
@@ -1606,8 +1617,10 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     challenge_p = d_sub.add_parser(
         "challenge-coordinate",
         help=(
-            "Challenge/revoke a previously answered coordinate decision: stale-marks every verdict "
-            "whose basis names the given answer id, so it is re-compared next time."
+            "Take back a previously answered coordinate decision: puts back the values the answer "
+            "replaced, removes the ones it added, and stale-marks every verdict whose basis names "
+            "the given answer id, so the pair is compared again. A field that has changed since is "
+            "left alone and named."
         ),
     )
     challenge_p.add_argument(

@@ -541,6 +541,13 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(store: Any, tmp_path:
         "answer_id": "answer-1",
         "marked_stale": 1,
         "pairs": ["page-a+page-b"],
+        "values": {
+            "status": "not-recorded",
+            "restored": [],
+            "removed": [],
+            "unchanged": [],
+            "kept": [],
+        },
     }
 
     entries = {e.pair: e for _, e in iter_live_entries(store)}
