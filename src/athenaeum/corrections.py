@@ -19,7 +19,7 @@ leaf/service modules — :mod:`athenaeum.corrections_envelope` and
 :mod:`athenaeum.corrections_registry` (athenaeum#3329),
 :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
 :mod:`athenaeum.precedence`, :mod:`athenaeum.registry`,
-:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.config`,
+:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, the settings modules,
 :mod:`athenaeum.storage`, :mod:`athenaeum.compiled_exempt` (module-scope,
 issue athenaeum#1419 — see :func:`write_correction_handoff`; undeclared in
 ``tests/fixtures/layer_declarations.py`` same as every other importer of it),

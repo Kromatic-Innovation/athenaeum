@@ -21,7 +21,7 @@ knowledge root (``docs/reference/configuration.md`` "Off-corpus store").
 What counts as erasure-class stays the classifiers' decision
 (:mod:`athenaeum.erasure`); this module decides only the location.
 
-Layering: the storage seam. It imports :mod:`athenaeum.config` and the storage
+Layering: the storage seam. It imports the settings modules and the storage
 modules below it, never :mod:`athenaeum.off_corpus` (which delegates here) or
 :mod:`athenaeum.search`; the index rebuild that follows an erasure stays with the
 caller.

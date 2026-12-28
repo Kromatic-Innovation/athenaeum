@@ -41,7 +41,7 @@ while writing nothing else (no correction batch, no retirement).
 
 Layering: L3. Imports :mod:`athenaeum.intake` and :mod:`athenaeum.corrections`
 (both L2) plus :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
-:mod:`athenaeum.config`, :mod:`athenaeum.storage.filestore`. Neither `intake` nor
+the settings modules, :mod:`athenaeum.storage.filestore`. Neither `intake` nor
 `corrections` imports this module, so no cycle: this module is a CONSUMER of
 both, not a peer either needs to reach back into.
 

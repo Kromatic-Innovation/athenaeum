@@ -49,7 +49,7 @@ entity-class -> storage-surface adapter (``resolve_adapter_for_class``,
 ``corpus_policy_for_class``). A pending batch handle is run state with no
 entity class; routing it there would be a category error.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.config` and
+**Layering:** L3 service. Module scope imports the settings modules and
 :mod:`athenaeum.storage.filestore` (both L2) and nothing else from the package.
 Consumed by the L4 :mod:`athenaeum.librarian` claim pass and clean-exit sweep —
 never imports ``librarian`` back.

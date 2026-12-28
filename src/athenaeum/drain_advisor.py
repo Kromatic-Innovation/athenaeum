@@ -15,7 +15,7 @@ the advisor lived in ``drain``, ``librarian`` and ``status`` reached back UP
 into ``drain`` for it — the ``librarian`` <-> ``drain`` / ``status`` -> ``drain``
 back-edges that pinned the ``{drain, librarian, status}`` residual import SCC
 (athenaeum#545 audit M8). Hoisting the advisor DOWN to this leaf — it imports only the
-:mod:`athenaeum.config`, :mod:`athenaeum.models` and :mod:`athenaeum.tiers`
+:mod:`athenaeum.spend_settings`, :mod:`athenaeum.models` and :mod:`athenaeum.tiers`
 services, none of which import ``drain``/``librarian``/``status`` back —
 dissolves that cycle: ``librarian``/``status``/``drain`` all now depend on this
 module one-directionally.

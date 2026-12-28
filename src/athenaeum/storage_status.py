@@ -24,7 +24,7 @@ state directory. The fixed sentences below are the report's only prose.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.access` (L3),
 :mod:`athenaeum.raw_screening` (L4), :mod:`athenaeum.storage` and
-:mod:`athenaeum.config`.
+:mod:`athenaeum.storage_settings`.
 """
 
 from __future__ import annotations

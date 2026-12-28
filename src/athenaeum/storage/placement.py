@@ -10,7 +10,7 @@ a configuration in which two settings place the same thing in different places.
 
 Placement is the user's: whole records (by page type), single fields, and classes of
 value are all keys of the same kind. Nothing here treats one kind of information as
-special. The fields the default rule names come from :mod:`athenaeum.config`, which
+special. The fields the default rule names come from :mod:`athenaeum.storage_settings`, which
 owns that list; this module holds none.
 
 **Resolution order** for a value in field ``F`` of page type ``T`` (most specific
@@ -20,7 +20,7 @@ therefore wins over its page type's rule for that field. A class-of-value rule p
 text that no field rule placed, and is asked for by class.
 
 The module is pure: it reads parsed rules and the configuration, touches no file, and
-imports only :mod:`athenaeum.config`. :func:`athenaeum.storage.routing.compile_placement`
+imports only the settings modules. :func:`athenaeum.storage.routing.compile_placement`
 and :func:`athenaeum.storage.routing.placement_for` are the entry points that parse the
 rules first.
 """

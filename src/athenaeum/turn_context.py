@@ -22,7 +22,7 @@ conversation. A previous user message that lies before that window is
 simply not found; the assistant reply that follows it still is.
 
 **Layering:** L2 service on the recall hot path. Module scope imports only
-the standard library and :mod:`athenaeum.config` (for the switch); the
+the standard library and :mod:`athenaeum.recall_settings` (for the switch); the
 transcript record predicates come from :mod:`athenaeum.transcript_verify`
 (L1), imported inside :func:`read_previous_turn` so a plain import of this
 module stays light.

@@ -63,7 +63,7 @@ ranges only; no receipt content crosses into it.
 
 Layering: L2, mirroring :mod:`athenaeum.transcript_receipts`. Imports
 :mod:`athenaeum.transcript_receipts` (L2, for the ``Sealer`` Protocol and
-``SealRecord``), :mod:`athenaeum.config` (L2, the five resolvers) and
+``SealRecord``), :mod:`athenaeum.receipt_settings` (L2, the five resolvers) and
 :mod:`athenaeum.storage.filestore` (L1, the durable append). ``cryptography`` is imported
 LAZILY, inside the functions that sign or verify, so importing this module
 costs nothing on an install without the optional ``signing`` extra.

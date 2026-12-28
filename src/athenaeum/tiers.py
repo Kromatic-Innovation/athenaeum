@@ -36,7 +36,7 @@ named scope): ``{tiers, contradictions, resolutions, answers}`` —
 ``contradictions`` imported ``tiers.DEFAULT_CLASSIFY_MODEL`` at top level while
 ``reresolve_open_questions`` function-locally imports ``contradictions`` /
 ``resolutions`` / ``answers`` back. Issue athenaeum#640 dissolved that cycle by hoisting
-``DEFAULT_CLASSIFY_MODEL`` DOWN to the :mod:`athenaeum.config` leaf, so
+``DEFAULT_CLASSIFY_MODEL`` DOWN to the :mod:`athenaeum.spend_settings` leaf, so
 ``contradictions`` no longer reaches up into this hub; the deferred
 ``tiers`` -> ``resolutions``/``answers``/``contradictions`` edges remain as a
 one-directional (acyclic) top layer.
@@ -319,7 +319,7 @@ def _read_page_text(path: Path) -> str | None:
 
 # Model defaults — override via env var or the yaml `models:` section
 # (env > yaml > default; issue athenaeum#232). ``DEFAULT_CLASSIFY_MODEL`` moved DOWN to
-# :mod:`athenaeum.config` (issue athenaeum#640) to break the ``contradictions`` -> ``tiers``
+# :mod:`athenaeum.spend_settings` (issue athenaeum#640) to break the ``contradictions`` -> ``tiers``
 # top-level back-edge; import it from there.
 DEFAULT_WRITE_MODEL = "claude-sonnet-5"
 
@@ -8324,7 +8324,7 @@ def stamp_merge_provenance(
 # ---------------------------------------------------------------------------
 #
 # DEFAULT_PAGE_SIZE_THRESHOLD_CHARS / resolve_page_size_threshold_chars moved
-# DOWN to :mod:`athenaeum.config` (issue athenaeum#1657) to break a
+# DOWN to :mod:`athenaeum.page_settings` (issue athenaeum#1657) to break a
 # tiers<->name_structure import cycle: name_structure.merged_body_within_
 # page_size_threshold_chars (issue athenaeum#1657's own new production
 # caller) needs this resolver, and name_structure already has its own
@@ -8333,12 +8333,12 @@ def stamp_merge_provenance(
 # the other, mirroring the exact DEFAULT_CLASSIFY_MODEL precedent this
 # module's own docstring records for issue athenaeum#640.
 # ``resolve_page_size_threshold_chars`` is imported from there above (see
-# the ``athenaeum.config`` import block) and used directly by this module's
+# the ``athenaeum.page_settings`` import block) and used directly by this module's
 # own call sites below, so it stays reachable as
 # ``athenaeum.tiers.resolve_page_size_threshold_chars`` as a normal
 # consequence of that use. ``DEFAULT_PAGE_SIZE_THRESHOLD_CHARS`` had no such
 # use here -- it was a pure back-compat re-export (issue athenaeum#2436
-# removed it); import it from :mod:`athenaeum.config` directly.
+# removed it); import it from :mod:`athenaeum.page_settings` directly.
 
 # Issue athenaeum#1430: the three EscalationItem.conflict_type values
 # check_page_size_gate can produce (below), treated as one dedup FAMILY by

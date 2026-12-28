@@ -51,7 +51,7 @@ already-public :func:`athenaeum.transcript_verify._iter_session_records`
 own whole-record text scan — the smallest new logic, not a parallel
 transcript reader.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (cache dir + the
+Layering: L3 service. Imports the settings modules (cache dir + the
 enable/disable accessor) and :mod:`athenaeum.transcript_verify` (read-only
 transcript access) at L2/L3. Consumed by :mod:`athenaeum.mcp_server` (write
 side, push records), :mod:`athenaeum.librarian` (``session_end``, reference

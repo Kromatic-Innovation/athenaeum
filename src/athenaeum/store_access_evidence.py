@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What this install's last fetch and last real push to each location did.
 
-Layering: tier 4, records (imports :mod:`athenaeum.config`, :mod:`athenaeum.clock` for
+Layering: tier 4, records (imports :mod:`athenaeum.config_core`, :mod:`athenaeum.clock` for
 ``now_iso`` and :mod:`athenaeum.storage.local`, tier 0). It is a record of what git
 transport did, written by the sync path and read for a report, and not part of the
 access group: nothing consults it to allow or refuse anything.

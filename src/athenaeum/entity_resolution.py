@@ -27,7 +27,7 @@ them, using:
    call site. This split keeps the resolver a pure, cheaply-testable
    algorithm — exactly what athenaeum#1244 needs to call directly on page pairs.
 
-Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.config` (L2) and
+Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.merge_settings` (L2) and
 :mod:`athenaeum.search` (L3), both strictly below; :mod:`athenaeum.tiers`
 (L4) imports this module for its create-path wiring, and athenaeum#1244's
 page-pair resolver is expected to do the same.

@@ -72,7 +72,7 @@ only reaches this module through a function-local import at its own writer
 call site), :mod:`athenaeum.calibration` (L3 sibling, issue athenaeum#2219 —
 the audit sampler + the threshold ledger-override reader's action-id
 helper; no cycle either, ``calibration.py`` never imports this module),
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models` (L1), and
+the settings modules (L2), :mod:`athenaeum.models` (L1), and
 :mod:`athenaeum.storage.filestore` / :mod:`athenaeum.storage.filestore` (L0) at module scope.
 Never imported by :mod:`athenaeum.pii` at module scope, which is the whole
 reason this is a separate module rather than growing inside ``pii.py``: the

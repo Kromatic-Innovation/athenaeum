@@ -87,7 +87,7 @@ This module covers:
 :mod:`athenaeum.storage.filestore` and :mod:`athenaeum.storage.filestore` (L0/L1, for the durable
 write primitives), :mod:`athenaeum.models` (L1, for :func:`slugify`),
 :mod:`athenaeum.provenance` (L1, for :class:`SourceRef` / :func:`parse_source`)
-and :mod:`athenaeum.config` (L2, for ``resolve_cache_dir`` and the two new
+and the settings modules (L2, for ``resolve_cache_dir`` and the two new
 ``resolve_retention_pack_*`` functions) at module scope — the same
 "L3 reach down to L2" direction :mod:`athenaeum.sensitivity` already uses.
 :mod:`athenaeum.inference_blocks` is imported function-locally inside

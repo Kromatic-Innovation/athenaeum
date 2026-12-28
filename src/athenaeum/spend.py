@@ -101,7 +101,7 @@ repricing reports a corrected number and never rewrites history. Rows with no
 per-model attribution stay *unpriceable* — counted and reported, never dropped
 and never priced at zero.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.config` (L2)
+**Layering:** L3 service. Module scope imports the settings modules (L2)
 and :mod:`athenaeum.storage.local`, the per-machine file interface the ledgers
 are written through. It does not import the storage group (athenaeum#3353): the
 one step that touches a knowledge root is a method of the store its caller
@@ -111,7 +111,7 @@ passes (:class:`LedgerStore`). ``athenaeum.models.TokenUsage`` is a
 so this module carries no MODULE-SCOPE runtime dependency on
 :mod:`athenaeum.models`. The athenaeum#788 reprice path takes a FUNCTION-level
 import of :func:`athenaeum.models.cost_for_token_bucket` — the same
-convention this module already uses for the :mod:`athenaeum.config` resolvers
+convention this module already uses for the settings resolvers
 — so that a reprice reuses the writer's own pricing arithmetic instead of
 reimplementing (and drifting from) it. :mod:`athenaeum.models` imports nothing
 from athenaeum, so no cycle is possible.
@@ -1490,7 +1490,7 @@ def reprice_record(record: dict[str, Any]) -> float | None:
     :func:`athenaeum.models.cost_for_token_bucket` — the same code path that
     priced the row when it was written, so a reprice can never drift from the
     writer's formula. That import is function-level to keep this module's
-    MODULE-scope runtime dependency set at :mod:`athenaeum.config` alone (see
+    MODULE-scope runtime dependency set at the settings modules alone (see
     the module docstring's layering note); :mod:`athenaeum.models` imports
     nothing from athenaeum, so there is no cycle to create.
     """

@@ -146,7 +146,7 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 :mod:`athenaeum.page_recompile` and :mod:`athenaeum.page_recompile_plan`
 (same-layer imports are permitted by ``tests/test_layer_boundary.py``).
 Imports :mod:`athenaeum.page_relations` (L3) for the relation primitives
-this module reuses rather than duplicates, :mod:`athenaeum.config` (L2),
+this module reuses rather than duplicates, :mod:`athenaeum.page_settings` (L2),
 :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.footnote_markers` and
 :mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.storage.filestore` (L0/L1) for
 :class:`~athenaeum.storage.filestore.FilesystemStore`. Issue athenaeum#2550 AC6 added a

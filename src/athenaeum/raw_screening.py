@@ -38,7 +38,7 @@ Raw intake addressed to a shared store (``raw/_stores/``), answer files
 screened and not held: the first two are records other installs wait for, the
 last is a tool's operational artifacts, not intake.
 
-Layering: L4 domain/pipeline. Imports :mod:`athenaeum.config` (L2) and
+Layering: L4 domain/pipeline. Imports the settings modules (L2) and
 :mod:`athenaeum.storage` (L1) and :mod:`athenaeum.sensitivity_routing`. Every
 file, git and process access goes through :mod:`athenaeum.storage`.
 """

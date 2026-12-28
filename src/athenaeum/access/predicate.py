@@ -6,7 +6,7 @@ Reached as ``athenaeum.access.can`` through the package facade
 access package was created (athenaeum#3284).
 
 Layering: L3 (imports :mod:`athenaeum.store_rights`, :mod:`athenaeum.store_access`
-and :mod:`athenaeum.config`, L2, and :mod:`athenaeum.storage` and
+and :mod:`athenaeum.owner_settings`, L2, and :mod:`athenaeum.storage` and
 :mod:`athenaeum.models`, L1).
 
 Design: ``docs/design/federation-store-access.md`` §16.

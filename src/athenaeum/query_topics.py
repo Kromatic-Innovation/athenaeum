@@ -30,7 +30,7 @@ path, not this module).
 
 **Layering:** L3 service on the RECALL HOT PATH (the per-turn
 ``UserPromptSubmit`` hook, budgeted at ``timeout`` seconds — default 3s).
-Module scope imports only :mod:`athenaeum.config` — including the shared
+Module scope imports only :mod:`athenaeum.spend_settings` — including the shared
 classify-model default (:data:`DEFAULT_CLASSIFY_MODEL`), a single model-id
 constant relocated to the ``config`` leaf in issue athenaeum#640 (formerly reached up
 into the L4 :mod:`athenaeum.tiers` hub). :mod:`athenaeum.provider`,

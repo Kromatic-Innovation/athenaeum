@@ -65,7 +65,7 @@ Two halves, both built on the audit machinery athenaeum#1624 shipped
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.audit` (L4) for the
 report/write/batch machinery, :mod:`athenaeum.usage_report` (L3) for the
 usage tie-break, :mod:`athenaeum.models` (L1) for ``TokenUsage`` and
-``parse_frontmatter``, and :mod:`athenaeum.config` (L2, function-local) for
+``parse_frontmatter``, and the settings modules (L2, function-local) for
 its own three resolvers. Never imports :mod:`athenaeum.librarian` (L4) —
 the librarian phase (``librarian._run_audit_nightly_drain_phase``) imports
 THIS module, never the other way, keeping the import graph acyclic.
@@ -343,7 +343,7 @@ def _select_within_budget(
     ``budget_usd is None`` means no daily ceiling is configured at all —
     every candidate is selected, nothing is skipped for budget (mirrors
     every other ceiling's "unset means unlimited" contract in
-    :mod:`athenaeum.config`). Otherwise walks *candidates* in queue order,
+    the settings modules). Otherwise walks *candidates* in queue order,
     accumulating each one's :func:`estimate_page_audit_cost_usd` against a
     running remaining-budget counter — the FIRST candidate whose estimate
     would exceed what remains stops the walk; every candidate from there

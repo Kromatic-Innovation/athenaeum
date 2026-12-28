@@ -18,7 +18,7 @@ keys, and ratchets ordered keys, all under the page's own H1 and identity
 frontmatter.
 
 Layering: L2 primitive, a sibling of :mod:`athenaeum.intake`. Imports only
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models` / :mod:`athenaeum.schemas`
+the settings modules (L2), :mod:`athenaeum.models` / :mod:`athenaeum.schemas`
 (L1), :mod:`athenaeum.page_text` (L0) and :mod:`athenaeum.storage.filestore` (L0); imported by
 the L4 librarian and batch.
 

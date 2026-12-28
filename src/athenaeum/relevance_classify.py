@@ -32,7 +32,7 @@ is logged. A failing escalation call (a transient API error) is NOT
 can never turn into a deletion.
 
 Layering: L4. Imports :mod:`athenaeum.relevance_policy` (L2), models and the
-provider seam and the ``reasoning_t2`` model default in :mod:`athenaeum.config`
+provider seam and the ``reasoning_t2`` model default in :mod:`athenaeum.spend_settings`
 (not :mod:`athenaeum.reasoning_tiers`, whose import graph reaches ``batch``).
 Never affects ranking.
 """

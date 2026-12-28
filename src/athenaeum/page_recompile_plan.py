@@ -65,7 +65,7 @@ Layering: L4 domain/pipeline, the same layer as its S1 sibling
 ``tests/test_layer_boundary.py``). Everything else it imports is below it:
 :mod:`athenaeum.provider`, :mod:`athenaeum.prompt_safety` and
 :mod:`athenaeum.page_relations` (all L3),
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models`,
+the settings modules (L2), :mod:`athenaeum.models`,
 :mod:`athenaeum.footnote_markers` and :mod:`athenaeum.storage.filestore` (L1),
 :mod:`athenaeum.json_utils` (L0).
 """

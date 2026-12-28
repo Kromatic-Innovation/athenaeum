@@ -36,7 +36,7 @@ phase logic, ordering, or exit code):
   AC2 asks for — a record, not a log line an operator has to have piped
   somewhere durable themselves.
 
-Layering: L2 utility/leaf. Imports :mod:`athenaeum.config` (L2) and
+Layering: L2 utility/leaf. Imports :mod:`athenaeum.config_core` (L2) and
 :mod:`athenaeum.storage.filestore` (L0/L1) for the ledger half — the same two modules
 :mod:`athenaeum.spend` imports, for the same reason. Imports NOTHING from
 :mod:`athenaeum.librarian` (issue athenaeum#1102: ``RUN_SUMMARY_PREFIX`` moved HERE,

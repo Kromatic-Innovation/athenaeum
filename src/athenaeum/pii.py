@@ -809,7 +809,7 @@ class CorpusPiiFinding:
 #: Filenames of machine-generated audit logs excluded from the PII scan by
 #: default (issue athenaeum#1273). ``_shape_rule_dispositions.jsonl`` is the
 #: confirmed offender: a 341+ MB, ~1.49M-record log the shape-rule engine
-#: regenerates every nightly run (:mod:`athenaeum.config`'s
+#: regenerates every nightly run (:mod:`athenaeum.storage_settings`'s
 #: ``resolve_rule_proposals_threshold`` docstring already names it as this
 #: engine's own bookkeeping). Measured live: 0 email-axis matches, 100,533
 #: phone-axis matches / 2,583 distinct values, every one an epoch-millisecond

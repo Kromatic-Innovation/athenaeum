@@ -59,7 +59,7 @@ this module's own :class:`ParityCase` corpus rather than a live
 **Layering:** L4 domain/pipeline. Imports :mod:`athenaeum.cluster_comparator`
 and :mod:`athenaeum.comparator` (both L4, neither imports this module back)
 plus :mod:`athenaeum.contradictions` (L3), :mod:`athenaeum.shadow_linkage`
-(L4), :mod:`athenaeum.config` (L2), :mod:`athenaeum.models` (L1), and
+(L4), :mod:`athenaeum.spend_settings` (L2), :mod:`athenaeum.models` (L1), and
 :mod:`athenaeum.verdicts` (L2). No cycle: nothing this module imports
 imports it back.
 """

@@ -251,7 +251,7 @@ Layering: L4 domain/pipeline module, a peer of :mod:`athenaeum.decisions` /
 :mod:`athenaeum.decision_framing` / :mod:`athenaeum.decision_answers` /
 :mod:`athenaeum.comparator` / :mod:`athenaeum.verdict_effects` (all L4) — may
 import any of them plus L0-L3 (:mod:`athenaeum.calibration`,
-:mod:`athenaeum.config`, :mod:`athenaeum.models`, :mod:`athenaeum.
+the settings modules, :mod:`athenaeum.models`, :mod:`athenaeum.
 dimensions`) freely. Never imports :mod:`athenaeum.cli` or any ``_cmd_*``
 module (L5) — the CLI wiring (``athenaeum triage``) lives in the sibling
 :mod:`athenaeum._cmd_triage`, which imports THIS module, not the other way

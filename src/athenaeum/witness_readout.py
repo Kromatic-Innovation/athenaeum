@@ -139,7 +139,7 @@ derivation :func:`athenaeum.witness_anchor` uses to pick a mirror
 partition). No second derivation is invented here.
 
 Layering: L3 service. Imports :mod:`athenaeum.transcript_receipts` (L2),
-:mod:`athenaeum.witness_attestation` (L2), :mod:`athenaeum.config` (L2) and
+:mod:`athenaeum.witness_attestation` (L2), :mod:`athenaeum.config_core` (L2) and
 :mod:`athenaeum_witness` (its public API only, issue athenaeum#3307: ``open_ledger``
 and the ``PROMPT_KINDS`` table; imported lazily, so the module
 loads and the readout reports "not installed" without them — issue

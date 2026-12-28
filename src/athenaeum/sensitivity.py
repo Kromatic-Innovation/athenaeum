@@ -70,7 +70,8 @@ helpers) and :mod:`athenaeum.screening` (a sibling L3 module, for
 ``_ACCESS_RANK`` — the same ``access:`` vocabulary a class's ``read_policy``
 reuses rather than inventing, per design note §4) at module scope; both are
 safe peer imports (neither imports back). This slice additionally imports
-:mod:`athenaeum.config` (L2) for :func:`~athenaeum.storage_settings.resolve_sensitivity_classes`
+:mod:`athenaeum.storage_settings` (L2) for
+:func:`~athenaeum.storage_settings.resolve_sensitivity_classes`
 — an L3-importing-L2 "reach down" is the normal direction (unlike
 ``config.py``'s own module docstring, which must NOT import L3 at module
 scope; this module has no such restriction). Importing this module has no

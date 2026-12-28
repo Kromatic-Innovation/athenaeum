@@ -47,7 +47,7 @@ relocated the function here, to its only remaining caller.
 
 Layering: L4 domain/pipeline, same layer as :mod:`athenaeum.page_decompose`
 (its nearest sibling in shape: a read-mostly, dry-run-shaped maintenance
-pass over the wiki tree). Imports :mod:`athenaeum.config` (L2),
+pass over the wiki tree). Imports :mod:`athenaeum.page_settings` (L2),
 :mod:`athenaeum.footnote_markers` and :mod:`athenaeum.models` (both L1),
 and :mod:`athenaeum.page_relations` (L3) at module scope -- all at or below
 this module's own L4, so none of these edges needs an

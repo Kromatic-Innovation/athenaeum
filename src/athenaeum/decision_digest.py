@@ -45,7 +45,7 @@ What it is and is not:
 
 Layering: L4 domain module. Imports :mod:`athenaeum.decisions`,
 :mod:`athenaeum.decision_framing`, :mod:`athenaeum.decision_budget` and
-:mod:`athenaeum.decision_presentations` (all L4) plus :mod:`athenaeum.config`.
+:mod:`athenaeum.decision_presentations` (all L4) plus :mod:`athenaeum.decision_settings`.
 """
 
 from __future__ import annotations

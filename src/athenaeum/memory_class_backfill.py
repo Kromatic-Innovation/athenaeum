@@ -36,7 +36,7 @@ and prints nothing — the CLI module owns presentation. :func:`classify_residua
 additionally takes a function-level (deferred) import of the L3
 :mod:`athenaeum.spend` ledger (issue athenaeum#1007) — the same deferred-import
 convention this module already uses for :mod:`athenaeum.provider` /
-:mod:`athenaeum.config` — so its classifier calls route through the shared
+:mod:`athenaeum.spend_settings` — so its classifier calls route through the shared
 spend-recording path (ceiling enforcement + one ledger row per API call
 batch) instead of bypassing it, which is what every other classifier call
 site in athenaeum already does.

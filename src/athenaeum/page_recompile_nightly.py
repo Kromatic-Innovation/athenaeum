@@ -90,7 +90,7 @@ between pages.
 
 Layering: L4 domain/pipeline, the same layer as every other
 ``page_recompile*`` module and as :mod:`athenaeum.audit_queue`, the
-nightly-phase body it is modelled on. Imports :mod:`athenaeum.config`
+nightly-phase body it is modelled on. Imports :mod:`athenaeum.page_settings`
 (L2) and its L4 siblings :mod:`athenaeum.page_recompile`,
 :mod:`athenaeum.page_recompile_plan`, :mod:`athenaeum.page_recompile_queue`
 and (function-local, inside :func:`run_nightly_page_recompile`, same as the

@@ -35,11 +35,11 @@ Out of scope (deliberate):
 - Re-scoring cluster centroids (C2/C3's territory).
 - Multi-cluster or cross-cluster reasoning -- one call per cluster.
 
-**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum.config`,
+**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum.spend_settings`,
 :mod:`athenaeum.json_utils`, :mod:`athenaeum.models`,
 :mod:`athenaeum.prompt_safety`) plus a sibling L3 module
 (:mod:`athenaeum.provider`) normally. The shared classify-model default is read
-from the :mod:`athenaeum.config` leaf (``DEFAULT_CLASSIFY_MODEL``), single-
+from the :mod:`athenaeum.spend_settings` leaf (``DEFAULT_CLASSIFY_MODEL``), single-
 sourcing the default so this detector's knob never drifts from tier2's. Issue
 athenaeum#640 moved that constant down to ``config`` from ``tiers``; before that this
 module reached UP into the L4 ``tiers`` hub for it, forming the

@@ -43,7 +43,7 @@ through the root's own directory at its real path (:func:`intake_root_containing
 the name below it), never through the symlink under ``raw/``.
 
 Layering: imports :mod:`athenaeum.storage.paths`, ``local`` and ``routing``;
-:mod:`athenaeum.config` and
+the settings modules and
 :mod:`athenaeum.config_core` only inside functions.
 """
 

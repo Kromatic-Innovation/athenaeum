@@ -22,7 +22,7 @@ Two sources feed the candidate list:
 With no owner configured (or an owner whose page cannot be found) the result
 is exactly the pre-athenaeum#2653 literal-hit list.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (L2),
+Layering: L3 service. Imports :mod:`athenaeum.owner_settings` (L2),
 :mod:`athenaeum.intake` (L2), :mod:`athenaeum.person_registry` (L2),
 :mod:`athenaeum.identity_resolution` and :mod:`athenaeum.models` (L1).
 """

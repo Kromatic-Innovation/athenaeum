@@ -84,7 +84,7 @@ is ever reported witnessed or chain-intact, and one WARNING is logged per
 process (:func:`witness_available`), not one per claim.
 
 Layering: L2. Imports the :mod:`athenaeum_witness` public API (only names in
-its ``__all__``, lazily; issue athenaeum#3307) and :mod:`athenaeum.config`,
+its ``__all__``, lazily; issue athenaeum#3307) and :mod:`athenaeum.receipt_settings`,
 nothing heavier — no
 ``athenaeum.transcript_verify``, no ``athenaeum.models``. Callers hand this
 module plain strings/primitives already extracted from a transcript record

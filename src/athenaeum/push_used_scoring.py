@@ -68,7 +68,7 @@ convention.
 Layering: L4 domain/pipeline module. Imports :mod:`athenaeum.push_metrics`
 (L3, for :func:`~athenaeum.push_metrics.read_push_records` and
 :func:`~athenaeum.push_metrics.determine_references`),
-:mod:`athenaeum.config` (L2, cache-dir resolution), and
+:mod:`athenaeum.config_core` (L2, cache-dir resolution), and
 :mod:`athenaeum.storage.filestore` (L1, ``now_iso``). Never imported back by
 ``push_metrics`` — this module is a CONSUMER of the ledger and the rule, not
 a dependency of either.

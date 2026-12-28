@@ -834,7 +834,7 @@ def merged_body_within_page_size_threshold(
     constant, in the same unit (CHARACTERS of the frontmatter-stripped body,
     ``DEFAULT_PAGE_SIZE_THRESHOLD_CHARS``), that the oversize disposition
     already gates on (issue athenaeum#1657 moved this resolver from
-    :mod:`athenaeum.tiers` down to :mod:`athenaeum.config` to keep this
+    :mod:`athenaeum.tiers` down to the settings modules to keep this
     module import-acyclic with ``tiers`` once ``tiers`` gained its own
     reason to import THIS module -- see :func:`athenaeum.config.
     resolve_page_size_threshold_chars`'s docstring; it is still reachable as

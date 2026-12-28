@@ -12,7 +12,7 @@ cycle. ``_cmd_drain`` was the only ``_cmd_*`` module reaching back into ``cli``
 restores ``_cmd_drain`` to.
 
 Layering: L5 presentation-support leaf. Imports only stdlib plus
-:mod:`athenaeum.config`, :mod:`athenaeum.layout_migrate` and
+the settings modules, :mod:`athenaeum.layout_migrate` and
 :mod:`athenaeum.storage.runlock` (all lower, none imports ``cli`` or any
 ``_cmd_*`` module back). ``cli.py`` re-exports these names, so its own internal
 call sites (``_add_lock_args(run_parser)`` etc.) keep working unchanged.

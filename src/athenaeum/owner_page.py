@@ -14,7 +14,7 @@ Deliberately NOT written: email addresses or phone numbers. Contact data
 stays on the excluded surface; this module neither asks for nor stores it.
 The page defaults to the ``personal`` access level.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (L2),
+Layering: L3 service. Imports the settings modules (L2),
 :mod:`athenaeum.config_core` (L1),
 :mod:`athenaeum.models` (L1) and :mod:`athenaeum.storage.filestore` (L0).
 """

@@ -23,10 +23,10 @@ the docs page are two halves of one change.
 
 IMPORT RULE (athenaeum#3344): import a setting from the module that defines it.
 This module is not an address for the others: it holds the resolvers defined
-below and nothing else, except three names that copies of the example hook
-``session-start-recall.sh`` read from here (``parse_config``,
+below and the names those resolvers call, plus three that copies of the example
+hook ``session-start-recall.sh`` read from here (``parse_config``,
 ``resolve_recall_cap_ceiling``, ``resolve_search_backend``).
-``tests/test_config_reexports.py`` pins that list.
+``tests/test_config_reexports.py`` pins every shared name (nine).
 
 Layering (L2): sits above L1 (models/schemas/provenance/registry/
 authority/storage) and L0 primitives, and below L3 (search/pii/
