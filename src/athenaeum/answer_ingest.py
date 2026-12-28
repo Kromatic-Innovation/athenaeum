@@ -1800,13 +1800,13 @@ def _written_note(
 
 
 def _deleted_before(
-    pq: PendingQuestion, roots: list[Path], noted: Callable[[], bool]
+    pq: PendingQuestion, roots: list[Path], noted: Callable[[], str | None]
 ) -> tuple[bool, str | None]:
     """``(done, why held)`` for an answer that deletes one file of a pair.
 
     The files are told apart by their order among those that are there, so once a
-    killed pass has deleted one, the same answer would delete the next. *noted* says
-    whether an earlier pass got as far as writing the answer note.
+    killed pass has deleted one, the same answer would delete the next. *noted* names
+    the answer note an earlier pass got as far as writing, if there is one.
     """
     from athenaeum.resolutions import _ENACT_DELETE_INDEX
 
@@ -2348,7 +2348,7 @@ def ingest_answers(
             deleted_before, unsure = _deleted_before(
                 pq,
                 source_roots,
-                lambda: _written_note(store, _slugify(pq.entity), note, location) is not None,
+                partial(_written_note, store, _slugify(pq.entity), note, location),
             )
             if deleted_before and existing_state == "held":
                 deleted_before, unsure = False, "the file this answer deletes is missing"
