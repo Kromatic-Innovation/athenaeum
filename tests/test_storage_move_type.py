@@ -17,8 +17,8 @@ import yaml
 from athenaeum import storage_move
 from athenaeum.cli import main
 from athenaeum.librarian import tier0_structured_upsert
-from athenaeum.mcp_server import entity_read, recall_search
 from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.storage import (
     ConflictError,
     HistoryError,

@@ -35,7 +35,7 @@ than a confident 'not used'" — is the right call for ``used``'s own purpose
 (never reverse-converting an indeterminate signal into a confident negative),
 but it is the WRONG default here: every MCP-pushed page's own delivery IS a
 ``tool_result`` containing the literal rendered line ``**Uid:** <uid>``
-(:func:`athenaeum.mcp_server._recall_via_backend`'s hit-rendering format), so
+(:func:`athenaeum.recall_service._recall_via_backend`'s hit-rendering format), so
 scanning for that uid in ``echo_blob`` with no page text available (this
 module never passes ``wiki_root``) finds it on EVERY push, whether or not the
 session ever did anything with it afterward. Calling ``determine_references``

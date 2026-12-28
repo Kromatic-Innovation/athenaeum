@@ -7,7 +7,7 @@ packaged template at ``src/athenaeum/prompts/recall_overflow_breadcrumb.md``
 and appended to a surface that has just shown a capped result list.
 
 Issue athenaeum#1783 introduced this line on two surfaces at once: the MCP
-``recall`` renderer (:mod:`athenaeum.mcp_server`, in Python) and the shell
+``recall`` renderer (:mod:`athenaeum.recall_service`, in Python) and the shell
 ``UserPromptSubmit`` hook (``examples/claude-code/user-prompt-recall.sh``, in
 awk). When issue athenaeum#1361/athenaeum#1887 made the packaged adapter
 (:mod:`athenaeum.claude_code_adapter`) the shipped hook, the awk half stopped

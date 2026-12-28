@@ -76,7 +76,7 @@ from tests.evals.test_recall_covers_grep import (  # noqa: E402
 
 _SCALES: tuple[str, ...] = ("core", "medium")
 _TOP_K = 5
-#: Matches ``src.athenaeum.mcp_server._HYBRID_CANDIDATE_POOL`` -- the width
+#: Matches ``src.athenaeum.recall_service._HYBRID_CANDIDATE_POOL`` -- the width
 #: BOTH backends are re-queried at before fusion in the real hybrid dispatch.
 _HYBRID_CANDIDATE_POOL = 15
 

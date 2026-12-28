@@ -148,7 +148,7 @@ without anything failing — athenaeum#1894 measured it as
 shell-hook reading. The notice now comes from `athenaeum.context`, the
 agent-neutral core both the adapter and `athenaeum context` call, which
 widens each backend's fetch to `CANDIDATE_WINDOW` (15, the same width as
-`athenaeum.mcp_server._HYBRID_CANDIDATE_POOL` and the shell hook's own
+`athenaeum.recall_service._HYBRID_CANDIDATE_POOL` and the shell hook's own
 `WINDOW`), caps back to the ceiling, tallies cap-withheld and
 budget-withheld candidates into one `{type: count}` map, and renders the
 line through `athenaeum.recall_overflow` — the module the MCP surface now
@@ -391,7 +391,7 @@ a suggested `valid_until`) — see `docs/design/provenance-shape.md` §8.8 for t
 full frontmatter contract. Recall uses it for exactly one thing: an EXPIRED
 `bucket: daily` page is reordered to the bottom of the result set it would
 already have occupied, rather than ranking equally alongside current
-facts — `mcp_server._reorder_hits_by_currency` runs a stable partition over
+facts — `recall_service._reorder_hits_by_currency` runs a stable partition over
 the hits a backend already selected (never widening the candidate pool,
 never dropping a hit). `weekly` / `durable` / unbucketed pages are
 untouched, so a corpus with no `bucket:` anywhere sees byte-identical
@@ -458,7 +458,7 @@ registry handle framed as a question ("who owns kromatic.example?", "is this
 address still current?") — never reaches the FTS5/vector/keyword pipeline
 above. `athenaeum.identity_resolution.resolve_handle_query` answers it by
 exact reverse lookup instead, and both `recall` entry points
-(`mcp_server.recall_search`, `athenaeum recall` / `_cmd_query.cmd_recall`)
+(`recall_service.recall_search`, `athenaeum recall` / `_cmd_query.cmd_recall`)
 call that one resolver rather than each re-deriving it.
 
 Detection is deliberately conservative: exactly one email-shaped token in the
@@ -592,7 +592,7 @@ Built on the first-class parent/child relation athenaeum#2535 added
 parent renders a `**Sub-pages:** <uid> — <Name>, ...` line from its `related`
 child rows, capped at a configurable number
 (`athenaeum.config.resolve_recall_sub_pages_cap`) with a count of the
-remainder. Both lines are rendered by `mcp_server._render_relation_lines`,
+remainder. Both lines are rendered by `recall_service._render_relation_lines`,
 next to `_render_outbound_links`, and resolve names through the SAME
 per-call `_LinkNameIndex` the Links line already uses — so a call whose hits
 carry no relation touches the filesystem no more than it did before this
@@ -873,7 +873,7 @@ before removal:
 A SEPARATE mechanism from the pipeline above — the shell-hook hybrid merge
 this page otherwise documents is the `UserPromptSubmit` convenience path
 only. Off-corpus federation lives in the Python `recall` MCP tool
-(`athenaeum.mcp_server._recall_via_backend`), the interface an agent calls
+(`athenaeum.recall_service._recall_via_backend`), the interface an agent calls
 explicitly, not the hook: `athenaeum.off_corpus.query_off_corpus` queries a
 second, independent index shard (its own FTS5 db + vector collection, under
 `<cache_dir>/off-corpus/`, never git-tracked — see
@@ -895,7 +895,7 @@ whatever `backend_name` the primary query used.
 **Erasure boundary.** A hit resolved from the off-corpus shard is tagged
 `off-corpus/<relpath>` (a fixed literal prefix, not derived from the
 off-corpus root's on-disk name) and resolved back to a path via
-`_resolve_hit_path`'s `off_corpus_root` branch — the same function every
+`resolve_hit_path`'s `off_corpus_root` branch — the same function every
 other hit shape (`wiki/`, extra-root) already resolves through, not a
 second resolution path. `athenaeum.off_corpus.erase_off_corpus_record`
 deletes the content key and incrementally rebuilds both off-corpus index

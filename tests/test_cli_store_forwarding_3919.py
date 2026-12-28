@@ -229,8 +229,8 @@ def test_recall_hands_its_readers_the_roots_store(
     root = _root(tmp_path)
     # (dotted name, index of the store argument)
     readers = {
-        "athenaeum.mcp_server._drop_vanished_hits": 1,
-        "athenaeum.mcp_server._resolve_hit_path": 1,
+        "athenaeum.recall_service.drop_vanished_hits": 1,
+        "athenaeum.recall_service.resolve_hit_path": 1,
         "athenaeum.search.find_personal_page_by_exact_name": 2,
         "athenaeum.identity_resolution.resolve_handle_query": 0,
     }
@@ -239,9 +239,9 @@ def test_recall_hands_its_readers_the_roots_store(
     assert main([*argv, "--backend", "keyword"]) == 0
     for name, index in readers.items():
         assert seen[name], name
-        # _drop_vanished_hits itself calls _resolve_hit_path with a path; only the
+        # drop_vanished_hits itself calls resolve_hit_path with a path; only the
         # command's own calls are checked there.
-        if name.endswith("_resolve_hit_path"):
+        if name.endswith("resolve_hit_path"):
             assert any(isinstance(args[index], StorageFacade) for args in seen[name])
             continue
         for args in seen[name]:
@@ -269,7 +269,7 @@ def test_recall_output_matches_the_mcp_recall_search(
 ) -> None:
     """Parity: the store handoff prints what the MCP ``recall`` tool's search returns for
     the same root."""
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     root = _root(tmp_path)
     cache = tmp_path / "cache"
@@ -304,7 +304,7 @@ def test_recall_on_an_invalid_storage_configuration_fails_loudly(
 
     monkeypatch.setattr("athenaeum._cmd_query.facade_for", refuse)
     root = _root(tmp_path)
-    seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
+    seen = _record_args(monkeypatch, "athenaeum.recall_service.drop_vanished_hits")
     argv = ["recall", "compilers", "--backend", "keyword", "--path", str(root)]
     assert main([*argv, "--cache-dir", str(tmp_path / "c")]) == 1
     assert "the storage settings cannot be used" in capsys.readouterr().err
@@ -371,7 +371,7 @@ def test_test_mcp_hands_the_scratch_store_to_remember_and_recall(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     remembered = _record_args(monkeypatch, "athenaeum.mcp_server.remember_write")
-    recalled = _record_args(monkeypatch, "athenaeum.mcp_server.recall_search")
+    recalled = _record_args(monkeypatch, "athenaeum.recall_service.recall_search")
     assert main(["test-mcp"]) in (0, 1)
     assert len(remembered) == 1 and isinstance(remembered[0][0], StorageFacade)
     assert len(recalled) == 1 and isinstance(recalled[0][0], StorageFacade)

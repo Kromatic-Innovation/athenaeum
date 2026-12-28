@@ -177,7 +177,7 @@ def retire(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
 def recall(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """Recall over the compiled wiki."""
     _import_pipeline()
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
     from athenaeum.request_context import acting_as
 
     def go() -> None:

@@ -751,7 +751,7 @@ class TestRecallSurfacesDegradedIndex:
 
     def test_recall_reports_degraded_index(self, tmp_path: Path) -> None:
         import athenaeum.search as search_mod
-        from athenaeum.mcp_server import _recall_via_backend
+        from athenaeum.recall_service import _recall_via_backend
         from athenaeum.search import DegradedIndexError
 
         class _DegradedBackend:

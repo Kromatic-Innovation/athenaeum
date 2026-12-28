@@ -3817,7 +3817,7 @@ def _report_search_backend_display(rows: Sequence[RolloutRow]) -> str:
 
 def _report_hybrid_display(rows: Sequence[RolloutRow]) -> str | None:
     """Issue athenaeum#1816: whether the vector backend's RRF hybrid fusion
-    (``mcp_server.recall_search``'s ``backend_name == "vector" and
+    (``recall_service.recall_search``'s ``backend_name == "vector" and
     resolve_recall_hybrid(config)`` block, DEFAULT ON) had a real FTS5
     index to fuse against, for the report header -- so a vector-dispatch
     report visibly distinguishes "measured the shipped hybrid" from "fell

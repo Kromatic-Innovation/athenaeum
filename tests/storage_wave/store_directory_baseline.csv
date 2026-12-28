@@ -199,14 +199,9 @@ layout_migrate,open_context,1
 layout_migrate,refuse_if_migration_pending,1
 librarian,_write_never_ingest_holdouts,1
 librarian,_write_stuck_ledger,1
-mcp_server,_LinkNameIndex.__init__,1
 mcp_server,_corpus_relative_saved_reply,1
-mcp_server,_recall_via_backend,1
 mcp_server,_refresh_extra_root_index,1
-mcp_server,_resolve_hit_path,1
 mcp_server,create_server,2
-mcp_server,entity_read,1
-mcp_server,recall_search,1
 mcp_server,remember_write,3
 memory_class_backfill,discover_wiki_pages,1
 merge,_off_corpus_erasure_class_slugs,1
@@ -300,6 +295,11 @@ raw_screening,screen_raw_intake,1
 raw_screening,unscreened_raw_files,1
 reasoning_tiers,default_reasoning_tier_log_path,1
 reasoning_tiers,load_authority_manifest_for_pipeline,1
+recall_service,_LinkNameIndex.__init__,1
+recall_service,_recall_via_backend,1
+recall_service,entity_read,1
+recall_service,recall_search,1
+recall_service,resolve_hit_path,1
 recompare,recompare_pending_merges,1
 recompare,resolve_source_path,1
 reconcile,_versioned_repository,1

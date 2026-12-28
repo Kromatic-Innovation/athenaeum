@@ -10,7 +10,7 @@ from typing import Any
 
 from athenaeum import pii
 from athenaeum._cmd_index import cmd_registry
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.registry import body_email_index_state
 from athenaeum.storage import wiki_dir
 from tests.store_support import wiki_store

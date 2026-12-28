@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from athenaeum import mcp_server, pii
-from athenaeum.mcp_server import create_server, entity_read
+from athenaeum.mcp_server import create_server
+from athenaeum.recall_service import entity_read
 from athenaeum.storage import content_reader_for
 
 if TYPE_CHECKING:

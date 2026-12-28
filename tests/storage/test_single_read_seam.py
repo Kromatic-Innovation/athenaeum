@@ -138,7 +138,7 @@ def test_no_caller_outside_storage_resolves_a_pointer() -> None:
     assert found == []
 
     # the two delivery edges go through the one seam
-    for edge in ("mcp_server.py", "_cmd_query.py"):
+    for edge in ("recall_service.py", "_cmd_query.py"):
         assert ".vault.read_page(" in sources[SRC / edge], edge
 
 
@@ -348,7 +348,10 @@ def test_only_the_delivery_edges_consult_the_class_policy() -> None:
         if "storage" not in path.relative_to(SRC).parts:
             value_reads |= _calls_by_function(path, vault_value_read)
     assert class_checks == {"storage/facade.py::read"}
-    assert value_reads == {"mcp_server.py::entity_read", "_cmd_query.py::_read_entity_to_stdout"}
+    assert value_reads == {
+        "recall_service.py::entity_read",
+        "_cmd_query.py::_read_entity_to_stdout",
+    }
 
 
 # -- the legacy writer's collision probe runs inside storage (athenaeum#3775) ---------

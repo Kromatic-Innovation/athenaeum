@@ -508,7 +508,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     HERE, deliberately.** This function is a SECOND implementation of the same
     read: it constructs its own backend and its own
     ``storage_policy_configured`` / ``is_recallable`` drops rather than calling
-    ``mcp_server.recall_search``. So the flag is not plumbing over athenaeum#885's
+    ``recall_service.recall_search``. So the flag is not plumbing over athenaeum#885's
     change — the guarantee that the excluded join happens strictly AFTER every
     filter has to hold in this function's own control flow, and is asserted by
     this command's own layer-ordering tests rather than by athenaeum#885's
@@ -584,7 +584,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # nothing it is refused and would print an empty result with exit 0.
     refused = view_store.read_refusal()
     if refused is not None:
-        from athenaeum.mcp_server import read_refused_message
+        from athenaeum.recall_service import read_refused_message
 
         print(read_refused_message(refused, local=True), file=sys.stderr)
         return 1
@@ -718,11 +718,11 @@ def cmd_recall(args: argparse.Namespace) -> int:
             rescue_score = hits[0][2] if hits else 0.0
             hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
-    from athenaeum.mcp_server import (
-        _drop_vanished_hits,
-        _hit_frontmatter,
-        _is_uncompiled_display_prefix,
-        _resolve_hit_path,
+    from athenaeum.recall_service import (
+        drop_vanished_hits,
+        hit_frontmatter,
+        is_uncompiled_display_prefix,
+        resolve_hit_path,
     )
     from athenaeum.search import promote_exact_name_hits
 
@@ -730,7 +730,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         hits,
         args.query,
         query_cache,
-        functools.partial(_hit_frontmatter, store=view_store, indexed_roots=indexed_roots),
+        functools.partial(hit_frontmatter, store=view_store, indexed_roots=indexed_roots),
         limit=args.top_k,
         types=normalized_types,
         config=cfg,
@@ -738,7 +738,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#3090: never print a hit for a file that is gone (same
     # shared filter as the MCP `recall` tool).
-    hits = _drop_vanished_hits(hits, view_store, indexed_roots)
+    hits = drop_vanished_hits(hits, view_store, indexed_roots)
 
     # Issues athenaeum#885/#886: ONE index per surface class for the whole
     # command, shared across every hit — never one scan per hit. Each loads
@@ -755,7 +755,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     for filename, _name, score in hits:
-        page_path, display_prefix = _resolve_hit_path(filename, view_store, indexed_roots)
+        page_path, display_prefix = resolve_hit_path(filename, view_store, indexed_roots)
         preview = ""
         fm: dict[str, object] = {}
         readable = False
@@ -803,7 +803,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#3043: mark a raw-intake hit exactly as the MCP tool
         # does, via the SAME predicate. Prefixed onto the preview column so the
         # tab-separated column count and the filename column are unchanged.
-        uncompiled = _is_uncompiled_display_prefix(display_prefix, indexed_roots)
+        uncompiled = is_uncompiled_display_prefix(display_prefix, indexed_roots)
         if uncompiled:
             preview = f"[uncompiled] {preview}".rstrip()
         if json_mode:
@@ -1199,7 +1199,8 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
       3. create_server   — verifies FastMCP is importable and the server
                            factory returns a configured instance
     """
-    from athenaeum.mcp_server import recall_search, remember_write
+    from athenaeum.mcp_server import remember_write
+    from athenaeum.recall_service import recall_search
 
     scratch = local.temp(prefix="athenaeum-test-mcp-", keep=args.keep)
     tmp_root = scratch.path

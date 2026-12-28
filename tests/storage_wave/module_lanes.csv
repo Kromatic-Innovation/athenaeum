@@ -202,6 +202,7 @@ reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
+recall_service,wb05-mcp-memory
 recall_settings,wa1-config
 receipt_sealers,wb08-corrections
 receipt_settings,wa1-config

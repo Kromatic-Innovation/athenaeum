@@ -200,7 +200,7 @@ def test_routing_delivers_the_retrieval_ranked_page_not_the_first_one_on_disk(
     only page the query actually matches. A "first N pages found" bug
     would deliver the distractor; the real ranked dispatch
     (``athenaeum.search.get_backend(...).query(...)``, the SAME primitive
-    ``mcp_server._recall_via_backend`` calls) must deliver the target."""
+    ``recall_service._recall_via_backend`` calls) must deliver the target."""
     wiki_root = tmp_path / "wiki"
     _write_page(
         wiki_root,

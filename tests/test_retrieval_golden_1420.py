@@ -47,7 +47,7 @@ entirely by athenaeum#1420. They do NOT touch, extend, or read
 ``tests/evals/data/corpus/**`` (athenaeum#1493 is migrating that corpus this
 same dispatch) or ``tests/fixtures/wiki_sample`` (a different fixture, other
 tests' baseline). ``src/athenaeum/search.py`` and
-``src/athenaeum/mcp_server.py`` are read-only from this module's
+``src/athenaeum/recall_service.py`` are read-only from this module's
 perspective — it imports and calls them, never edits them.
 
 **Regenerating the golden set.** ``tests/fixtures/retrieval_golden/golden_hits.json``
@@ -70,7 +70,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from tests.fixtures.retrieval_golden import corpus as golden_corpus
 from tests.store_support import scratch_store, wiki_store
@@ -281,7 +281,7 @@ _SCORE_RE = re.compile(r"\(score: [0-9.eE+-]+\)")
 #: Issue athenaeum#1783: the trailing overflow-breadcrumb line
 #: ``recall_search`` appends (at most once, after every rendered hit) when
 #: candidates were withheld by the relevance cap -- see
-#: ``athenaeum.mcp_server._render_recall_overflow_line`` and the packaged
+#: ``athenaeum.recall_service._render_recall_overflow_line`` and the packaged
 #: template at ``src/athenaeum/prompts/recall_overflow_breadcrumb.md``.
 #: Matched precisely (not a loose wildcard) so this can only ever strip
 #: that specific line, never accidentally eat real hit content that merely
@@ -328,11 +328,11 @@ class TestRecallSearchBackendParity:
     the shape of the shell-hook near-miss athenaeum#1345 named for the
     `description` field (there, chromadb metadata didn't carry it and a
     join was needed; here the equivalent risk is the same asymmetric-branch
-    shape reaching the MCP `recall_search` renderer in `mcp_server.py`).
+    shape reaching the MCP `recall_search` renderer in `recall_service.py`).
 
     `recall_search` resolves every rendered field (name/tags/uid/type/
     source/updated/valid/status/links/snippet) from a FRESH on-disk
-    frontmatter read (`_recall_via_backend` in `mcp_server.py`), keyed only
+    frontmatter read (`_recall_via_backend` in `recall_service.py`), keyed only
     by the hit filename both backends already return in the same
     `(filename, name, score)` shape — so today's code renders identically
     for both backends by construction. This test pins that invariant.

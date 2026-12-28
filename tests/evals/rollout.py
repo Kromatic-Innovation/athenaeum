@@ -53,7 +53,7 @@ Reuse, not reimplementation:
 * Corpus: :func:`tests.evals.corpus.build_corpus` / ``Corpus.materialize``.
 * Index: ``athenaeum.search.get_backend(name).build_index`` (see
   ``tests/test_retrieval_golden_1420.py:132``).
-* PUSH_PAGES_UPPER_BOUND delivery: mirrors ``athenaeum.mcp_server.recall_search``
+* PUSH_PAGES_UPPER_BOUND delivery: mirrors ``athenaeum.recall_service.recall_search``
   directly — same function, same default top_k.
 * PUSH_BREADCRUMB / PUSH_BREADCRUMB_PULL delivery: the live hook itself
   (the packaged adapter by default, the shell script under
@@ -142,15 +142,14 @@ from athenaeum.entity_schema import declared_entity_classes
 from athenaeum.mcp_server import (
     READ_ENTITY_TOOL_INPUT_SCHEMA,
     RECALL_TOOL_INPUT_SCHEMA,
-    entity_read,
     read_entity_tool_docstring,
-    recall_search,
     recall_tool_docstring,
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.provider import ClaudeCliClient
 from athenaeum.provider import response_text as provider_response_text
 from athenaeum.push_metrics import estimate_tokens
+from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.search import _DB_NAME as _HOOK_FTS5_DB_NAME
 from athenaeum.search import fts5_index_available, get_backend
 from athenaeum.storage import StorageFacade, load_config
@@ -275,7 +274,7 @@ RECALL_TOOL_NAME = "mcp__athenaeum__recall"
 #: ``recall`` until this issue, which made api and CLI PULL measure different
 #: tool surfaces -- and left api-mode PULL unable to cite the reference tag
 #: of any page whose tag falls outside ``recall``'s 400-character snippet
-#: window (``athenaeum.mcp_server._snippet``).
+#: window (``athenaeum.recall_service._snippet``).
 READ_ENTITY_TOOL_NAME = "mcp__athenaeum__read_entity"
 
 #: MCP tools pre-approved for a spawned PULL-family ``claude -p`` session
@@ -565,7 +564,7 @@ class RolloutRecord:
     #: into one meaningless blended percentile summary.
     search_backend: str | None = None
     #: Issue athenaeum#1816: whether the vector-backend RRF hybrid fusion
-    #: (``mcp_server.recall_search``'s ``backend_name == "vector" and
+    #: (``recall_service.recall_search``'s ``backend_name == "vector" and
     #: resolve_recall_hybrid(config)`` block) had a real FTS5 index to fuse
     #: against for this row's materialized cache -- i.e.
     #: ``athenaeum.search.fts5_index_available(cache_dir)`` checked right
@@ -873,7 +872,7 @@ def run_push_pages_upper_bound(
     """PUSH_PAGES_UPPER_BOUND arm: context is whatever ``recall_search``
     would actually deliver for this probe's query at ``top_k=5`` — the real
     retrieval path, mirrored directly rather than reimplemented
-    (``athenaeum.mcp_server.recall_search``, issue athenaeum#1522's explicit
+    (``athenaeum.recall_service.recall_search``, issue athenaeum#1522's explicit
     reuse instruction).
 
     Named (and renamed from the original bare ``PUSH``) by issue
@@ -2209,11 +2208,11 @@ def build_push_sections_context(
     **Routed — reused, not reimplemented.** Which pages to pull sections
     from is decided by ``athenaeum.search.get_backend(search_backend)
     .query(...)`` — the exact ranking primitive
-    ``athenaeum.mcp_server._recall_via_backend`` (what every real ``recall``
+    ``athenaeum.recall_service._recall_via_backend`` (what every real ``recall``
     call, and :func:`run_push_pages_upper_bound`'s own ``recall_search``
     call, resolve through) calls internally. Called directly here rather
     than through ``recall_search``'s own render path, because that path
-    renders a 400-char SNIPPET per hit (``mcp_server._snippet``) — not the
+    renders a 400-char SNIPPET per hit (``recall_service._snippet``) — not the
     raw page body a section split needs.
 
     **Section-level, not page-level.** Each ranked page's raw body (read
@@ -2957,10 +2956,10 @@ def run_native_grep(
 # error), but driven directly over `client.messages.create(tools=...)`,
 # with the harness itself serving the tools a real MCP server or Claude
 # Code's own built-ins would otherwise provide:
-#   * `recall` -- an in-process call to `athenaeum.mcp_server.recall_search`
+#   * `recall` -- an in-process call to `athenaeum.recall_service.recall_search`
 #     over the materialized wiki, for PULL / PUSH_BREADCRUMB_PULL.
 #   * `read_entity` -- an in-process call to
-#     `athenaeum.mcp_server.entity_read` over the same wiki, for the same two
+#     `athenaeum.recall_service.entity_read` over the same wiki, for the same two
 #     arms (issue athenaeum#1756). The real MCP server serves it alongside
 #     `recall`, so a CLI-mode PULL arm already had it; serving it here is what
 #     makes api-mode PULL measure the SAME tool surface rather than a
@@ -3031,7 +3030,7 @@ _WRITER_API_LOOP_MAX_TURNS = 12
 #: ``recall``, which returns ranked pages as truncated snippets, and
 #: ``read_entity``, which returns one whole page by uid -- because a snippet
 #: can omit the very line an answer needs (every ``recall`` hit's body is
-#: windowed to 400 characters by ``athenaeum.mcp_server._snippet``).
+#: windowed to 400 characters by ``athenaeum.recall_service._snippet``).
 _PULL_API_SYSTEM_PROMPT = (
     "You are answering questions about a private knowledge base. You have a "
     "`recall` tool that searches that knowledge base for pages relevant to a "
@@ -3118,7 +3117,7 @@ def _read_entity_tool_schema() -> dict[str, Any]:
 def _serve_read_entity(wiki_root: Path, tool_input: dict[str, Any]) -> str:
     """In-process ``read_entity``, over the materialized corpus (issue
     athenaeum#1756) -- a direct call to
-    :func:`athenaeum.mcp_server.entity_read`, exactly the function the shipped
+    :func:`athenaeum.recall_service.entity_read`, exactly the function the shipped
     server's own ``read_entity`` closure calls, with uids resolved the same
     way (``entity_read`` rebuilds ``knowledge_root / "wiki"`` internally and
     resolves the uid through ``EntityIndex``, so *wiki_root*'s PARENT is what
@@ -3799,8 +3798,8 @@ def run_pull_api(
     search_backend: str = "fts5",
 ) -> RolloutRecord:
     """API-mode PULL arm: the ``recall`` and ``read_entity`` tools are served
-    in-process (direct calls to :func:`athenaeum.mcp_server.recall_search` and
-    :func:`athenaeum.mcp_server.entity_read` over *wiki_root* -- exactly the
+    in-process (direct calls to :func:`athenaeum.recall_service.recall_search` and
+    :func:`athenaeum.recall_service.entity_read` over *wiki_root* -- exactly the
     functions the shipped MCP server itself calls, same as
     :func:`run_push_pages_upper_bound`'s reuse), rather than spawned via a
     scoped ``claude -p --mcp-config``. Those two, and nothing else, are what
@@ -4833,7 +4832,7 @@ def _build_index_and_score_probe(
         # Issue athenaeum#1816: production keeps ONE cache dir backing BOTH
         # backends (see tests/evals/test_recall_covers_grep.py's
         # `scale_fixture` comment block for the same layout and rationale),
-        # so the RRF hybrid block in `mcp_server.recall_search`
+        # so the RRF hybrid block in `recall_service.recall_search`
         # (``backend_name == "vector" and resolve_recall_hybrid(config)``,
         # DEFAULT ON) has an FTS5 index to fuse against. A vector dispatch
         # that built only the vector index measured a configuration nobody

@@ -151,8 +151,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
 from athenaeum.query_topics import DEFAULT_TOPIC_MODEL, extract_topics
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from tests.evals.corpus import Probe, build_corpus, load_probes
 from tests.evals.harness import (

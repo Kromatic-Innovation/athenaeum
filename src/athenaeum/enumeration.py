@@ -337,12 +337,11 @@ def _resolve_candidate_path(
 ) -> tuple[Path, str] | None:
     """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
-    Mirrors :func:`athenaeum.mcp_server._resolve_hit_path`'s two indexed
+    Mirrors :func:`athenaeum.recall_service.resolve_hit_path`'s two indexed
     filename shapes (bare wiki entry vs. ``<root_name>/<relpath>``) —
-    duplicated rather than imported because ``mcp_server`` imports this
-    module (to register the ``enumerate_entities`` tool) and importing
-    back would cycle. Kept intentionally tiny so the two stay easy to
-    keep in sync by inspection.
+    duplicated rather than imported: the copy dates from when that function
+    lived in ``mcp_server``, which imports this module. Kept intentionally
+    tiny so the two stay easy to keep in sync by inspection.
     """
     wiki_dir = store.directory("wiki", location=location)
     if "/" not in filename:

@@ -4453,11 +4453,11 @@ class TestRetiredShellParityGaps:
 
     def test_relevance_floor_is_enforced_on_the_mcp_path(self) -> None:
         """Second control: the floor is wired on both paths -- the explicit
-        ``recall`` tool (:mod:`athenaeum.mcp_server`) and, since issue
+        ``recall`` tool (:mod:`athenaeum.recall_service`) and, since issue
         athenaeum#2978 closed gap 2, the per-turn push the sidecar runs
         (:mod:`athenaeum.context`).
         """
-        mcp = (Path(__file__).parent.parent / "src" / "athenaeum" / "mcp_server.py").read_text()
+        mcp = (Path(__file__).parent.parent / "src" / "athenaeum" / "recall_service.py").read_text()
         ctx = (Path(__file__).parent.parent / "src" / "athenaeum" / "context.py").read_text()
         assert "meets_relevance_floor" in mcp
         assert "meets_relevance_floor" in ctx

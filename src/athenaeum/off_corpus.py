@@ -189,7 +189,7 @@ def build_off_corpus_index(
     incremental: bool = True,
 ) -> dict[str, int] | None:
     """Build the off-corpus FTS5 AND vector index shards — both, always, so
-    the federated recall merge (:mod:`athenaeum.mcp_server`) stays hybrid
+    the federated recall merge (:mod:`athenaeum.recall_service`) stays hybrid
     lexical+vector the same way the main corpus is (issue athenaeum#984
     judgement call: "hybrid lexical+vector layers stay both load-bearing
     across the federation").
@@ -255,7 +255,7 @@ def query_off_corpus(
     :class:`athenaeum.search.DegradedIndexError`, passed in by the caller
     (athenaeum#3345).
 
-    Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.mcp_server`)
+    Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.recall_service`)
     needs the root to resolve hit filenames back to on-disk paths, the same
     way it already does for ``indexed_roots``. Degrades to an empty hit list
     (never raises) on an unbuilt/degraded off-corpus index or an
