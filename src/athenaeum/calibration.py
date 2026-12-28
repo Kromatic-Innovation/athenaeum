@@ -59,7 +59,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -818,9 +818,13 @@ def calibration_summary(
     *,
     ledger_path: Path | None = None,
     location: str | None = None,
+    shows: Callable[[str], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per-tier calibration counts:
     ``{tier: {sampled, reviewed, overturned, applied, overturned_applied}}``.
+
+    *shows* is asked of each audit item's id, and one it answers false for is counted
+    nowhere; ``None`` counts them all.
 
     Always includes the two known tiers (``T1``, ``T2``) with zero counts when
     a tier has no audit history yet, plus any other tier that appears in the
@@ -869,7 +873,7 @@ def calibration_summary(
     }
     for r in records:
         tier = str(r.get("tier", ""))
-        if not tier:
+        if not tier or (shows is not None and not shows(str(r.get("id")))):
             continue
         is_attribution = tier == ATTRIBUTION_TIER_NAME
         bucket = summary.setdefault(

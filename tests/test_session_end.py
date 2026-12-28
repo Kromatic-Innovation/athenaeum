@@ -317,6 +317,7 @@ class TestSessionEndComposition:
         """A dry-run is a pure manifest-diff preview (athenaeum#370): NO compile, NO
         clustering, NO chromadb/ONNX — yet it still reports the deltas."""
         import athenaeum.librarian as lib
+        from athenaeum import memory_passes
 
         def _boom(*_a: object, **_k: object) -> object:
             raise AssertionError("must not run on a dry-run")
@@ -327,7 +328,7 @@ class TestSessionEndComposition:
 
         # The heavy compile pipeline (run → cluster → chromadb) must never fire.
         monkeypatch.setattr(lib, "run", _boom)
-        monkeypatch.setattr(lib, "cluster_auto_memory_files", _boom)
+        monkeypatch.setattr(memory_passes, "cluster_auto_memory_files", _boom)
 
         result = lib.session_end(
             facade_for(root),

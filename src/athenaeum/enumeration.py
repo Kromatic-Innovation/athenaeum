@@ -126,6 +126,7 @@ frozen snapshot), not a transactionally consistent view.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import re
 from collections.abc import Collection, Sequence
@@ -137,6 +138,7 @@ from athenaeum.config import resolve_index_globs
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
+from athenaeum.request_context import internal_listing
 from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, FTS5Backend, IndexBusy
 from athenaeum.storage import (
     BackendKeyError,
@@ -144,6 +146,7 @@ from athenaeum.storage import (
     as_indexed_surface,
     dir_view,
     local,
+    refused_locations,
     scan_checks,
 )
 
@@ -510,16 +513,21 @@ def enumerate_entities(
     backend = FTS5Backend()
     include_globs, exclude_globs = resolve_index_globs(config)
     try:
-        backend.build_index(
-            store,
-            cache_dir,
-            location=location,
-            indexed_roots=indexed_roots_list,
-            include_globs=include_globs,
-            exclude_globs=exclude_globs,
-            config=config,
-            lock_wait=FTS5_TOOL_LOCK_WAIT_SEC,
-        )
+        # The index is every caller's. Refreshed as one who may not read a location, it
+        # would lose that location's pages; the pages themselves are read below as the
+        # caller.
+        refused = refused_locations(store, indexed_roots_list, location=location)
+        with internal_listing() if refused else contextlib.nullcontext():
+            backend.build_index(
+                store,
+                cache_dir,
+                location=location,
+                indexed_roots=indexed_roots_list,
+                include_globs=include_globs,
+                exclude_globs=exclude_globs,
+                config=config,
+                lock_wait=FTS5_TOOL_LOCK_WAIT_SEC,
+            )
     except IndexBusy as exc:
         # A listing that may lack pages must not pass for a complete one.
         raise ValueError(f"the listing is not available: {exc}") from exc

@@ -3,7 +3,7 @@
 
 One scenario per entry point of group G14 (the claim-kind and decay-bucket stamping
 passes, the owner-note bridge, the raw-screening phase, the auto-memory discovery's
-origin-session stamp, ``_compile_auto_memory``, the merge-only phase and
+origin-session stamp, ``compile_auto_memory``, the merge-only phase and
 ``compile_as_of``). Each drives the REAL entry point inside ``record_unbound_writes``,
 asserts the write happened and that none of the group's rows (the write sites the
 unbound-view inventory names) took the unbound branch. ``test_negative_control_*`` hide
@@ -34,14 +34,12 @@ import pytest
 
 from athenaeum import storage
 from athenaeum._cmd_index import cmd_compile_as_of
-from athenaeum.librarian import (
-    _bridge_owner_memories,
-    _compile_auto_memory,
-    _run_raw_screen_phase,
-    _stamp_unbucketed_auto_memory,
-    _stamp_unclassified_claim_kinds,
-    discover_auto_memory_files,
-    run,
+from athenaeum.librarian import _run_raw_screen_phase, discover_auto_memory_files, run
+from athenaeum.memory_passes import (
+    compile_auto_memory,
+    run_owner_memory_bridge,
+    stamp_unbucketed_auto_memory,
+    stamp_unclassified_claim_kinds,
 )
 from athenaeum.merge import compile_as_of
 from athenaeum.models import TokenUsage
@@ -158,7 +156,7 @@ def _stamp_claim_kind_scenario(
     am = SimpleNamespace(claim_kind="", path=path)
 
     def run_() -> None:
-        _stamp_unclassified_claim_kinds(  # claim_kind.stamp_claim_kind: put
+        stamp_unclassified_claim_kinds(  # claim_kind.stamp_claim_kind: put
             [am],
             _client('{"claim_kind": "opinion"}'),
             None,
@@ -179,7 +177,7 @@ def _stamp_bucket_scenario(
     am = SimpleNamespace(bucket="", path=path)
 
     def run_() -> None:
-        _stamp_unbucketed_auto_memory(  # decay_bucket.stamp_decay_bucket: put
+        stamp_unbucketed_auto_memory(  # decay_bucket.stamp_decay_bucket: put
             [am], _client('{"bucket": "weekly"}'), None, TokenUsage(), store=unopened_store(root)
         )
         assert am.bucket == "weekly"
@@ -239,7 +237,7 @@ def _bridge_scenario(
     run_roots(ctx, store=detached)
 
     def run_() -> None:
-        bridged = _bridge_owner_memories(ctx, files)  # owner_memory_bridge._stamp_routed: put
+        bridged = run_owner_memory_bridge(ctx, files)  # owner_memory_bridge._stamp_routed: put
         assert bridged == 1
         assert "owner_routed:" in note.read_text(encoding="utf-8")
         assert len(list((env.knowledge / "raw").glob("owner-memory-bridge/*.md"))) == 1
@@ -261,7 +259,7 @@ def _compile_auto_memory_scenario(
     _detach_readers(root, mp)
 
     def run_() -> None:
-        entries = _compile_auto_memory(  # merge._route_merged_entry_write + mkdir
+        entries = compile_auto_memory(  # merge._route_merged_entry_write + mkdir
             files,
             unopened_store(root),
             config=None,
@@ -378,11 +376,11 @@ def _remember_write_scenario(
 
 
 _SCENARIOS: dict[str, Scenario] = {
-    "_stamp_unclassified_claim_kinds": _stamp_claim_kind_scenario,
-    "_stamp_unbucketed_auto_memory": _stamp_bucket_scenario,
+    "stamp_unclassified_claim_kinds": _stamp_claim_kind_scenario,
+    "stamp_unbucketed_auto_memory": _stamp_bucket_scenario,
     "_run_auto_memory_phase:origin_session_stamp": _phase_origin_stamp_scenario,
-    "_bridge_owner_memories": _bridge_scenario,
-    "_compile_auto_memory": _compile_auto_memory_scenario,
+    "run_owner_memory_bridge": _bridge_scenario,
+    "compile_auto_memory": _compile_auto_memory_scenario,
     "_run_merge_only_phase": _merge_only_scenario,
     "compile_as_of": _compile_as_of_scenario,
     "_run_raw_screen_phase": _raw_screen_scenario,
@@ -393,11 +391,11 @@ _SCENARIOS: dict[str, Scenario] = {
 #: What each scenario must show on the unbound branch once the store is hidden: the
 #: control only counts when it sees the row the scenario is there to cover.
 _EXPECTED_ROWS = {
-    "_stamp_unclassified_claim_kinds": {("claim_kind.py", "stamp_claim_kind")},
-    "_stamp_unbucketed_auto_memory": {("decay_bucket.py", "stamp_decay_bucket")},
+    "stamp_unclassified_claim_kinds": {("claim_kind.py", "stamp_claim_kind")},
+    "stamp_unbucketed_auto_memory": {("decay_bucket.py", "stamp_decay_bucket")},
     "_run_auto_memory_phase:origin_session_stamp": {("frontmatter_stamp.py", "stamp_in_place")},
-    "_bridge_owner_memories": {("owner_memory_bridge.py", "_stamp_routed")},
-    "_compile_auto_memory": {
+    "run_owner_memory_bridge": {("owner_memory_bridge.py", "_stamp_routed")},
+    "compile_auto_memory": {
         ("merge.py", "_route_merged_entry_write"),
         ("merge.py", "merge_clusters_to_wiki"),
     },
@@ -450,7 +448,7 @@ def test_negative_control_unowned_views_are_seen_unbound(
 #: recorder alone cannot tell the entry point's own scope was taken: probe, at the call
 #: that writes, that a store of the knowledge root is open. ``(scenario, patched name)``.
 _WRITING_CALLS = [
-    ("_compile_auto_memory", "athenaeum.librarian.merge_clusters_to_wiki"),
+    ("compile_auto_memory", "athenaeum.memory_passes.merge_clusters_to_wiki"),
     ("_run_merge_only_phase", "athenaeum.librarian.merge_clusters_to_wiki"),
 ]
 
@@ -498,7 +496,7 @@ def test_a_dry_run_compile_opens_no_store(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(store_decisions, "open_store_scope", _spy)
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
-    _compile_auto_memory(
+    compile_auto_memory(
         [], unopened_store(root), config=None, dry_run=True, client=None, changed_paths=None
     )
     assert opened == []
@@ -509,7 +507,7 @@ def test_stamping_without_a_wiki_root_runs_as_it_did(tmp_path: Path) -> None:
     root = tmp_path / "knowledge"
     path = _memory_file(root)
     am = SimpleNamespace(claim_kind="", path=path)
-    _stamp_unclassified_claim_kinds([am], _client('{"claim_kind": "fact"}'), None, TokenUsage())
+    stamp_unclassified_claim_kinds([am], _client('{"claim_kind": "fact"}'), None, TokenUsage())
     assert am.claim_kind == "fact"
 
 
@@ -527,8 +525,8 @@ def test_a_stamping_pass_that_cannot_open_its_store_stamps_nothing_and_does_not_
     before = path.read_text(encoding="utf-8")
     am = SimpleNamespace(claim_kind="", path=path, bucket="")
     client = _client('{"claim_kind": "fact", "bucket": "daily"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     assert path.read_text(encoding="utf-8") == before
     assert am.claim_kind == "" and am.bucket == ""
     client.messages.create.assert_not_called()
@@ -541,14 +539,14 @@ def test_stamping_under_a_store_above_the_knowledge_root(tmp_path: Path) -> None
     path = _memory_file(root)
     held = facade_for(outer)
     am = SimpleNamespace(claim_kind="", path=path)
-    _stamp_unclassified_claim_kinds(
+    stamp_unclassified_claim_kinds(
         [am], _client('{"claim_kind": "fact"}'), None, TokenUsage(), store=unopened_store(root)
     )
     del held
     assert am.claim_kind == "fact"
 
 
-@pytest.mark.parametrize("name", ["compile_as_of", "_compile_auto_memory", "_run_merge_only_phase"])
+@pytest.mark.parametrize("name", ["compile_as_of", "compile_auto_memory", "_run_merge_only_phase"])
 def test_entry_point_under_a_store_open_above_the_knowledge_root(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
@@ -579,8 +577,8 @@ def test_the_stamps_reach_a_symlinked_memory_directory(tmp_path: Path) -> None:
     (scope / "linked").symlink_to(elsewhere, target_is_directory=True)
     am = SimpleNamespace(claim_kind="", bucket="", path=scope / "linked" / path.name)
     client = _client('{"claim_kind": "opinion", "bucket": "weekly"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     text = path.read_text(encoding="utf-8")
     assert "claim_kind: opinion" in text and "bucket: weekly" in text
 
@@ -600,6 +598,6 @@ def test_a_store_refusal_on_a_stamp_leaves_the_file_unstamped_and_does_not_raise
     path = _memory_file(root)
     am = SimpleNamespace(claim_kind="", bucket="", path=path)
     client = _client("{}")
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=unopened_store(root))
+    stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=unopened_store(root))
     assert am.claim_kind == "" and am.bucket == ""

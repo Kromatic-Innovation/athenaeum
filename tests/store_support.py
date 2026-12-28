@@ -232,7 +232,7 @@ def close_index_stores() -> None:
 def run_roots(ctx: Any, *, store: storage.StorageFacade | None = None) -> Any:
     """Give a run context a test built itself what :func:`athenaeum.librarian.run` sets.
 
-    athenaeum#3919: the librarian's ``run_wiki``, ``run_raw`` and ``_knowledge_store``
+    athenaeum#3919: the librarian's ``run_wiki``, ``run_raw`` and ``run_knowledge_store``
     no longer turn a context's folders into stores; they read ``knowledge_res``,
     ``wiki_res`` and ``raw_res``, which ``run()`` always sets. A test that builds a
     ``RunContext`` (or a stand-in with its root attributes) gets, for each folder it has,

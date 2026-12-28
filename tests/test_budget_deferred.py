@@ -249,7 +249,7 @@ class TestDeferredManifest:
             compile_calls.append((args, kwargs))
             return []
 
-        monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _spy_compile)
+        monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _spy_compile)
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
@@ -715,13 +715,13 @@ class TestRunLevelBudgetThreading:
         # athenaeum#370 PR2: _run_cluster_pass now returns None (whole-corpus) or the
         # delta affected-id set — not the old int cluster count.
         monkeypatch.setattr(
-            "athenaeum.librarian._run_cluster_pass", lambda *a, **k: None
+            "athenaeum.memory_passes._run_cluster_pass", lambda *a, **k: None
         )
         monkeypatch.setattr(
-            "athenaeum.librarian.merge_clusters_to_wiki", lambda *a, **k: []
+            "athenaeum.memory_passes.merge_clusters_to_wiki", lambda *a, **k: []
         )
         monkeypatch.setattr(
-            "athenaeum.librarian._run_reresolve_pass", lambda *a, **k: 0
+            "athenaeum.librarian.run_reresolve_pass", lambda *a, **k: 0
         )
         # Entity stand-in burns 3 calls/file: the pre-file budget check (< 5)
         # lets both files run (0 -> 3 -> 6), so the entity phase completes

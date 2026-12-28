@@ -979,6 +979,20 @@ class AccessAuthorizer:
         """Whether *caller* is the owner working on the machine that holds the store."""
         return _local_owner(self.resolve_caller(caller))
 
+    def acts_for_owner(self, caller: RequestContext) -> bool:
+        """Whether *caller* is the install's owner, or an agent of theirs, by any channel."""
+        resolved = self.resolve_caller(caller)
+        if resolved is None:
+            return False
+        ctx = resolved.ctx
+        if ctx.kind is PrincipalKind.AGENT:
+            return ctx.person_is_owner and ctx.person_known and ctx.person_active
+        return ctx.is_owner and ctx.known and ctx.active
+
+    def covers(self, location: str) -> bool:
+        """Whether the policy names *location*, so that a grant on it can be given."""
+        return self._store_name(location) is not None
+
     def lost_row(self, ledger: str, cache_dir: Path | str | None, exc: Exception) -> None:
         """Count a row of *ledger* that the local owner's work went on without."""
         key = (str(cache_dir), ledger)

@@ -594,7 +594,13 @@ def test_a_use_in_the_defining_module_is_outside_the_scan() -> None:
 #: ``internal_listing`` and nowhere else, and only the modules named here call it. A
 #: new caller is an authorization decision outside the access package and must be
 #: argued for in review, not added silently.
-INTERNAL_LISTING_CALLERS = frozenset({"pii", "identity_resolution", "decisions"})
+#: ``enumeration`` refreshes the index that all callers share: refreshed as a caller who
+#: may not read a location, it would lose that location's pages. ``queue_access`` lists
+#: file names to learn which location a page is in. Neither returns anything it read
+#: that way; the pages and items themselves are read and filtered as the caller.
+INTERNAL_LISTING_CALLERS = frozenset(
+    {"pii", "identity_resolution", "decisions", "enumeration", "queue_access"}
+)
 
 
 def _system_calls_by_function(text: str) -> list[tuple[str, int]]:

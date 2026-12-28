@@ -3,9 +3,9 @@
 
 Covers :mod:`athenaeum.decay_bucket` (a structural mirror of
 :mod:`athenaeum.claim_kind`) and the production call site added in
-:func:`athenaeum.librarian._stamp_unbucketed_auto_memory`, invoked from
+:func:`athenaeum.memory_passes.stamp_unbucketed_auto_memory`, invoked from
 :func:`athenaeum.librarian._run_auto_memory_phase` immediately AFTER
-:func:`athenaeum.librarian._stamp_unclassified_claim_kinds`:
+:func:`athenaeum.memory_passes.stamp_unclassified_claim_kinds`:
 
 - AC1: :func:`classify_decay_bucket` returns a member of
   :data:`athenaeum.models.MEMORY_BUCKETS` or ``""``, and never raises — across
@@ -51,10 +51,8 @@ from athenaeum.decay_bucket import (
     classify_decay_bucket,
     stamp_decay_bucket,
 )
-from athenaeum.librarian import (
-    _stamp_unbucketed_auto_memory,
-    discover_auto_memory_files,
-)
+from athenaeum.librarian import discover_auto_memory_files
+from athenaeum.memory_passes import stamp_unbucketed_auto_memory
 from athenaeum.models import MEMORY_BUCKETS, TokenUsage, parse_bucket, parse_frontmatter
 from tests.store_support import run_roots
 
@@ -434,7 +432,7 @@ class TestAC5LibrarianCallSite:
 
         client = _client('{"bucket": "daily"}')
         usage = TokenUsage()
-        _stamp_unbucketed_auto_memory(files, client, None, usage)
+        stamp_unbucketed_auto_memory(files, client, None, usage)
 
         client.messages.create.assert_called_once()
         assert files[0].bucket == "daily"  # in-memory record updated
@@ -460,14 +458,14 @@ class TestAC5LibrarianCallSite:
         before = path.read_bytes()
 
         files = discover_auto_memory_files(open_test_store(knowledge_root), reader=content_reader)
-        _stamp_unbucketed_auto_memory(files, None, None, None)
+        stamp_unbucketed_auto_memory(files, None, None, None)
 
         assert files[0].bucket == ""
         assert path.read_bytes() == before
 
     def test_empty_file_list_is_noop(self) -> None:
         client = _client('{"bucket": "daily"}')
-        _stamp_unbucketed_auto_memory([], client, None, None)
+        stamp_unbucketed_auto_memory([], client, None, None)
         client.messages.create.assert_not_called()
 
     def test_author_supplied_bucket_is_never_overwritten(
@@ -488,7 +486,7 @@ class TestAC5LibrarianCallSite:
         assert files[0].bucket == "durable"
 
         client = _client('{"bucket": "daily"}')
-        _stamp_unbucketed_auto_memory(files, client, None, None)
+        stamp_unbucketed_auto_memory(files, client, None, None)
 
         client.messages.create.assert_not_called()
         assert files[0].bucket == "durable"
@@ -507,7 +505,7 @@ class TestAC5LibrarianCallSite:
             SimpleNamespace(origin_scope="-scope-b", bucket="durable"),
             SimpleNamespace(origin_scope="-scope-c", bucket="", path=None),
         ]
-        _stamp_unbucketed_auto_memory(doubles, client, None, None)  # type: ignore[arg-type]
+        stamp_unbucketed_auto_memory(doubles, client, None, None)  # type: ignore[arg-type]
         client.messages.create.assert_not_called()
 
 
@@ -536,16 +534,16 @@ class TestAC5PhaseOrdering:
         order: list[str] = []
         monkeypatch.setattr(
             librarian,
-            "_stamp_unclassified_claim_kinds",
+            "stamp_unclassified_claim_kinds",
             lambda *a, **kw: order.append("claim_kind"),
         )
         monkeypatch.setattr(
             librarian,
-            "_stamp_unbucketed_auto_memory",
+            "stamp_unbucketed_auto_memory",
             lambda *a, **kw: order.append("decay_bucket"),
         )
-        monkeypatch.setattr(librarian, "_compile_auto_memory", lambda *a, **kw: [])
-        monkeypatch.setattr(librarian, "_run_reresolve_pass", lambda *a, **kw: 0)
+        monkeypatch.setattr(librarian, "compile_auto_memory", lambda *a, **kw: [])
+        monkeypatch.setattr(librarian, "run_reresolve_pass", lambda *a, **kw: 0)
 
         ctx = _phase_ctx(librarian, knowledge_root, wiki_root, _client('{"bucket": "daily"}'))
         librarian._run_auto_memory_phase(ctx)
@@ -568,8 +566,8 @@ class TestAC5PhaseOrdering:
         wiki_root = knowledge_root / "wiki"
         wiki_root.mkdir()
 
-        monkeypatch.setattr(librarian, "_compile_auto_memory", lambda *a, **kw: [])
-        monkeypatch.setattr(librarian, "_run_reresolve_pass", lambda *a, **kw: 0)
+        monkeypatch.setattr(librarian, "compile_auto_memory", lambda *a, **kw: [])
+        monkeypatch.setattr(librarian, "run_reresolve_pass", lambda *a, **kw: 0)
 
         client = _dual_client(claim_kind="observation", bucket="daily")
         ctx = _phase_ctx(librarian, knowledge_root, wiki_root, client)
@@ -619,22 +617,23 @@ def _phase_ctx(librarian, knowledge_root: Path, wiki_root: Path, client):
 
 class TestAC6NoHotPathLazyImport:
     def test_call_site_imports_decay_bucket_lazily_not_at_module_scope(self) -> None:
-        src = _SRC / "librarian.py"
-        tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
         module_level_imports: set[str] = set()
-        for node in tree.body:  # top-level statements ONLY
-            if isinstance(node, ast.ImportFrom) and node.module:
-                module_level_imports.add(node.module)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    module_level_imports.add(alias.name)
+        for src in (_SRC / "librarian.py", _SRC / "memory_passes.py"):
+            tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
+            for node in tree.body:  # top-level statements ONLY
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    module_level_imports.add(node.module)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        module_level_imports.add(alias.name)
+        assert "athenaeum.memory_passes" in module_level_imports
         assert "athenaeum.decay_bucket" not in module_level_imports
 
         # It IS imported somewhere (inside the stamping function) — so this
         # test cannot pass by the wiring silently being removed.
         assert (
             "from athenaeum.decay_bucket import stamp_decay_bucket"
-            in src.read_text(encoding="utf-8")
+            in (_SRC / "memory_passes.py").read_text(encoding="utf-8")
         )
 
     def test_importing_librarian_does_not_import_decay_bucket(self) -> None:

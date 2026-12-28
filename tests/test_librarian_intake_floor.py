@@ -44,7 +44,7 @@ def _auto_memory_spy(monkeypatch: pytest.MonkeyPatch) -> list[object]:
         lambda *_a, **_k: [SimpleNamespace(origin_scope="scope-a")],
     )
     monkeypatch.setattr(
-        "athenaeum.librarian._compile_auto_memory",
+        "athenaeum.librarian.compile_auto_memory",
         lambda *a, **k: calls.append((a, k)) or [],
     )
     return calls

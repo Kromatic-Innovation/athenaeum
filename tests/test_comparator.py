@@ -160,7 +160,8 @@ class TestAC1LandedDark:
 
     def test_comparator_module_not_imported_by_pipeline_entry_points(self) -> None:
         """Neither ``librarian.py`` nor the per-file compile and the
-        bookkeeping it calls (``compile_file.py``, ``run_bookkeeping.py``)
+        bookkeeping it calls (``compile_file.py``, ``run_bookkeeping.py``,
+        ``memory_passes.py``)
         imports this module, DIRECTLY or otherwise.
         Issue athenaeum#715's cut-over does wire the comparator into the
         pipeline — but through ``athenaeum.wiki_dedupe`` (see
@@ -170,7 +171,7 @@ class TestAC1LandedDark:
         contradiction detector is separately unaffected and still does not
         reach this module at all."""
         repo_root = Path(__file__).resolve().parents[1]
-        for module in ("librarian.py", "compile_file.py", "run_bookkeeping.py"):
+        for module in ("librarian.py", "compile_file.py", "run_bookkeeping.py", "memory_passes.py"):
             src = (repo_root / "src/athenaeum" / module).read_text(encoding="utf-8")
             assert "athenaeum.comparator" not in src
             assert "import comparator" not in src

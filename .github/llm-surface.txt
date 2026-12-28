@@ -210,7 +210,7 @@ src/athenaeum/batch.py::process_batch_run
 # acts on tier-3 model output
 src/athenaeum/compile_file.py::_apply_tier3_results
 # decides which open questions are re-asked
-src/athenaeum/librarian.py::_run_reresolve_pass
+src/athenaeum/memory_passes.py::run_reresolve_pass
 # the pre-tier screen that skips a model call
 src/athenaeum/reasoning_screens.py::_t1_pretier_skip_reason
 # the T1 screen's reject decision
