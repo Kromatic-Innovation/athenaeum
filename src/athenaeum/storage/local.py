@@ -796,6 +796,9 @@ register_kind(
 register_kind(
     "full_rebuild_marker", private=True, relpath="full-rebuild-required.json", apis=("state",)
 )
+register_kind(
+    "index_refresh_owed", private=True, relpath="index-refresh-owed.json", apis=("state",)
+)
 # Private: its writer (``push_state`` via ``atomic_write_text``/mkstemp) created the file
 # ``0600``, and file modes never loosen (Kromatic-Innovation/athenaeum#3264,
 # epic Kromatic-Innovation/athenaeum#3221).
@@ -1983,6 +1986,26 @@ class Ledger:
         except OSError:
             return False
         return True
+
+
+def folder_refuses_write(folder: Path, room: int) -> str | None:
+    """Why *folder* would take no file of *room* bytes, or ``None``; nothing is written.
+
+    It cannot see a quota or an I/O error: only a write meets those.
+    """
+    try:
+        disk = os.statvfs(folder)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    if disk.f_flag & os.ST_RDONLY:
+        return os.strerror(errno.EROFS)
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return os.strerror(errno.EACCES)
+    if disk.f_bavail * disk.f_frsize < room:
+        return os.strerror(errno.ENOSPC)
+    return None
 
 
 def _could_append(k: Kind, path: Path) -> bool:

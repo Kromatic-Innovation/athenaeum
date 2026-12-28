@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import cli, triage, triage_gate, triage_measure, triage_researcher
+from athenaeum import cli, provider, triage, triage_gate, triage_measure, triage_researcher
 from athenaeum.answers import parse_pending_questions
 from athenaeum.calibration import (
     read_calibration_ledger,
@@ -194,7 +194,7 @@ def test_it_is_off_by_default_and_a_run_is_then_what_it_was(
 
 
 @pytest.mark.parametrize(
-    "value", ["coordinate", ["merge"], ["question-fold"], ["audit"], ["Coordinate"], [1], {}, True]
+    "value", ["coordinate", ["question-fold"], ["audit"], ["Coordinate"], [1], {}, True]
 )
 def test_only_a_kind_with_a_reversible_answer_can_be_listed(value: Any) -> None:
     with pytest.raises(ValueError, match=r"triage\.auto_settle"):
@@ -204,13 +204,13 @@ def test_only_a_kind_with_a_reversible_answer_can_be_listed(value: Any) -> None:
 def test_an_unusable_list_stops_the_run(
     root: Path, live: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    configure(root, "triage:\n  auto_settle: [merge]\n")
+    configure(root, "triage:\n  auto_settle: [question-fold]\n")
     assert cli.main(["triage", "run", "--path", str(root)]) == 1
-    assert "'merge' cannot be settled without a person" in capsys.readouterr().err
+    assert "'question-fold' cannot be settled without a person" in capsys.readouterr().err
 
 
-def test_the_table_holds_no_merge_fold_free_text_or_audit() -> None:
-    assert set(REVERSIBLE_ANSWERS) == {("coordinate", "apart")}
+def test_the_table_holds_no_fold_question_free_text_or_audit() -> None:
+    assert set(REVERSIBLE_ANSWERS) == {("coordinate", "apart"), ("merge", "approve")}
     assert {kind for kind, _ in REVERSIBLE_ANSWERS} == set(TRIAGE_SETTLEABLE_KINDS)
     assert set(TRIAGE_SETTLEABLE_KINDS) <= set(KINDS)
 
@@ -963,7 +963,7 @@ def test_no_spelling_of_the_version_passes_for_the_readers(
     assert "words" in answers(root)[0].read_text("utf-8")
 
 
-@pytest.mark.parametrize("other", [{"model": "another-model"}, {"provider": "claude-cli"}])
+@pytest.mark.parametrize("other", [{"model": "another-model"}, {"provider": "another"}])
 def test_a_reader_with_another_model_is_not_the_measured_one(
     root: Path, live: Any, client: FakeClient, other: dict[str, str]
 ) -> None:
@@ -971,7 +971,7 @@ def test_a_reader_with_another_model_is_not_the_measured_one(
     config = load_config(root)
     settings: dict[str, Any] = {
         "model": triage_researcher.DEFAULT_TRIAGE_MODEL,
-        "provider": "anthropic",
+        "provider": provider.resolve_provider(config, knob="triage"),
         **other,
     }
     reader = PageReader(
@@ -1249,6 +1249,65 @@ def test_a_persons_waiting_answer_keeps_triage_away(
     assert len(answers(root)) == 1
 
 
+def test_an_answer_ingest_would_refuse_still_keeps_triage_away(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    """It waits for nothing, but it says that a person is dealing with the item."""
+    ready(root, live, client)
+    write_decision_answer(
+        live,
+        decision_id=open_items(root)[0].id,
+        decision_type="coordinate",
+        verdict=coordinates("mine", "yours"),
+        shown_fingerprint="sha256:" + "0" * 64,
+    )
+    report = run(live)
+    assert dict(report.not_settled) == {"answer_waiting": 1} and len(answers(root)) == 1
+
+
+def test_the_answer_names_the_item_as_it_is_shown_when_it_is_submitted(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    """A presentation stored while the model reads changes the fingerprint, not the item."""
+    ready(root, live, client)
+    [source] = triage.collect_unframed_decisions(live)
+
+    def meanwhile(params: dict[str, Any]) -> str:
+        note = {"value": "dismiss", "confidence": "low", "rationale": "Another tool's."}
+        assert triage._set_recommendation(live, source, note)
+        return reply(coordinates())
+
+    client.replies = [meanwhile]
+    assert run(live).competence_settled == 1
+    assert ingest(live).applied == 1
+
+
+def test_another_answer_than_the_deterministic_one_is_not_exempt(
+    root: Path, live: Any
+) -> None:
+    write(root, "alpha", "subject: one\n")
+    write(root, "beta", "subject: two\n")
+    coordinate(root, live)
+    other = TriageResolution(coordinates("three", "four"), ref="coordinate-resupply")
+    report = run_triage(live, researcher=lambda *a, **k: other)
+    assert [(o.action, o.error_code) for o in report.outcomes] == [("refused", "kind_not_listed")]
+
+
+@pytest.mark.parametrize("change", ["value", "answerer"])
+def test_an_answer_file_changed_after_it_was_settled_is_judged_again(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], change: str
+) -> None:
+    ready(root, live, client)
+    assert run(live).competence_settled == 1
+    [path] = answers(root)
+    text = path.read_text("utf-8")
+    old, new = ("two", "one") if change == "value" else ("kind: agent", "kind: human")
+    assert old in text
+    path.write_text(text.replace(old, new), "utf-8")
+    [outcome] = ingest(live).outcomes
+    assert not outcome.applied and "subject" not in texts(pages)[0]
+
+
 # -- What is recorded ----
 
 
@@ -1341,16 +1400,13 @@ def challenge(root: Path, decision_id: str) -> int:
     return cli.main(["decisions", "challenge-coordinate", decision_id, "--path", str(root)])
 
 
-@pytest.mark.parametrize("entry", sorted(REVERSIBLE_ANSWERS))
-def test_every_entry_of_the_table_can_be_taken_back(
-    root: Path,
-    live: Any,
-    client: FakeClient,
-    pages: list[Path],
-    entry: tuple[str, str],
+def test_a_coordinate_answer_can_be_taken_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
 ) -> None:
-    assert entry == ("coordinate", "apart"), "write the test of a new entry here"
-    assert REVERSIBLE_ANSWERS[entry] == "athenaeum decisions challenge-coordinate"
+    """The merge has its own such test, in ``test_triage_merge_settle.py``. An entry of the
+    table without one is not allowed."""
+    command = "athenaeum decisions challenge-coordinate"
+    assert REVERSIBLE_ANSWERS[("coordinate", "apart")] == command
     everything = sorted((root / "wiki").glob("[!_]*.md"))
     before = contents(everything)
     decision_id = settled(root, live, client)
@@ -1443,11 +1499,11 @@ def test_exit_0_is_not_given_while_the_ledger_still_holds_the_pages(
     assert challenge(root, decision_id) == 1 and held_by(pages)
 
 
-def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
+def test_a_supersession_is_not_in_the_table_although_unfold_undoes_it(
     root: Path, live: Any, pages: list[Path]
 ) -> None:
-    """``decisions unfold`` leaves the pages without the contested flag they had, and the
-    verdict stands. When this test fails, the entry can be looked at again."""
+    """``decisions unfold`` brings both pages back as they were, so the reason for leaving
+    the answer out of the table is gone. Adding it is a decision of its own."""
     sides = [page_from_path(p) for p in pages]
     apply_verdict_effect(
         *sides,
@@ -1472,7 +1528,7 @@ def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
     loser = next(p for p in pages if "superseded_by" in p.read_text("utf-8"))
     assert cli.main(["decisions", "unfold", loser.stem, "--path", str(root), "--apply"]) == 0
     assert not any("superseded_by" in t for t in texts(pages))
-    assert texts(pages) != before
+    assert texts(pages) == before
     assert ("question-contradiction", "supersedes") not in REVERSIBLE_ANSWERS
 
 

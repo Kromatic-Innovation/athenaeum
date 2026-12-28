@@ -15,7 +15,7 @@ A row is a ``(module, function)`` write site, not a whole module: ``librarian.py
 
 Rows already bound on develop (a store another step holds, see the PR body): the owner-note
 bridge's ``_stamp_routed`` (``bridge_owner_memories`` holds the raw root's store), the
-origin-session ``_stamp_in_place`` under the run's lock, and ``remember_write``'s vault
+origin-session ``stamp_in_place`` under the run's lock, and ``remember_write``'s vault
 write (it holds the store's facade across its writes). Their scenarios stay as guards.
 """
 
@@ -80,7 +80,7 @@ _ROWS = frozenset(
     {
         ("claim_kind.py", "stamp_claim_kind"),
         ("decay_bucket.py", "stamp_decay_bucket"),
-        ("intake.py", "_stamp_in_place"),
+        ("frontmatter_stamp.py", "stamp_in_place"),
         ("merge.py", "_route_merged_entry_write"),
         ("merge.py", "compile_as_of"),
         ("merge.py", "merge_clusters_to_wiki"),
@@ -203,7 +203,7 @@ def _phase_origin_stamp_scenario(
 
     def run_() -> None:
         with RunLock(knowledge_root) as lock:
-            code = run(  # intake._stamp_in_place: put (the recovered originSessionId)
+            code = run(  # frontmatter_stamp.stamp_in_place: put (the recovered originSessionId)
                 facade_for(knowledge_root),
                 projects_root=projects_root,
                 lock=lock,
@@ -393,7 +393,7 @@ _SCENARIOS: dict[str, Scenario] = {
 _EXPECTED_ROWS = {
     "stamp_unclassified_claim_kinds": {("claim_kind.py", "stamp_claim_kind")},
     "stamp_unbucketed_auto_memory": {("decay_bucket.py", "stamp_decay_bucket")},
-    "_run_auto_memory_phase:origin_session_stamp": {("intake.py", "_stamp_in_place")},
+    "_run_auto_memory_phase:origin_session_stamp": {("frontmatter_stamp.py", "stamp_in_place")},
     "run_owner_memory_bridge": {("owner_memory_bridge.py", "_stamp_routed")},
     "compile_auto_memory": {
         ("merge.py", "_route_merged_entry_write"),

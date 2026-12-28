@@ -281,3 +281,11 @@ def _warn_embed_texts_none_once(exc: BaseException | None = None) -> None:
             type(exc).__name__,
             exc,
         )
+
+
+#: The names code outside the provider group uses.
+__all__ = [
+    "default_embedder_id",
+    "disable_onnxruntime_telemetry",
+    "embed_texts",
+]

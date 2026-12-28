@@ -28,6 +28,7 @@ Do not duplicate a parser elsewhere; add a new field's accessor here instead.
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import os
 import re
@@ -1744,6 +1745,8 @@ class RawFile:
     # that resolves and sets this from `librarian.raw_file_max_bytes`
     # (:func:`athenaeum.config.resolve_raw_file_max_bytes`).
     max_content_bytes: int | None = None
+    #: Hash of the bytes as first read. Compiling rewrites ``_content``, never this.
+    _read_hash: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def content(self) -> str:
@@ -1761,8 +1764,22 @@ class RawFile:
                     raise RawFileTooLargeError(self.ref, len(data), limit)
             else:
                 data = self.reader.read(self.path)
+            if self._read_hash is None:
+                self._read_hash = hashlib.sha256(data).hexdigest()
             self._content = decode_text(data)
         return self._content
+
+    def changed_on_disk(self) -> bool:
+        """Whether the file holds other bytes now than when it was first read.
+
+        Compiling takes a model call or more, and a note can be added to meanwhile.
+        """
+        if self._read_hash is None:
+            return False
+        try:
+            return hashlib.sha256(self.reader.read(self.path)).hexdigest() != self._read_hash
+        except FileNotFoundError:
+            return False
 
     @property
     def ref(self) -> str:
@@ -3567,6 +3584,8 @@ class ProcessingResult:
     #: block (:data:`athenaeum.tiers.OVERSIZE_ESCALATION_CONFLICT_TYPES`) —
     #: they are simply no longer produced or counted.
     oversize_log_demoted: int = 0
+    #: Pages the Tier-3 write phase has written so far, also when it then failed.
+    pages_written: int = 0
     #: Count of NEW entity writes this file's Tier-3 create phase produced
     #: whose ``type`` was outside declared ∪ ``KNOWN_TYPES`` and was
     #: therefore REFUSED by the write-boundary guard (issue athenaeum#1196,

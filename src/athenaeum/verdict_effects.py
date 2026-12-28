@@ -166,6 +166,7 @@ from athenaeum.comparator import (
     ComparatorPage,
     CompareOutcome,
     asked_fingerprint,
+    passages_located,
 )
 from athenaeum.config import (
     resolve_auto_supersession_enabled,
@@ -1291,6 +1292,81 @@ def write_contested_flag(path: Path) -> Path:
     return path
 
 
+_PASSAGES_RE = re.compile(
+    r"^Located conflicting passages:\n(?P<items>.*?)(?=^Blocked by:|^Answer with|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def passages_of(description: str) -> list[str]:
+    """The passages a contradiction question shows, as :func:`_queue_contradiction` wrote
+    them."""
+    block = _PASSAGES_RE.search(description)
+    if block is None:
+        return []
+    items: list[str] = []
+    for line in block.group("items").splitlines():
+        if line.startswith("- "):
+            items.append(line[2:].strip())
+        elif line.strip() and items:
+            items[-1] = f"{items[-1]} {line.strip()}"
+    return items
+
+
+#: What a question says instead of the passages when it may not show them.
+TEXT_HIDDEN = "Not everybody may read these pages, so nothing on them is shown here."
+
+
+def ask_contradiction(
+    store: storage.StorageFacade | None,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    passages: list[str],
+    *,
+    blocked_by: list[Any] | None = None,
+    taken_back: list[str] | None = None,
+    hide_text: bool = False,
+    conflict_type: str = "principled",
+    config: dict[str, Any] | None = None,
+    location: str | None = None,
+) -> None:
+    """Queue the question which of two pages supersedes the other.
+
+    *taken_back* are the ids of earlier questions whose answer somebody took back with
+    ``decisions unfold``. The question names them, which also gives it an id of its own:
+    under the old id, the old answer file would be applied to it. With *hide_text* it
+    holds the ids of the pages and nothing that is on them.
+    """
+    one, other = (page.id if hide_text else _title(page) for page in (page_a, page_b))
+    lines = [
+        f'Do "{one}" and "{other}" actually conflict, and '
+        "if so which one supersedes the other?",
+        f"Side A: {page_a.id}",
+        f"Side B: {page_b.id}",
+    ]
+    if hide_text:
+        lines.append(TEXT_HIDDEN)
+    elif passages:
+        lines.append("Located conflicting passages:")
+        for p in passages[:2]:
+            # A blank line would end the description when the block is read back.
+            lines.append(f"- {' '.join(p.split())}")
+    if blocked_by:
+        lines.append(f"Blocked by: {', '.join(str(b) for b in blocked_by)}")
+    lines.append('Answer with "no conflict", "A supersedes B" or "B supersedes A".')
+    if taken_back:
+        lines.append(f"Asked again: an earlier answer was taken back ({', '.join(taken_back)}).")
+    _queue(
+        store,
+        location=location,
+        config=config,
+        entity_name=f'"{one}" / "{other}"',
+        conflict_type=conflict_type,
+        raw_ref=f"comparator:{make_pair_key(page_a.id, page_b.id)}",
+        description="\n".join(lines),
+    )
+
+
 def _queue_contradiction(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
@@ -1304,31 +1380,20 @@ def _queue_contradiction(
     location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
-    passages = list(outcome.conflicting_passages)
-    blocked_by = details.get("blocked_by") or []
-    lines = [
-        f'Do "{_title(page_a)}" and "{_title(page_b)}" actually conflict, and '
-        "if so which one supersedes the other?",
-        f"Side A: {page_a.id}",
-        f"Side B: {page_b.id}",
-    ]
-    if passages:
-        lines.append("Located conflicting passages:")
-        for p in passages[:2]:
-            # A blank line would end the description when the block is read back.
-            lines.append(f"- {' '.join(p.split())}")
-    if blocked_by:
-        lines.append(f"Blocked by: {', '.join(str(b) for b in blocked_by)}")
-    lines.append('Answer with "no conflict", "A supersedes B" or "B supersedes A".')
-    _queue(
-        store,
-        location=location,
-        config=config,
-        entity_name=f'"{_title(page_a)}" / "{_title(page_b)}"',
-        conflict_type=outcome.conflict_type or "principled",
-        raw_ref=f"comparator:{pair_key}",
-        description="\n".join(lines),
-    )
+    # A question that `decisions unfold` itself has opened again is not asked twice.
+    taken_back = _answers_taken_back(store, page_a, page_b, location=location)
+    if not (taken_back and _asked_and_answerable(store, page_a, page_b, location=location)):
+        ask_contradiction(
+            store,
+            page_a,
+            page_b,
+            list(outcome.conflicting_passages),
+            blocked_by=details.get("blocked_by") or [],
+            taken_back=taken_back,
+            conflict_type=outcome.conflict_type or "principled",
+            config=config,
+            location=location,
+        )
     # Issue athenaeum#1679 (§3.3): flag BOTH real files this pair identifies,
     # when their paths are known -- an unresolved contradiction implicates
     # either side equally, so a caller that later reads EITHER page alone
@@ -1346,6 +1411,56 @@ def _queue_contradiction(
     )
 
 
+_QUESTION_ID_RE = re.compile(r"[0-9a-f]{12}")
+
+
+def _answers_taken_back(
+    store: storage.StorageFacade | None,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    location: str | None,
+) -> list[str]:
+    """The ids of the questions whose "supersedes" answer about this pair was taken back."""
+    if store is None:
+        return []  # `_queue` refuses it, by name
+    try:
+        from athenaeum.supersession import records_between
+    except ImportError:
+        return []  # as `_apply_contradiction`: without it nothing was ever superseded
+    found = records_between(store, page_a, page_b, location=location)
+    ids = {str(row.get("question") or "") for row in found}
+    return sorted(each for each in ids if _QUESTION_ID_RE.fullmatch(each))
+
+
+def _asked_and_answerable(
+    store: storage.StorageFacade | None,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    location: str | None,
+) -> bool:
+    """Whether an open question already asks which of these pages supersedes the other. One
+    that shows passages which are not on them any more does not count: it can only be held."""
+    if store is None:
+        return False
+    try:
+        text = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+    except storage.NotFoundError:
+        return False
+    source = f"comparator:{make_pair_key(page_a.id, page_b.id)}"
+    return any(
+        pq.source.strip() == source
+        and not pq.answered
+        and pq.conflict_type != "duplicate"
+        and (
+            not (shown := passages_of(pq.description))
+            or passages_located(shown, page_a.body, page_b.body)
+        )
+        for pq in parse_pending_questions_text(text)
+    )
+
+
 def _enact_applied_supersession(
     decision: Any,
     page_a: ComparatorPage,
@@ -1353,6 +1468,7 @@ def _enact_applied_supersession(
     path_a: Path | None,
     path_b: Path | None,
     *,
+    undo: dict[str, Any] | None = None,
     store: storage.StorageFacade | None,
     now: datetime | None,
     location: str | None = None,
@@ -1373,12 +1489,31 @@ def _enact_applied_supersession(
     A failure after the page write is rolled back to the page's exact prior
     bytes through the same guarded write path before reporting a plain failure.
     Every failure is logged.
+
+    The ledger record also says which pages the pair is, by uid, whose mark the page had
+    before, and holds *undo*: what the caller is about to change besides. With that,
+    ``decisions unfold`` can put everything back.
     """
     loser_path: Path | None = None
+    replaced: dict[str, Any] | None = {}
     winner_meta: dict[str, Any] | None = None
     for page, path in ((page_a, path_a), (page_b, path_b)):
         if page.id == decision.loser_id:
             loser_path = path
+            if page.meta.get("superseded_by"):
+                from athenaeum.supersession import is_claim_of
+
+                marks = ("superseded_by", "superseded_claim", "superseded_at")
+                replaced = {
+                    "by": str(page.meta["superseded_by"]),
+                    "fields": [name for name in marks if name in page.meta],
+                }
+                if (
+                    slugify(replaced["by"]) == slugify(str(decision.winner_id))
+                    and is_claim_of(page.meta.get("superseded_claim"), decision.located_passages)
+                ):
+                    # This very mark, from a run that was stopped before it wrote the ledger.
+                    replaced = None
         elif page.id == decision.winner_id:
             winner_meta = page.meta
     if loser_path is None:
@@ -1406,6 +1541,11 @@ def _enact_applied_supersession(
             location=location,
             now=now,
             winner_meta=winner_meta,
+            undo={
+                "uids": {page.id: str(page.meta.get("uid") or "") for page in (page_a, page_b)},
+                **({} if replaced is None else {"replaced": replaced}),
+                **(undo or {}),
+            },
         )
     except Exception as exc:  # noqa: BLE001 - any failure must fall back to the queue
         reason = f"{type(exc).__name__}: {exc}"

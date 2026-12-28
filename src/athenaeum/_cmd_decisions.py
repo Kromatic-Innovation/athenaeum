@@ -410,11 +410,21 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         release_settled,
     )
     from athenaeum.dimension_proposals import mark_proposals_stale_for_decision
+    from athenaeum.triage_kinds import KIND_MERGE
     from athenaeum.triage_measure import count_taken_back
+    from athenaeum.triage_settled import settled_kind, still_settled, was_settled
 
     knowledge_root = _resolve_knowledge_root(args)
     cfg = load_config(knowledge_root)
     store = facade_for(knowledge_root, cfg)  # athenaeum#3854: every write runs under it
+    if settled_kind(store, args.answer_id) == KIND_MERGE:
+        print(
+            f"{args.answer_id!r} is a merge, which this command cannot take back. If it was "
+            "applied, run `athenaeum decisions unfold <the folded page> --apply`; if it was "
+            "not, answer the merge yourself, and your answer goes first",
+            file=sys.stderr,
+        )
+        return 1
     lock = _acquire_or_exit(facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
@@ -425,7 +435,11 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         )
         # athenaeum#4361: a person has to look at whatever is left of such an answer.
         count_taken_back(store, args.answer_id)
-        unfinished, left = release_settled(store, args.answer_id, result)
+        held = still_settled(store, args.answer_id)
+        before = not held and was_settled(store, args.answer_id)
+        unfinished, left = release_settled(store, args.answer_id, result, cfg)
+        if (held or before) and not unfinished:
+            result["ok"] = True  # what is left stands on no page in use
     except ChallengeNotPossible as exc:
         print(f"{exc}; run the command again", file=sys.stderr)
         return 1
@@ -440,11 +454,15 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         if unfinished:
             print(
                 f"answer {args.answer_id!r} was given by triage without a person and is not "
-                "taken back in full: look at what is named here. Until then its pages are "
-                "not folded or superseded without a person"
+                "taken back in full, so its pages are not folded or superseded without a "
+                "person. Remove or replace what is named here, then run it again"
             )
             for item in left:
                 print(f"  still there: {item}")
+        elif held:
+            print("nothing of it is left on a page in use, and its pages are no longer held")
+        elif before:
+            print("taken back before, and nothing of it is left on a page in use")
     return 0 if result["ok"] and not unfinished else 1
 
 

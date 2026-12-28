@@ -193,7 +193,7 @@ from athenaeum.contact_patterns import (
 )
 from athenaeum.content_hashing import content_hash
 from athenaeum.embedding import default_embedder_id, embed_texts
-from athenaeum.merge_type_gate import cross_class_precheck, read_memory_class
+from athenaeum.merge_type_gate import cross_class_precheck
 from athenaeum.models import (
     AutoMemoryFile,
     ContentReader,
@@ -214,6 +214,7 @@ from athenaeum.storage import (
     is_merge_eligible,
     load_config,
     local,
+    read_file,
 )
 from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
 from athenaeum.tombstone_sources import tombstoned_sources
@@ -1297,6 +1298,36 @@ def _unparsed(failure: dict[str, Any] | None) -> int:
     return value if isinstance(value, int) else 0
 
 
+def read_memory_class(path: Path) -> str | None:
+    """Read a page's ``memory_class:`` frontmatter value, or ``None``.
+
+    ``None`` covers both "file unreadable" and "no (non-empty)
+    ``memory_class``" — both are the untyped/unknown case for precheck
+    purposes (see module docstring's untyped-page policy). Mirrors
+    :func:`athenaeum.schemas.is_untyped_memory_class`'s predicate but reads
+    straight off disk (the precheck runs on member *paths*, before/without
+    a validated :class:`~athenaeum.schemas.WikiBase` instance).
+    """
+    try:
+        raw = read_file(path)
+        if raw is None:
+            return None
+        # Universal newlines, as ``Path.read_text`` returned the text.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        # The verdict decides a merge proposal's fate: a refusal is not "untyped".
+        raise
+    except (OSError, UnicodeDecodeError):
+        return None
+    meta, _ = parse_frontmatter(text)
+    if not isinstance(meta, dict):
+        return None
+    value = meta.get("memory_class")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
 class _PageMemory:
     """Pages and their ``memory_class`` as read in this pass. Every pair reads
     both its pages; a file that changed, moved or went is read again."""
@@ -1330,6 +1361,7 @@ class _PageMemory:
 def propose_wiki_page_merges(
     store: storage.StorageFacade,
     *,
+    list_pending: Callable[..., list[dict[str, Any]]],
     config: dict[str, Any] | None = None,
     threshold: float | None = None,
     embedding_provider: EmbeddingProvider | None = None,
@@ -1360,6 +1392,10 @@ def propose_wiki_page_merges(
     Args:
         knowledge_root: Root of the knowledge directory (``wiki/`` lives
             at ``knowledge_root / "wiki"``).
+        list_pending: Lists the undecided questions and merges, as
+            :func:`athenaeum.decisions.list_pending_decisions` does; the
+            effort-budget check reads them. Required, so a caller cannot
+            leave the check out by accident (athenaeum#3353).
         config: Optional resolved config dict (loaded lazily otherwise).
         threshold: Optional cosine-similarity override. Defaults to
             :func:`athenaeum.clusters.resolve_cluster_threshold` — the
@@ -1674,9 +1710,8 @@ def propose_wiki_page_merges(
                 resolve_decisions_max_sources_per_merge,
             )
             from athenaeum.decision_budget import budget_report
-            from athenaeum.decisions import list_pending_decisions
 
-            pending_items = list_pending_decisions(
+            pending_items = list_pending(
                 wiki,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(
                     resolved_config

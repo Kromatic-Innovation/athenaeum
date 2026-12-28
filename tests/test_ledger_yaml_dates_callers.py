@@ -15,6 +15,7 @@ from athenaeum.decision_answers import (
     apply_decision_answers,
     write_decision_answer,
 )
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
@@ -56,6 +57,7 @@ def test_wiki_dedupe_ledgers_dated_pages(tmp_path: Path) -> None:
     with RunLock(tmp_path) as lock:
         propose_wiki_page_merges(
             store,
+            list_pending=list_pending_decisions,
             config={},
             threshold=0.8,
             embedding_provider=_fake_embed,

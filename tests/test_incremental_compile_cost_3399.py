@@ -32,6 +32,7 @@ from athenaeum.clusters import (
     PairReuse,
     cluster_auto_memory_files,
 )
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
 from athenaeum.wiki_dedupe import (
@@ -337,6 +338,7 @@ class TestWikiEmbeddingCache:
         cfg = {"librarian": {}}
         wiki_dedupe.propose_wiki_page_merges(
             open_test_store(root),
+            list_pending=list_pending_decisions,
             config=cfg,
             embedding_provider=provider,
             dry_run=True,
@@ -347,6 +349,7 @@ class TestWikiEmbeddingCache:
         with RunLock(root) as lock:  # a real pass without a lock embeds nothing
             wiki_dedupe.propose_wiki_page_merges(
                 open_test_store(root),
+                list_pending=list_pending_decisions,
                 config=cfg,
                 embedding_provider=provider,
                 dry_run=False,
@@ -394,6 +397,7 @@ class TestWikiEmbeddingCache:
         with RunLock(root) as lock:  # a real pass without a lock embeds nothing
             wiki_dedupe.propose_wiki_page_merges(
                 open_test_store(root),
+                list_pending=list_pending_decisions,
                 config=cfg,
                 embedding_provider=provider,
                 dry_run=False,
@@ -409,6 +413,7 @@ class TestWikiEmbeddingCache:
         provider.texts.clear()
         wiki_dedupe.propose_wiki_page_merges(
             open_test_store(root),
+            list_pending=list_pending_decisions,
             config=cfg,
             embedding_provider=provider,
             dry_run=True,

@@ -659,7 +659,7 @@ def backfill_sources(
        resolver tier 1 — ``witnessed`` SHARES that tier with ``user:``, it
        does not outrank it. The field mapping comes from
        :func:`athenaeum.frontmatter_edit.witnessed_source_fields`, the same
-       function :func:`athenaeum.intake.persist_witnessed_source` calls, so
+       function :func:`athenaeum.frontmatter_stamp.persist_witnessed_source` calls, so
        the two writers produce an IDENTICAL rewrite by construction rather
        than by two transcriptions agreeing. ``on_behalf_of`` is still
        populated the same way — it records WHO asserted, which is orthogonal

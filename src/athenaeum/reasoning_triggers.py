@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
+from athenaeum.clock import stamp_is_ahead
 from athenaeum.config import (
     resolve_reasoning_trigger_backlog_bytes,
     resolve_reasoning_trigger_backlog_files,
@@ -164,8 +165,16 @@ def evaluate_triggers(
     disables them via config (leave ``interval_hours`` unset; the backstop
     has no "off" — see its resolver's docstring for why).
 
+    A ``since_last_run`` below zero, by more than ordinary clock drift
+    (:func:`athenaeum.clock.stamp_is_ahead`), is treated the same way: the last run
+    was stamped while the clock was ahead. Without this no interval or backstop
+    fires until that date. The run that fires then writes a right stamp.
+
     Every configured threshold is a "reaches or exceeds" (``>=``) comparison.
     """
+    if since_last_run is not None and stamp_is_ahead(since_last_run):
+        since_last_run = None
+
     if on_demand:
         return TriggerDecision(fired=True, reason="on-demand")
 

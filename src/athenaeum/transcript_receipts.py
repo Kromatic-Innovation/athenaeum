@@ -79,6 +79,7 @@ from athenaeum.config import (
     resolve_transcript_receipts_enabled,
     resolve_witness_attestation_enabled,
 )
+from athenaeum.frontmatter_stamp import persist_witnessed_source
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.storage import (
     BackendKeyError,
@@ -1191,21 +1192,11 @@ def _persist_witnessed_source(am: AutoMemoryFile, entry: ReceiptEntry, *, lock: 
     look at ``entry.channel`` to count the ``witnessed`` upgrades. Nothing
     else on this path knows all four of those things at once.
 
-    The import of :mod:`athenaeum.intake` is function-local. Both modules are
-    L2, so a top-level import would be legal LAYERING — but ``intake`` is the
-    discovery front door for the whole run loop, and this module is imported
-    by ``resolutions``; keeping the edge deferred leaves this module's
-    top-level import surface exactly as light as it was, the same reason the
-    rest of the codebase defers its L2-to-L2 edges. ``intake`` does not
-    import this module (checked: no cycle in either direction).
-
-    Returns whatever :func:`athenaeum.intake.persist_witnessed_source`
+    Returns whatever :func:`athenaeum.frontmatter_stamp.persist_witnessed_source`
     returns — ``True`` iff the file was rewritten. A
     ``WitnessedSourceWriteNotLocked`` is deliberately NOT caught: an
     unacquired lock is a caller bug, not a per-file condition to tolerate.
     """
-    from athenaeum.intake import persist_witnessed_source
-
     return persist_witnessed_source(
         am.path,
         session_id=am.origin_session_id or "",

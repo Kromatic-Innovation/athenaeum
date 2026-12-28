@@ -1140,7 +1140,7 @@ needs (`folded_sources` / `links_rewritten` / `canonical_content_hash`).
 There is no code path — in this issue or otherwise — that can resurrect a
 deleted observation's original text from a hash or from nothing; pretending
 a migration could do so would be worse than naming the gap. A prior merge's
-provenance record is readable (`athenaeum.provenance.read_merge_provenance`)
+provenance record is readable (`athenaeum.merge_provenance.read_merge_provenance`)
 and tells you THAT a page was folded away and roughly when, but not what it
 said. A follow-up issue has been filed to decide what, if anything, should
 be done for that population (see the lane report for this issue for the

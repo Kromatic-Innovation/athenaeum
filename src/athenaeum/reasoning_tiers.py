@@ -148,7 +148,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from athenaeum import storage
-from athenaeum._retry import with_retry
 from athenaeum.authority import (
     AuthorityManifest,
     find_duplicate_source,
@@ -169,7 +168,7 @@ from athenaeum.contact_patterns import (
 from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
 from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
@@ -595,7 +594,7 @@ def record_reasoning_tier_decision(
     Never raises — a logging failure must not block the pipeline whose
     decision has already been made by the time this runs; failures are
     logged and swallowed, mirroring
-    :func:`athenaeum.provenance.record_merge_provenance`'s discipline.
+    :func:`athenaeum.merge_provenance.record_merge_provenance`'s discipline.
     Returns ``True`` when a record was written.
     """
     try:
@@ -630,7 +629,7 @@ def read_reasoning_tier_decisions(
     Optional ``proposal_id`` / ``tier`` filter the returned records (exact
     match). Returns ``[]`` when the log does not exist. Malformed lines (a
     crash mid-write, or hand-editing) are skipped, not fatal — mirrors
-    :func:`athenaeum.provenance.read_merge_provenance`.
+    :func:`athenaeum.merge_provenance.read_merge_provenance`.
     """
     target = _log_target(store, log_path, location)
     try:

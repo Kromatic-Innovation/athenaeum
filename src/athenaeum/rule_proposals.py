@@ -91,7 +91,7 @@ resolving action that writes elsewhere): one ledger,
 Layering: L4 domain/pipeline module, a peer of :mod:`athenaeum.quarantine`
 and :mod:`athenaeum.calibration`. Imports :mod:`athenaeum.rules` (L3, for
 :class:`~athenaeum.rules.ShapeRule` / `load_rules` / the disposition-ledger
-path/reader) and :mod:`athenaeum.provider`/`_retry`/`prompt_safety`/`config`/
+path/reader) and :mod:`athenaeum.provider`/`prompt_safety`/`config`/
 `spend` (L3). :mod:`athenaeum.decisions` imports this module for its mapper
 -- this module never imports `decisions` back, so no cycle.
 """
@@ -112,7 +112,6 @@ import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum import storage
-from athenaeum._retry import DEFAULT_MAX_ATTEMPTS, with_retry
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_model,
@@ -132,10 +131,12 @@ from athenaeum.models import (
 )
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import (
+    DEFAULT_MAX_ATTEMPTS,
     ClaudeCliClient,
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.rules import SHAPE_RULE_DISPOSITIONS_FILENAME, ShapeRule
 from athenaeum.spend import recorded_knob_spend_usd, tokens_by_knob

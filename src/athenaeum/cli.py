@@ -73,6 +73,7 @@ from athenaeum._cli_shared import (
     command_name,
     disabled_noop,
     lock_held_exit,
+    refreshing_index,
 )
 from athenaeum.killswitch import DisabledError
 from athenaeum.storage import register_known_commands
@@ -725,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
 
         caller = access.context.serve() if args.command == "serve" else access.context.cli()
         # athenaeum#4171: a plain SIGTERM still writes the run's pending read counts.
-        with flush_on_sigterm(), acting_as(caller), access.authorizing():
+        with flush_on_sigterm(), acting_as(caller), access.authorizing(), refreshing_index(args):
             return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry

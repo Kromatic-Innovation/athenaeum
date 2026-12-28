@@ -33,7 +33,7 @@ from athenaeum import batch_state, raw_screening
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.batch_state import is_about_the_request
-from athenaeum.clock import now_iso
+from athenaeum.clock import now_iso, stamp_is_ahead
 from athenaeum.compile_io import (
     file_stamp,
     path_exists,
@@ -191,12 +191,10 @@ def _stuck_backoff_ends(
         )
     except ValueError:
         return None
-    elapsed = (now - last_failed_at).total_seconds()
-    # athenaeum#4222: no batch wait is longer than the cap, so a longer one means
-    # the clock moved backwards: due now (as BatchHandle.backing_off).
-    if "waits" in entry and window - elapsed > batch_state.BACKOFF_CAP_SECONDS:
-        return None
-    if elapsed >= window:
+    since = now - last_failed_at
+    # A failure in the future means the clock moved backwards: due now, not at that
+    # date (as BatchHandle.backing_off).
+    if stamp_is_ahead(since) or since.total_seconds() >= window:
         return None
     try:
         return last_failed_at + timedelta(seconds=window)
@@ -329,6 +327,7 @@ def record_stuck_failure(
     entry["failures"] = int(entry.get("failures", 0)) + 1
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
+    entry.pop("wrote_pages", None)
     # athenaeum#4375: only an earlier version's entry may be released on load.
     if names_model_access_error(error.removeprefix(_BATCH_REQUEST_ERROR), error_detail or ""):
         entry["counted_access_error"] = True
@@ -349,6 +348,43 @@ def record_stuck_failure(
         entry["escalated"] = True
         return entry
     return None
+
+
+def record_machine_failure(
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+    exc: BaseException,
+    *,
+    threshold: int,
+    now: datetime | None,
+) -> dict[str, Any] | None:
+    """Record that the machine refused a write while *raw* compiled.
+
+    Nothing is counted toward the limit; the note waits as after a batch request error,
+    longer each time and one day at most. A try that had already written some of the
+    note's pages does count: the next one merges the note into them again, so it must
+    not go on for ever. Returns what :func:`record_stuck_failure` does.
+    """
+    entry = ledger.get(raw.ref)
+    earlier = (
+        entry if isinstance(entry, dict) and entry.get("hash") == stuck_content_hash(raw) else {}
+    )
+    failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+    wrote = bool(getattr(exc, "athenaeum_pages_written", 0))
+    crossed = record_stuck_failure(
+        ledger,
+        raw,
+        error=type(exc).__name__,
+        action=getattr(exc, "athenaeum_failing_action", None),
+        threshold=threshold if wrote else sys.maxsize,
+        now=now,
+        error_detail=stuck_ledger_mod.error_detail(exc),
+    )
+    if wrote:
+        ledger[raw.ref]["wrote_pages"] = True
+    else:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    return crossed
 
 
 #: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.

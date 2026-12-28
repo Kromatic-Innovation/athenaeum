@@ -33,8 +33,8 @@ leaf — exactly like :mod:`athenaeum.claim_kind`, which it mirrors. It calls th
 live LLM client and imports L2 config (:mod:`athenaeum.config`) plus
 service-level helpers (:mod:`athenaeum.provider`, :mod:`athenaeum.prompt_safety`)
 for model resolution and prompt hygiene, on top of the L0/L1 primitives
-(:mod:`athenaeum._retry`, :mod:`athenaeum.storage.filestore`,
-:mod:`athenaeum.json_utils`, :mod:`athenaeum.models`). Factoring rule: this
+(:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.json_utils`,
+:mod:`athenaeum.models`). Factoring rule: this
 module owns ONLY the decay-bucket classify+stamp round-trip; it must not grow
 ``valid_until`` derivation or sweep policy that CONSUMES ``bucket`` (those live
 in :mod:`athenaeum.decay_sweep` and its siblings).
@@ -46,7 +46,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum._retry import with_retry
 from athenaeum.claim_kind import _snippet
 from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
@@ -64,6 +63,7 @@ from athenaeum.provider import (
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.storage import BackendKeyError, local, read_file, write_file
 

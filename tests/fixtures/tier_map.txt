@@ -140,6 +140,7 @@ audit_on_touch 6 routines
 audit_queue 7 orchestration
 audit_settings 1 settings
 authority 0 foundation
+authority_pages 4 records
 auto_apply 6 routines
 auto_apply_proposals 6 routines
 axiom_governance 6 routines
@@ -166,7 +167,7 @@ comparator_answers 6 routines
 compile_file 6 routines
 compile_io 4 records
 compile_routing 6 routines
-compiled_exempt 2 policy
+compiled_exempt 4 records
 config 1 settings
 config_core 1 settings
 contact_index_cache 4 records
@@ -229,11 +230,13 @@ fold_target_repair 6 routines
 follow_through 7 orchestration
 footnote_markers 0 foundation
 frontmatter_edit 0 foundation
+frontmatter_stamp 4 records
 generic_headings 2 policy
 gone_merges 6 routines
 hook_status 4 records
 identity_resolution 5 recall
 index_rebuild_marker 2 policy
+index_refresh_owed 2 policy
 inference_blocks 0 foundation
 init 6 routines
 intake 6 routines
@@ -254,7 +257,7 @@ llm_schemas 0 foundation
 logconf 0 foundation
 mcp_auth 8 surfaces
 mcp_server 8 surfaces
-measurement_docs 2 policy
+measurement_docs 4 records
 memory_class 0 foundation
 memory_class_backfill 6 routines
 memory_discovery 6 routines
@@ -262,6 +265,7 @@ memory_index 4 records
 memory_passes 6 routines
 merge 6 routines
 merge_drop_guard 4 records
+merge_provenance 4 records
 merge_resolution 6 routines
 merge_settings 1 settings
 merge_type_gate 2 policy
@@ -299,7 +303,7 @@ pass_memo 0 foundation
 pending_merges 4 records
 pending_merges_pii 6 routines
 person_hints 6 routines
-person_registry 0 foundation
+person_registry 4 records
 pii 4 records
 pii_attribution 6 routines
 pii_classification_decision 4 records
@@ -355,6 +359,7 @@ relatedness 6 routines
 relevance_classify 6 routines
 relevance_policy 2 policy
 relevance_policy_edit 6 routines
+relevance_policy_file 4 records
 remember 6 routines
 remote_policy 0 foundation
 repair 6 routines
@@ -414,6 +419,7 @@ storage.intake_roots 3 storage
 storage.lease 3 storage
 storage.ledger_bounds 3 storage
 storage.ledger_text 3 storage
+storage.legacy_ledger 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
 storage.markers 3 storage
@@ -440,7 +446,7 @@ storage_status 7 orchestration
 store_access 3 access
 store_access_check 7 orchestration
 store_access_evidence 4 records
-store_boundary 2 policy
+store_boundary 4 records
 store_decisions 4 records
 store_ids 0 foundation
 store_intake 4 records
@@ -452,6 +458,7 @@ structured_upsert 6 routines
 stuck_ledger 4 records
 subject_population 6 routines
 supersession 6 routines
+supersession_undo 6 routines
 surface_divergence 7 orchestration
 sweep_provenance_redaction_migrate 6 routines
 sync_filing_checks 6 routines

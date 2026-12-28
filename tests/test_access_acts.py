@@ -1137,7 +1137,7 @@ def test_ingestion_refuses_a_policy_edit_answer_from_an_actor_with_approve_only(
 def test_ingestion_applies_a_policy_edit_answer_from_an_actor_with_manage_policy(
     policy_kb: Path,
 ) -> None:
-    from athenaeum.relevance_policy import load_relevance_policy
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     proposal_id = _proposed_rule(policy_kb)
     _answer_proposal(policy_kb, proposal_id)

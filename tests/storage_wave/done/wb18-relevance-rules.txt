@@ -4,6 +4,7 @@ field_constraints
 relevance_classify
 relevance_policy
 relevance_policy_edit
+relevance_policy_file
 rule_proposals
 rules
 type_guidance

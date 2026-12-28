@@ -43,9 +43,8 @@ if TYPE_CHECKING:
 #: before exiting 75 (EXIT_LOCK_HELD) when neither ``--wait``, the
 #: ``ATHENAEUM_LOCK_TIMEOUT`` env var nor ``librarian.lock_timeout`` says
 #: (athenaeum#3362). One hour covers the longest triggered compile seen
-#: holding the lock. The wait never breaks a holder whose heartbeat is fresh;
-#: the existing stale-heartbeat break (``librarian.lock_break_stale_after``)
-#: is unchanged. The wait happens before ``--max-runtime`` starts counting.
+#: holding the lock. The wait never breaks a holder; only ``--force``
+#: does. The wait happens before ``--max-runtime`` starts counting.
 RUN_DEFAULT_LOCK_WAIT_SECONDS = 3600.0
 
 

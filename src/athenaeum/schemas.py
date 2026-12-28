@@ -84,7 +84,7 @@ resolution/conflict outcomes — that is out of scope per the notes above.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
@@ -107,6 +107,10 @@ from athenaeum.memory_class import (  # noqa: F401 — re-exported, see above
     memory_class_for_type,
 )
 from athenaeum.provenance import validate_field_sources, validate_source_value
+
+#: Given a page type and field names, the names a storage rule keeps off that page.
+#: A caller builds one with :func:`athenaeum.storage.off_page_fields`.
+OffPageFields = Callable[[str, Iterable[str]], list[str]]
 
 
 class WikiBase(BaseModel):
@@ -281,8 +285,8 @@ class WikiBase(BaseModel):
         Nothing is private unless the operator declares it (athenaeum#3170):
         a field is flagged only when a rule routes it (to a location or to
         nowhere, ``to: []``) and a value is nevertheless on the page. The rules
-        come from the configuration passed as the validation context
-        (``validate_wiki_meta(..., config=...)``); without one no rule is
+        come from the check passed as the validation context
+        (``validate_wiki_meta(..., off_page=...)``); without one no rule is
         known and nothing is flagged.
 
         Recoverable — a :class:`UserWarning`, not a raise — mirroring the athenaeum#93
@@ -294,7 +298,7 @@ class WikiBase(BaseModel):
         (:func:`athenaeum.pii.scan_corpus_pii`, ``athenaeum storage lint-pii``).
         """
         context = info.context if isinstance(info.context, dict) else None
-        if context is None or "config" not in context:
+        if context is None or "off_page" not in context:
             return self
         meta = self.model_dump(exclude_none=True)
         if is_pii_flagged(meta):
@@ -302,18 +306,15 @@ class WikiBase(BaseModel):
         page_type = str(meta.get("type") or "").strip()
         if not page_type:
             return self
-        from athenaeum.storage import StorageConfigError, route_for
-
-        present: list[str] = []
-        for name, value in meta.items():
-            if not isinstance(name, str) or value in (None, "", [], {}):
-                continue
-            try:
-                decision = route_for(page_type, name, config=context["config"])
-            except StorageConfigError:
-                return self
-            if decision.targets or decision.discarded:
-                present.append(name)
+        off_page: OffPageFields = context["off_page"]
+        present = off_page(
+            page_type,
+            [
+                name
+                for name, value in meta.items()
+                if isinstance(name, str) and value not in (None, "", [], {})
+            ],
+        )
         if present:
             warnings.warn(
                 f"inline contact data on entity page: frontmatter field(s) "
@@ -433,7 +434,7 @@ def validate_wiki_meta(
     meta: dict[str, Any],
     declared_types: Iterable[str] | None = None,
     *,
-    config: dict[str, Any] | None = None,
+    off_page: OffPageFields | None = None,
 ) -> WikiBase:
     """Validate a frontmatter dict against the appropriate schema.
 
@@ -452,10 +453,11 @@ def validate_wiki_meta(
     caller that holds no declared list) keeps the original behaviour exactly.
     Dispatch to the per-type model is unchanged.
 
-    Issue athenaeum#3170: *config* is the installation's configuration. With it,
-    the inline-contact lint warns about each field a storage rule routes off
-    the page that nevertheless carries a value on it; without it no rule is
-    known and the lint says nothing.
+    Issue athenaeum#3170: *off_page* says which fields of a page type the
+    installation's storage rules keep off the page; the caller builds it with
+    :func:`athenaeum.storage.off_page_fields`. With it, the inline-contact lint
+    warns about each such field that nevertheless carries a value on the page;
+    without it no rule is known and the lint says nothing.
     """
     etype = meta.get("type", "")
     declared = frozenset(declared_types) if declared_types is not None else frozenset()
@@ -466,10 +468,10 @@ def validate_wiki_meta(
             stacklevel=2,
         )
     model_cls = _BY_TYPE.get(etype, WikiBase)
-    if config is None:
+    if off_page is None:
         return model_cls.model_validate(meta)
-    # athenaeum#3170: the inline-contact lint reads the storage rules from here.
-    return model_cls.model_validate(meta, context={"config": config})
+    # athenaeum#3170: the inline-contact lint asks the storage rules through this.
+    return model_cls.model_validate(meta, context={"off_page": off_page})
 
 
 def is_untyped_memory_class(meta: dict[str, Any]) -> bool:

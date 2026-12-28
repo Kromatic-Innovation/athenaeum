@@ -95,7 +95,6 @@ if TYPE_CHECKING:
     from athenaeum.provider import Message
 
 from athenaeum import entity_resolution, storage
-from athenaeum._retry import with_retry
 from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
     DEFAULT_CLASSIFY_NOTE_CHARS,
@@ -167,7 +166,9 @@ from athenaeum.models import (
     WikiEntity,
     cache_usage_counts,
     generate_uid,
+    has_unreadable_frontmatter,
     is_tombstone,
+    parse_access,
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
@@ -197,6 +198,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
     text_or_truncated,
+    with_retry,
 )
 from athenaeum.relevance_policy import (
     CLASS_PREFIX,
@@ -3030,7 +3032,7 @@ def tier2_request_params(
     issue for the overwhelming majority of calls.
 
     *content_chars* is how much of the note is sent; ``None`` is what the
-    classifier reads of it (:func:`classify_read_end`).
+    classifier reads of it (:func:`classify_text`).
     """
     obs_filter = ""
     if store is not None:
@@ -3038,14 +3040,13 @@ def tier2_request_params(
         if obs_text:
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
+    shown = (
+        classify_text(raw.content, config)
+        if content_chars is None
+        else raw.content[:content_chars]
+    )
     user_msg = CLASSIFY_USER_TEMPLATE.format(
-        content=fence_untrusted(
-            raw.content,
-            tag="user_document",
-            max_chars=classify_read_end(raw.content, config)
-            if content_chars is None
-            else content_chars,
-        ),
+        content=fence_untrusted(shown, tag="user_document", max_chars=len(shown)),
         matched_names=", ".join(matched_names) if matched_names else "(none)",
         valid_types=", ".join(valid_types),
         valid_tags=", ".join(valid_tags),
@@ -4393,39 +4394,87 @@ def note_excerpt(
 
 
 def classify_read_end(content: str, config: dict[str, Any] | None) -> int:
-    """Where the classifier stops reading *content* (athenaeum#4308).
+    """Where in the normalised (NFC) *content* the classifier stops (athenaeum#4308).
 
-    At the default setting that is :data:`CLASSIFY_CONTENT_CHARS`, wherever it
-    falls. At a higher one it is the end of the last whole piece that fits, so
-    that what is left over starts with a whole passage.
+    Every position in a note is one in its normalised text, as :func:`_note_pieces`
+    has them. At the default setting the classifier is sent the first
+    :data:`CLASSIFY_CONTENT_CHARS` as they stand in the note. At a higher one it
+    stops at the end of the last whole piece that fits, or at the limit itself when
+    that piece ends before the default would have stopped.
     """
     limit = resolve_classify_note_chars(config)
-    if limit <= CLASSIFY_CONTENT_CHARS or len(content) <= limit:
-        return limit
-    return max(end for _start, end in _note_pieces(content) if end <= limit)
+    if limit <= CLASSIFY_CONTENT_CHARS or len(content) <= CLASSIFY_CONTENT_CHARS:
+        return len(unicodedata.normalize("NFC", content[:CLASSIFY_CONTENT_CHARS]))
+    content = unicodedata.normalize("NFC", content)
+    if len(content) <= limit:
+        return len(content)
+    end = max((end for _start, end in _note_pieces(content) if end <= limit), default=0)
+    return end if end >= CLASSIFY_CONTENT_CHARS else limit
 
 
-def unread_passages(content: str, config: dict[str, Any] | None) -> list[str]:
-    """The passages of *content* past what the classifier reads (athenaeum#4308).
+def classify_text(content: str, config: dict[str, Any] | None) -> str:
+    """What the classifier is sent of *content*: up to :func:`classify_read_end`."""
+    if (
+        resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS
+        or len(content) <= CLASSIFY_CONTENT_CHARS
+    ):
+        return content[:CLASSIFY_CONTENT_CHARS]
+    return unicodedata.normalize("NFC", content)[: classify_read_end(content, config)]
+
+
+def unread_passages(content: str, config: dict[str, Any] | None) -> list[tuple[int, str]]:
+    """``(position, text)`` of each passage not read to its end (athenaeum#4308).
 
     Always empty at the default setting, where nothing is asked about them.
     """
     if resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS:
         return []
-    rest = unicodedata.normalize("NFC", content[classify_read_end(content, config) :])
-    return [rest[start:end] for start, end in _note_pieces(rest) if rest[start:end].strip()]
+    read_end = classify_read_end(content, config)
+    content = unicodedata.normalize("NFC", content)
+    return [
+        (start, content[start:end])
+        for start, end in _note_pieces(content)
+        if end > read_end and content[start:end].strip()
+    ]
 
 
 def note_start(content: str, name: str, config: dict[str, Any] | None) -> str:
     """What stands in for an entity the classifier named and said nothing about.
 
     The first 2,000 characters of the note. When the classifier reads further
-    than the default those need not name it: then the passages that do.
+    than the default those need not name it: then the passages that do, up to as
+    many characters.
     """
-    start = content[:2000]
-    if resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS or name in start:
+    start = content[:_NOTE_HEAD_CHARS]
+    if resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS:
         return start
-    return note_excerpt(content, name)[0]
+    content = unicodedata.normalize("NFC", content)
+    pieces = _note_pieces(content)
+    naming = sorted(_naming_pieces(content, pieces, name, "")[0])
+    if not naming or pieces[naming[0]][1] <= _NOTE_HEAD_CHARS:
+        return start
+    said = ""
+    for at in naming:
+        more = content[pieces[at][0] : pieces[at][1]].strip()
+        more = f"{said}\n\n{_GAP}\n\n{more}" if said else more
+        if len(more) > _NOTE_HEAD_CHARS:
+            break
+        said = more
+    return said
+
+
+def access_is_stricter_than_default(content: str) -> bool:
+    """Whether the note *content* asks for a stricter access than ``internal``.
+
+    A level that is not known, and frontmatter that cannot be read, count as
+    stricter.
+    """
+    if has_unreadable_frontmatter(content):
+        return True
+    meta, _body = parse_frontmatter(content)
+    if meta.get("access") is None:
+        return False
+    return parse_access(meta) not in ("open", "internal")
 
 
 def _cut_after(content: str, at: int) -> int:
@@ -4578,18 +4627,21 @@ class UnreadableClassificationError(RuntimeError):
 def late_person_passages(
     content: str,
     people: Sequence[tuple[str, str, Sequence[str]]],
-    read_end: int = CLASSIFY_CONTENT_CHARS,
+    read_end: int | None = None,
 ) -> tuple[str, list[str], dict[str, list[tuple[int, str]]]]:
     """``(passages, uids they are about, passages left out by name)`` (athenaeum#4303).
 
     *people* is ``(uid, name, aliases)`` of the hinted people. A passage counts
     when it names one of them and reaches past *read_end*, where the classifier
-    stopped. People take turns, one passage each with the one after it, so that one
-    person named everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
+    stopped (:func:`classify_read_end`; at the default setting if not given). People
+    take turns, one passage each with the one after it, so that one person named
+    everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
     """
+    if read_end is None:
+        read_end = classify_read_end(content, None)
+    content = unicodedata.normalize("NFC", content)
     if len(content) <= read_end:
         return "", [], {}
-    content = unicodedata.normalize("NFC", content)
     pieces = _note_pieces(content)
     firsts = Counter(name.split()[0].lower() for _uid, name, _a in people if name.split())
     wanted: dict[str, tuple[str, list[int]]] = {}
@@ -4831,7 +4883,8 @@ def left_out_escalations(
     source_ref: str,
     people: Mapping[str, list[tuple[int, str]]] | None = None,
     unchecked: Mapping[str, list[tuple[int, str]]] | None = None,
-    unread: Sequence[str] = (),
+    unread: Sequence[tuple[int, str]] = (),
+    withhold_unread: bool = False,
 ) -> list[EscalationItem]:
     """At most one question for a note, when passages naming its pages did not fit.
 
@@ -4841,7 +4894,8 @@ def left_out_escalations(
     cannot hold them. *unread* is what the classifier did not read
     (athenaeum#4308), after the rest. A note that no page gets anything from and
     that raises nothing else is dropped on purpose, so its unread text is counted
-    and not asked about.
+    and not asked about. With *withhold_unread* the question says how much was not
+    read and does not carry it.
     """
     if unread and not actions and not unchecked:
         note_discard("unread_text_of_a_dropped_note")
@@ -4863,13 +4917,13 @@ def left_out_escalations(
     if not pages and not unchecked and not unread:
         return []
     note_discard("long_note_passages_left_out")
-    asked_already = set(passages.values())
-    text = "\n\n".join(
-        [
-            *(passages[at].strip() for at in sorted(passages)),
-            *(p.strip() for p in unread if p not in asked_already),
-        ]
-    )
+    not_read = dict(unread)
+    if withhold_unread:
+        passages = {at: said for at, said in passages.items() if at not in not_read}
+    carried = [passages[at] for at in sorted(passages)]
+    if not withhold_unread:
+        carried += [said for at, said in not_read.items() if at not in passages]
+    text = "\n\n".join(said.strip() for said in carried)
     asked = []
     if unchecked:
         asked.append(
@@ -4882,7 +4936,15 @@ def left_out_escalations(
             f"{', '.join(pages)}. Each got the rest; the passages below did not all "
             "reach them."
         )
-    if unread:
+    if unread and withhold_unread:
+        asked.append(
+            f"The note was raw/{source_ref}. It is longer than what is read for new "
+            f"things: {sum(len(said) for said in not_read.values()):,} characters were "
+            "not read, so something new that is first named there has no page. That text "
+            "is not repeated here, because the note asks for a stricter access than the "
+            "default."
+        )
+    elif unread:
         asked.append(
             "A note is longer than what is read for new things. Something new that is "
             "first named in the text below has no page."
@@ -4892,7 +4954,8 @@ def left_out_escalations(
         "matters by hand."
     )
     parts = _in_parts(text) if unchecked else [parked(text, source_ref)]
-    entity = next(iter([*pages, *(unchecked or {}), actions[0].name if actions else ""]))
+    about = source_ref if withhold_unread or not actions else actions[0].name
+    entity = next(iter([*pages, *(unchecked or {}), about]))
     return [
         EscalationItem(
             raw_ref=source_ref,
@@ -4901,7 +4964,7 @@ def left_out_escalations(
             description=(
                 " ".join(asked)
                 + (f" (part {n} of {len(parts)})" if len(parts) > 1 else "")
-                + f"\n\n{part}"
+                + (f"\n\n{part}" if part else "")
             ),
         )
         for n, part in enumerate(parts, 1)

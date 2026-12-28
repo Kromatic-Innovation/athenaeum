@@ -47,7 +47,6 @@ from athenaeum.clock import now_iso
 from athenaeum.comparator import DECIDED_BY, VERDICT_DISTINCT, _json_safe_dates
 from athenaeum.comparator_answers import lift_contested_flag
 from athenaeum.config import StorageConfigError
-from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.coordinate_record import (
     DERIVED_KIND,
     WRITE_KIND,
@@ -67,10 +66,8 @@ from athenaeum.decision_framing import is_coordinate_dismissal
 from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.erasure import ErasureKeyError, key_source_from_config
 from athenaeum.models import (
-    ACCESS_LEVELS,
+    aliases_of,
     is_tombstone,
-    parse_access,
-    parse_audience,
     parse_frontmatter,
     parse_superseded_by,
     render_frontmatter,
@@ -84,7 +81,8 @@ from athenaeum.resolution_claims import (
     REVOCATION_KIND,
     default_resolution_claims_path,
 )
-from athenaeum.triage_settled import append_reversed, still_settled
+from athenaeum.supersession import read_by_more
+from athenaeum.triage_settled import Settled, append_reversed, read_settled, still_settled
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import (
     challenge_coordinate_answer,
@@ -171,25 +169,6 @@ class _Pages:
         if len(found) == 1:
             return found[0], ""
         return None, _AMBIGUOUS if found else _NO_PAGE
-
-
-def _wider(then: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
-    """Whether the page may be read by more people *now* than *then*; ``True`` when the two
-    cannot be compared."""
-    then_meta, now_meta = dict(then), dict(now)
-    order = [ACCESS_LEVELS[0], "", *ACCESS_LEVELS[1:]]
-    before, after = parse_access(then_meta), parse_access(now_meta)
-    if then_meta.get("access") != now_meta.get("access"):
-        if before not in order or after not in order:
-            return True
-        if order.index(after) < order.index(before):
-            return True
-    if is_pii_flagged(then_meta) and not is_pii_flagged(now_meta):
-        return True
-    if then_meta.get("embedded") is False and now_meta.get("embedded") is not False:
-        return True
-    public = before == ACCESS_LEVELS[0]
-    return not public and not set(parse_audience(now_meta)) <= set(parse_audience(then_meta))
 
 
 @dataclass(frozen=True)
@@ -333,7 +312,7 @@ def _undo_page(
                     _NO_UID
                     if not earlier.get("uid") or earlier.get("uid") != meta.get("uid")
                     else _WIDER
-                    if _wider(earlier, meta)
+                    if read_by_more(earlier, meta)
                     else ""
                 )
                 if refused:
@@ -782,27 +761,81 @@ def _follows_the_pages(entry: VerdictEntry) -> bool:
 
 
 def release_settled(
-    store: StorageFacade, answer_id: str, result: Mapping[str, Any]
+    store: StorageFacade,
+    answer_id: str,
+    result: Mapping[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """After a challenge with *result*: whether pages are still held because triage gave
     *answer_id* without a person, and what is left of it. They are free once nothing is
-    (athenaeum#4361)."""
-    if not still_settled(store, answer_id):
+    (athenaeum#4361).
+
+    A page that was folded is out of use, so there the page that was kept counts: it is free
+    once it has none of the values, because they were removed or replaced.
+    """
+    try:
+        answer = read_settled(store, taken_back=True).get(answer_id)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        return True, [str(exc)]
+    if answer is None:
         return False, []
-    left = _fields_left(store, answer_id)
-    if result["ok"] and not result["values"]["kept"] and not left:
+    rows = [
+        row
+        for row in read_rows(store, None)
+        if row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
+    ]
+    pages = _Pages(store, None)
+    kept_pages, missing = _kept_pages(pages, answer)
+    folded = [row for row in rows if _is_folded(pages, row, kept_pages)]
+    names = {str(row.get("page")) for row in folded}
+    kept = [k for k in result["values"]["kept"] if k.get("page") not in names]
+    in_use = [row for row in rows if row not in folded]
+    left = _fields_left(pages, in_use) + missing
+    left += _passed_on(store, pages, kept_pages, rows, config)
+    done = result["values"]["status"] != "not-recorded" and not kept and not left
+    if done and still_settled(store, answer_id):
         append_reversed(store, answer_id)
-    return still_settled(store, answer_id), left
+    return not done or still_settled(store, answer_id), left
 
 
-def _fields_left(store: StorageFacade, answer_id: str) -> list[str]:
-    """``page: field`` for each field *answer_id* added that its page still has, whoever has
-    set it since; also a page that is not found. An answer triage gave only ever adds, so
-    with none of these left, and nothing in ``kept``, it is taken back (athenaeum#4361)."""
-    pages, left = _Pages(store, None), []
-    for row in read_rows(store, None):
-        if row.get("kind") != WRITE_KIND or row.get("decision_id") != answer_id:
-            continue
+def _kept_pages(pages: _Pages, answer: Settled) -> tuple[set[Path], list[str]]:
+    """The pages a fold may have passed a value of *answer* on to, and those not found."""
+    found: set[Path] = set()
+    away: list[tuple[str, frozenset[str]]] = []
+    for name, uids in answer.kept:
+        here = [pages.find(name, "")[0], *(pages.find("", uid)[0] for uid in uids)]
+        if any(here):
+            found |= {path for path in here if path is not None}
+        else:
+            away.append((name, uids))
+    merged = {uid for path in found for uid in _merged_uids(pages.meta(path))}
+    return found, sorted({f"{name}: {_NO_PAGE}" for name, uids in away if not uids & merged})
+
+
+def _is_folded(pages: _Pages, row: Mapping[str, Any], kept_pages: set[Path]) -> bool:
+    """Whether the page of *row* is out of use now: a tombstone, or merged by ``dedupe``,
+    which removes the page and notes its uid on the kept one. A record of a fold does not
+    say so: a merge that creates a page leaves its sources live, and a fold can be refused."""
+    uid = str(row.get("uid") or "")
+    path, _reason = pages.find(str(row.get("page")), uid)
+    if path is not None:
+        return bool(kept_pages) and is_tombstone(pages.meta(path))
+    return any(uid in _merged_uids(pages.meta(kept)) for kept in kept_pages)
+
+
+def _merged_uids(meta: Mapping[str, Any]) -> set[str]:
+    listed: set[str] = set()
+    for name in ("merged_from", "merged_from_sources"):
+        listed |= {str(uid) for uid in meta.get(name) or ()}
+    return listed
+
+
+def _fields_left(pages: _Pages, rows: list[dict[str, Any]]) -> list[str]:
+    """``page: field`` for each field an answer added in *rows* that its page still has,
+    whoever has set it since; also a page that is not found. An answer triage gave only ever
+    adds, so with none of these left, and nothing in ``kept``, it is taken back."""
+    left = []
+    for row in rows:
         page_id = str(row.get("page"))
         path, reason = pages.find(page_id, str(row.get("uid") or ""))
         if path is None:
@@ -811,6 +844,41 @@ def _fields_left(store: StorageFacade, answer_id: str) -> list[str]:
         meta = pages.meta(path)
         left += [f"{page_id}: {name}" for name in row.get("absent") or () if name in meta]
     return sorted(set(left))
+
+
+def _passed_on(
+    store: StorageFacade,
+    pages: _Pages,
+    kept: set[Path],
+    rows: list[dict[str, Any]],
+    config: dict[str, Any] | None,
+) -> list[str]:
+    """``page: field`` for each value of *rows* that a page of *kept* has now, also as an
+    alias, where a fold puts the subject that it does not choose."""
+    if not kept:
+        return []
+    try:
+        key = key_source_from_config(config, store).load()
+    except (ErasureKeyError, StorageConfigError):
+        key = None
+    registry = resolve_dimensions(config)
+    left = set()
+    for path in kept:
+        meta = pages.meta(path)
+        for row in rows if not is_tombstone(meta) else ():
+            dimension = registry.get(str(row.get("dimension")))
+            value = _json_safe_dates(coordinate_value(dimension, meta)) if dimension else None
+            known = key is not None and row.get("key") == key_name(key)
+            # Without the key nobody can tell whose value it is, so it counts.
+            if value is not None and (
+                not known or key is None or coordinate_digest(value, key, row) == row["coord"]
+            ):
+                left.add(f"{path.stem}: {', '.join(row['fields'])}")
+            if known and key is not None and any(
+                coordinate_digest(alias, key, row) == row["coord"] for alias in aliases_of(meta)
+            ):
+                left.add(f"{path.stem}: aliases")
+    return sorted(left)
 
 
 def challenge_answer(

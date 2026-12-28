@@ -30,6 +30,7 @@ from athenaeum.storage import (
     UndeclaredMapping,
     content_reader_for,
     facade_for,
+    off_page_fields,
     require_declared_for_sensitive_read,
     route_for,
     undeclared_vault_mappings,
@@ -571,13 +572,13 @@ class TestInlineContactLint:
             }
         }
         with pytest.warns(UserWarning, match="inline contact data"):
-            validate_wiki_meta(dict(self.META), config=config)
+            validate_wiki_meta(dict(self.META), off_page=off_page_fields(config))
 
     @pytest.mark.parametrize("config", [None, {}, OLD_PII_CONFIG])
     def test_silent_without_a_rule(self, config: Any) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            validate_wiki_meta(dict(self.META), config=config)
+            validate_wiki_meta(dict(self.META), off_page=off_page_fields(config))
 
     def test_silent_when_routed_but_no_value_on_the_page(self) -> None:
         config = {
@@ -587,4 +588,4 @@ class TestInlineContactLint:
         }
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            validate_wiki_meta(dict(self.META), config=config)
+            validate_wiki_meta(dict(self.META), off_page=off_page_fields(config))
