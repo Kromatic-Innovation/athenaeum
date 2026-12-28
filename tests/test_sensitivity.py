@@ -266,7 +266,7 @@ class TestPhoneRecognizer:
         ],
     )
     def test_suppresses_excluded_phone_shapes(self, text: str) -> None:
-        # AC5: _is_excluded_phone_shape's exclusions (ISO dates, year ranges,
+        # AC5: is_excluded_phone_shape's exclusions (ISO dates, year ranges,
         # bare id/analytics fragments, line-spanning bleed, bare ISBN-13, and
         # the 4-group-no-plus list shape) must still be suppressed.
         rec = available_recognizers(None)["phone"]
@@ -281,7 +281,7 @@ class TestPhoneRecognizer:
         ],
     )
     def test_suppresses_labeled_identifier_prefixes(self, text: str) -> None:
-        # AC5: _has_labeled_identifier_prefix's exclusions (athenaeum#732) must
+        # AC5: has_labeled_identifier_prefix's exclusions (athenaeum#732) must
         # still be suppressed.
         rec = available_recognizers(None)["phone"]
         assert rec.detect(text=text, frontmatter=None) == []
@@ -458,7 +458,12 @@ class TestDetectIsPureAndOffline:
 
 class TestPiiModuleUntouched:
     def test_pii_public_detectors_still_importable_and_unchanged_shape(self) -> None:
-        from athenaeum.pii import find_inline_emails, find_inline_phones
+        from athenaeum.contact_patterns import (
+            find_inline_emails,
+        )
+        from athenaeum.pii import (
+            find_inline_phones,
+        )
 
         assert find_inline_emails("a@example.com") == ["a@example.com"]
         assert find_inline_phones("call +1-555-0100 now") == ["+1-555-0100"]

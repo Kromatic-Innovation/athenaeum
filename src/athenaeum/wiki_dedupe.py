@@ -188,6 +188,9 @@ from athenaeum.config import (
     resolve_wiki_dedupe_min_body_chars,
     resolve_wiki_dedupe_min_confidence,
 )
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.content_hashing import content_hash
 from athenaeum.embedding import default_embedder_id, embed_texts
 from athenaeum.merge_type_gate import cross_class_precheck, read_memory_class
@@ -201,7 +204,6 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.storage import (
     AccessDenied,

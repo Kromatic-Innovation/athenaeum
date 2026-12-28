@@ -597,7 +597,7 @@ callers), so every caller gets it regardless of transport.
 `scrub_compiled_contact_tokens(body, *, subject_uid, source_ref, context)`:
 
 - finds address and phone tokens with the existing detectors
-  (`pii.find_inline_emails` and the phone detector);
+  (`contact_patterns.find_inline_emails` and the phone detector);
 - removes every token from the body. Tokens are replaced with nothing, or
   with a neutral marker where removal would break a sentence. The
   name-field carve-out of `storage_migrate.plan_pii_migration` (athenaeum#1461)

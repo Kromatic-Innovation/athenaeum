@@ -18,7 +18,7 @@ published, and opens a decision in the store's own queue for each failure.
   :func:`athenaeum.storage.backends.git.list_files_at_revision`) at the pushed commit,
   inside the one repository that was pushed. The contact records and the entity index that the
   attribution seam of :mod:`athenaeum.pii_attribution` builds are not consulted; the
-  detectors are the same ones (:func:`athenaeum.pii.find_inline_emails`,
+  detectors are the same ones (:func:`athenaeum.contact_patterns.find_inline_emails`,
   :func:`athenaeum.pii.find_inline_phones`, the name forms of C2).
 * **Three checks**, each the section 2.12 check of the same name reduced to page
   text: ``held-elsewhere`` (D2: a contact value already on another page of the

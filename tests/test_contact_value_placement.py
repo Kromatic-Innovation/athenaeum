@@ -48,7 +48,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum.models import parse_frontmatter, render_frontmatter
 
 _OBSERVED_AT = "2026-10-31T09:00:00Z"
@@ -1056,7 +1056,7 @@ class TestAlias:
         assert meta["phones"] == [_PHONE]
         assert "alt_emails" not in meta
         assert [e["identifier"] for e in meta[pii.IDENTIFIER_RELATION_FIELD]] == [
-            pii.normalize_identifier(_PHONE)
+            contact_patterns.normalize_identifier(_PHONE)
         ]
 
     def test_a_changed_relation_replaces_the_entry_rather_than_appending(

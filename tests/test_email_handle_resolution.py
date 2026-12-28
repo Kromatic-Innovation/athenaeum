@@ -113,7 +113,7 @@ class TestMatched:
         assert path.name == "alex.md"
 
     def test_resolution_is_case_insensitive(self, corpus: Path, content_reader) -> None:
-        """`pii.normalize_identifier`'s comparison, reused rather than redone."""
+        """`contact_patterns.normalize_identifier`'s comparison, reused rather than redone."""
         path = _resolve(
             corpus,
             {"type": "person", "handle": {"email": "Alex@Example.ORG"}},

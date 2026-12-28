@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum._cmd_attribution import _AS_FORMS
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
@@ -401,7 +401,7 @@ class TestPlaceAsAlias:
         assert len(entries) == 1
         assert entries[0]["relation"] == relation
         assert entries[0]["decided_by"] == "human"
-        assert entries[0]["identifier"] == pii.normalize_identifier(_VALUE)
+        assert entries[0]["identifier"] == contact_patterns.normalize_identifier(_VALUE)
 
 
 class TestPlaceAsMerge:
@@ -424,7 +424,7 @@ class TestPlaceAsMerge:
         merges = (knowledge / "wiki" / "_pending_merges.md").read_text(encoding="utf-8")
         assert _VALUE not in merges
         assert pii.mask_contact_address(_VALUE) in merges
-        assert pii.find_inline_emails(merges) == []
+        assert contact_patterns.find_inline_emails(merges) == []
 
     def test_the_block_names_both_pages_as_sources(self, knowledge: Path) -> None:
         _place(knowledge, _suspect_id(knowledge), f"merge:{_OWNER_UID}")

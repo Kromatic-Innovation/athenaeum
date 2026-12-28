@@ -2404,7 +2404,7 @@ def _recall_via_backend(
     (issue athenaeum#1514).
     """
     wiki_path = store.directory("wiki", location=location)
-    from athenaeum import pii
+    from athenaeum import contact_patterns, pii
     from athenaeum.dimensions import scope_relation
     from athenaeum.models import parse_access
     from athenaeum.push_metrics import estimate_tokens
@@ -3054,7 +3054,7 @@ def _recall_via_backend(
                 alias
                 for alias in matched
                 if parse_access(fm) != "confidential"
-                and not pii.find_inline_emails(alias)
+                and not contact_patterns.find_inline_emails(alias)
                 and not pii.find_inline_phones(alias)
             ]
             if matched:

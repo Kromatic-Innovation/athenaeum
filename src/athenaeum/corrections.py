@@ -1297,9 +1297,9 @@ def resolve_target_for_apply(
 
 def _holds_an_address(value: str) -> bool:
     """Whether *value* carries an e-mail address, behind ``mailto:`` or not."""
-    from athenaeum import pii
+    from athenaeum import contact_patterns
 
-    return re.search(pii.EMAIL_PATTERN, value) is not None
+    return re.search(contact_patterns.EMAIL_PATTERN, value) is not None
 
 
 def _cross_type_guard(
@@ -2938,12 +2938,12 @@ def _process_correction_record(
             # its classification. `merged_read` (not `base`) is checked and
             # mutated here because it is what actually gets written below, on
             # both the surface-record path (`surface_class`) and the wiki path.
-            from athenaeum import pii
+            from athenaeum import contact_patterns, pii
 
             if write_field in pii.CONTACT_IDENTIFIER_FIELDS and not pii.record_lists_identifier(
                 merged_read, str(value)
             ):
-                removed_key = pii.normalize_identifier(str(value))
+                removed_key = contact_patterns.normalize_identifier(str(value))
                 for fact_field in (pii.CONTACT_CLASSIFICATION_FIELD, pii.IDENTIFIER_VALIDITY_FIELD):
                     fact_entries = merged_read.get(fact_field)
                     if not isinstance(fact_entries, list):
@@ -2953,7 +2953,9 @@ def _process_correction_record(
                         for entry in fact_entries
                         if not (
                             isinstance(entry, dict)
-                            and pii.normalize_identifier(str(entry.get("identifier", "") or ""))
+                            and contact_patterns.normalize_identifier(
+                                str(entry.get("identifier", "") or "")
+                            )
                             == removed_key
                         )
                     ]

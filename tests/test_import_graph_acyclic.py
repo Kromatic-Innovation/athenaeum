@@ -67,7 +67,7 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 # (athenaeum#3232), so the cycle names both nodes; no import edge was added.
 ALLOWED_SCCS: list[frozenset[str]] = [
     frozenset(
-        {"pii", "raw_screening", "sensitivity", "sensitivity_routing", "storage", "storage.routing"}
+        {"pii", "raw_screening", "sensitivity_routing", "storage", "storage.routing"}
     ),
 ]
 

@@ -82,9 +82,9 @@ Before any MINOR or MAJOR release tag (`vX.Y.0`):
    ```
    /zenodotus --repo . --ref develop --version <X.Y.Z> --prior-tag <vA.B.C>
    ```
-3. Zenodotus spawns a 4-persona no-context reviewer panel
-   (drive-by installer, production evaluator, maintainer's maintainer,
-   drive-by contributor) — each reading only the public surface
+3. Zenodotus spawns a three-persona no-context reviewer panel
+   (drive-by installer, production evaluator, maintainer's
+   maintainer) — each reading only the public surface
    (README, CHANGELOG, LICENSE, CONTRIBUTING, public API, tests, release
    diff) and **nothing else**. The verdict lands in
    `.zenodotus/<version>/verdict.md`.
@@ -171,8 +171,8 @@ markdown or in `athenaeum decisions` JSON output.
   is internal and subject to change without a major-version bump
 - **Tracker citations are written `athenaeum#NNN`, never bare `#NNN`** (a
   cross-repo ref uses that repo's qualifier, e.g. `hestia#123`). This repo is
-  periodically re-exported to a public tree, where a bare `#NNN` ties public
-  text back to a private tracker with no context; the required
+  public and cites several trackers, so a bare `#NNN` doesn't say which one it
+  means; the required
   `public-safe-lint` check (`.github/workflows/public-safe-lint.yml`, folded
   into `CI Required`) flags a bare `#NNN` as `bare-issue-ref`. Writing the
   qualifier keeps your CHANGELOG line and doc/code comments green on their
