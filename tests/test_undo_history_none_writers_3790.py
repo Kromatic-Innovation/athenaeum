@@ -16,18 +16,18 @@ from typing import Any
 
 import pytest
 
+from athenaeum.compile_io import write_page_text
 from athenaeum.dedupe import find_duplicate_persons, merge_duplicate_persons
 from athenaeum.librarian import (
     ProcessingResult,
     _apply_tier3_results,
-    _write_page_text,
-    tier0_do_not_email_mark,
 )
 from athenaeum.models import RawFile
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
+from athenaeum.tier0_marks import tier0_do_not_email_mark
 from tests.storage.facade_support import _store_locations  # noqa: F401
 from tests.store_support import queue_store, wiki_index, wiki_store
 
@@ -142,7 +142,7 @@ def test_write_page_text_files_restorable_undo(tmp_path: Path) -> None:
     # The function both tier-0 and tier-3 page updates go through.
     store, wiki = _open(tmp_path)
     page, old = _page(wiki, "p.md", "---\nname: P\n---\nold\n")
-    _write_page_text(page, "---\nname: P\n---\nnew\n")
+    write_page_text(page, "---\nname: P\n---\nnew\n")
     assert page.read_bytes() != old
     _assert_restorable(store, page, old)
 

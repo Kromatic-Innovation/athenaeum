@@ -77,7 +77,7 @@ _ROWS = frozenset(
         ("batch.py", "process_batch_run"),
         ("field_constraints.py", "guard_entity_field_constraints"),
         ("intake.py", "tier0_passthrough"),
-        ("librarian.py", "_write_page_text"),
+        ("compile_io.py", "write_page_text"),
         ("rules.py", "preserve_raw_file"),
         ("schema_amendment_proposals.py", "_append_jsonl_line"),
         ("structured_upsert.py", "tier0_structured_upsert"),
@@ -259,7 +259,7 @@ def _tier3_create(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
     write = _write_client("# Widget Inc\n\nShipped a release today.[^1]\n\n[^1]: sessions/note.md")
 
     def run_() -> None:
-        result = _process(  # librarian._write_page_text: put
+        result = _process(  # compile_io.write_page_text: put
             _raw_at(path, reader), wiki, reader, write_client=write
         )
         assert [e.name for e in result.created] == ["Widget Inc"]
@@ -364,7 +364,7 @@ def _merge_write(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
     new = "---\nuid: abc12345\ntype: company\nname: Acme Corp\n---\n\nNew.\n"
 
     def run_() -> None:
-        result = _apply(  # librarian._write_page_text: put
+        result = _apply(  # compile_io.write_page_text: put
             wiki, reader, pending_updates=[(page, new)], updated_uids=["abc12345"]
         )
         assert result.updated == ["abc12345"]
@@ -450,13 +450,13 @@ _EXPECTED_ROWS = {
     "process_one:schema_amendment_append": {
         ("schema_amendment_proposals.py", "_append_jsonl_line")
     },
-    "process_one:tier3_create": {("librarian.py", "_write_page_text")},
+    "process_one:tier3_create": {("compile_io.py", "write_page_text")},
     "process_one:oversize_log_demote": {("rules.py", "preserve_raw_file")},
     "_apply_tier3_results:field_constraint_refusal": {
         ("field_constraints.py", "guard_entity_field_constraints")
     },
     "_apply_tier3_results:type_guard_refusal": {("wiki_write_guard.py", "guard_entity_write_type")},
-    "_apply_tier3_results:merge_write": {("librarian.py", "_write_page_text")},
+    "_apply_tier3_results:merge_write": {("compile_io.py", "write_page_text")},
     "_run_entity_tier_phase:batch_run": {("batch.py", "process_batch_run")},
     "_run_pending_batch_collect_phase:collect": {("batch.py", "process_batch_run")},
 }
@@ -499,7 +499,7 @@ def test_negative_control_unowned_views_are_seen_unbound(
 # athenaeum#3919: the knowledge root is read through the store the call runs under
 # ---------------------------------------------------------------------------
 
-_KNOWLEDGE_READERS = {"process_one", "_apply_tier3_results", "_record_correspondent_contact"}
+_KNOWLEDGE_READERS = {"process_one", "_apply_tier3_results", "record_correspondent_contact"}
 
 
 def _record_scopes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
