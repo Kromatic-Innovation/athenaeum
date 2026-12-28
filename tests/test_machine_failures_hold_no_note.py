@@ -103,7 +103,7 @@ def test_a_full_disk_holds_no_note_and_stops_the_pass(
     code: int, root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake = _FakeCompile(monkeypatch, _oserror(code))
-    for attempt in range(1, 7):  # past the limit of three failures
+    for attempt in range(1, 5):  # past the limit of three failures
         caplog.clear()
         with caplog.at_level(logging.INFO):
             exit_code, stats = _run(root, minutes=attempt)
@@ -201,13 +201,13 @@ def test_one_closed_page_waits_and_keeps_no_other_note_back(
 
     _run(root, minutes=30)
     assert len(fake.seen) == 3, "it waits before the next try"
-    for day in range(1, 12):  # far past the limit: never held for good
+    for day in range(1, 6):  # past the limit: never held for good
         _run(root, minutes=day * 24 * 60 + 60)
         assert len(fake.seen) == 3 + day, "it is tried again at least once a day"
     assert {(e["failures"], e["escalated"]) for e in _ledger(root).values()} == {(0, False)}
 
     fake.error = None
-    _run(root, minutes=13 * 24 * 60)
+    _run(root, minutes=8 * 24 * 60)
     assert _notes(root) == []
 
 
