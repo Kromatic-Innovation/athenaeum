@@ -837,6 +837,17 @@ def test_a_dimension_of_the_deployment_is_used_as_it_is_declared(
         assert ingest(live).applied == 1
 
 
+def test_a_dimension_that_is_not_in_force_yet_separates_nothing() -> None:
+    from athenaeum.dimensions import resolve_dimensions
+
+    values = {"tier": {"a": "gold", "b": "silver"}}
+    plan = [("a+b", A, B, "a", "b", values)]
+    tier = {"name": "tier", "kind": "enum", "values": ["gold", "silver"]}
+    for state, why in (("enforced", ""), ("backfill", "value_does_not_separate")):
+        registry = resolve_dimensions({"dimensions": [{**tier, "state": state}]})
+        assert triage_gate.writes_refusal(plan, UIDS.__getitem__, registry) == why
+
+
 def test_a_page_compared_with_itself_is_never_settled() -> None:
     assert refusal((A, A, subject(a="one"))) == "answer_repeats_a_pair"
 
