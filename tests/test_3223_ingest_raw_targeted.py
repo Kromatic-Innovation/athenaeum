@@ -689,7 +689,7 @@ class TestPhaseGating:
 class TestIndexRefresh:
     def test_recall_finds_the_page_a_targeted_write_created(self, tmp_path: Path) -> None:
         from athenaeum.config import resolve_extra_intake_roots
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         root = _seed(tmp_path)
         a = _tier0(root, "p-0001", "Zanzibar Quimby", "20240410T120000Z")

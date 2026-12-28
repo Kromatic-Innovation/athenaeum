@@ -85,7 +85,7 @@ def resolve_push_token_budget(config: dict[str, Any] | None) -> int:
     The one documented dial for how much recall pushes into a turn
     unprompted — deliberately "the entire expensive-and-noisy dial" per
     that issue's AC. Enforced at
-    :func:`athenaeum.mcp_server._recall_via_backend`'s ``unprompted=True``
+    :func:`athenaeum.recall_service._recall_via_backend`'s ``unprompted=True``
     path: hits are greedily packed, in their existing relevance order,
     while the running token total (:func:`athenaeum.push_metrics.estimate_tokens`)
     stays within this budget — a hit that would exceed it is skipped, never
@@ -122,7 +122,7 @@ def resolve_recall_sub_pages_cap(config: dict[str, Any] | None) -> int:
     :func:`_env_number`); a non-int / ``<= 0`` yaml value falls through to
     the default. No seed in ``_DEFAULTS`` (issue athenaeum#231). The cap is
     applied AFTER the same read filters the hit itself passed
-    through (:func:`athenaeum.mcp_server._render_relation_lines`) — a
+    through (:func:`athenaeum.recall_service._render_relation_lines`) — a
     sub-page the caller may not see is excluded before this cap, and
     therefore before the remainder count, ever sees it.
     """

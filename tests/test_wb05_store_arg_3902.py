@@ -108,7 +108,7 @@ def test_the_merge_and_dedupe_readers_take_a_store(
 
 
 def test_recall_search_reads_the_store(store: Any, tmp_path: Path) -> None:
-    from athenaeum.mcp_server import recall_search
+    from athenaeum.recall_service import recall_search
 
     wiki = _wiki(tmp_path)
     (wiki / "widgets.md").write_text(
@@ -124,7 +124,7 @@ def test_recall_search_and_entity_read_refuse_a_path(
 ) -> None:
     """athenaeum#3919: the two entry points take the store; a folder (even the one a live
     store owns) is refused with a ``TypeError`` that names the replacement."""
-    from athenaeum.mcp_server import entity_read, recall_search
+    from athenaeum.recall_service import entity_read, recall_search
 
     wiki = _wiki(tmp_path)
     wiki_arg: Any = str(wiki) if as_text else wiki

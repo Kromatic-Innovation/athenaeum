@@ -159,7 +159,7 @@ def test_parse_pull_stream_follow_through_fixture_shows_two_recalls_and_grades_c
     No live rollout was run to capture this transcript (the surrounding
     ``system``/``assistant``/``result`` events are hand-authored), but both
     ``tool_result`` bodies are the ACTUAL, unedited return value of
-    ``athenaeum.mcp_server.recall_search`` called against the real ``core``
+    ``athenaeum.recall_service.recall_search`` called against the real ``core``
     corpus materialized to a temp dir and indexed with the real ``fts5``
     backend — not a hand-typed approximation of the rendering shape. Byte
     for byte: ``Found N matching pages:`` / ``### 1. {name} (score: N)`` /
@@ -840,7 +840,7 @@ def test_run_probe_all_arms_vector_backend_builds_fts5_alongside_vector(
     ``tests/evals/test_recall_covers_grep.py``'s ``scale_fixture`` fixture,
     which builds FTS5 first, then the vector index into the SAME
     ``fts5_cache_dir``) so the vector backend's RRF hybrid dispatch
-    (``mcp_server.recall_search``, DEFAULT ON) has an FTS5 index to fuse
+    (``recall_service.recall_search``, DEFAULT ON) has an FTS5 index to fuse
     against. Before this fix, ``run_probe_all_arms(search_backend="vector")``
     built ONLY the vector index -- every real ``recall_search`` call in a
     vector dispatch then logged "hybrid ranking requested for the vector

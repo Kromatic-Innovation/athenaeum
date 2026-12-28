@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.storage import content_reader_for
 from tests.store_support import wiki_store
 
@@ -927,7 +927,7 @@ class TestRecallRendersStructuredFacts:
 
     def test_do_not_email_wiki_only_mark_is_rendered(self, tmp_path: Path) -> None:
         """athenaeum#960 at the MCP read path
-        (`src/athenaeum/mcp_server.py` `_excluded_block_for_hit`, the
+        (`src/athenaeum/recall_service.py` `_excluded_block_for_hit`, the
         `recall(with_pii=True)` join): a mark on the wiki page only still
         renders, even though the matched excluded record carries nothing."""
         knowledge = tmp_path / "knowledge"

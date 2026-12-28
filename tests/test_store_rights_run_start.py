@@ -97,8 +97,9 @@ def test_a_resolution_failure_is_swallowed(
 
 def test_recall_path_never_touches_store_rights() -> None:
     import athenaeum.mcp_server as mcp_server
+    import athenaeum.recall_service as recall_service
     import athenaeum.search as search
 
-    for mod in (search, mcp_server):
+    for mod in (search, recall_service, mcp_server):
         assert "store_rights" not in Path(mod.__file__).read_text(encoding="utf-8")
     assert librarian is not None

@@ -36,7 +36,7 @@ import pytest
 from athenaeum import pii
 from athenaeum._cli_shared import EXIT_INTERNAL_ERROR, EXIT_NOT_FOUND
 from athenaeum._cmd_query import cmd_entity, cmd_recall
-from athenaeum.mcp_server import entity_read
+from athenaeum.recall_service import entity_read
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade

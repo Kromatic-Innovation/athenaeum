@@ -85,7 +85,7 @@ recommended 90 days) measured from the page's own ``last_audited`` stamp
 is used instead. **This is not a second decay mechanism** — it is one
 write into fields athenaeum#904 already built the read and sweep sides
 for: recall's currency ranking
-(:func:`athenaeum.mcp_server._is_deprioritized_for_currency`)
+(:func:`athenaeum.recall_service._is_deprioritized_for_currency`)
 deprioritizes the page once ``valid_until`` passes, and a later
 ``athenaeum decay-sweep --apply`` run (:mod:`athenaeum.decay_sweep`, a
 separate, manually-invoked command this module never calls or schedules)

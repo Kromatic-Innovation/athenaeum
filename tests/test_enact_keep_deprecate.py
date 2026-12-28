@@ -328,7 +328,7 @@ class TestRecallHonorsMarkers:
     superseded page now stays indexed/scanned so it can be reachable via
     explicit recall. Demotion below its replacement, and the rendered
     "superseded" marker, both happen one layer up, at render time
-    (``athenaeum.mcp_server._reorder_hits_by_supersession`` /
+    (``athenaeum.recall_service._reorder_hits_by_supersession`` /
     ``_recall_metadata_lines``) — see ``tests/test_supersession_recall.py``
     for coverage of that layer. These two tests now assert the SPLIT: a
     deprecated page is excluded here exactly as before; a superseded page is

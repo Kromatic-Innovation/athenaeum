@@ -41,7 +41,7 @@ from typing import Any
 import pytest
 
 from athenaeum import search, storage
-from athenaeum.mcp_server import (
+from athenaeum.recall_service import (
     _is_superseded,
     _recall_metadata_lines,
     _reorder_hits_by_supersession,

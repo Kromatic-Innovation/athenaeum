@@ -1277,7 +1277,7 @@ def _render_neighbours(
 
 #: Issue athenaeum#1905: how far past the cap each backend fetches, so the
 #: cap has real withheld candidates to count. Same width as
-#: ``athenaeum.mcp_server._HYBRID_CANDIDATE_POOL`` and the shell hook's own
+#: ``athenaeum.recall_service._HYBRID_CANDIDATE_POOL`` and the shell hook's own
 #: ``WINDOW``, reused here for the same reason both of those give: "how wide
 #: is a widened fetch" should be ONE answer across every surface. Widened to
 #: ``n`` when a caller asks for a ceiling above it, so the window can never

@@ -22,7 +22,6 @@ from typing import Any
 import pytest
 
 from athenaeum.config import resolve_shared_content_page_type
-from athenaeum.mcp_server import _LinkNameIndex, _render_relation_lines
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.page_recompile import segment_page
 from athenaeum.page_recompile_apply import write_apply
@@ -36,6 +35,7 @@ from athenaeum.page_recompile_plan import (
 from athenaeum.page_recompile_queue import VERDICT_APPROVE, queue_plan_for_approval
 from athenaeum.page_recompile_undo import UNDO_DIRECT, compute_undo, write_undo
 from athenaeum.page_relations import read_relations
+from athenaeum.recall_service import _LinkNameIndex, _render_relation_lines
 
 
 def _wiki_store(wiki: Path) -> Any:

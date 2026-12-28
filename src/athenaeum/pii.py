@@ -4953,7 +4953,7 @@ def json_date_default(obj: object) -> str:
     The ONE coercion point for every JSON-emitting read surface built over the
     sanctioned excluded-field read path — ``read_entity``
     (:meth:`EntityRead.to_dict` carries ``frontmatter`` unconverted) and
-    ``recall(include_sensitive=True)`` (:mod:`athenaeum.mcp_server`'s excluded-facts
+    ``recall(include_sensitive=True)`` (:mod:`athenaeum.recall_service`'s excluded-facts
     render and handle-resolution join, both of which can carry a
     :class:`ContactClassification`'s ``source`` straight from record
     frontmatter). Passed as ``default=`` at each call site rather than

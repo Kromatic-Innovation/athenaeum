@@ -32,7 +32,7 @@ from athenaeum.config import (
     parse_config,
 )
 from athenaeum.doctor import check_removed_config_keys
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 
 _ENV = "ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED"
 

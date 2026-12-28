@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from athenaeum.librarian import _apply_tier3_results, tier0_structured_upsert
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import (
     EntityIndex,
     ProcessingResult,
@@ -27,6 +26,7 @@ from athenaeum.models import (
     parse_frontmatter,
 )
 from athenaeum.page_recompile_apply import write_apply
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,

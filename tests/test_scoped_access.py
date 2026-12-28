@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import (
     audience_index_string,
     effective_audience,
     parse_audience,
     parse_audience_index_string,
 )
+from athenaeum.recall_service import recall_search
 from tests.store_support import wiki_store
 
 _OPENER = None

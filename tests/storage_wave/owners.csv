@@ -791,7 +791,7 @@ wb18-relevance-rules,tests/test_relevance_classify.py
 wb18-relevance-rules,tests/test_relevance_explicit_remember.py
 wl1-wl3-librarian,tests/test_relevance_gate.py
 wb18-relevance-rules,tests/test_relevance_hint_2654.py
-wa1-config,tests/test_relevance_index_exclusion.py
+wb05-mcp-memory,tests/test_relevance_index_exclusion.py
 wb18-relevance-rules,tests/test_relevance_policy.py
 wb18-relevance-rules,tests/test_relevance_policy_edit.py
 wb09-retire-erasure,tests/test_relevance_removal_protection.py
