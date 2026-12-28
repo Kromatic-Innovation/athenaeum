@@ -23,7 +23,7 @@ outside ``src/athenaeum/storage/``:
   adapter;
 * the loops over destinations: any use of ``apply_to_targets``, a ``for`` or comprehension
   over a route decision's or a placement's ``.targets`` (directly, or through a local name
-  assigned from it), over ``_rule_target_names(...)``, and a slice of ``.targets``.
+  assigned from it), over ``rule_target_names(...)``, and a slice of ``.targets``.
 
 A remaining call may stay only in the explicit allowlists below, each entry naming
 ``module:function`` and why it is a READ. A write site is never listed there. A listed
@@ -251,7 +251,7 @@ class _Walker(ast.NodeVisitor):
         for sub in ast.walk(node):
             if self._is_route_targets(sub):
                 return True
-            if isinstance(sub, ast.Call) and _call_name(sub) == "_rule_target_names":
+            if isinstance(sub, ast.Call) and _call_name(sub) == "rule_target_names":
                 return True
             if isinstance(sub, ast.Name) and depth < 3:
                 for value in self.assigned[-1].get(sub.id, []):

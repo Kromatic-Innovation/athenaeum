@@ -50,10 +50,13 @@ from athenaeum.pii import (
     mark_bounced,
     read_entities,
     read_entity,
+)
+from athenaeum.storage import (
+    content_reader_for,
+    loading,
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
-from athenaeum.storage import content_reader_for, loading
 from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG = {

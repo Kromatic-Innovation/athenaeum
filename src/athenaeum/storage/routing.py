@@ -59,7 +59,6 @@ corpus policy for a specific entity beyond what ``storage.mapping`` says.
 
 from __future__ import annotations
 
-import importlib
 import logging
 import os
 import sys
@@ -69,7 +68,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum.config import (
@@ -78,7 +77,9 @@ from athenaeum.config import (
     StorageConfigError,
     class_shorthand_rules,
     resolve_extra_intake_roots,
+    resolve_hold_unscreened_raw,
     resolve_owner_asserter,
+    resolve_sensitivity_routing,
     resolve_storage_adapters,
     resolve_storage_git_hooks_and_signing,
     resolve_storage_history,
@@ -98,12 +99,17 @@ from athenaeum.storage.placement import (
     PlacementTable,
     build_placement_table,
 )
+from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME, RawHold, make_raw_hold
+from athenaeum.storage.rights_slot import store_rights_resolver
 
 # One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
 # this module importing athenaeum.storage.filestore here carries no cycle —
 # tests/test_import_graph_acyclic.py's zero-tolerance SCC guard (baseline
 # pinned to `[]` since issue athenaeum#640) would fail loudly if it did.
+
+if TYPE_CHECKING:
+    from athenaeum.storage.wiki_dir import DirView
 
 
 @dataclass(frozen=True)
@@ -811,7 +817,7 @@ class RouteDecision:
 def configured_excluded_read_mapping(config: dict[str, Any] | None) -> dict[str, str]:
     """Page type -> derived surface class, for the page types with ``storage.routes`` field rules.
 
-    A pass-through so :func:`athenaeum.pii.surface_class_for_page_class` reads
+    A pass-through so :func:`surface_class_for_page_class` reads
     the table through this module rather than from ``config`` directly.
     """
     return dict(_route_tables(config)[2])
@@ -820,7 +826,7 @@ def configured_excluded_read_mapping(config: dict[str, Any] | None) -> dict[str,
 def configured_excluded_fields(config: dict[str, Any] | None) -> dict[str, tuple[str, ...]]:
     """Derived surface class -> the fields ``storage.routes`` rules name for it.
 
-    A pass-through so :func:`athenaeum.pii.resolve_excluded_fields` reads the
+    A pass-through so :func:`resolve_excluded_fields` reads the
     table through this module rather than from ``config`` directly.
     """
     return dict(_route_tables(config)[1])
@@ -848,6 +854,67 @@ def routed_fields_for_mapped_class(
         if mapping.get(derived) == location:
             found.update(dict.fromkeys(names))
     return tuple(found)
+
+
+def surface_class_for_page_class(
+    page_class: str | None,
+    config: dict[str, Any] | None,
+) -> str:
+    """The surface class whose excluded record holds *page_class*'s excluded fields.
+
+    Resolution: a page type with ``storage.routes`` field rules answers the
+    derived surface class its rules are held under; any other page class is
+    IDENTITY (it joins a same-named surface). There is no built-in table: a
+    ``person`` page's record is read through a ``storage.routes`` rule that
+    names ``person``.
+
+    Answering this question is NOT the same as deciding a join should happen.
+    A page class whose mapped surface class is not actually excluded (every
+    class on a base that maps only ``pii: excluded``) resolves fine here and
+    must then be refused by :func:`is_excluded` at the call
+    site — otherwise a read would scan the WIKI ROOT as if it were an excluded
+    surface. This function maps; the gate decides.
+    """
+    cls = (page_class or "").strip()
+    if not cls:
+        return ""
+    configured = configured_excluded_read_mapping(config)
+    if cls in configured:
+        return configured[cls]
+    return cls
+
+
+def resolve_excluded_fields(
+    surface_class: str,
+    config: dict[str, Any] | None,
+    record_meta: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """Which frontmatter fields on an excluded record are DATA, for *surface_class*.
+
+    Only declared fields (athenaeum#3170): the fields a ``storage.routes``
+    rule names for the page type (folded into a per-class table, read through
+    :func:`configured_excluded_fields`), or, for a class named
+    in ``storage.mapping``, the fields routed to the location it maps to
+    (athenaeum#3224). A class with no declaration has no data fields and yields
+    ``()``.
+
+    There is no built-in list any more. Before athenaeum#3170 the ``pii`` class
+    fell back to :data:`athenaeum.pii.BUILTIN_CONTACT_FIELDS` and any other class to every
+    field on the record minus :data:`athenaeum.pii.EXCLUDED_RECORD_BOOKKEEPING_FIELDS`. An
+    installation that relied on either is now refused before it writes and on
+    a sensitive read (:func:`undeclared_vault_mappings`), and
+    :mod:`athenaeum.vault_declaration` prints the rules that reproduce it.
+
+    *record_meta* is accepted for the call shape and no longer consulted.
+    """
+    del record_meta
+    configured = configured_excluded_fields(config).get(surface_class)
+    if configured is not None:
+        return tuple(configured)
+    # A class named in ``storage.mapping`` (``pii: excluded``) holds the fields
+    # the routes send to its location, though they are filed under a derived
+    # class (athenaeum#3224).
+    return routed_fields_for_mapped_class(surface_class, config)
 
 
 # ---------------------------------------------------------------------------
@@ -1316,6 +1383,19 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     return routes
 
 
+def rule_target_names(
+    config: dict[str, Any] | None, page_type: str | None = None
+) -> frozenset[str]:
+    """Locations a ``storage.routes`` rule names; with *page_type*, only rules that
+    apply to that page type (a rule for a sensitivity class applies to any)."""
+    return frozenset(
+        name
+        for rule in configured_routes(config)
+        if page_type is None or rule.page_type in (None, page_type)
+        for name in rule.to
+    )
+
+
 def compile_placement(config: dict[str, Any] | None) -> PlacementTable:
     """Every placement setting compiled into one table, one destination per key.
 
@@ -1617,20 +1697,10 @@ def _decision_for_class(
     return _decision_for_adapter_names((adapter.name,), rule, config)
 
 
-def _field_policy() -> Any:
-    # The surface-class and field-list policy (its built-in tables are constants of
-    # the module that writes the excluded records) is the input here. That module
-    # already imports this one, and the import graph is pinned acyclic
-    # (tests/test_import_graph_acyclic.py), so it is resolved by name at call time
-    # instead of by import statement. Moving those tables into the storage layer
-    # would remove the indirection.
-    return importlib.import_module("athenaeum.pii")
-
-
 def _excluded_field_names(
     surface_class: str, config: dict[str, Any] | None, record_meta: Mapping[str, Any] | None
 ) -> tuple[str, ...]:
-    return tuple(_field_policy().resolve_excluded_fields(surface_class, config, record_meta))
+    return tuple(resolve_excluded_fields(surface_class, config, record_meta))
 
 
 def _field_rule(surface_class: str, config: dict[str, Any] | None) -> str:
@@ -1659,8 +1729,8 @@ def route_for(
       unmapped and the default wiki surface applies.
     * ``route_for(page_type, field, config=...)`` -- one field of a page of that
       type. The surface class comes from
-      :func:`athenaeum.pii.surface_class_for_page_class`, the field list from
-      :func:`athenaeum.pii.resolve_excluded_fields`, and the class must be
+      :func:`surface_class_for_page_class`, the field list from
+      :func:`resolve_excluded_fields`, and the class must be
       outside the corpus (:func:`is_excluded`). ``targets`` is empty when the
       value is kept on the page. *record_meta* is only consulted for a class
       with no configured or built-in field list, whose list is the record's own
@@ -1724,7 +1794,7 @@ def route_for(
         # path never resolved it for an unmapped class.
         return RouteDecision((DEFAULT_ADAPTER_NAME,), None, False)
 
-    surface_class = _field_policy().surface_class_for_page_class(page_type, config)
+    surface_class = surface_class_for_page_class(page_type, config)
     if (
         surface_class
         and is_excluded(surface_class, config)
@@ -2153,15 +2223,14 @@ def _open_filesystem_store(
     store = cast(FilesystemStore, _store_factory_for(adapters)(spec))
     # athenaeum#3178: with a routing or discard rule configured and
     # librarian.hold_unscreened_raw on, whole-directory commits leave unscreened
-    # raw files out. Resolved by name at call time (raw_screening imports this module).
+    # raw files out.
     # No config leaves a registered hold alone, as raw_screening.install_raw_hold does.
     if config is not None and hold_raw:
+        from athenaeum.storage.backends.git import set_raw_hold
+        from athenaeum.storage.wiki_dir import dir_view
+
         root = Path(os.path.abspath(knowledge_root))
-        view = importlib.import_module("athenaeum.storage.wiki_dir").dir_view
-        hold = importlib.import_module("athenaeum.raw_screening").raw_hold_for(
-            lambda: view(root), config
-        )
-        importlib.import_module("athenaeum.storage.backends.git").set_raw_hold(root, hold)
+        set_raw_hold(root, raw_hold_for(lambda: dir_view(root), config))
     return store
 
 
@@ -2195,6 +2264,46 @@ def open_history_store(
         history="none" if memory_main else resolve_storage_history(config),
         hold_raw=not memory_main,
     )
+
+
+def rules_configured(config: dict[str, Any] | None) -> bool:
+    """True when at least one routing or discard rule is configured.
+
+    A rule is ``sensitivity.routing.enabled`` (value routing) or any
+    ``storage.routes`` entry (a field, page-type or class route, or a discard). A
+    configuration that cannot be read counts as configured: the hold then errs
+    toward keeping values out of commits.
+    """
+    try:
+        if resolve_sensitivity_routing(config).get("enabled", False):
+            return True
+    except ValueError:
+        return True
+    try:
+        return bool(configured_routes(config))
+    except StorageConfigError:
+        return True
+
+
+def hold_requested(config: dict[str, Any] | None) -> bool:
+    """``librarian.hold_unscreened_raw`` (default on); an unreadable value reads as on."""
+    try:
+        return resolve_hold_unscreened_raw(config)
+    except StorageConfigError:
+        return True
+
+
+def hold_active(config: dict[str, Any] | None) -> bool:
+    """The hold is on AND at least one rule exists; with no rule nothing is held."""
+    return hold_requested(config) and rules_configured(config)
+
+
+def raw_hold_for(
+    root_view: Callable[[], DirView], config: dict[str, Any] | None
+) -> RawHold | None:
+    """The hold *config* asks for over *root_view* (see
+    :func:`athenaeum.storage.raw_hold.make_raw_hold`), or ``None``."""
+    return make_raw_hold(root_view, config) if hold_active(config) else None
 
 
 def _store_factory_for(adapters: Mapping[str, StorageAdapter]) -> StoreFactory:
@@ -2275,15 +2384,13 @@ def declared_compile_refusal(
     run-start table (:func:`athenaeum.store_rights.declared_surface_rights`); this
     is called only on a write, never on the recall path.
     """
-    from athenaeum.store_rights import declared_surface_rights
-
     if config is None:
         config = load_config(knowledge_root)
     adapter = available_adapters(config).get(surface)
     if adapter is None:
         return None
     root = adapter.resolve_root(knowledge_root)
-    rights = declared_surface_rights(root, resolve_owner_asserter(config))
+    rights = store_rights_resolver().declared_surface_rights(root, resolve_owner_asserter(config))
     if rights is None or "compile" in rights:
         return None
     held = ",".join(sorted(rights)) or "none"
@@ -2481,13 +2588,6 @@ def _is_within(inner: Path, outer: Path) -> bool:
     return _protected_within(inner, outer)
 
 
-#: Directory under ``raw/`` holding one raw-intake directory per store a single
-#: compiling install compiles (``raw/_stores/<store_id>/``; intake routing S15,
-#: ``docs/design/federation-intake-routing.md`` §8.1). It is raw intake of that
-#: store, never an indexed surface.
-STORE_RAW_DIRNAME = "_stores"
-
-
 def validate_indexed_surfaces(
     indexed: Sequence[IndexedSurface],
     non_indexed: Mapping[str, Path],
@@ -2582,9 +2682,8 @@ def _declared_unmounted(
     name: str, root: Path, asserter: Mapping[str, Any] | None, store_id: str | None
 ) -> bool:
     """Whether the surface *name* is a declared store this install refuses to mount."""
-    from athenaeum.store_rights import declared_mount_state
-
-    return declared_mount_state(name, root, asserter, store_id).refusal is not None
+    state = store_rights_resolver().declared_mount_state(name, root, asserter, store_id)
+    return state.refusal is not None
 
 
 def resolve_indexed_surfaces(
@@ -2773,35 +2872,3 @@ def write_raw_intake(target_dir: Path, content: str) -> Path:
     return filepath
 
 
-def write_raw_intake_screened(
-    target_dir: Path,
-    content: str,
-    *,
-    config: dict[str, Any] | None,
-    knowledge_root: Path,
-    raw_ref: str | None = None,
-) -> Path:
-    """Screen *content*, then persist it as one raw-intake file (athenaeum#3175).
-
-    The entry point intake code uses for content that is not yet screened: any
-    value a ``storage.routes`` / ``sensitivity`` rule routes goes to its vault
-    first and the note carries a pointer; a discarded value is replaced by the
-    fixed marker (or the field is dropped). Only then is the raw note written
-    through :func:`write_raw_intake`. A failed vault write raises
-    :class:`athenaeum.storage.value_routing.SensitivityRoutingError` and writes
-    nothing. *raw_ref* is a stable reference to the note (the same value on a
-    retry), used to derive the deterministic vault record ids.
-
-    With no rule that applies the bytes written are exactly those
-    :func:`write_raw_intake` would write. :func:`write_raw_intake` stays for
-    content that was already screened.
-    """
-    # value_routing imports this module at module scope and the import graph is
-    # pinned acyclic (tests/test_import_graph_acyclic.py), so the screen is looked up
-    # on the package at call time (athenaeum#3523).
-    screen_note_for_intake = importlib.import_module("athenaeum.storage").screen_note_for_intake
-
-    screened = screen_note_for_intake(
-        content, raw_ref=raw_ref, config=config, knowledge_root=knowledge_root
-    )
-    return write_raw_intake(target_dir, screened)

@@ -217,7 +217,6 @@ from athenaeum.storage import (
     ConflictError,
     StorageTargetError,
     append_file,
-    configured_routes,
     dir_view,
     inside_git_repository,
     load_entity_index,
@@ -308,7 +307,7 @@ def excluded_surface_root(
     load-bearing: a person page is ``type: person`` while its excluded record
     lives on the ``pii`` surface. This function is TOLD the surface class and
     never guesses; mapping a page class onto a surface class is a separate
-    concern (:func:`surface_class_for_page_class`).
+    concern (:func:`athenaeum.storage.surface_class_for_page_class`).
 
     Absent any ``storage.mapping`` entry for *entity_class*, this resolves to
     the default wiki surface — a no-op convenience, not a silent leak. The
@@ -316,36 +315,6 @@ def excluded_surface_root(
     root to land outside the corpus.
     """
     return storage.record_destination(store, config, page_type=entity_class).root
-
-
-def surface_class_for_page_class(
-    page_class: str | None,
-    config: dict[str, Any] | None,
-) -> str:
-    """The surface class whose excluded record holds *page_class*'s excluded fields.
-
-    Resolution: a page type with ``storage.routes`` field rules answers the
-    derived surface class its rules are held under; any other page class is
-    IDENTITY (it joins a same-named surface). There is no built-in table: a
-    ``person`` page's record is read through a ``storage.routes`` rule that
-    names ``person``.
-
-    Answering this question is NOT the same as deciding a join should happen.
-    A page class whose mapped surface class is not actually excluded (every
-    class on a base that maps only ``pii: excluded``) resolves fine here and
-    must then be refused by :func:`athenaeum.storage.is_excluded` at the call
-    site — otherwise a read would scan the WIKI ROOT as if it were an excluded
-    surface. This function maps; the gate decides.
-    """
-    cls = (page_class or "").strip()
-    if not cls:
-        return ""
-    from athenaeum.storage import configured_excluded_read_mapping
-
-    configured = configured_excluded_read_mapping(config)
-    if cls in configured:
-        return configured[cls]
-    return cls
 
 
 def contacts_surface_root(
@@ -2700,7 +2669,7 @@ def is_outreach_eligible(meta: dict[str, Any] | None, identifier: str) -> bool:
 #:
 #: Deliberately NOT added to :data:`EXCLUDED_RECORD_BOOKKEEPING_FIELDS`: it is
 #: a FACT about the person, not bookkeeping about the record, and a
-#: bookkeeping key is invisible to :func:`resolve_excluded_fields`'s rule-3
+#: bookkeeping key is invisible to :func:`athenaeum.storage.resolve_excluded_fields`'s rule-3
 #: denylist-complement. It is surfaced through :func:`do_not_email_state`
 #: rather than as a contact *value* because it has no value to redact — it is
 #: a mark, not an address.
@@ -4716,41 +4685,6 @@ EXCLUDED_RECORD_BOOKKEEPING_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def resolve_excluded_fields(
-    surface_class: str,
-    config: dict[str, Any] | None,
-    record_meta: Mapping[str, Any] | None,
-) -> tuple[str, ...]:
-    """Which frontmatter fields on an excluded record are DATA, for *surface_class*.
-
-    Only declared fields (athenaeum#3170): the fields a ``storage.routes``
-    rule names for the page type (folded into a per-class table, read through
-    :func:`athenaeum.storage.configured_excluded_fields`), or, for a class named
-    in ``storage.mapping``, the fields routed to the location it maps to
-    (athenaeum#3224). A class with no declaration has no data fields and yields
-    ``()``.
-
-    There is no built-in list any more. Before athenaeum#3170 the ``pii`` class
-    fell back to :data:`BUILTIN_CONTACT_FIELDS` and any other class to every
-    field on the record minus :data:`EXCLUDED_RECORD_BOOKKEEPING_FIELDS`. An
-    installation that relied on either is now refused before it writes and on
-    a sensitive read (:func:`athenaeum.storage.undeclared_vault_mappings`), and
-    :mod:`athenaeum.vault_declaration` prints the rules that reproduce it.
-
-    *record_meta* is accepted for the call shape and no longer consulted.
-    """
-    del record_meta
-    from athenaeum.storage import configured_excluded_fields, routed_fields_for_mapped_class
-
-    configured = configured_excluded_fields(config).get(surface_class)
-    if configured is not None:
-        return tuple(configured)
-    # A class named in ``storage.mapping`` (``pii: excluded``) holds the fields
-    # the routes send to its location, though they are filed under a derived
-    # class (athenaeum#3224).
-    return routed_fields_for_mapped_class(surface_class, config)
-
-
 def _normalize_frontmatter_uid(raw: Any) -> str:
     """Coerce a raw frontmatter ``uid`` value to the string both uid-keyed
     paths compare against — ``""`` means "absent" for both.
@@ -5210,7 +5144,7 @@ def assemble_excluded_read(
     # the ``surface_class=`` form -- which applies no gate -- is used.
     from athenaeum.storage import route_for
 
-    for field_name in resolve_excluded_fields(surface_class, config, record_meta):
+    for field_name in storage.resolve_excluded_fields(surface_class, config, record_meta):
         if not route_for(
             None, field_name, config=config, record_meta=record_meta, surface_class=surface_class
         ).targets:
@@ -5479,7 +5413,14 @@ def record_placement(
         page_type = str(frontmatter.get("type") or "").strip()
         if not page_type:
             return unplaceable
-        surface = surface_class_for_page_class(page_type, config)
+    except (ValueError, OSError):
+        return unplaceable
+    try:
+        # A mapping over *config* alone: it reads no file.
+        surface = storage.surface_class_for_page_class(page_type, config)
+    except ValueError:
+        return unplaceable
+    try:
         read = read_entity(
             store,
             config,
@@ -5525,7 +5466,8 @@ def record_placement(
             return finish(combined)
 
     if sensitive:
-        names = {*read.contact, *frontmatter, *resolve_excluded_fields(surface, config, None)}
+        declared = storage.resolve_excluded_fields(surface, config, None)
+        names = {*read.contact, *frontmatter, *declared}
         # A YAML key need not be a string (``1:``, a date); only a string names a field.
         for name in sorted(n for n in names if isinstance(n, str)):
             primary = _placement_for_decision(
@@ -5638,19 +5580,6 @@ def _section_key_checked(key: str) -> str:
     return text
 
 
-def _rule_target_names(
-    config: dict[str, Any] | None, page_type: str | None = None
-) -> frozenset[str]:
-    """Locations a ``storage.routes`` rule names; with *page_type*, only rules that
-    apply to that page type (a rule for a sensitivity class applies to any)."""
-    return frozenset(
-        name
-        for rule in configured_routes(config)
-        if page_type is None or rule.page_type in (None, page_type)
-        for name in rule.to
-    )
-
-
 def _entity_page_type(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
@@ -5736,7 +5665,7 @@ def write_record_section(
     page_type = _entity_page_type(store, config, subject, reader=reader)
     if page_type is None:
         raise RecordSectionError(f"no entity {subject!r}; a section never creates one")
-    named = _rule_target_names(config, page_type)
+    named = storage.rule_target_names(config, page_type)
     changed: list[bool] = []
 
     def _write_one(target: str) -> None:
@@ -5895,7 +5824,8 @@ def entity_read_by_uid(
         if page_path is None:
             return None
         frontmatter, _ = parse_frontmatter(_read_page_text(page_path))
-        surface = surface_class_for_page_class(str(frontmatter.get("type") or "").strip(), config)
+        page_type = str(frontmatter.get("type") or "").strip()
+        surface = storage.surface_class_for_page_class(page_type, config)
         if include_excluded and vault_read_allowed is not None:
             vault = vault_for_path(page_path, config, knowledge_path)
             if vault is not None:
@@ -5951,7 +5881,7 @@ def read_entity(
     Semantics are the former person-shaped read's, unchanged, with two
     generalizations: the surface is *surface_class*'s rather than always
     ``pii``'s, and which frontmatter fields count as data comes from
-    :func:`resolve_excluded_fields`'s per-class policy rather than the fixed
+    :func:`athenaeum.storage.resolve_excluded_fields`'s per-class policy rather than the fixed
     :data:`CONTACT_DATA_FIELDS` allowlist. The four inclusion/record cells, the
     :class:`RedactionMarker` per withheld non-empty field, and the co-indexed
     ``classifications`` map are all identical — see :class:`EntityRead`.
@@ -6700,7 +6630,6 @@ __all__ = [
     "EXCLUDED_RECORD_BOOKKEEPING_FIELDS",
     "ExcludedRecordIndex",
     "excluded_surface_root",
-    "resolve_excluded_fields",
     "assemble_excluded_read",
     "resolve_contact_record_for_uid",
     "build_contact_record_uid_index",

@@ -488,7 +488,7 @@ def entity_read(
         uid: The entity's durable uid.
         page_class: The wiki page ``type:`` (``person``, ``vendor``, …). It is
             mapped to the SURFACE class holding that entity's excluded record
-            via :func:`athenaeum.pii.surface_class_for_page_class`, so callers
+            via :func:`athenaeum.storage.surface_class_for_page_class`, so callers
             of this interface speak in the class they can see on the page and
             never have to know the surface name. Note this argument selects the
             SURFACE, not the page: the page itself is resolved by uid through
@@ -555,7 +555,7 @@ def entity_read(
     # A class whose records are the pages needs every page under the uid: a
     # second one may carry the do-not-email mark.
     records_are_pages = not is_excluded(
-        pii.surface_class_for_page_class(page_class, config), config
+        storage.surface_class_for_page_class(page_class, config), config
     )
     try:
         entity_index = entity_index_for_uid(
@@ -621,7 +621,7 @@ def entity_read(
             {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
         )
 
-    surface_class = pii.surface_class_for_page_class(page_class, config)
+    surface_class = storage.surface_class_for_page_class(page_class, config)
     if include_excluded and sensitive_reads and vault_read_allowed is not None:
         # athenaeum#3176: a served process asks, per vault, whether this
         # request's principal holds read, BEFORE the include path is taken. A
@@ -1449,7 +1449,7 @@ def _excluded_block_for_hit(
         # withholding, so a marker would assert something false.
         return ""
 
-    surface_class = pii.surface_class_for_page_class(str(fm.get("type") or ""), config)
+    surface_class = storage.surface_class_for_page_class(str(fm.get("type") or ""), config)
     if not surface_class:
         return ""
 

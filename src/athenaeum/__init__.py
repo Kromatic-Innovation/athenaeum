@@ -105,6 +105,15 @@ from typing import TYPE_CHECKING, Any
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 del os  # keep `dir(athenaeum)` to the advertised surface
 
+
+def _store_rights_provider() -> Any:
+    # The composition of storage and access: :mod:`athenaeum.storage.rights_slot`
+    # adopts this, because storage must not import the access seam. It imports
+    # nothing until called, so `import athenaeum` stays free.
+    from athenaeum import store_rights
+
+    return store_rights
+
 if TYPE_CHECKING:
     # Re-stated for type checkers and IDEs only: these names resolve at runtime
     # through ``__getattr__`` below, but a static reader cannot follow that, and

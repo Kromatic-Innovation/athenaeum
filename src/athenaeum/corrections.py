@@ -1764,7 +1764,11 @@ def _routed_surface_root(
     (a different or missing answer is a config the two readers disagree on, which stops the
     write rather than picking either).
     """
-    dest = storage.field_destination(store, config, uid=uid, field=field)
+    from athenaeum import pii
+
+    dest = storage.field_destination(
+        store, config, uid=uid, field=field, entity_page_type=pii.entity_page_type
+    )
     if dest is None or dest.location != location:
         raise StorageConfigError(
             f"the placement of field {field!r} is {location!r} by its route but "
@@ -4422,10 +4426,9 @@ def _adopt_held_batch(
     ``False`` when screening refused or left it held. The hold is never bypassed, and a
     batch that cannot be screened without being processed stays held (it is never marked
     processed here). The hold is read from the run's *config*, not from disk."""
-    from athenaeum import raw_screening
 
     if not rel.startswith("raw/") or not (
-        raw_screening.hold_active(config)
+        storage.hold_active(config)
         or has_raw_hold(knowledge_store.directory())
     ):
         return True
@@ -4978,6 +4981,8 @@ def drop_pending_value(
     the one location the field's route names, or, when the rules have moved since the
     block was written, each location a rule names.
     """
+    from athenaeum import pii
+
     ref = parsed.value_ref
     if ref is None:
         return
@@ -4989,6 +4994,8 @@ def drop_pending_value(
         field=parsed.field,
         section=PENDING_CORRECTIONS_SECTION,
         key=ref,
+        record_placement=pii.record_placement,
+        delete_record_section=pii.delete_record_section,
     )
 
 

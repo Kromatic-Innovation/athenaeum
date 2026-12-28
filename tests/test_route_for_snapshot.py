@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.corrections import process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity_routing import SensitivityRoutingError
@@ -25,7 +25,7 @@ from athenaeum.storage import (
     StorageConfigError,
     content_reader_for,
 )
-from athenaeum.storage.value_routing import _vault_root_for_class
+from athenaeum.storage.value_routing import vault_root_for_class
 from tests.store_support import wiki_index
 
 UID = "person-alex"
@@ -103,7 +103,7 @@ def test_read_path_join_is_unchanged(tmp_path: Path, name: str, open_test_store)
     root = _fixture_root(tmp_path)
     cfg = READ_CONFIGS[name]
     record, _ = parse_frontmatter((root / "excluded" / f"{UID}.md").read_text(encoding="utf-8"))
-    surface = pii.surface_class_for_page_class("person", cfg)
+    surface = storage.surface_class_for_page_class("person", cfg)
     if name in UNDECLARED_READ_CONFIGS:
         # athenaeum#3170: a sensitive read of an off-corpus mapping that no rule
         # declares is refused rather than answered from a built-in field list.
@@ -148,15 +148,15 @@ def test_value_routing_vault_location_is_unchanged(tmp_path: Path, name: str) ->
     expected = _reference_vault_root(cfg, "secret", tmp_path)
     if expected == "unrouted":
         with pytest.raises(SensitivityRoutingError, match="no storage.routes rule"):
-            _vault_root_for_class("secret", cfg, tmp_path)
+            vault_root_for_class("secret", cfg, tmp_path)
     elif expected == "invalid":
         with pytest.raises(SensitivityRoutingError, match="storage.mapping is invalid"):
-            _vault_root_for_class("secret", cfg, tmp_path)
+            vault_root_for_class("secret", cfg, tmp_path)
     elif expected == "in-corpus":
         with pytest.raises(SensitivityRoutingError, match="participates in the corpus"):
-            _vault_root_for_class("secret", cfg, tmp_path)
+            vault_root_for_class("secret", cfg, tmp_path)
     else:
-        assert _vault_root_for_class("secret", cfg, tmp_path) == expected
+        assert vault_root_for_class("secret", cfg, tmp_path) == expected
 
 
 def _corrections_cfg(extra_fields: list[str] | None, mapping: dict[str, str]) -> dict[str, Any]:

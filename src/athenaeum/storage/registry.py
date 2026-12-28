@@ -690,7 +690,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="raw",
         shape="dir",
         owners=(
-            "raw_screening.py:RAW_DIRNAME",
+            "storage/raw_hold.py:RAW_DIRNAME",
             "storage/screen.py:RAW_DIRNAME",
         ),
     ),
@@ -2189,14 +2189,14 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="source",
         operational_scope=None,
         location="raw root",
-        source_ref="storage/routing.py STORE_RAW_DIRNAME",
+        source_ref="storage/raw_hold.py STORE_RAW_DIRNAME",
         face="store",
         namespace="raw",
         anchor="knowledge-root",
         path="raw/_stores",
         shape="dir",
         owners=(
-            "storage/routing.py:STORE_RAW_DIRNAME",
+            "storage/raw_hold.py:STORE_RAW_DIRNAME",
         ),
     ),
     ArtifactDeclaration(

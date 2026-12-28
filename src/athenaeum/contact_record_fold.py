@@ -960,7 +960,7 @@ def _joins_contact_surface(page_type: str, config: dict[str, Any] | None) -> boo
     no built-in ``person`` to ``pii`` mapping (athenaeum#3173), so a ``person``
     page joins by the route that sends its fields there.
     """
-    surface = pii.surface_class_for_page_class(page_type, config)
+    surface = storage.surface_class_for_page_class(page_type, config)
     if surface == pii.PII_ENTITY_CLASS:
         return True
     return is_excluded(surface, config) and location_for_class(surface, config) == (
@@ -979,7 +979,7 @@ def fold_contact_records_after_merge(
 
     *absorbed_page_types* maps an absorbed uid to its page's ``type:``. When
     given, only uids whose page class joins the ``pii`` surface
-    (:func:`athenaeum.pii.surface_class_for_page_class`) are folded, and a
+    (:func:`athenaeum.storage.surface_class_for_page_class`) are folded, and a
     merge that absorbed none — a concept fold — returns before scanning the
     contacts surface at all.
 

@@ -16,10 +16,10 @@ from typing import Any
 
 import pytest
 
-from athenaeum import raw_screening, sensitivity_routing
+from athenaeum import raw_screening, sensitivity_routing, storage
 from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.sensitivity import SensitivityMatch, register_recognizer
-from athenaeum.storage import ledger_text, value_routing
+from athenaeum.storage import ledger_text, raw_hold, value_routing
 from athenaeum.storage import screen as screen_mod
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.git import PushResult
@@ -514,9 +514,9 @@ OFF_ADAPTER = {
 )
 def test_the_screen_and_legacy_agree_on_the_out_of_corpus_mapping_branches(cfg: Any) -> None:
     assert screen_mod.whole_page_types(cfg) == raw_screening.whole_page_types(cfg)
-    assert screen_mod.out_of_scope_sources(cfg) == raw_screening._out_of_scope_sources(cfg)
-    assert screen_mod.rules_configured(cfg) == raw_screening.rules_configured(cfg)
-    assert screen_mod.hold_active(cfg) == raw_screening.hold_active(cfg)
+    assert screen_mod.out_of_scope_sources(cfg) == raw_hold.out_of_scope_sources(cfg)
+    assert screen_mod.rules_configured(cfg) == storage.rules_configured(cfg)
+    assert screen_mod.hold_active(cfg) == storage.hold_active(cfg)
     whole = screen_mod.whole_page_types(cfg)
     for meta in ({"type": "old"}, {"type": "person"}, {"type": "note"}, {}):
         assert screen_mod.needs_processing(meta, whole) == raw_screening._needs_processing(

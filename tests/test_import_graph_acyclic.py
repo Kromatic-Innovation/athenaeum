@@ -29,11 +29,11 @@ resolutions, tiers}, {calibration, merge, pending_merges, reasoning_tiers}, and
 {drain, librarian, status}) were dissolved in issue athenaeum#640, so the full-graph SCC
 was then EMPTY. Counting constant ``import_module`` calls as edges (athenaeum#3230)
 made two real cycles visible that the earlier scan could not see. The one through
-``librarian`` was dissolved in athenaeum#3330; the other is closed by
-``import_module`` calls taken to keep a module-scope cycle out of the graph, and
-:data:`ALLOWED_SCCS` pins it. The baseline only shrinks: any
-SCC outside it fails, and a baseline entry that no longer matches a real SCC
-exactly fails too, so a cycle that gets smaller or goes away is written down.
+``librarian`` was dissolved in athenaeum#3330 and the one through the storage
+package after it, so :data:`ALLOWED_SCCS` is empty again. The baseline only
+shrinks: any SCC outside it fails, and a baseline entry that no longer matches a
+real SCC exactly fails too, so a cycle that gets smaller or goes away is written
+down.
 """
 
 from __future__ import annotations
@@ -57,19 +57,13 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 #   * {librarian, drain, status} — build_advisory (the ETA advisor) moved
 #     drain -> drain_advisor, dropping the librarian/status -> drain back-edges.
 #
-# The entry below is a cycle that became visible when athenaeum#3230 started
-# counting constant ``import_module`` calls as edges. It is closed by such calls:
-# ``storage`` and ``raw_screening`` resolve ``pii`` and ``sensitivity_routing`` by
-# name at call time. A second one, {librarian, raise_retract, retire_pages}, went
-# away when ``rebuild_index`` moved to ``wiki_index`` (athenaeum#3330). Shrink-only:
-# delete or narrow an entry when its cycle shrinks; never add one.
-# ``storage.routing`` is the old ``storage`` module moved into the package
-# (athenaeum#3232), so the cycle names both nodes; no import edge was added.
-ALLOWED_SCCS: list[frozenset[str]] = [
-    frozenset(
-        {"pii", "raw_screening", "sensitivity_routing", "storage", "storage.routing"}
-    ),
-]
+# The baseline is empty. The last entry was a cycle that became visible when
+# athenaeum#3230 started counting constant ``import_module`` calls as edges:
+# ``storage`` and ``raw_screening`` resolved ``pii`` and ``sensitivity_routing`` by
+# name at call time. It went away when what storage needed moved down into the
+# storage package and what it could not take was handed in by the caller. Never
+# add an entry.
+ALLOWED_SCCS: list[frozenset[str]] = []
 
 
 #: The kinds of import edge the scanner records. ``top`` is a module-scope
@@ -477,9 +471,9 @@ def _multi_node_sccs(graph: dict[str, set[str]]) -> list[frozenset[str]]:
 def test_no_import_scc_outside_allowed_baseline() -> None:
     """Every cyclic SCC must fit within the pinned, documented baseline.
 
-    :data:`ALLOWED_SCCS` holds the cycle that is closed by constant ``import_module``
-    calls (athenaeum#3230). Any other multi-node SCC, or that one growing, is a
-    violation. Pre-athenaeum#545 the full graph had a
+    :data:`ALLOWED_SCCS` is empty, so any multi-node SCC is a violation,
+    including one closed only by constant ``import_module`` calls
+    (athenaeum#3230). Pre-athenaeum#545 the full graph had a
     14-node SCC spanning the named-8 hub modules plus answers/calibration/
     contradictions/drain/reasoning_tiers/resolutions; athenaeum#545 shrank it to
     three residuals and athenaeum#640 removed those.
@@ -623,7 +617,7 @@ def _probe_tree(tmp_path: Path, probe: str) -> Path:
 def test_lazy_storage_names_resolve_to_their_defining_module(tmp_path: Path) -> None:
     """athenaeum#3520: ``from athenaeum.storage import dir_view`` is an edge to the module
     that defines ``dir_view``, not to the package, so ``entity_index_cache`` can take
-    tier-0 storage names without growing the ``pii`` cycle."""
+    tier-0 storage names without closing a cycle."""
     src = _probe_tree(tmp_path, "from athenaeum.storage import dir_view  # noqa: F401")
     scan = scan_imports(src)
     targets = {
@@ -661,3 +655,40 @@ def test_lazy_name_table_matches_the_package_lookup() -> None:
         if defined is not None and defined != f"athenaeum.{module}":
             mismatched.append(f"{name}: table says athenaeum.{module}, defined in {defined}")
     assert not mismatched, mismatched
+
+
+def test_no_storage_module_loads_a_package_module_by_name() -> None:
+    """No module of the storage group calls ``import_module`` with a package name.
+
+    Loading by name is how an upward dependency hides from the reader of the import
+    block. The one exception is a package's own lazy name resolution, the
+    module-level ``__getattr__`` of ``storage/__init__.py`` and
+    ``storage/filestore.py``.
+    """
+    tier_map = Path(__file__).resolve().parent / "fixtures" / "tier_map.txt"
+    group = {
+        line.split()[0]
+        for line in tier_map.read_text(encoding="utf-8").splitlines()
+        if line.split()[2:] == ["storage"] and not line.startswith("#")
+    }
+    assert {"storage", "storage.routing", "sensitivity_routing", "off_corpus"} <= group
+    modules = discover_modules()
+    offenders = []
+    for name in sorted(group):
+        tree = ast.parse(modules[name].read_text(encoding="utf-8"))
+        allowed: set[ast.AST] = set()
+        if name in ("storage", "storage.filestore"):
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "__getattr__":
+                    allowed.update(ast.walk(node))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and _is_import_module_call(node)):
+                continue
+            if node in allowed:
+                continue
+            arg = node.args[0] if node.args else None
+            # A computed name cannot be shown not to be a package module.
+            if isinstance(arg, ast.Constant) and not str(arg.value).startswith("athenaeum"):
+                continue
+            offenders.append(f"{name}:{node.lineno}")
+    assert not offenders, f"storage modules loading a module by name: {offenders}"

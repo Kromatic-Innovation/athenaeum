@@ -24,10 +24,10 @@ here under the name callers have always caught.
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from athenaeum import storage
 from athenaeum.config import resolve_sensitivity_routing
 from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity import (
@@ -66,12 +66,10 @@ def refuse_unrouted_value_classes(config: dict[str, Any] | None) -> None:
     """Refuse a class that value routing would route but no rule places (athenaeum#3168).
 
     The check is the storage package's
-    (:func:`athenaeum.storage.value_routing.refuse_unrouted_value_classes`); it is
-    looked up on the package at call time, because that module imports the storage
-    routing this module's own imports sit above (the import graph is pinned acyclic).
+    (:func:`athenaeum.storage.value_routing.refuse_unrouted_value_classes`).
     Raises :class:`SensitivityRoutingError` naming the rule to write.
     """
-    importlib.import_module("athenaeum.storage").refuse_unrouted_value_classes(config)
+    storage.refuse_unrouted_value_classes(config)
 
 
 class Span(NamedTuple):

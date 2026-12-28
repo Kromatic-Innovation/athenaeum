@@ -19,13 +19,13 @@ Two mechanisms, one module:
   declared page type on an installation that routes or discards a whole page
   type, or a declared type that is itself routed or discarded whole) is not
   rewritten; it stays unscreened until it has been processed.
-* :func:`make_raw_hold` is the hold. With ``librarian.hold_unscreened_raw`` on
-  (the default) and at least one routing or discard rule configured, it names the
-  raw files a whole-directory commit must leave out: those neither screened nor
-  processed. :func:`athenaeum.storage.open_store` registers it with
-  :mod:`athenaeum.storage`, whose whole-directory commits honour it. With no rule,
-  or the setting off, nothing is registered and every commit is exactly what it
-  was.
+* :func:`athenaeum.storage.raw_hold.make_raw_hold` is the hold. With
+  ``librarian.hold_unscreened_raw`` on (the default) and at least one routing or
+  discard rule configured, it names the raw files a whole-directory commit
+  must leave out: those neither screened nor processed.
+  :func:`athenaeum.storage.open_store` registers it with :mod:`athenaeum.storage`,
+  whose whole-directory commits honour it. With no rule, or the setting off,
+  nothing is registered and every commit is exactly what it was.
 
 Screened state is a per-installation ledger of ``relative path -> sha256 of the
 screened bytes`` in the cache directory, never a second copy of a file and never
@@ -39,15 +39,12 @@ screened and not held: the first two are records other installs wait for, the
 last is a tool's operational artifacts, not intake.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.config` (L2) and
-:mod:`athenaeum.storage` (L1) and, by name at call time,
-:mod:`athenaeum.sensitivity_routing`. Every file, git and process access goes
-through :mod:`athenaeum.storage`.
+:mod:`athenaeum.storage` (L1) and :mod:`athenaeum.sensitivity_routing`. Every
+file, git and process access goes through :mod:`athenaeum.storage`.
 """
 
 from __future__ import annotations
 
-import hashlib
-import importlib
 import json
 import logging
 from collections.abc import Callable
@@ -55,38 +52,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
+from athenaeum import sensitivity_routing, storage
 from athenaeum.config import (
     StorageConfigError,
-    resolve_cache_dir,
-    resolve_hold_unscreened_raw,
-    resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
-    resolve_sensitivity_routing,
     resolve_storage_mapping,
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
-    STORE_RAW_DIRNAME,
-    BackendKeyError,
     ConflictError,
     HistoryError,
     available_adapters,
     configured_routes,
     dir_view,
     has_repository,
+    hold_active,
+    hold_requested,
     local,
+    raw_hold,
+    raw_hold_for,
     repository,
     repository_root,
+    rules_configured,
     set_raw_hold,
 )
-
-#: A raw hold: the repository root and the changed paths under ``raw/`` in, the
-#: paths a whole-directory commit must leave out, out.
-RawHold = Callable[[Path, "list[str]"], "list[str]"]
-
-#: What a read or write through the storage package can refuse besides ``OSError``.
-_STORAGE_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
 
 log = logging.getLogger(__name__)
 
@@ -97,21 +86,15 @@ __all__ = [
     "install_raw_hold",
     "RawRewrite",
     "RawScreenReport",
-    "hold_active",
     "hold_messages",
-    "hold_requested",
-    "make_raw_hold",
     "mark_processed",
     "raw_screen_ledger_path",
     "register_raw_root",
-    "rules_configured",
     "screen_raw_intake",
     "unscreened_raw_files",
     "whole_page_types",
 ]
 
-RAW_DIRNAME = "raw"
-ANSWERS_SOURCE = "answers"
 LEDGER_DIRNAME = "raw-screened"
 STATE_SCREENED = "screened"
 STATE_PROCESSED = "processed"
@@ -136,38 +119,6 @@ REACH_TEXT = (
 # ---------------------------------------------------------------------------
 # What is configured
 # ---------------------------------------------------------------------------
-
-
-def rules_configured(config: dict[str, Any] | None) -> bool:
-    """True when at least one routing or discard rule is configured.
-
-    A rule is ``sensitivity.routing.enabled`` (value routing) or any
-    ``storage.routes`` entry (a field, page-type or class route, or a discard). A
-    configuration that cannot be read counts as configured: the hold then errs
-    toward keeping values out of commits.
-    """
-    try:
-        if resolve_sensitivity_routing(config).get("enabled", False):
-            return True
-    except ValueError:
-        return True
-    try:
-        return bool(configured_routes(config))
-    except StorageConfigError:
-        return True
-
-
-def hold_requested(config: dict[str, Any] | None) -> bool:
-    """``librarian.hold_unscreened_raw`` (default on); an unreadable value reads as on."""
-    try:
-        return resolve_hold_unscreened_raw(config)
-    except StorageConfigError:
-        return True
-
-
-def hold_active(config: dict[str, Any] | None) -> bool:
-    """The hold is on AND at least one rule exists; with no rule nothing is held."""
-    return hold_requested(config) and rules_configured(config)
 
 
 def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
@@ -217,15 +168,7 @@ def _ledger_object(
     cache_dir: Path | None,
 ) -> tuple[local.Area, str]:
     """The ``raw_screened`` area and the object name of the store's ledger."""
-    return _ledger_object_at(store.directory(), cache_dir)
-
-
-def _ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local.Area, str]:
-    """:func:`_ledger_object` for the store whose folder is *knowledge_dir*."""
-    key = hashlib.sha256(
-        str(local.probe(Path(knowledge_dir)).resolved).encode("utf-8")
-    ).hexdigest()[:16]
-    return local.area("raw_screened", cache_dir=resolve_cache_dir(cache_dir)), f"{key}.json"
+    return raw_hold.ledger_object_at(store.directory(), cache_dir)
 
 
 def raw_screen_ledger_path(
@@ -241,43 +184,11 @@ def _load_ledger(
     store: storage.StorageFacade,
     cache_dir: Path | None = None,
 ) -> dict[str, dict[str, str]]:
-    return _ledger_entries(*_ledger_object(store, cache_dir))
-
-
-def _ledger_entries(area: local.Area, name: str) -> dict[str, dict[str, str]]:
-    try:
-        raw = _read_ledger_bytes(area, name)
-    except (OSError, local.LocalRefusal):
-        return {}
-    return _parse_ledger(raw)
+    return raw_hold.ledger_entries(*_ledger_object(store, cache_dir))
 
 
 #: Bounded retries for a conflicting read-modify-write (ledger, raw file rewrite).
 _MAX_RETRIES = 5
-
-
-def _parse_ledger(raw: bytes | None) -> dict[str, dict[str, str]]:
-    if raw is None:
-        return {}
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except ValueError:
-        return {}
-    files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(files, dict):
-        return {}
-    return {
-        rel: entry
-        for rel, entry in files.items()
-        if isinstance(entry, dict) and isinstance(entry.get("sha"), str)
-    }
-
-
-def _read_ledger_bytes(area: local.Area, name: str) -> bytes | None:
-    try:
-        return area.read(name)
-    except FileNotFoundError:
-        return None
 
 
 def _save_ledger(
@@ -296,7 +207,7 @@ def _save_ledger(
     window is not detected.
     """
     area, name = _ledger_object(store, cache_dir)
-    if _read_ledger_bytes(area, name) != expect:
+    if raw_hold.read_ledger_bytes(area, name) != expect:
         raise ConflictError(f"the raw-screened ledger {name} changed since it was read")
     text = json.dumps({"version": 1, "files": ledger}, sort_keys=True, indent=0) + "\n"
     area.put(name, text.encode("utf-8"))
@@ -315,8 +226,8 @@ def _update_ledger(
     """
     area, name = _ledger_object(store, cache_dir)
     for attempt in range(_MAX_RETRIES):
-        raw = _read_ledger_bytes(area, name)
-        ledger = _parse_ledger(raw)
+        raw = raw_hold.read_ledger_bytes(area, name)
+        ledger = raw_hold.parse_ledger(raw)
         apply(ledger)
         try:
             _save_ledger(store, cache_dir, ledger, expect=raw)
@@ -326,23 +237,9 @@ def _update_ledger(
                 raise
 
 
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 # ---------------------------------------------------------------------------
 # Scope
 # ---------------------------------------------------------------------------
-
-
-def _out_of_scope_sources(config: dict[str, Any] | None) -> frozenset[str]:
-    return frozenset({ANSWERS_SOURCE, STORE_RAW_DIRNAME, *resolve_non_intake_sources(config)})
-
-
-#: Raw roots other than ``<knowledge root>/raw`` that a run was pointed at with
-#: ``--raw-root`` and that sit inside the knowledge root, by resolved knowledge
-#: root. Set by :func:`register_raw_root`, read by every scope check.
-_EXTRA_RAW_ROOTS: dict[Path, set[str]] = {}
 
 
 def register_raw_root(
@@ -365,33 +262,15 @@ def register_raw_root(
         rel = local.probe(Path(raw_dir)).resolved.relative_to(root).as_posix()
     except ValueError:
         return
-    if rel and rel != RAW_DIRNAME:
-        _EXTRA_RAW_ROOTS.setdefault(root, set()).add(rel)
+    if rel and rel != raw_hold.RAW_DIRNAME:
+        raw_hold.EXTRA_RAW_ROOTS.setdefault(root, set()).add(rel)
 
 
 def _prefixes(
     store: storage.StorageFacade,
 ) -> list[str]:
     """Repository-relative raw roots: ``raw`` and any registered extra one."""
-    return _prefixes_at(store.directory())
-
-
-def _prefixes_at(knowledge_dir: Path) -> list[str]:
-    """:func:`_prefixes` for the store whose folder is *knowledge_dir*."""
-    return [
-        RAW_DIRNAME,
-        *sorted(_EXTRA_RAW_ROOTS.get(local.probe(Path(knowledge_dir)).resolved, ())),
-    ]
-
-
-def _in_scope(rel: str, excluded: frozenset[str], prefixes: list[str]) -> bool:
-    for prefix in prefixes:
-        if not rel.startswith(prefix + "/"):
-            continue
-        rest = rel[len(prefix) + 1 :].split("/")
-        # A file directly in the raw root has no source directory; it is still intake.
-        return len(rest) == 1 or rest[0] not in excluded
-    return False
+    return raw_hold.prefixes_at(store.directory())
 
 
 def _ref_for(rel: str, prefixes: list[str]) -> str:
@@ -501,7 +380,7 @@ def _fingerprint(
     knowledge_dir = store.directory()
     try:
         stamp = dir_view(knowledge_dir).files.stamp(rel)
-    except _STORAGE_ERRORS:
+    except raw_hold.STORAGE_ERRORS:
         return ""
     return "" if stamp is None else f"{stamp.size}:{stamp.mtime_ns}"
 
@@ -534,7 +413,7 @@ def screen_raw_intake(
     ledger = _load_ledger(store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
-    excluded = _out_of_scope_sources(config)
+    excluded = raw_hold.out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     # athenaeum#3523: the storage package's intake screen, by this call's config.
     screen_note_for_intake = storage.screen_note_for_intake
@@ -550,11 +429,11 @@ def screen_raw_intake(
             data = view.files.read(rel)
             if meta_now is None or data is None:
                 raise FileNotFoundError(rel)
-        except _STORAGE_ERRORS:
+        except raw_hold.STORAGE_ERRORS:
             report.failed.append(rel)
             log.warning("raw screening: %s could not be read; it stays unscreened", rel)
             return False
-        digest = _sha(data)
+        digest = raw_hold.sha(data)
         entry = ledger.get(rel)
         if entry is not None and entry.get("sha") == digest:
             report.already += 1
@@ -589,7 +468,7 @@ def screen_raw_intake(
                     old_fingerprint=old_fp,
                     new_fingerprint=_fingerprint(store, rel),
                 )
-                digest = _sha(screened_text.encode("utf-8"))
+                digest = raw_hold.sha(screened_text.encode("utf-8"))
         except (ConflictError, local.LocalRefusal) as exc:
             if isinstance(exc, ConflictError):
                 return True  # the file changed since it was read: re-plan on a fresh read
@@ -655,13 +534,13 @@ def unscreened_raw_files(
     view = dir_view(knowledge_dir)
     found: list[str] = []
     prefixes = _prefixes(store)
-    for rel in _iter_raw_files(store, _out_of_scope_sources(config), prefixes):
+    for rel in _iter_raw_files(store, raw_hold.out_of_scope_sources(config), prefixes):
         try:
             data = view.files.read(rel)
             if data is None:
                 raise FileNotFoundError(rel)
-            digest = _sha(data)
-        except _STORAGE_ERRORS:
+            digest = raw_hold.sha(data)
+        except raw_hold.STORAGE_ERRORS:
             found.append(rel)
             continue
         entry = ledger.get(rel)
@@ -697,14 +576,14 @@ def mark_processed(
         if data is None:
             return False
         text = data.decode("utf-8")
-    except (*_STORAGE_ERRORS, ValueError):
+    except (*raw_hold.STORAGE_ERRORS, ValueError):
         return False
-    if not _in_scope(rel, _out_of_scope_sources(config), _prefixes(store)):
+    if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
         return False
     meta, _body = parse_frontmatter(text)
     if not _needs_processing(meta, whole_page_types(config)):
         return False
-    entry = {"sha": _sha(data), "state": STATE_PROCESSED}
+    entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 
     def apply(fresh: dict[str, dict[str, str]]) -> None:
         fresh[rel] = entry
@@ -719,52 +598,6 @@ def mark_processed(
 # ---------------------------------------------------------------------------
 # The hold
 # ---------------------------------------------------------------------------
-
-
-def make_raw_hold(
-    root_view: Callable[[], storage.DirView],
-    config: dict[str, Any] | None,
-) -> RawHold:
-    """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
-
-    Given the repository root and the changed paths under ``raw/``, returns those
-    that are in scope and whose current bytes are neither marked screened nor
-    marked processed. Reads only the files git reports as changed.
-
-    *root_view* gives a directory view of the knowledge root. It is called on every
-    commit: the hold is registered with the storage layer while a store is being built,
-    and outlives every store of that root, so it holds none (athenaeum#3919).
-    """
-    excluded = _out_of_scope_sources(config)
-
-    def hold(repo: Path, rel_paths: list[str]) -> list[str]:
-        # *repo* is the place this hold is registered for (the git backend looks a hold
-        # up by directory identity), so it is the view's folder: read it through the view
-        # rather than the path the backend handed in (athenaeum#3919).
-        view = root_view()
-        ledger = _ledger_entries(*_ledger_object_at(view.root, None))
-        prefixes = _prefixes_at(view.root)
-        held: list[str] = []
-        for rel in rel_paths:
-            if not _in_scope(rel, excluded, prefixes):
-                continue
-            here = local.probe(Path(repo) / rel)
-            if here.is_symlink or not here.is_file:
-                continue
-            try:
-                data = view.files.read(rel)
-                if data is None:
-                    raise FileNotFoundError(rel)
-                digest = _sha(data)
-            except _STORAGE_ERRORS:
-                held.append(rel)  # cannot prove it screened
-                continue
-            entry = ledger.get(rel)
-            if entry is None or entry.get("sha") != digest:
-                held.append(rel)
-        return held
-
-    return hold
 
 
 # ---------------------------------------------------------------------------
@@ -785,7 +618,7 @@ def raw_in_git_tree(
 ) -> bool:
     """True when raw intake sits inside a git working tree (any ancestor holds ``.git``)."""
     knowledge_dir = store.directory()
-    return repository_root(Path(knowledge_dir) / RAW_DIRNAME) is not None
+    return repository_root(Path(knowledge_dir) / raw_hold.RAW_DIRNAME) is not None
 
 
 def knowledge_dir_is_git_repo(
@@ -838,9 +671,8 @@ def committed_raw_with_values(
     knowledge_dir = store.directory()
     if not rules_configured(config):
         return []
-    routed_classes_in = importlib.import_module("athenaeum.sensitivity_routing").routed_classes_in
     knowledge_dir = Path(knowledge_dir)
-    excluded = _out_of_scope_sources(config)
+    excluded = raw_hold.out_of_scope_sources(config)
     found: list[tuple[str, list[str]]] = []
     prefixes = _prefixes(store)
     repo = repository(knowledge_dir) if has_repository(knowledge_dir) else None
@@ -852,23 +684,23 @@ def committed_raw_with_values(
             tracked.extend(repo.tracked_paths(prefix))
         except HistoryError:
             continue
-        except PermissionError:  # storage's AccessDenied; importing it would grow an import cycle
+        except PermissionError:  # storage's AccessDenied
             # Fail closed: history that cannot be read is reported, never read as clean.
             found.append((prefix, [REFUSED_CLASS]))
     for rel in sorted(tracked):
-        if not _in_scope(rel, excluded, prefixes):
+        if not raw_hold.in_scope(rel, excluded, prefixes):
             continue
         try:
             raw = repo.read_path_at(rel, "HEAD")
         except HistoryError:
             continue
-        except PermissionError:  # storage's AccessDenied; importing it would grow an import cycle
+        except PermissionError:  # storage's AccessDenied
             found.append((rel, [REFUSED_CLASS]))
             continue
         text = "" if raw is None else raw.decode("utf-8", errors="replace")
         if not text:
             continue
-        classes = routed_classes_in(text, config=config)
+        classes = sensitivity_routing.routed_classes_in(text, config=config)
         if classes:
             found.append((rel, classes))
     return found
@@ -891,13 +723,6 @@ def emit_hold_messages(
         _EMITTED.add(key)
         log.warning("%s", message.text)
     return messages
-
-
-def raw_hold_for(
-    root_view: Callable[[], storage.DirView], config: dict[str, Any] | None
-) -> RawHold | None:
-    """The hold *config* asks for over *root_view* (see :func:`make_raw_hold`), or ``None``."""
-    return make_raw_hold(root_view, config) if hold_active(config) else None
 
 
 def install_raw_hold(

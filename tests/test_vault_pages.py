@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.intake_destination import destination_for_entity, vault_page_exists
 from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
@@ -359,7 +359,7 @@ class TestReadByUid:
             cfg,
             content_reader=content_reader,
         )
-        surface = pii.surface_class_for_page_class("person", cfg)
+        surface = storage.surface_class_for_page_class("person", cfg)
         got = pii.read_entity(
             _store(tmp_path), cfg, "per-0001", surface_class=surface, include_excluded=True,
             reader=content_reader_for(tmp_path, cfg)

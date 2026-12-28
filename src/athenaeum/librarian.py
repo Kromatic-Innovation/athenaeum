@@ -2893,9 +2893,16 @@ def _record_correspondent_contact(
     # parked suspect, nothing derived from the address. The page is unchanged.
     # A routing misconfiguration is not caught here: a refusal from the store
     # propagates, never read as "no rule" (athenaeum#3526).
+    from athenaeum import pii as _pii
+
     try:
         contacts_dest = _storage.field_destination(
-            identity_store, config, uid=entity.uid, field="emails", page_type=entity.type
+            identity_store,
+            config,
+            uid=entity.uid,
+            field="emails",
+            page_type=entity.type,
+            entity_page_type=_pii.entity_page_type,
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)
@@ -9122,7 +9129,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         return
     raw_screening.register_raw_root(_knowledge_store(ctx), _raw_res(ctx))
     raw_screening.install_raw_hold(config, _knowledge_store(ctx))
-    if not raw_screening.rules_configured(config):
+    if not _storage.rules_configured(config):
         return
     raw_screening.emit_hold_messages(config, _knowledge_store(ctx))
     try:

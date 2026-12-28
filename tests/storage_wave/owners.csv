@@ -825,7 +825,7 @@ wl1-wl3-librarian,tests/test_retry.py
 wb25-ops-host,tests/test_retry_registry.py
 wa2-models,tests/test_revoke_merge_rejection_cli.py
 wb05-mcp-memory,tests/test_roundtrip.py
-wb02-pii,tests/test_route_for.py
+wx-shared,tests/test_route_for.py
 wa2-models,tests/test_route_for_snapshot.py
 wx-shared,tests/test_ruff_target_matches_python_floor.py
 wb18-relevance-rules,tests/test_rule_proposals.py
