@@ -2930,7 +2930,7 @@ def _record_stuck_failure(
     entry["failures"] = int(entry.get("failures", 0)) + 1
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
-    entry.pop("machine", None)
+    entry.pop("wrote_pages", None)
     # athenaeum#4375: only an earlier version's entry may be released on load.
     if names_model_access_error(
         error.removeprefix(_BATCH_REQUEST_ERROR), error_detail or ""
@@ -2955,13 +2955,20 @@ def _record_stuck_failure(
     return None
 
 
-def _record_machine_wait(
-    ledger: dict[str, dict[str, Any]], raw: Any, exc: BaseException, *, now: datetime | None
-) -> None:
-    """Make *raw* wait after a machine failure that may be about its own files.
+def _record_machine_failure(
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+    exc: BaseException,
+    *,
+    threshold: int,
+    now: datetime | None,
+) -> dict[str, Any] | None:
+    """Record that the machine refused a write while *raw* compiled.
 
-    Nothing is counted toward the limit. The wait is that of a batch request error: it
-    grows to one day at most, so a page that stays closed is not paid for on every run.
+    Nothing is counted toward the limit; the note waits as after a batch request error,
+    longer each time and one day at most. A try that had already written some of the
+    note's pages does count: the next one merges the note into them again, so it must
+    not go on for ever. Returns what :func:`_record_stuck_failure` does.
     """
     entry = ledger.get(raw.ref)
     earlier = (
@@ -2970,55 +2977,65 @@ def _record_machine_wait(
         else {}
     )
     failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
-    _record_stuck_failure(
+    wrote = bool(getattr(exc, "athenaeum_pages_written", 0))
+    crossed = _record_stuck_failure(
         ledger,
         raw,
         error=type(exc).__name__,
         action=getattr(exc, "athenaeum_failing_action", None),
-        threshold=sys.maxsize,
+        threshold=threshold if wrote else sys.maxsize,
         now=now,
         error_detail=stuck_ledger_mod.error_detail(exc),
     )
-    ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    if wrote:
+        ledger[raw.ref]["wrote_pages"] = True
+    else:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    return crossed
 
 
-def _note_machine_failure(
-    ctx: "RunContext",
-    ledger_wiki: "_storage.Resolved | None",
-    ledger: dict[str, dict[str, Any]],
-    raw: Any,
-    exc: OSError,
-) -> bool:
-    """Record a machine failure at *raw*, and say whether the pass has to stop.
+#: The file :func:`_wiki_refuses_write` writes and removes, and its size: more than a page.
+_WRITE_CHECK_NAME = "_write_check.tmp"
+_WRITE_CHECK_BYTES = 65536
 
-    A disk that is full or read-only stops it. A refused permission or an I/O error may
-    be about one page: the wiki folder is then asked to take the ledger, and when it
-    does the other notes go on. Either way the note is not counted as failing.
+
+def _wiki_refuses_write(ctx: "RunContext") -> OSError | None:
+    """What the machine answers to a write in the main wiki folder; ``None`` if it takes one.
+
+    A refusal that is not the machine's (the store's own) is left to the run to meet.
     """
-    if not stuck_ledger_mod.is_disk_wide_failure(exc):
-        before = dict(ledger.get(raw.ref) or {})
-        _record_machine_wait(ledger, raw, exc, now=ctx.now)
-        try:
-            if ledger_wiki is not None:
-                _write_stuck_ledger(
-                    ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location
-                )
-            return False
-        except OSError as refused:
-            log.warning("librarian: the wiki folder takes no write: %s", refused)
-            if before:
-                ledger[raw.ref] = before
-            else:
-                del ledger[raw.ref]
-    stuck_ledger_mod.record_machine_failure(
-        ledger,
-        raw,
-        error=type(exc).__name__,
-        detail=stuck_ledger_mod.error_detail(exc),
-        at=now_iso(ctx.now),
+    from athenaeum.store_decisions import open_store_scope
+
+    folder = _storage.dir_view(ctx.wiki_root)
+    if not folder.present():
+        return None
+    try:
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            try:
+                folder.files.put(_WRITE_CHECK_NAME, b" " * _WRITE_CHECK_BYTES)
+            finally:
+                folder.files.delete(_WRITE_CHECK_NAME)
+    except OSError as exc:
+        return exc if stuck_ledger_mod.is_machine_failure(exc) else None
+    except (ValueError, _storage_local.LocalRefusal):
+        return None
+    return None
+
+
+def _stop_for_machine(ctx: "RunContext", refused: OSError, left: Sequence[Any]) -> None:
+    """End the pass: the wiki folder takes no write, so no other note could be compiled."""
+    ctx.machine_stop = stuck_ledger_mod.error_detail(refused)
+    ctx.entity_exit_reason = "machine-failure"
+    log.error(
+        "librarian-machine-failure: this machine refuses to write in the wiki folder (%s); "
+        "stopping, %d more file(s) not tried. No file is held for it: the next run tries "
+        "them again",
+        ctx.machine_stop,
+        len(left),
     )
-    ctx.machine_stop = stuck_ledger_mod.error_detail(exc)
-    return True
+    for raw in left:
+        ctx.deferred_refs.append(raw.ref)
+        ctx.note_outcome(raw, "deferred", "machine-failure")
 
 
 @contextlib.contextmanager
@@ -4772,8 +4789,8 @@ class RunContext:
     # is separately greppable from an ordinary call-count budget trip — the
     # two used to be folded into one indistinguishable "budget" label.
     spend_ceiling_tripped: bool = False
-    #: Why the machine takes no write (disk full, read-only, folder closed), or ``None``.
-    #: The entity loop stopped there and no later phase starts.
+    #: Why the wiki folder takes no write (disk full, read-only, folder closed), or
+    #: ``None``. The run stopped there and no later phase starts.
     machine_stop: str | None = None
     # Issue athenaeum#1135: the entity phase's own exit-reason token, mirroring the
     # ``reason=`` field it writes into ``ctx.run_profile`` (see
@@ -10907,24 +10924,21 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # outside the tier-3 action loop.
                             if ctx.dry_run:
                                 pass
-                            elif isinstance(exc, OSError) and (
-                                stuck_ledger_mod.is_machine_failure(exc)
-                            ):
-                                if _note_machine_failure(
-                                    ctx, ledger_wiki, stuck_ledger, raw, exc
-                                ):
-                                    _left = ctx.raw_files[i + 1 :]
-                                    log.error(
-                                        "librarian-machine-failure: this machine refuses "
-                                        "the write (%s); stopping, %d more file(s) not "
-                                        "tried. No file is held for it: the next run "
-                                        "tries them again",
-                                        ctx.machine_stop,
-                                        len(_left),
-                                    )
-                                    for _d in _left:
-                                        ctx.deferred_refs.append(_d.ref)
-                                        ctx.note_outcome(_d, "deferred", "machine-failure")
+                            elif stuck_ledger_mod.is_machine_failure(exc):
+                                _crossed = _record_machine_failure(
+                                    stuck_ledger,
+                                    raw,
+                                    exc,
+                                    threshold=stuck_threshold,
+                                    now=ctx.now,
+                                )
+                                if _crossed is not None:
+                                    _surface_newly_stuck(ctx, raw, _crossed)
+                                # One page, or another disk, may be all that is closed:
+                                # stop only when the wiki folder takes no write either.
+                                _refused = _wiki_refuses_write(ctx)
+                                if _refused is not None:
+                                    _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
                                     break
                             elif (
                                 is_model_access_error(exc)
@@ -13593,6 +13607,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         )
         return 1
 
+    if ctx.machine_stop is not None:  # stopped before any file was tried
+        return 1
+
     # athenaeum#4190: a cut name check left files for a later run, with progress.
     if ctx.name_fill_progress is not None:
         log.warning(
@@ -14405,6 +14422,14 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
+    # Before anything is paid for, and before a batch's paid answers are taken in: a
+    # folder that takes no write would lose both.
+    if not dry_run:
+        _refused = _wiki_refuses_write(ctx)
+        if _refused is not None:
+            _stop_for_machine(ctx, _refused, ())
+            return _timed_phase(ctx, "finalize", _run_finalize_phase)
+
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)

@@ -598,7 +598,7 @@ wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_locked_installs_ci_wiring.py
 wx-shared,tests/test_logconf.py
-wb26-ops-health,tests/test_machine_failures_hold_no_note.py
+wl1-wl3-librarian,tests/test_machine_failures_hold_no_note.py
 wb19-sync-federation,tests/test_mcp_caller_authz_e2e.py
 wb05-mcp-memory,tests/test_mcp_gate_store_3919.py
 wa1-config,tests/test_mcp_handshake_latency.py

@@ -1586,24 +1586,26 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
     )
 
 
-def check_held_notes(store: StorageFacade, config: dict) -> CheckResult:
-    """WARN about notes that failed too often to be tried again, and about notes the
-    machine (a full, read-only or closed disk) kept from compiling at the last try."""
+def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
+    """WARN about notes that failed too often to be tried again, and about a machine that
+    refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
     from athenaeum.intake import discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
-    from athenaeum.librarian import librarian_stuck_file_threshold
+    from athenaeum.librarian import _WRITE_CHECK_BYTES, librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
 
+    parts, fixes = [], []
+    # First: a folder that takes no write takes no list of failed notes either.
+    closed = local.folder_refuses_write(wiki_folder, _WRITE_CHECK_BYTES)
+    if closed is not None:
+        parts.append(f"the wiki folder takes no write now ({closed}), so no note is compiled")
     ledger = load_stuck_ledger(store)
-    if not ledger:
-        return CheckResult("held_notes", "ok", "no note is held")
-    raws = discover_raw_files(store, config, reader=store.content_reader())
+    raws = discover_raw_files(store, config, reader=store.content_reader()) if ledger else []
     reasons = held_raw_refs(
         store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
     )
     held = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
     refused = machine_failures(ledger, raws)
-    parts, fixes = [], []
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
         listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
@@ -1616,12 +1618,14 @@ def check_held_notes(store: StorageFacade, config: dict) -> CheckResult:
             "have it tried again"
         )
     if refused:
+        last = refused[0]
         parts.append(
             f"{len(refused)} note(s) not compiled because this machine refused the write "
-            f"at {refused[0]['at']} ({refused[0]['detail'] or refused[0]['error']}); "
-            "they are tried again by themselves"
+            f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
+            "tried again by themselves"
         )
-        fixes.append("free disk space, or make the knowledge folder writable")
+    if closed is not None or refused:
+        fixes.append("free disk space, or make the folder writable")
     if not parts:
         return CheckResult("held_notes", "ok", "no note is held")
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
@@ -3285,7 +3289,7 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
-        _refusable("held_notes", lambda: check_held_notes(store, config)),
+        _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
         check_batch_request_errors(store, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),

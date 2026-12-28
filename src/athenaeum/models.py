@@ -3567,6 +3567,8 @@ class ProcessingResult:
     #: block (:data:`athenaeum.tiers.OVERSIZE_ESCALATION_CONFLICT_TYPES`) —
     #: they are simply no longer produced or counted.
     oversize_log_demoted: int = 0
+    #: Pages the Tier-3 write phase has written so far, also when it then failed.
+    pages_written: int = 0
     #: Count of NEW entity writes this file's Tier-3 create phase produced
     #: whose ``type`` was outside declared ∪ ``KNOWN_TYPES`` and was
     #: therefore REFUSED by the write-boundary guard (issue athenaeum#1196,

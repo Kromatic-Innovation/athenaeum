@@ -1985,6 +1985,26 @@ class Ledger:
         return True
 
 
+def folder_refuses_write(folder: Path, room: int) -> str | None:
+    """Why *folder* would take no file of *room* bytes, or ``None``; nothing is written.
+
+    It cannot see a quota or an I/O error: only a write meets those.
+    """
+    try:
+        disk = os.statvfs(folder)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    if disk.f_flag & os.ST_RDONLY:
+        return os.strerror(errno.EROFS)
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return os.strerror(errno.EACCES)
+    if disk.f_bavail * disk.f_frsize < room:
+        return os.strerror(errno.ENOSPC)
+    return None
+
+
 def _could_append(k: Kind, path: Path) -> bool:
     """Whether an append to *path* would open it, creating and changing nothing.
 

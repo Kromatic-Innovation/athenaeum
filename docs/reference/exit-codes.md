@@ -331,18 +331,20 @@ API, a lost connection and an empty credit balance also count as failures.
 
 A disk that takes no write is no fault of the file either, and counts no failure:
 
-- **Full, over quota or read-only:** the run stops at the first file, logs
-  `librarian-machine-failure` with the reason, starts no later phase and exits
-  `1`. The next run after there is space again compiles the files at once.
-- **No permission, or an I/O error:** this may be about one page. The file waits,
-  one hour at first and one day at most, and is never set aside for good; the
-  other files go on. If the wiki folder itself takes no write, the run stops as
-  above.
+- **The wiki folder takes no write** (full, over quota, read-only or closed): the
+  run tests this before it asks any model. It then logs
+  `librarian-machine-failure` with the reason, compiles nothing and exits `1`.
+  The same happens when the folder stops taking writes during a run. The next run
+  after it is fixed compiles the files.
+- **Only one page, or another disk that some pages are on, takes no write:** the
+  file waits, one hour at first and one day at most; the other files go on. It is
+  not set aside for good, unless some of its pages were already written: each
+  further try merges it into those pages again, so it keeps the limit of three.
 
-Until the disk is fixed, each run may pay for the model calls of the one file it
-tries. `athenaeum doctor` shows the reason, and every file that was set aside
-after too many failures, under `held_notes`. Files that an earlier version set
-aside for a full or closed disk are released by the next run.
+`athenaeum doctor` shows under `held_notes` when the wiki folder takes no write,
+which files the machine kept from compiling, and which were set aside after too
+many failures. Files that an earlier version set aside for a full or closed disk
+are released by the next run.
 
 A run that finds only files on hold exits `0` and says how many there are and
 when they are tried again: `Nothing compiled: 2 raw file(s) found, all on hold.

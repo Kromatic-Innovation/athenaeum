@@ -12,17 +12,17 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import compile_file, librarian
 from athenaeum.doctor import check_held_notes
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_waiting import held_raw_refs
 from athenaeum.librarian import _stuck_backoff_window_open, run
 from athenaeum.reasoning_triggers import evaluate_triggers
-from athenaeum.status import status
 from athenaeum.storage import AccessDenied, content_reader_for
 from athenaeum.stuck_ledger import (
     is_machine_failure,
@@ -36,8 +36,7 @@ from tests.test_batch_mode import (
 from tests.test_librarian_deadline import _seed_knowledge_root
 
 T0 = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
-DISK_WIDE = [errno.ENOSPC, errno.EDQUOT, errno.EROFS]
-MAYBE_ONE_FILE = [errno.EACCES, errno.EPERM, errno.EIO]
+MACHINE = [errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM, errno.EIO]
 
 
 def _oserror(code: int) -> OSError:
@@ -95,100 +94,83 @@ def _notes(root: Path) -> list[Path]:
     return sorted((root / "raw").rglob("*.md"))
 
 
-# -- a failure of the whole disk -----------------------------------------------------
+# -- the wiki folder takes no write ----------------------------------------------------
 
 
-@pytest.mark.parametrize("code", DISK_WIDE, ids=errno.errorcode.get)
-def test_a_full_disk_holds_no_note_and_stops_the_pass(
-    code: int, root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    fake = _FakeCompile(monkeypatch, _oserror(code))
-    for attempt in range(1, 5):  # past the limit of three failures
-        caplog.clear()
-        with caplog.at_level(logging.INFO):
-            exit_code, stats = _run(root, minutes=attempt)
-        assert exit_code == 1
-        assert len(fake.seen) == attempt, "the other notes are not tried in turn"
-        assert stats["backoff_skipped_files"] == stats["stuck_files"] == []
-        assert os.strerror(code) in caplog.text and "librarian-machine-failure" in caplog.text
-        assert "reason=machine-failure" in caplog.text
-    assert {(e["failures"], e["escalated"]) for e in _ledger(root).values()} == {(0, False)}
-    failure = status(_store_over(root))["last_compile_failure"]
-    assert failure is not None and os.strerror(code) in failure["detail"]
-
-    fake.error = None
-    exit_code, _stats = _run(root, minutes=7)
-    assert exit_code == 0
-    assert _notes(root) == []
-    assert _ledger(root) == {}
-
-
-def test_a_full_disk_at_the_last_note_is_not_a_completed_pass(
-    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    fake = _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
-    fake.only = _notes(root)[-1].name
-    with caplog.at_level(logging.INFO):
-        exit_code, _stats = _run(root)
-    assert (exit_code, len(fake.seen), len(_notes(root))) == (1, 3, 1)
-    assert "reason=machine-failure" in caplog.text
-
-
-def test_a_full_disk_leaves_an_earlier_count_alone(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake = _FakeCompile(monkeypatch, ValueError("bad note"))
-    _run(root)
-    fake.error = _oserror(errno.ENOSPC)
-    _run(root, minutes=61)
-    assert {(e["failures"], e["last_error"]) for e in _ledger(root).values()} == {(1, "ValueError")}
-
-
-def test_no_later_phase_starts_on_a_full_disk(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    started: list[str] = []
-    monkeypatch.setattr(librarian, "_run_auto_memory_phase", lambda ctx: started.append("am"))
-    monkeypatch.setattr(librarian, "_run_wiki_scans", lambda ctx: started.append("scans"))
-    fake = _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
-    _run(root)
-    assert started == []
-    fake.error = None
-    _run(root, minutes=1)
-    assert started == ["am", "scans"]
-
-
-def test_the_run_ends_cleanly_when_its_own_records_cannot_be_written_either(
-    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """On a really full disk the lists of held and deferred notes cannot be written."""
-    fake = _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
+def _close_wiki(patch: pytest.MonkeyPatch, root: Path, code: int = errno.ENOSPC) -> None:
+    """Every file put into the wiki folder fails, the run's own lists included."""
     wiki = str(root / "wiki")
 
-    def full(real: Any) -> Any:
+    def closed(real: Any) -> Any:
         def wrapped(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
-            if os.path.basename(str(dst)).startswith("_") or str(dst).startswith(wiki):
-                raise _oserror(errno.ENOSPC)
+            if str(dst).startswith(("_", wiki)):
+                raise _oserror(code)
             return real(src, dst, *args, **kwargs)
 
         return wrapped
 
+    patch.setattr(os, "replace", closed(os.replace))
+    patch.setattr(os, "link", closed(os.link))
+
+
+@pytest.mark.parametrize("code", MACHINE, ids=errno.errorcode.get)
+def test_a_closed_wiki_folder_ends_the_run_before_anything_is_paid_for(
+    code: int, root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = _FakeCompile(monkeypatch, None)
+    started: list[str] = []
+    for phase in ("_run_auto_memory_phase", "_run_pending_batch_collect_phase"):
+        monkeypatch.setattr(librarian, phase, lambda ctx, name=phase: started.append(name))
     with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", full(os.replace))
-        patch.setattr(os, "link", full(os.link))
+        _close_wiki(patch, root, code)
         with caplog.at_level(logging.INFO):
             exit_code, _stats = _run(root)
-    assert exit_code == 1
+    assert (exit_code, fake.seen, started) == (1, [], [])
+    assert "librarian-machine-failure" in caplog.text and os.strerror(code) in caplog.text
+    assert _run(root, minutes=1)[0] == 0, "the next run compiles at once"
+    assert _notes(root) == []
+    assert not list((root / "wiki").glob("_write_check*"))
+
+
+def test_a_disk_that_fills_during_a_pass_stops_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = _FakeCompile(monkeypatch, None)
+    later: list[str] = []
+    monkeypatch.setattr(librarian, "_run_auto_memory_phase", lambda ctx: later.append("am"))
+    with monkeypatch.context() as patch:
+
+        def fill(raw: Any, *args: Any, **kwargs: Any) -> Any:
+            fake.seen.append(raw.ref)
+            _close_wiki(patch, root)
+            raise _oserror(errno.ENOSPC)
+
+        patch.setattr(librarian, "process_one", fill)
+        with caplog.at_level(logging.INFO):
+            exit_code, _stats = _run(root)
+    assert (exit_code, len(fake.seen), later) == (1, 1, [])
+    assert "2 deferred" in caplog.text and "reason=machine-failure" in caplog.text
     assert "could not be written" in caplog.text
     assert len(_notes(root)) == 3
 
-    fake.error = None
-    assert _run(root, minutes=1)[0] == 0
-    assert _notes(root) == []
+
+def test_a_list_that_cannot_be_written_is_still_an_error_when_nothing_stopped_the_pass(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeCompile(monkeypatch, None)
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise _oserror(errno.EIO)
+
+    monkeypatch.setattr(librarian, "_write_stuck_ledger", refuse)
+    with pytest.raises(OSError, match="Input/output"):
+        _run(root)
 
 
-# -- a failure that may be about one file ----------------------------------------------
+# -- one page, or another disk, takes no write -------------------------------------------
 
 
-@pytest.mark.parametrize("code", MAYBE_ONE_FILE, ids=errno.errorcode.get)
+@pytest.mark.parametrize("code", MACHINE, ids=errno.errorcode.get)
 def test_one_closed_page_waits_and_keeps_no_other_note_back(
     code: int, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,27 +181,60 @@ def test_one_closed_page_waits_and_keeps_no_other_note_back(
     assert exit_code == 1
     assert _notes(root) == [first], "the notes behind it compile in the same pass"
 
-    _run(root, minutes=30)
-    assert len(fake.seen) == 3, "it waits before the next try"
-    for day in range(1, 6):  # past the limit: never held for good
-        _run(root, minutes=day * 24 * 60 + 60)
-        assert len(fake.seen) == 3 + day, "it is tried again at least once a day"
-    assert {(e["failures"], e["escalated"]) for e in _ledger(root).values()} == {(0, False)}
-
     fake.error = None
-    _run(root, minutes=8 * 24 * 60)
-    assert _notes(root) == []
+    _run(root, minutes=59)
+    assert len(fake.seen) == 3, "it waits before the next try"
+    _run(root, minutes=61)
+    assert _notes(root) == [] and _ledger(root) == {}
 
 
-def test_a_closed_wiki_folder_stops_the_pass(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = _FakeCompile(monkeypatch, _oserror(errno.EACCES))
+def test_the_wait_grows_to_one_day_and_counts_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = discover_raw_files(_store_over(root), {}, reader=content_reader_for(root, {}))[0]
+    ledger: dict[str, dict[str, Any]] = {}
+    librarian._record_stuck_failure(
+        ledger, raw, error="ValueError", action=None, threshold=3, now=T0
+    )
+    hours = []
+    for _ in range(8):
+        crossed = librarian._record_machine_failure(
+            ledger, raw, _oserror(errno.ENOSPC), threshold=3, now=T0
+        )
+        assert crossed is None
+        ends = librarian._stuck_backoff_ends(ledger[raw.ref], base_seconds=3600, now=T0)
+        assert ends is not None
+        hours.append((ends - T0).total_seconds() / 3600)
+    assert hours == [1, 2, 4, 8, 16, 24, 24, 24]
+    assert ledger[raw.ref]["failures"] == 1, "the earlier count stays as it was"
 
-    def refuse(*args: Any, **kwargs: Any) -> None:
+
+def test_a_note_that_wrote_some_of_its_pages_keeps_the_limit(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each retry merges the note into the pages already written once more."""
+    error = _oserror(errno.EACCES)
+    error.athenaeum_pages_written = 1  # type: ignore[attr-defined]
+    fake = _FakeCompile(monkeypatch, error)
+    fake.only = _notes(root)[0].name
+    for day in range(6):
+        _code, stats = _run(root, minutes=day * 25 * 60)
+    assert sum(fake.only in ref for ref in fake.seen) == 3
+    assert len(stats["stuck_files"]) == 1
+    assert "1 note(s) held" in _held_notes(root).detail
+
+
+def test_a_failed_page_write_says_how_many_pages_were_written() -> None:
+    result = SimpleNamespace(pages_written=0)
+
+    @compile_file._tell_pages_written
+    def apply(result: Any) -> None:
+        result.pages_written += 2
         raise _oserror(errno.EACCES)
 
-    monkeypatch.setattr(librarian, "_write_stuck_ledger", refuse)
-    exit_code, _stats = _run(root)
-    assert (exit_code, len(fake.seen)) == (1, 1)
+    with pytest.raises(OSError) as caught:
+        apply(result)
+    assert caught.value.athenaeum_pages_written == 2  # type: ignore[attr-defined]
 
 
 # -- the limit stays for a note that cannot be compiled --------------------------------
@@ -259,7 +274,7 @@ def _old_entries(root: Path, monkeypatch: pytest.MonkeyPatch, error: str, detail
     return fake
 
 
-@pytest.mark.parametrize("code", DISK_WIDE + MAYBE_ONE_FILE, ids=errno.errorcode.get)
+@pytest.mark.parametrize("code", MACHINE, ids=errno.errorcode.get)
 def test_notes_an_earlier_version_held_for_the_machine_come_back(
     code: int, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -292,24 +307,56 @@ def test_other_holds_of_an_earlier_version_are_kept(
 # -- doctor --------------------------------------------------------------------------------
 
 
+def _held_notes(root: Path) -> Any:
+    return check_held_notes(_store_over(root), {}, root / "wiki")
+
+
 def test_doctor_reports_held_notes(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _store_over(root)
-    assert check_held_notes(store, {}).status == "ok"
+    assert _held_notes(root).status == "ok"
     monkeypatch.setenv("ATHENAEUM_STUCK_FILE_THRESHOLD", "1")
     fake = _FakeCompile(monkeypatch, ValueError("bad note"))
     fake.only = _notes(root)[0].name
     _run(root)
-    check = check_held_notes(store, {})
+    check = _held_notes(root)
     assert check.status == "warn"
     assert check.detail.startswith("1 note(s) held") and "ValueError" in check.detail
 
 
 def test_doctor_says_what_the_machine_refused(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
+    fake = _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
+    fake.only = _notes(root)[0].name
     _run(root)
-    check = check_held_notes(_store_over(root), {})
+    check = _held_notes(root)
     assert check.status == "warn"
     assert "No space left on device" in check.detail and "held" not in check.detail
+    _notes(root)[0].unlink()
+    assert _held_notes(root).status == "ok", "a note that is gone is not reported"
+
+
+@pytest.mark.parametrize(
+    ("flag", "free", "access", "said"),
+    [
+        (0, 1000, True, None),
+        (0, 1, True, "No space left on device"),
+        (os.ST_RDONLY, 1000, True, "Read-only file system"),
+        (0, 1000, False, "Permission denied"),
+    ],
+)
+def test_doctor_warns_when_the_wiki_folder_takes_no_write_now(
+    flag: int,
+    free: int,
+    access: bool,
+    said: str | None,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There is no list of failed notes then: it could not be written."""
+    disk = SimpleNamespace(f_flag=flag, f_bavail=free, f_frsize=4096)
+    monkeypatch.setattr(os, "statvfs", lambda path: disk)
+    monkeypatch.setattr(os, "access", lambda path, mode, **kwargs: access)
+    check = _held_notes(root)
+    assert check.status == ("ok" if said is None else "warn")
+    assert said is None or said in check.detail
 
 
 # -- a stored time ahead of the clock --------------------------------------------------------
