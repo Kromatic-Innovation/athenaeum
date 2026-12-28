@@ -851,6 +851,10 @@ DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD = 0.55
 #: Longest all-lowercase single token a create escalates instead of minting.
 #: Inclusive of 7 so ``develop``, the longest named example, escalates.
 DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS = 7
+#: How much of a note the classifier reads: the default, which is also the least.
+DEFAULT_CLASSIFY_NOTE_CHARS = 4000
+#: The most ``librarian.classify_note_chars`` may ask for (athenaeum#4308).
+MAX_CLASSIFY_NOTE_CHARS = 20_000
 
 
 def resolve_auto_recall(config: dict[str, Any] | None) -> bool:
@@ -996,6 +1000,30 @@ def _resolve_access_ledger_number(
     value = block.get(key, default) if isinstance(block, dict) else default
     valid = isinstance(value, (int, float)) and not isinstance(value, bool)
     return value if valid and (value == 0 or value >= floor) else default
+
+
+def resolve_classify_note_chars(config: dict[str, Any] | None = None) -> int:
+    """Resolve ``librarian.classify_note_chars`` -- how much of a note the classifier reads.
+
+    At the default a thing that is not a person, has no page yet and is first
+    named after character 4,000 is not seen (athenaeum#4308). A higher number
+    reads further in the same request, and what a long note holds past it goes
+    into the note's question. 12,000 adds about 2,000 input tokens to the
+    request of a note that long; a note of up to 4,000 characters costs and gives the same
+    at any setting. A number under 4,000 counts as 4,000 and one over 20,000
+    as 20,000; a value that is not a whole number counts as the default. Change
+    it when no classify batch is waiting to be collected: the answer is taken to
+    cover what the setting says at that time.
+
+    Precedence: yaml ``librarian.classify_note_chars`` > code default (``4000``).
+    """
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("classify_note_chars")
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return min(max(raw, DEFAULT_CLASSIFY_NOTE_CHARS), MAX_CLASSIFY_NOTE_CHARS)
+    return DEFAULT_CLASSIFY_NOTE_CHARS
 
 
 def resolve_access_declared(config: dict[str, Any] | None = None) -> bool:

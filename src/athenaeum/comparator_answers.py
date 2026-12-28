@@ -868,6 +868,7 @@ def _apply(
         store=store,
         location=location,
         now=None,
+        by_person=not (pq.answered_by_agent or pq.answerer_unknown),
     )
     if failure is not None and not unrecorded:
         return "held", f"supersession of {loser.page_id} failed: {failure}"

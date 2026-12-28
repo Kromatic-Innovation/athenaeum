@@ -61,6 +61,7 @@ from athenaeum.triage import (
     TriageOutcome,
     TriageReport,
     TriageResolution,
+    _verdict_text_for_submission,
     coordinate_request_researcher,
     run_triage,
     submit_answer,
@@ -995,16 +996,20 @@ class TestEngineNamedPages:
             assert apply_decision_answers(kstore, lock=lock).applied == 1
 
 
-class _Fixed:
-    """A researcher that answers every offered item with one verdict."""
+def _submitted(store: Any, item: dict[str, Any], verdict: str) -> Any:
+    """Submit *verdict* the way :func:`run_triage` words and submits a resolution.
 
-    def __init__(self, verdict: str) -> None:
-        self.verdict = verdict
-
-    def __call__(
-        self, item: dict[str, Any], store: Any, *, config: dict[str, Any] | None = None
-    ) -> TriageResolution:
-        return TriageResolution(verdict=self.verdict, ref="fixed")
+    The run itself submits none for these items: a researcher other than the built-in one
+    has to pass the check of athenaeum#4361, which no such answer does.
+    """
+    given = TriageResolution(verdict=verdict, ref="fixed")
+    return submit_answer(
+        store,
+        decision_id=item["id"],
+        decision_type=item["type"],
+        answer={"verdict": _verdict_text_for_submission(item, given, "agent:fixed")},
+        shown_fingerprint=item["fingerprint"],
+    )
 
 
 class TestClosedAnswersCarryNoStamp:
@@ -1020,12 +1025,9 @@ class TestClosedAnswersCarryNoStamp:
             source="wiki/acme.md",
         )
 
-        report = run_triage(
-            kstore, researcher=_Fixed("private"), config=_SAMPLE_NONE_TRIAGE_CONFIG
-        )
+        [item] = list_pending_decisions(kstore)
+        answer_path = _submitted(kstore, item, "private").path
 
-        answer_path = report.outcomes[0].answer_path
-        assert answer_path is not None
         assert "decided_by" not in answer_path.read_text(encoding="utf-8")
         applied = apply_decision_answers(kstore)
         assert (applied.applied, applied.skipped) == (1, 0)
@@ -1048,11 +1050,8 @@ class TestClosedAnswersCarryNoStamp:
             encoding="utf-8",
         )
 
-        report = run_triage(
-            kstore, researcher=_Fixed("page0001"), config=_SAMPLE_NONE_TRIAGE_CONFIG
-        )
-
-        assert report.outcomes[0].action == ACTION_ABSORBED
+        [item] = list_pending_decisions(kstore)
+        assert _submitted(kstore, item, "page0001").ok
         applied = apply_decision_answers(kstore)
         assert (applied.applied, applied.skipped) == (1, 0)
 
@@ -1061,12 +1060,9 @@ class TestClosedAnswersCarryNoStamp:
     ) -> None:
         _write_plain_question(knowledge_root / "wiki")
 
-        report = run_triage(
-            kstore, researcher=_Fixed("Acme it is."), config=_SAMPLE_NONE_TRIAGE_CONFIG
-        )
+        [item] = list_pending_decisions(kstore)
+        answer_path = _submitted(kstore, item, "Acme it is.").path
 
-        answer_path = report.outcomes[0].answer_path
-        assert answer_path is not None
         assert "(decided_by: agent:fixed)" in answer_path.read_text(encoding="utf-8")
 
 
