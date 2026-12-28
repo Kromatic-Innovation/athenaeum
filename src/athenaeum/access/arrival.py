@@ -90,6 +90,7 @@ _LOGGER = logging.getLogger(__name__)
 __all__ = [
     "RAW_RETENTION_KEEP",
     "RECORD_DOMAIN",
+    "ArrivalCheck",
     "ArrivalError",
     "ArrivalResult",
     "Verdict",

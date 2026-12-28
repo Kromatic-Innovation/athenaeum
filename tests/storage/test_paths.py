@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -818,6 +819,30 @@ def test_names_within_finds_each_root_by_identity_whatever_the_spelling(tmp_path
     ]
     if (tmp_path / "K").exists():  # a case-folding volume: an alias is the same root
         assert paths.names_within(tmp_path / "K" / "WIKI" / "x.md", [root / "wiki"]) == [["x.md"]]
+
+
+def test_names_within_looks_at_a_repeated_root_once_and_answers_for_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One live store is often named three times, and this runs on every page read."""
+    root = tmp_path / "k"
+    (root / "wiki").mkdir(parents=True)
+    walked: list[object] = []
+    real = paths._names_down
+
+    def counted(*args: Any) -> list[str]:
+        walked.append(args[-1])
+        return real(*args)
+
+    monkeypatch.setattr(paths, "_names_down", counted)
+    roots = [root, tmp_path / "other", str(root), root / "wiki", root, tmp_path / "other"]
+    found = paths.names_within(root / "wiki" / "a.md", roots)
+    assert found == [["wiki", "a.md"], None, ["wiki", "a.md"], ["a.md"], ["wiki", "a.md"], None]
+    assert len(walked) == 2
+    # Each answer is its own list, and nothing is remembered for the next call.
+    assert found[0] is not None and found[0] is not found[2]
+    (root / "wiki").rename(tmp_path / "other")
+    assert paths.names_within(tmp_path / "other" / "a.md", roots)[:2] == [None, ["a.md"]]
 
 
 def test_names_within_a_root_that_does_not_exist_yet(tmp_path: Path) -> None:

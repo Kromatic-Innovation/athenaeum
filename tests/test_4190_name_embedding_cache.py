@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import embedding, librarian, storage, stuck_ledger
+from athenaeum import embedding, librarian, name_embeddings, storage, stuck_ledger
 from athenaeum.corrections import run_correction_phase
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
@@ -709,6 +709,17 @@ def _cold_tick_setup(
     return root, slow, raws
 
 
+def _ten_batches(monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many pages fill ten batches, with batches of 8 names in place of 64.
+
+    The clock charges per batch, so 75 pages here cost a run the same 1000 s as 600 at
+    the real batch size. For the tests that compile many times over them: every run also
+    reads every page several times.
+    """
+    monkeypatch.setattr(name_embeddings, "_BATCH", 8)
+    return 75
+
+
 def _decide_only(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Stop each file once its name is decided, recording the decision."""
     decided: list[str] = []
@@ -794,8 +805,8 @@ def test_filling_names_is_not_charged_to_the_file(
 def test_a_cut_fill_does_not_pay_for_classifying_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
-    root, _slow, _raws = _cold_tick_setup(
-        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    root, slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=_ten_batches(monkeypatch), file_limit=100_000.0
     )
     calls = _counted_classify(monkeypatch)
     decided = _decide_only(monkeypatch)
@@ -803,9 +814,10 @@ def test_a_cut_fill_does_not_pay_for_classifying_again(
     while not decided and ticks < 8:
         _compile(root, max_runtime=400)
         ticks += 1
-    assert decided == ["Match uid00599"]
+    assert decided == ["Match uid00074"]
     assert ticks > 1
     assert calls[0] == 1
+    assert slow.batches >= 10
 
 
 def test_a_file_that_never_classifies_waits_for_no_names(
@@ -1140,7 +1152,7 @@ def test_a_cache_that_passes_the_test_write_and_then_fails_stops_being_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, backoff: str | None, paid: int
 ) -> None:
     root, _slow, _raws = _cold_tick_setup(
-        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+        tmp_path, monkeypatch, clock, pages=_ten_batches(monkeypatch), file_limit=100_000.0
     )
     if backoff is not None:
         monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", backoff)
