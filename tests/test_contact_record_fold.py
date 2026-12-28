@@ -844,11 +844,8 @@ class TestMergePathsCallTheHook:
     def _approve_fold(
         self, tmp_path: Path, target_name: str = "casey-lee.md", src_name: str = "casey-lee-2.md"
     ) -> dict:
-        from athenaeum.pending_merges import (
-            parse_pending_merges,
-            resolve_merge,
-            write_pending_merge,
-        )
+        from athenaeum.merge_resolution import resolve_merge
+        from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
         from tests.conftest import init_git_repo
 
         wiki = tmp_path / "wiki"

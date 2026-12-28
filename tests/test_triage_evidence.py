@@ -26,7 +26,8 @@ from athenaeum import entity_rename, storage, triage_evidence
 from athenaeum.answers import raise_pending_question
 from athenaeum.comparator import CompareOutcome, page_from_text
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.merge_resolution import resolve_merge
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.request_context import RequestContext
 from athenaeum.tiers import gate_create_name_classifications, tier4_escalate
 from athenaeum.triage import run_triage

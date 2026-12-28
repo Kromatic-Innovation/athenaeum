@@ -16,13 +16,9 @@ from athenaeum import storage
 from athenaeum._cmd_store_link_lint import EXIT_VIOLATIONS_FOUND, cmd_store_link_lint
 from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
+from athenaeum.merge_resolution import CROSS_STORE_MERGE_ERROR_CODE, resolve_merge
 from athenaeum.models import EntityIndex, ProcessingResult, RawFile
-from athenaeum.pending_merges import (
-    CROSS_STORE_MERGE_ERROR_CODE,
-    parse_pending_merges,
-    resolve_merge,
-    write_pending_merge,
-)
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,

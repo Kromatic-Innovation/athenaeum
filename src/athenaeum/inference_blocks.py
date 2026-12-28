@@ -47,10 +47,10 @@ import re
 from dataclasses import dataclass, field
 
 # Same wikilink grammar as ``resolutions._WIKILINK_RE`` / the base pattern
-# ``pending_merges._WIKILINK_REWRITE_RE`` wraps (Obsidian-style ``[[slug]]``
+# ``merge_resolution._WIKILINK_REWRITE_RE`` wraps (Obsidian-style ``[[slug]]``
 # / ``[[slug|alias]]``). Kept as a separate, local pattern object rather
 # than importing a private name from another module — matches
-# ``pending_merges.py``'s own stated rationale for not sharing the compiled
+# ``merge_resolution.py``'s own stated rationale for not sharing the compiled
 # regex object across modules.
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 

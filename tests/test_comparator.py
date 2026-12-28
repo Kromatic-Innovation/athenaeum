@@ -704,7 +704,7 @@ class TestAC9CoordinateWideningNeverNarrows:
     def test_widened_bound_never_tighter_than_either_input(self) -> None:
         a_from, a_until = date(2026, 1, 1), date(2026, 7, 1)
         b_from, b_until = date(2026, 4, 1), date(2026, 10, 1)
-        widened = comparator_mod._widen_dimension(
+        widened = comparator_mod.widen_dimension(
             VALID_TIME,
             {"valid_from": "2026-01-01", "valid_until": "2026-06-30"},
             {"valid_from": "2026-04-01", "valid_until": "2026-09-30"},

@@ -77,7 +77,7 @@ back FROM (sync-then-read, on every call) rather than re-deriving
 independently — this is the first time this module has written anything to
 disk, and the store is the thing actually consumed, not an unread mirror.
 Mutation of an individual item's disposition still belongs to the owning
-module (:func:`athenaeum.pending_merges.resolve_merge`,
+module (:func:`athenaeum.merge_resolution.resolve_merge`,
 :func:`athenaeum.answers.resolve_by_id`,
 :func:`athenaeum.calibration.record_audit_review`) unchanged — migrating/
 re-syncing the store never calls any of them, by construction (see
@@ -2075,7 +2075,7 @@ def _merge_disposition(pm: PendingMerge) -> str:
     """The migration-stable disposition of one legacy merge proposal.
 
     A straight read of ``pm.resolved``/``pm.decision`` — the same two
-    fields :func:`athenaeum.pending_merges.resolve_merge` writes and
+    fields :func:`athenaeum.merge_resolution.resolve_merge` writes and
     ``_cmd_merges.py`` renders. Never invents a value: an unresolved record
     is ``"pending"``; a resolved record whose ``decision`` is neither
     ``"approve"`` nor ``"reject"`` (should not happen, but never silently
@@ -2160,7 +2160,7 @@ def migrate_legacy_queues(
     waiting for the next kind to hit the same trap.
 
     Read-only with respect to every LEGACY store: nothing here ever calls
-    :func:`athenaeum.pending_merges.resolve_merge`,
+    :func:`athenaeum.merge_resolution.resolve_merge`,
     :func:`athenaeum.answers.resolve_by_id`,
     :func:`athenaeum.calibration.record_audit_review`, or any other
     disposition mutator. It only *reads* ``_pending_merges.md`` /

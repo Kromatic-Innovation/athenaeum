@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import unicodedata
@@ -416,6 +417,9 @@ def test_remove_empty_dirs_under_never_follows_a_symlink_among_created_component
 
 
 def _open_fds() -> int:
+    # Collect first: files an earlier test left in a reference cycle would otherwise
+    # close between two counts and change the number.
+    gc.collect()
     return len(os.listdir("/dev/fd"))
 
 
