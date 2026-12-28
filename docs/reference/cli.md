@@ -186,7 +186,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure.
 - [`athenaeum triage labels`](#athenaeum-triage-labels) (command) — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - [`athenaeum triage measure`](#athenaeum-triage-measure) (command) — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
-- [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
+- [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader matched your own answers, per kind of item.
 - [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 - [`athenaeum uid-collision-lint`](#athenaeum-uid-collision-lint) (command) — Read-only: list every uid carried by more than one page inside a single surface (tombstones count). The same uid on two different surfaces is not reported. Exits 2 when any collision is found.
 - [`athenaeum usage-report`](#athenaeum-usage-report) (command) — Per-claim usage report (pushed / referenced / last-referenced) computed from the push-metrics ledgers — ids-only, no content.
@@ -2415,7 +2415,7 @@ Subcommands:
 
 - `athenaeum triage labels` — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - `athenaeum triage measure` — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
-- `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
+- `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader matched your own answers, per kind of item.
 - `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 
 ## `athenaeum triage labels`
@@ -2443,7 +2443,7 @@ Run the page reader on the items of a labels file against the earlier copy, and 
 
 ## `athenaeum triage report`
 
-Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
+Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader matched your own answers, per kind of item.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
