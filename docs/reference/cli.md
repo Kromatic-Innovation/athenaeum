@@ -183,8 +183,10 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum subject-population`](#athenaeum-subject-population) (command) — Meaning-based subject: population over the comparator-eligible wiki pages (concept/reference/principle) -- the operator CLI over athenaeum.subject_population. Default is dry run (streams a JSONL report); apply happens separately, from that report, via --from-report PATH --apply.
 - [`athenaeum surface-divergence`](#athenaeum-surface-divergence) (command) — Report the two-surface divergence for a REGISTERED field (wiki frontmatter vs. the contacts/excluded surface) and, by default, exit non-zero when it exceeds the field's declared allowance. Generalizes bounce-divergence / do-not-email-divergence into one per-field guard. Read-only; output is safe to paste publicly.
 - [`athenaeum test-mcp`](#athenaeum-test-mcp) (command) — Smoke-test MCP remember/recall against a synthetic knowledge dir
-- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report.
-- [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
+- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure.
+- [`athenaeum triage labels`](#athenaeum-triage-labels) (command) — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
+- [`athenaeum triage measure`](#athenaeum-triage-measure) (command) — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
+- [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
 - [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 - [`athenaeum uid-collision-lint`](#athenaeum-uid-collision-lint) (command) — Read-only: list every uid carried by more than one page inside a single surface (tombstones count). The same uid on two different surfaces is not reported. Exits 2 when any collision is found.
 - [`athenaeum usage-report`](#athenaeum-usage-report) (command) — Per-claim usage report (pushed / referenced / last-referenced) computed from the push-metrics ledgers — ids-only, no content.
@@ -2407,16 +2409,41 @@ Smoke-test MCP remember/recall against a synthetic knowledge dir
 
 ## `athenaeum triage`
 
-Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report.
+Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure.
 
 Subcommands:
 
-- `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
+- `athenaeum triage labels` — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
+- `athenaeum triage measure` — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
+- `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
 - `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
+
+## `athenaeum triage labels`
+
+List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--out` | — | — | The file to write, readable by you alone, since it holds your answers. It must not exist, and must lie outside both stores. |
+| `--path` | `~/knowledge` | — | Knowledge directory of the live store (default: ~/knowledge) |
+| `--snapshot` | — | — | An earlier copy of the store, from before the items were answered. Opened read-only. |
+
+## `athenaeum triage measure`
+
+Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--labels` | — | — | The file `triage labels` wrote, after you have deleted lines from it. A line that was added or changed is refused and counted. |
+| `--limit` | — | — | Most items the page reader reads, in place of triage.max_items_per_run. |
+| `--path` | `~/knowledge` | — | Knowledge directory of the live store (default: ~/knowledge) |
+| `--snapshot` | — | — | An earlier copy of the store, from before the items were answered. Opened read-only. |
 
 ## `athenaeum triage report`
 
-Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
+Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state and how often the page reader agreed with the operator, per kind of item.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

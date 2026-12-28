@@ -60,6 +60,7 @@ from athenaeum.decision_answers import (
     _answer_order_key,
     _answers_present,
     _from_a_person,
+    _given_since,
     _load_decision_answer,
 )
 from athenaeum.decision_framing import (
@@ -404,8 +405,14 @@ class AppliedAnswers:
         times = [_moment(_given_at(a)) for a in files]
         if applied_at is None or None in times:
             return _Applied(skipped=SKIP_UNCLEAR)
-        # A file given later was refused: the item was settled by then.
-        given = [a for a, at in zip(files, times, strict=True) if at and at <= applied_at]
+        # A file given later was refused: the item was settled by then. One older
+        # than the item answered it when the same thing was asked before.
+        raised = getattr(block, "raised_at", "") or block.created_at
+        given = [
+            a
+            for a, at in zip(files, times, strict=True)
+            if at and at <= applied_at and _given_since(a, raised)
+        ]
         if not given:
             return _Applied(skipped=SKIP_NOT_ANSWERED)
         newest = given[-1]
@@ -672,12 +679,12 @@ def live_comparison(
                     names_a_person=_names_a_person(found.answer),
                 )
             )
-    for row in agreed:
-        key = (row["id"], row["answered_at"])
-        if key in gone or not _superseded(answers, row):
+    for old in agreed:
+        key = (old["id"], old["answered_at"])
+        if key in gone or not _superseded(answers, old):
             continue
         gone.add(key)
-        rows.append({**row, "at": now_iso(), "outcome": WITHDRAWN})
+        rows.append({**old, "at": now_iso(), "outcome": WITHDRAWN})
     return rows
 
 

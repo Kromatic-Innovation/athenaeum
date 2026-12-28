@@ -221,6 +221,73 @@ overturns in a quarter are flagged there.
 Audit items from other sources are answered differently: there, only the item's
 own verdict confirms.
 
+### Measuring how often the page reader agrees with you
+
+Before an agent may settle a kind of item without you, its recommendations have
+to match your own answers: at least 95% of at least 40 answers for that kind of
+item. Two commands measure that.
+
+```bash
+athenaeum triage labels --snapshot old-copy --out labels.jsonl
+# read labels.jsonl and delete the lines that do not belong
+athenaeum triage measure --snapshot old-copy --labels labels.jsonl
+athenaeum triage report
+```
+
+**Why a snapshot is needed.** The pages change after you answer: a folded page
+says what the answer was. So the page reader is shown the pages as they were
+before, in an earlier copy of the whole store in which the items are still open.
+A checkout of an older commit or a backup will do. Take one from shortly before
+you gave the answers: a page edited in between is judged as it was, and the tool
+cannot tell. The copy must lie outside the live store. It is opened read-only,
+nothing in it changes, and no page outside it is read. The model and the limits
+come from the live store's settings, not from the copy's. If the copy's own
+`athenaeum.yaml` names a page folder outside the copy, remove that entry first.
+
+**The labels file** has one line per item that is open in the copy and that a
+person has answered in the live store since: the item id, the kind, your answer,
+when you gave it, and whether the record names a person. It calls no model. An
+answer recorded as an agent's, or as given by an unknown answerer, is never
+listed. Nor is an item where it is not certain which answer was applied, or
+whose question has changed since the copy; the command counts those.
+
+**Reading and pruning the file is your job.** `decisions review` and the bundled
+resolve-decisions skill record no answerer, so an answer an agent gave there
+looks like yours. Delete every line that you did not decide yourself, that you
+decided after an agent suggested the answer, or that you have since taken back
+with `decisions unfold` or `decisions challenge-coordinate`. Every line you
+leave counts as your own judgement. You can delete lines but not add or change
+them: a line that does not match the live store's own record is refused and
+counted. The file holds your answers, so only you can read it; delete it when
+you are done.
+
+**What `measure` does.** It asks the page reader about each item, under the same
+limits, spend ledger and prompt as `triage run`, and stores one row per item in
+`wiki/_triage_agreement.jsonl`. A run stopped by a limit goes on when you repeat
+it, and an item already measured with the same model and prompt is not paid for
+again. The ledger holds ids, kinds, classes, versions, flags and dates, and no
+text.
+
+**How answers are compared.** By the class of the answer and, where a class
+leaves the choice open, by the choice too: `A supersedes B` does not agree with
+`B supersedes A`, nor one page or value with another. For a `coordinate` item,
+both answers must find the same pages the same, or different, in every dimension
+of every pair, and outside `subject` the values must match too, whatever their
+case and spacing. A free-text question is never scored.
+
+**What counts toward the bar.** Answers from a labels file that you gave before
+any recommendation existed, and overturned audits, which are disagreements. An
+answer given after a recommendation was stored is marked as seen before
+answering. It never counts as agreement, and counts as a disagreement when it
+differs. A confirmed audit is reported and does not count. Each item counts once.
+The figures are kept apart by model and prompt, kind, class of the recommended
+answer and confidence, and for merges also for small and safe ones alone: at most
+three live pages, with no personal data, no lost value and no source left out.
+
+`triage report` shows all of this, also with `--json`. `triage.min_agreement` and
+`triage.min_answers` raise the bar; a value below the default is raised to it.
+Nothing acts on these figures yet.
+
 ## I want to answer a contradiction question
 
 When the resolver can't settle an ambiguity or a principled contradiction,

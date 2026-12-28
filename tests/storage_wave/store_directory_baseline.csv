@@ -435,6 +435,10 @@ transcript_receipts,append_ledger_bytes,1
 transcript_receipts,ledger_dir,1
 transcript_receipts,list_ledger_names,1
 transcript_receipts,read_ledger_bytes,1
+triage_measure,_SnapshotItems.__init__,1
+triage_measure,_SnapshotSubjects.__init__,2
+triage_measure,_refuse_outside_pages,1
+triage_measure,open_snapshot,1
 type_guidance,_has_any_type_fragment,1
 type_guidance,resolve_type_guidance,1
 type_guidance,type_guidance_state,1

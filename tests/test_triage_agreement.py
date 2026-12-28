@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 from collections.abc import Callable, Iterator
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +81,7 @@ FIGURE = {
 }
 
 
-# -- The bar ------------------------------------------------------------------
+# -- The bar ----
 
 
 def row(n: int, outcome: str = "agree", **changes: Any) -> dict[str, Any]:
@@ -102,9 +103,7 @@ def row(n: int, outcome: str = "agree", **changes: Any) -> dict[str, Any]:
 
 
 def rows(agree: int, differ: int = 0, **changes: Any) -> list[dict[str, Any]]:
-    return [
-        row(n, "agree" if n < agree else "disagree", **changes) for n in range(agree + differ)
-    ]
+    return [row(n, "agree" if n < agree else "disagree", **changes) for n in range(agree + differ)]
 
 
 def figure(found: list[dict[str, Any]], **changes: Any) -> tuple[int, int, bool]:
@@ -197,7 +196,7 @@ def test_a_count_that_is_not_whole_is_refused(value: Any) -> None:
         resolve_triage_min_answers({"triage": {"min_answers": value}})
 
 
-# -- Two stores ----------------------------------------------------------------
+# -- Two stores ----
 
 
 @pytest.fixture(autouse=True)
@@ -343,7 +342,7 @@ def everything(root: Path, live: Any) -> None:
     ask(root, "Which of the two is current?")
 
 
-# -- Labels ----------------------------------------------------------------------
+# -- Labels ----
 
 
 def test_labels_lists_what_was_open_and_has_been_answered(
@@ -416,18 +415,22 @@ def test_labels_writes_only_a_new_file_outside_both_stores(
     assert out.read_text("utf-8") == "pruned\n" if place == "existing" else not out.exists()
 
 
-def give(live: Any, item: dict[str, Any], verdict: str, at: str, **fields: Any) -> Path:
-    """An answer file as given at *at* (``HHMMSS``), not applied yet."""
+#: The day before the items are raised: a day of slack is allowed for a time zone.
+DAY = date.today() - timedelta(days=1)
+
+
+def give(
+    live: Any, item: dict[str, Any], verdict: str, hour: int, day: date = DAY, **fields: Any
+) -> Path:
+    """An answer file as given at *hour* of *day*, not applied yet."""
     path = write_decision_answer(
         live, decision_id=item["id"], decision_type=item["type"], verdict=verdict, **fields
     )
-    clock = f"{at[:2]}:{at[2:4]}:{at[4:]}"
     text = path.read_text("utf-8")
     stamp = next(line for line in text.splitlines() if line.startswith("resolved_at:"))
-    target = path.with_name(f"20260101T{at}Z-{item['type']}-{item['id']}.md")
-    target.write_text(
-        text.replace(stamp, f"resolved_at: '2026-01-01T{clock}Z'"), encoding="utf-8"
-    )
+    target = path.with_name(f"{day:%Y%m%d}T{hour}0000Z-{item['type']}-{item['id']}.md")
+    given = text.replace(stamp, f"resolved_at: '{day}T{hour}:00:00Z'")
+    target.write_text(given, encoding="utf-8")
     path.unlink()
     return target
 
@@ -440,17 +443,15 @@ def test_only_the_newest_answer_that_was_applied_counts(root: Path, live: Any) -
     merge(root, live)
     copy = snap(root)
     item = items(live)["merge"]
-    give(live, item, "approve", "100000", **AGENT)
-    give(live, item, "approve", "110000")
-    give(live, item, "reject", "120000")
+    give(live, item, "approve", 10, **AGENT)
+    give(live, item, "approve", 11)
+    give(live, item, "reject", 12)
     apply_decision_answers(live)
     # Refused: the item is settled. It is the newest file all the same.
-    late = give(live, item, "approve", "130000")
-    late.write_text(late.read_text("utf-8").replace("2026-01-01", "2098-01-01"), "utf-8")
-    late.rename(late.with_name(late.name.replace("2026", "2098", 1)))
+    give(live, item, "approve", 13, date(2098, 1, 1))
 
     (label,) = labels_of(live, copy).labels
-    assert (label.answer, label.answered_at) == ("reject", "2026-01-01T12:00:00Z")
+    assert (label.answer, label.answered_at) == ("reject", f"{DAY}T12:00:00Z")
 
 
 @pytest.mark.parametrize("who", [AGENT, UNKNOWN])
@@ -462,8 +463,8 @@ def test_an_answer_no_person_gave_is_never_listed(
     copy = snap(root)
     verdict = ANSWERS[str(item_kind(item))]
     if raise_it is merge:  # a person's older answer to it was not the one applied
-        give(live, item, verdict, "100000")
-    give(live, item, verdict, "120000", **who)
+        give(live, item, verdict, 10)
+    give(live, item, verdict, 12, **who)
     assert apply_decision_answers(live).applied == 1
 
     found = labels_of(live, copy)
@@ -483,7 +484,7 @@ def test_other_signs_of_an_agent_keep_an_answer_out(
 ) -> None:
     merge(root, live)
     copy = snap(root)
-    give(live, items(live)["merge"], "reject", "120000", **fields)
+    give(live, items(live)["merge"], "reject", 12, **fields)
     assert apply_decision_answers(live).applied == 1
     assert labels_of(live, copy).labels == []
 
@@ -493,7 +494,7 @@ def test_an_answer_that_is_not_applied_or_was_edited_since_is_not_listed(
 ) -> None:
     contradiction(root, live)
     copy = snap(root)
-    give(live, items(live)["question-contradiction"], "A supersedes B", "120000")
+    give(live, items(live)["question-contradiction"], "A supersedes B", 12)
     assert labels_of(live, copy).skipped == {"still_open": 1}
     apply_decision_answers(live)
     assert len(labels_of(live, copy).labels) == 1
@@ -545,6 +546,16 @@ def test_an_id_that_was_used_before_does_not_bring_back_the_old_answer(
     assert labels_of(live, copy).skipped == {"answered_before_snapshot": 1}
 
 
+def test_an_answer_older_than_the_item_is_not_taken_for_its_answer(root: Path, live: Any) -> None:
+    merge(root, live)
+    copy = snap(root)
+    shutil.rmtree(copy / "raw")
+    # Something settled the item again and left no answer file of its own.
+    give(live, items(live)["merge"], "reject", 12, DAY - timedelta(days=30))
+    assert apply_decision_answers(live).applied == 1
+    assert labels_of(live, copy).skipped == {"no_applied_answer": 1}
+
+
 def test_archived_answers_are_found(root: Path, live: Any) -> None:
     everything(root, live)
     copy = snap(root)
@@ -559,11 +570,15 @@ def test_archived_answers_are_found(root: Path, live: Any) -> None:
     found = {label.kind: label.answer for label in labels_of(live, copy).labels}
     assert found == {kind: ANSWERS[kind] for kind in found}
     assert set(found) == {
-        "merge", "question-other", "question-fold", "question-short-name", "coordinate"
+        "merge",
+        "question-other",
+        "question-fold",
+        "question-short-name",
+        "coordinate",
     }
 
 
-# -- The snapshot -------------------------------------------------------------------
+# -- The snapshot ----
 
 
 def test_the_snapshot_must_be_a_separate_copy_of_a_store(root: Path, live: Any) -> None:
@@ -628,8 +643,11 @@ def test_only_the_snapshots_pages_are_read(
         page.write_text(page.read_text("utf-8") + "\nLIVE ONLY\n", "utf-8")
     client.replies = [
         lambda params: reply(
-            "approve" if '"approve"' in str(params) else "dismiss"
-            if '"dismiss"' in str(params) else "no conflict"
+            "approve"
+            if '"approve"' in str(params)
+            else "dismiss"
+            if '"dismiss"' in str(params)
+            else "no conflict"
         )
     ]
     out = labels_cli(root, copy, capsys)
@@ -699,7 +717,8 @@ def test_a_snapshot_whose_settings_lead_outside_it_is_refused(
     elsewhere.mkdir()
     (copy / "athenaeum.yaml").write_text(
         "storage:\n  adapters:\n    extra:\n"
-        f"      surface: {elsewhere}\n      corpus_policy: indexed\n",
+        f"      surface_root: {elsewhere}\n      backing_store: markdown\n"
+        "      corpus_policy: indexed\n",
         "utf-8",
     )
     argv = ["triage", "measure", "--path", str(root), "--snapshot", str(copy)]
@@ -708,7 +727,7 @@ def test_a_snapshot_whose_settings_lead_outside_it_is_refused(
     assert client.calls == [] and stored(live) == []
 
 
-# -- The labels file, read back ---------------------------------------------------------
+# -- The labels file, read back ----
 
 
 def test_a_line_that_is_not_the_stores_own_is_refused(
@@ -748,12 +767,12 @@ def test_a_line_that_is_not_the_stores_own_is_refused(
 def test_a_label_no_longer_counts_once_the_item_is_answered_again(
     root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    merge(root, live)
+    fold_merge(root, live)
     queue = root / "wiki" / "_pending_merges.md"
     as_asked = queue.read_text("utf-8")
     copy = snap(root)
     item = items(live)["merge"]
-    give(live, item, "reject", "120000")
+    give(live, item, "reject", 12)
     apply_decision_answers(live)
     client.replies = [reply("reject")]
     out = labels_cli(root, copy, capsys)
@@ -773,7 +792,7 @@ def test_a_label_no_longer_counts_once_the_item_is_answered_again(
     assert fresh["disagree"] == 1 and len(client.calls) == 2
 
 
-# -- Limits, and a run that stops --------------------------------------------------------
+# -- Limits, and a run that stops ----
 
 
 def test_a_run_stopped_by_a_limit_goes_on_and_pays_for_nothing_twice(
@@ -880,7 +899,7 @@ def test_an_unusable_reader_is_an_error_and_not_another_researcher(
     assert stored(live) == []
 
 
-# -- Seen before answering ------------------------------------------------------------------
+# -- Seen before answering ----
 
 
 def recommend(root: Path, live: Any, client: FakeClient) -> None:
@@ -975,7 +994,7 @@ def test_an_answer_to_another_state_of_the_item_is_not_compared(
     assert triage_measure.live_comparison(live) == []
 
 
-# -- Small and safe -----------------------------------------------------------------------------
+# -- Small and safe ----
 
 
 def judged(root: Path, live: Any) -> bool:
@@ -1012,15 +1031,16 @@ def test_each_failing_check_makes_a_merge_unsafe(
     if front == "memory_class: guideline\n":
         add(root, "alpha", "memory_class: fact\n")
     add(root, "beta", front, text)
-    item = {"id": parse_pending_merges_text(
-        (root / "wiki" / "_pending_merges.md").read_text("utf-8")
-    )[0].id, "payload": {"sources": ["a", "b"], "sources_omitted": 0}}
+    item = {
+        "id": parse_pending_merges_text((root / "wiki" / "_pending_merges.md").read_text("utf-8"))[
+            0
+        ].id,
+        "payload": {"sources": ["a", "b"], "sources_omitted": 0},
+    }
     assert merge_is_small_and_safe(item, live) is False
 
 
-def test_a_merge_with_many_or_missing_or_omitted_sources_is_not_safe(
-    root: Path, live: Any
-) -> None:
+def test_a_merge_with_many_or_missing_or_omitted_sources_is_not_safe(root: Path, live: Any) -> None:
     fold_merge(root, live)
     item = items(live)["merge"]
     payload = item["payload"]
@@ -1043,7 +1063,7 @@ def test_four_pages_are_not_small(root: Path, live: Any) -> None:
     assert judged(root, live) is False
 
 
-# -- Whether two answers agree ---------------------------------------------------------------------
+# -- Whether two answers agree ----
 
 
 def verdict_on(root: Path, live: Any, raise_it: Any, one: str, other: str) -> str:
@@ -1136,7 +1156,7 @@ def test_what_the_deterministic_researcher_settles_is_not_the_models(
     assert report["not_measurable"] == 1 and client.calls == []
 
 
-# -- Audits --------------------------------------------------------------------------------------------
+# -- Audits ----
 
 
 def audit(live: Any, n: int, word: str, **changes: str) -> None:
@@ -1180,7 +1200,7 @@ def test_an_overturned_audit_is_a_disagreement_and_a_confirmed_one_is_only_repor
     assert shown["audits_confirmed"] == {"merge": 1}
 
 
-# -- The ledger and the report -------------------------------------------------------------------------
+# -- The ledger and the report ----
 
 
 def test_the_ledger_holds_ids_kinds_classes_versions_flags_and_dates(
