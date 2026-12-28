@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.fingerprint import (
     claim_pair_fingerprint,
     fingerprint_from_description,

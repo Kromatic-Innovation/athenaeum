@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_index, _cmd_pending, answers, storage
+from athenaeum import _cmd_index, _cmd_pending, answer_ingest, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.comparator_answers import (
     _DIRECTION_RE,
@@ -160,7 +160,7 @@ def test_an_answer_given_while_a_pass_runs_is_applied_by_the_next(
     two = _block(2, {"uid": "p2"}, answer="").replace("- [x]", "- [ ]")
     path = _pending(wiki, [_block(1, {"uid": "p1"}, answer="perhaps"), two])
     [open_one] = [q for q in parse_pending_questions(path) if not q.answered]
-    real = answers.ingest_answers
+    real = answer_ingest.ingest_answers
     done: list[int] = []
 
     def answered_meanwhile(*args: Any, **kwargs: Any) -> int:
@@ -174,9 +174,9 @@ def test_an_answer_given_while_a_pass_runs_is_applied_by_the_next(
             )
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(answers, "ingest_answers", answered_meanwhile)
+    monkeypatch.setattr(answer_ingest, "ingest_answers", answered_meanwhile)
     _ingest(root, capsys, "--if-triggered")
-    monkeypatch.setattr(answers, "ingest_answers", real)
+    monkeypatch.setattr(answer_ingest, "ingest_answers", real)
 
     second = _ingest(root, capsys, "--if-triggered")
 

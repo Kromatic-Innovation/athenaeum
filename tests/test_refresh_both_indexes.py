@@ -677,8 +677,9 @@ def test_a_refresh_that_finds_the_lock_taken_records_nothing(
         assert main(["reindex", "--path", str(root), "--cache-dir", str(cache)]) == 75
         assert "another process is building" in capsys.readouterr().err
         refresh_index_after_run(store, cache)
-        with pytest.raises(ValueError, match="listing is not available"):
+        with pytest.raises(ValueError, match="listing is not available") as refused:
             enumerate_entities(store, cache, entity_type="person", known_classes={"person"})
+        assert str(cache) not in str(refused.value)  # a remote caller reads this
     assert {name: (cache / name).read_bytes() for name in files} == before
     assert len(vectors.calls) == 1
     refresh_index_after_run(store, cache)

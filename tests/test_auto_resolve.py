@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import (
     DEFAULT_AUTO_APPLY,

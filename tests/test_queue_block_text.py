@@ -10,17 +10,15 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
+from athenaeum.answer_ingest import _block_source_refs, _ratifies_a_field_correction, ingest_answers
 from athenaeum.answers import (
-    _answer_body,
-    _block_source_refs,
-    _parse_block,
-    _ratifies_a_field_correction,
     _rewrite_block_as_answered,
-    _split_blocks,
+    answer_body,
     held_reason,
-    ingest_answers,
+    parse_block,
     parse_pending_questions,
     raise_pending_question,
+    split_question_blocks,
 )
 from athenaeum.decisions import _extract_proposal_block
 from athenaeum.fingerprint import (
@@ -192,14 +190,14 @@ def test_an_answer_does_not_change_the_source_list(tmp_path: Path, line: str) ->
 
     answered = _rewrite_block_as_answered(_only_block(pending).raw_block, "Keep it.\n" + line)
 
-    block = _parse_block(_split_blocks(answered)[0])
+    block = parse_block(split_question_blocks(answered)[0])
     assert _block_source_refs(block) == ["sessions/raw.md"]
     assert _member_refs_from_block(block) == []
-    assert line in _answer_body(block)
+    assert line in answer_body(block)
 
 
 def test_a_stored_block_with_a_plain_source_line_is_still_read() -> None:
-    block = _parse_block(
+    block = parse_block(
         '## [2026-01-01] Entity: "Acme" (from sessions/raw.md)\n'
         "- [ ] Which holds?\n\n"
         "**Description**: disputed\n"
@@ -259,10 +257,10 @@ def test_an_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
     answer = "Keep it.\n---\n## A heading\n" + LOOKALIKE
     answered = _rewrite_block_as_answered(raw, answer)
 
-    blocks = _split_blocks(answered)
+    blocks = split_question_blocks(answered)
     assert len(blocks) == 1
     assert "Sample sentence." in blocks[0]
-    assert _parse_block(blocks[0]).compiled_page == ""
+    assert parse_block(blocks[0]).compiled_page == ""
 
 
 def test_an_auto_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
@@ -276,10 +274,10 @@ def test_an_auto_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
         confidence=1.0,
     )
 
-    blocks = _split_blocks(apply_auto_resolution(raw, proposal, model="m"))
+    blocks = split_question_blocks(apply_auto_resolution(raw, proposal, model="m"))
 
     assert len(blocks) == 1
-    assert _parse_block(blocks[0]).compiled_page == ""
+    assert parse_block(blocks[0]).compiled_page == ""
 
 
 @pytest.mark.parametrize("field", ["rationale", "draft_merged_body", "merge_target_name"])

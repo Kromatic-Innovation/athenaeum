@@ -2004,7 +2004,7 @@ class TestPerKnobProviderRoutingLedger:
         knob on the global ``api`` default, each command's own ledger row
         (query_topics's and the resolve CLI path's) is tagged with the
         provider ITS knob actually resolved to -- mirroring exactly how
-        query_topics.py / answers.py now call
+        query_topics.py / answer_ingest.py now call
         ``resolve_provider(config, knob=...)`` before ``record_spend``."""
         from athenaeum.provider import resolve_provider
 
@@ -2022,7 +2022,7 @@ class TestPerKnobProviderRoutingLedger:
             provider=resolve_provider(config, knob="topic"),
             config=config,
         )
-        # Mirrors answers.ingest_answers's own record_spend call.
+        # Mirrors answer_ingest.ingest_answers's own record_spend call.
         assert spend.record_spend(
             self._resolve_usage(),
             run_type="answers",

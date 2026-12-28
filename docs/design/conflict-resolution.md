@@ -609,7 +609,7 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
 - **Scope boundary — human-ratified answers are NOT gated.** Two other
   `enact_resolution` call sites construct a `correct_a`/`correct_b` proposal
   from a verdict a HUMAN already typed, not a fresh model auto-apply
-  decision: `answers._writeback_source` (a human checked `[x]` on a pending
+  decision: `answer_ingest._writeback_source` (a human checked `[x]` on a pending
   question and wrote `correct_a` as their answer; `ingest-answers` relays it)
   and `tiers.tier4_escalate`'s prior-human-verdict reconciliation branch
   (gated on `record.get("resolved_by") == "human"`, re-applying a verdict a

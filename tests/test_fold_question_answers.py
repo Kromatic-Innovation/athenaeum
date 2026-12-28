@@ -5,13 +5,13 @@ Before this fix, EVERY answer to a fold question (a `duplicate`-verdict
 question raised by `athenaeum.verdict_effects._apply_duplicate` with a
 `comparator:<pair_key>` source ref) landed in the `**Write-back**: held`
 state forever: the ref never resolves to a file, so
-`athenaeum.answers._writeback_source` could never act on it regardless of
+`athenaeum.answer_ingest._writeback_source` could never act on it regardless of
 the answer. Over 1,100 real answers were recorded this way and nothing
 ever folded (issue athenaeum#2518's reported incident).
 
 The fix routes a fold question's answer through
 `athenaeum._cmd_pending._resolve_fold_question` instead -- wired into
-`athenaeum.answers.ingest_answers` as its `fold_applier` callback -- which
+`athenaeum.answer_ingest.ingest_answers` as its `fold_applier` callback -- which
 hands the pair to the normal merge machinery
 (`athenaeum.pending_merges.write_pending_merge` +
 `athenaeum.pending_merges.resolve_merge`) so the fold applies immediately,
@@ -28,12 +28,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum._cmd_pending import _resolve_fold_question
-from athenaeum.answers import (
-    IngestAnswersReport,
-    ingest_answers,
-    parse_pending_questions,
-    resolve_by_id,
-)
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
+from athenaeum.answers import parse_pending_questions, resolve_by_id
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from tests.conftest import init_git_repo

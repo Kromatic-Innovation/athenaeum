@@ -16,7 +16,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from athenaeum.answers import _FOLD_CONFLICT_TYPE, ratify_or_reject
+from athenaeum.answers import FOLD_CONFLICT_TYPE, ratify_or_reject
 from athenaeum.comparator_answers import (
     ANSWER_CONFIRMED,
     ANSWER_MOOT,
@@ -87,7 +87,7 @@ def item_kind(item: Mapping[str, Any]) -> str | None:
     if not isinstance(payload, Mapping):
         return KIND_QUESTION_OTHER
     conflict_type = payload.get("conflict_type")
-    if conflict_type == _FOLD_CONFLICT_TYPE:
+    if conflict_type == FOLD_CONFLICT_TYPE:
         return KIND_QUESTION_FOLD
     if conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return KIND_QUESTION_SHORT_NAME
