@@ -1317,8 +1317,10 @@ class TestPublicAPIShape:
             "append_supersession_record",
             "decide_supersession",
             "enact_supersession",
+            "names_page",
             "read_supersession_records",
-            "reversals_of",
+            "records_between",
+            "uids_of",
         }
 
     def test_constants(self) -> None:

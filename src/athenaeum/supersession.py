@@ -147,7 +147,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -199,8 +199,10 @@ __all__ = [
     "append_supersession_record",
     "decide_supersession",
     "enact_supersession",
+    "names_page",
     "read_supersession_records",
-    "reversals_of",
+    "records_between",
+    "uids_of",
 ]
 
 #: The two values :attr:`SupersessionDecision.action` can take.
@@ -593,8 +595,8 @@ def decide_supersession(
     # Somebody took a supersession of this pair back with `decisions unfold`: the engine does
     # not decide it again. Read last, so that a decision that is queued anyway reads nothing.
     if all(conditions[name] for name in _DRIVING_CONDITIONS):
-        conditions["not_taken_back"] = not reversals_of(
-            store, (page_a.id, page_b.id), location=location
+        conditions["not_taken_back"] = not records_between(
+            store, page_a, page_b, location=location
         )
     all_pass = all(conditions[name] for name in _DRIVING_CONDITIONS)
     action = SUPERSESSION_APPLIED if all_pass else SUPERSESSION_QUEUE
@@ -788,7 +790,8 @@ def read_supersession_records(
         return []
     if raw is None:
         return []
-    raw_text = raw.decode("utf-8")
+    # A damaged byte costs its own value, never the rest of the ledger.
+    raw_text = raw.decode("utf-8", errors="replace")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
@@ -803,13 +806,39 @@ def read_supersession_records(
     return records
 
 
-def reversals_of(
-    store: storage.StorageFacade, page_ids: tuple[str, str], *, location: str | None = None
+def uids_of(record: Mapping[str, Any]) -> dict[str, str]:
+    """The uid of each page that *record* names; ``{}`` when it does not say."""
+    found = record.get("uids")
+    if not isinstance(found, Mapping):
+        return {}
+    return {str(name): uid for name, uid in found.items() if isinstance(uid, str) and uid}
+
+
+def names_page(record: Mapping[str, Any], name: object, page_id: str, uid: str) -> bool:
+    """Whether *name* in *record* is the page *page_id*: by uid when both sides have one, so
+    that a page is known after it was renamed, and else by name."""
+    recorded = uids_of(record).get(str(name))
+    return recorded == uid if recorded and uid else name == page_id
+
+
+def records_between(
+    store: storage.StorageFacade,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    action: str = SUPERSESSION_REVERSED,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
-    """The records that say a supersession between *page_ids* was taken back, oldest first."""
+    """The records that say a supersession between two pages was taken back, oldest first;
+    or, with another *action*, that it was made."""
+    pages = [(page.id, str(page.meta.get("uid") or "")) for page in (page_a, page_b)]
     return [
         record
         for record in read_supersession_records(store, location=location)
-        if record.get("action") == SUPERSESSION_REVERSED
-        and {record.get("winner_id"), record.get("loser_id")} == set(page_ids)
+        if record.get("action") == action
+        and any(
+            names_page(record, record.get("winner_id"), *one)
+            and names_page(record, record.get("loser_id"), *other)
+            for one, other in (pages, reversed(pages))
+        )
     ]
