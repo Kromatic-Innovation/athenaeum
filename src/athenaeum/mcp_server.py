@@ -3644,13 +3644,14 @@ def create_server(
     def _queue_view() -> "QueueReader | None":
         """What the caller of this tool may be shown of the review queue.
 
-        ``None`` (the whole queue) only when no caller is set: the tool function called
-        directly, not through the server.
+        ``None`` (the whole queue) on an install with no ``access:`` policy, which has
+        one user, and when no caller is set: the tool function called directly, not
+        through the server.
         """
         from athenaeum.queue_access import QueueReader
 
         caller = _current_caller()
-        if caller is None:
+        if caller is None or _tool_authorizer.single_user:
             return None
         return QueueReader(
             _server_store,

@@ -991,7 +991,7 @@ class AccessAuthorizer:
 
     def covers(self, location: str) -> bool:
         """Whether the policy names *location*, so that a grant on it can be given."""
-        return self.single_user or self._store_name(location) is not None
+        return self._store_name(location) is not None
 
     def lost_row(self, ledger: str, cache_dir: Path | str | None, exc: Exception) -> None:
         """Count a row of *ledger* that the local owner's work went on without."""

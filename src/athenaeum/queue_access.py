@@ -44,6 +44,26 @@ _PAIR_RE = re.compile(r'"pair":\s*"([^"]+)"')
 _Places = list["str | None"]
 
 
+def _outline_uids(outline: Any) -> list[str]:
+    """The other pages the outline of a page-recompile plan names, by uid.
+
+    ``""`` (a page that cannot be placed) for one named without its uid.
+    """
+    if not isinstance(outline, Mapping):
+        return []
+    rulings = outline.get("never_merge_rulings") or []
+    uids = [str(r.get("target_uid") or "") if isinstance(r, Mapping) else "" for r in rulings]
+    # An action is written ``<verb>:<uid>`` or ``<verb>:<uid>:<more>``.
+    uids += [str(a).partition(":")[2].partition(":")[0] for a in outline.get("page_actions") or []]
+    # Text moved to a page that exists is a group with that page's uid and no name.
+    uids += [
+        str(g.get("key") or "")
+        for g in outline.get("groups") or []
+        if isinstance(g, Mapping) and g.get("name") == g.get("key")
+    ]
+    return uids
+
+
 class QueueReader:
     """What one caller may be shown of the queue of *store*'s wiki at *location*.
 
@@ -240,7 +260,8 @@ class QueueReader:
         if kind == "audit":
             return self.shows_audit_id(item_id)
         if kind == "page-recompile":
-            return self._allows(self._place_id(str(payload.get("uid") or "")))
+            uids = [str(payload.get("uid") or ""), *_outline_uids(payload.get("outline"))]
+            return self._allows([place for uid in uids for place in self._place_id(uid)])
         if kind == "quarantine":
             # About a raw note, which it names by its path.
             raw = self._store.directory("raw")

@@ -514,7 +514,25 @@ def test_an_item_kind_that_names_no_page_is_for_who_may_read_every_page(queue: S
                 "side page": {"type": "page-recompile", "id": "c", "payload": {"uid": "bbbb0001"}},
             }.items()
         }
+        for key, named in {
+            "a ruling": {"never_merge_rulings": [{"target_uid": "bbbb0001"}]},
+            "a ruling with no uid": {"never_merge_rulings": [{"target_name": "Heron"}]},
+            "an action": {"page_actions": ["attach:bbbb0001"]},
+            "a move": {"groups": [{"key": "bbbb0001", "name": "bbbb0001"}]},
+            "main ones only": {
+                "never_merge_rulings": [{"target_uid": "aaaa0002"}],
+                "page_actions": ["move-alias:aaaa0002:x"],
+                "groups": [{"key": "early", "name": "Early years"}],
+            },
+        }.items():
+            plan = {"uid": "aaaa0001", "outline": named}
+            shown[key] = (True, part.shows({"type": "page-recompile", "payload": plan}))
     assert shown == {
+        "a ruling": (True, False),
+        "a ruling with no uid": (True, False),
+        "an action": (True, False),
+        "a move": (True, False),
+        "main ones only": (True, True),
         "retraction": (True, False),
         "rule": (True, False),
         "unheard of": (True, False),
