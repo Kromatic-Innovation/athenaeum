@@ -90,7 +90,7 @@ and uses their terms unchanged: [store access](federation-store-access.md)
 | Placement is by type only. A new page is written to the surface `storage.mapping` names for its type, and to the wiki otherwise. | `src/athenaeum/storage.py:resolve_adapter_for_class`, `page_write_root_for_class` |
 | The wiki surface is the most private: visibility rank 0. | `src/athenaeum/storage.py:surface_visibility` |
 | The configured owner is offered to every classify call, so a first-person fact attaches to the owner's page. | `src/athenaeum/person_hints.py:build_person_hints`, `_owner_candidate` (athenaeum#2653) |
-| Auto-memory files are discovered under `raw/auto-memory/<scope>/` and gated on declared metadata only. A file is refused only when every item in it is covered. | `src/athenaeum/intake.py:discover_auto_memory_files`; `src/athenaeum/relevance_policy.py:filter_relevance_never` |
+| Auto-memory files are discovered under `raw/auto-memory/<scope>/` and gated on declared metadata only. A file is refused only when every item in it is covered. | `src/athenaeum/intake.py:discover_auto_memory_files`; `src/athenaeum/relevance_policy_file.py:filter_relevance_never` |
 | Merges never cross a surface. | `src/athenaeum/store_boundary.py:assert_same_surface` |
 
 Type alone cannot tell "I like peas" from a team fact of the same type, and

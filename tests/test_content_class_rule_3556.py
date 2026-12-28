@@ -18,12 +18,12 @@ from athenaeum.relevance_policy import (
     POLICY_FILENAME,
     RelevancePolicyError,
     gate_raw_content,
-    load_relevance_policy,
     parse_relevance_policy,
     policy_category_descriptions,
     render_policy,
 )
 from athenaeum.relevance_policy_edit import apply_rule_edit
+from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.storage import facade_for
 from athenaeum.tiers import _parse_relevance_category, render_relevance_category_section
 from tests import test_relevance_classify as trc

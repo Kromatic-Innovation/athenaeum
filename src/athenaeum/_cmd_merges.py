@@ -69,6 +69,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.models import _FM_RE
 from athenaeum.pending_merges import (
     _universal_newlines,
@@ -77,7 +78,6 @@ from athenaeum.pending_merges import (
     read_file_text,
     resolved_path,
 )
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import BackendKeyError, facade_for, load_config, local
 
 if TYPE_CHECKING:

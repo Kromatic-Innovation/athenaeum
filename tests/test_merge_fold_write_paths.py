@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.merge_resolution import _apply_fold_into_existing, resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
 from athenaeum.pending_merges import (
@@ -38,7 +39,6 @@ from athenaeum.pending_merges import (
     parse_pending_merges,
     write_pending_merge,
 )
-from athenaeum.provenance import read_merge_provenance
 from tests.conftest import init_git_repo
 
 

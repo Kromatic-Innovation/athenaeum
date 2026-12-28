@@ -450,6 +450,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     athenaeum#715's cut-over this command's own OLD confidence/suppression-gate
     algorithm no longer exists, so it needs no switch (athenaeum#3367).
     """
+    from athenaeum.decisions import list_pending_decisions
     from athenaeum.storage import facade_for, load_config
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
@@ -499,6 +500,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     try:
         results = propose_wiki_page_merges(
             store,
+            list_pending=list_pending_decisions,
             config=config,
             threshold=args.threshold,
             dry_run=args.dry_run,

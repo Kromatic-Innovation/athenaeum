@@ -43,9 +43,9 @@ from athenaeum.comparator import (
     CompareOutcome,
     page_from_path,
 )
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.name_collisions import _fold_target_matches_canonical, resolve_name_collisions
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
 from athenaeum.unfold import UNFOLD_DIRECT, unfold_page

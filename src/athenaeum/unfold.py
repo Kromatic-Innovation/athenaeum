@@ -96,7 +96,7 @@ function-locally in :func:`_queue_unfold_proposal`, mirroring
 routing. Does NOT import :mod:`athenaeum.merge_resolution` — that module owns
 the FOLD write path (and is a sibling lane's concurrent surface for this
 issue); this module only ever READS its provenance ledger via
-:func:`athenaeum.provenance.read_merge_provenance`.
+:func:`athenaeum.merge_provenance.read_merge_provenance`.
 """
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
-from athenaeum import provenance, storage
+from athenaeum import merge_provenance, storage
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
 from athenaeum.fold_bodies import (
@@ -317,7 +317,7 @@ def find_fold_record(
     broken by the most recent ``ts``.
     """
     wiki_path = store.directory("wiki")
-    records = provenance.read_merge_provenance(wiki_path, canonical_slug=canonical_slug)
+    records = merge_provenance.read_merge_provenance(wiki_path, canonical_slug=canonical_slug)
     matches: list[dict[str, Any]] = []
     for record in records:
         if record.get("write_kind") != "fold-into-existing":

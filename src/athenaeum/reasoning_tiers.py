@@ -595,7 +595,7 @@ def record_reasoning_tier_decision(
     Never raises — a logging failure must not block the pipeline whose
     decision has already been made by the time this runs; failures are
     logged and swallowed, mirroring
-    :func:`athenaeum.provenance.record_merge_provenance`'s discipline.
+    :func:`athenaeum.merge_provenance.record_merge_provenance`'s discipline.
     Returns ``True`` when a record was written.
     """
     try:
@@ -630,7 +630,7 @@ def read_reasoning_tier_decisions(
     Optional ``proposal_id`` / ``tier`` filter the returned records (exact
     match). Returns ``[]`` when the log does not exist. Malformed lines (a
     crash mid-write, or hand-editing) are skipped, not fatal — mirrors
-    :func:`athenaeum.provenance.read_merge_provenance`.
+    :func:`athenaeum.merge_provenance.read_merge_provenance`.
     """
     target = _log_target(store, log_path, location)
     try:

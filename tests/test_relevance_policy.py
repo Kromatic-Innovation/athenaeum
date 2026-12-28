@@ -15,10 +15,9 @@ from athenaeum.relevance_policy import (
     POLICY_FILENAME,
     REMOVAL_PROTECTION_NOTE,
     RelevancePolicyError,
-    load_relevance_policy,
-    policy_hash_token,
     render_policy,
 )
+from athenaeum.relevance_policy_file import load_relevance_policy, policy_hash_token
 from tests.store_support import wiki_store
 
 TAGS = (
@@ -420,7 +419,7 @@ def test_match_route_has_one_production_caller():
 
 def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_path) -> None:
     """A store open at <root>, a wiki at <root>/knowledge/wiki (athenaeum#3911, athenaeum#3956)."""
-    from athenaeum.relevance_policy import load_relevance_policy, policy_hash_token
+    from athenaeum.relevance_policy_file import load_relevance_policy, policy_hash_token
 
     wiki = tmp_path / "knowledge" / "wiki"
     (wiki / "_schema").mkdir(parents=True)

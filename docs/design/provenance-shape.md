@@ -1128,7 +1128,7 @@ fallback first non-frontmatter line) as a normalized substring:
    `user:` rather than outranking. `on_behalf_of` is unaffected (it records
    WHO asserted, orthogonal to the source token). The field mapping comes
    from `frontmatter_edit.witnessed_source_fields`, the same function
-   `intake.persist_witnessed_source` calls, so the two writers produce an
+   `frontmatter_stamp.persist_witnessed_source` calls, so the two writers produce an
    identical rewrite by construction. Candidate SELECTION is unchanged —
    still only the exactly-defaulted `claude:inferred` scalar. The pass
    builds ONE `witness_attestation.AttestationIndex` for the whole run,
