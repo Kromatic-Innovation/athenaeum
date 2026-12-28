@@ -659,6 +659,7 @@ wb24-metrics,tests/test_ordinary_night_table.py
 wb16-search-index,tests/test_orjson_not_reached.py
 wb27-cli-ledgers,tests/test_outbound_pii.py
 wb27-cli-ledgers,tests/test_oversize_merge_2078.py
+wb21-storage-ops,tests/test_own_record_fields.py
 wx-shared,tests/test_owner.py
 wb05-mcp-memory,tests/test_owner_memory_bridge_2690.py
 wb22-subjects-owner,tests/test_owner_page_end_to_end.py
@@ -777,6 +778,7 @@ wa2-models,tests/test_recall_frontmatter_tag_coercion.py
 wb16-search-index,tests/test_recall_identity_resolution.py
 wb17-recall-surfaces,tests/test_recall_metrics.py
 wa2-models,tests/test_recall_personal_name_reachability.py
+wb16-search-index,tests/test_recall_reader_scores.py
 wb05-mcp-memory,tests/test_recall_session_attribution.py
 wb05-mcp-memory,tests/test_recall_tool_schema_parity.py
 wb05-mcp-memory,tests/test_recall_unmatched_names.py
@@ -1005,6 +1007,7 @@ wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
 wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
+wb04-pending-merges,tests/test_undone_folds.py
 wb11-fold-repair,tests/test_unfold.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb29-uncovered-modules,tests/test_usage_report.py

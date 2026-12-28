@@ -1071,6 +1071,18 @@ which occurrence came from which source — `unfold.py` detects this
 collision and refuses to touch that file rather than risk mis-repointing a
 still-folded sibling's link, surfacing it in the result instead.
 
+*What was decided goes with the fold (athenaeum#4462).* A direct unfold marks the
+`duplicate` verdicts about the page stale before any page changes, and needs the
+run lock for it. Nothing records that a merge was undone:
+`src/athenaeum/undone_folds.py` reads it from the merge ledger and the pages (two
+pages of one executed fold that lead to different pages now), so there is no second
+record that an interruption could leave out of step. On that reading rest the new
+id of a repeated proposal (`pending_merges.merge_proposal_id`, the block's
+`**Undone before**:` line), the "Asked again" sentence of a repeated fold question,
+and the `merge_undone_before` refusal of every approval that is not a person's. A
+fold records the `uid` of each of its pages, so a page is recognized after its file
+was renamed; an older record is read by file name only.
+
 **Fold-graph lint (`src/athenaeum/fold_graph_lint.py`, `athenaeum
 fold-lint`).** Read-only by default: scans the live store for violations of
 the two fold-graph invariants — the `folded_into` graph is acyclic, and

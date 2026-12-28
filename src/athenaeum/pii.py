@@ -4684,6 +4684,71 @@ EXCLUDED_RECORD_BOOKKEEPING_FIELDS: frozenset[str] = frozenset(
     }
 )
 
+#: The frontmatter athenaeum itself writes on a record outside the corpus, by kind
+#: of record (athenaeum#4481). THE one definition: ``athenaeum doctor`` and
+#: ``athenaeum storage status`` never ask for a rule for one of these, because no
+#: rule places them. Each entry is ``(marker keys, fields)``: a record that carries
+#: every marker key is of that kind, and the empty tuple matches every record. A
+#: field counts only on its own kind of record, so an operator's ``value`` or
+#: ``created`` on another record is still reported.
+#:
+#: A writer that adds a field adds it here;
+#: ``tests/test_own_record_fields.py`` runs every writer and fails otherwise. The
+#: contact fields a writer stores (:data:`CONTACT_DATA_FIELDS`) are not listed:
+#: they are data, and a rule declares them.
+OWN_RECORD_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    # Any record: the bookkeeping keys, and where each stored value came from.
+    ((), EXCLUDED_RECORD_BOOKKEEPING_FIELDS | {"field_sources"}),
+    # A contact record minted or migrated for a named entity. ``name`` is the
+    # record's own title there ("<entity> \u2014 contact record").
+    (("contact_of",), frozenset({"contact_of", "name"})),
+    # A parked attribution suspect (:func:`athenaeum.pii_attribution.park_suspect`
+    # and :func:`athenaeum.pii_attribution.record_suspect_judgement`).
+    (
+        ("value_key", "target_uid"),
+        frozenset(
+            {
+                "value",
+                "value_key",
+                "target_uid",
+                "target_name",
+                "writer",
+                "disposition",
+                "checks",
+                "candidates",
+                "shadow",
+                "updated_at",
+                "judgement",
+            }
+        ),
+    ),
+    # One routed value (:func:`athenaeum.storage.markers.render_vault_record`).
+    (
+        ("record_id", storage.SENSITIVITY_ROUTED_FLAG),
+        frozenset(
+            {
+                "record_id",
+                "sensitivity_class",
+                storage.SENSITIVITY_ROUTED_FLAG,
+                "source_ref",
+                "created",
+            }
+        ),
+    ),
+)
+
+
+def own_record_fields(meta: Mapping[str, Any]) -> frozenset[str]:
+    """The fields of the record *meta* that athenaeum's own writers put there.
+
+    Read from :data:`OWN_RECORD_FIELDS`, by the kinds of record *meta* is.
+    """
+    own: frozenset[str] = frozenset()
+    for markers, fields in OWN_RECORD_FIELDS:
+        if all(key in meta for key in markers):
+            own |= fields
+    return own
+
 
 def _normalize_frontmatter_uid(raw: Any) -> str:
     """Coerce a raw frontmatter ``uid`` value to the string both uid-keyed
@@ -6628,6 +6693,8 @@ __all__ = [
     "fold_orphaned_bounce_marks",
     "CONTACT_DATA_FIELDS",
     "EXCLUDED_RECORD_BOOKKEEPING_FIELDS",
+    "OWN_RECORD_FIELDS",
+    "own_record_fields",
     "ExcludedRecordIndex",
     "excluded_surface_root",
     "assemble_excluded_read",

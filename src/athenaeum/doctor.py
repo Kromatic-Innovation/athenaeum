@@ -2402,9 +2402,11 @@ def check_undeclared_vault_data(
 
     Both halves: a ``storage.mapping`` entry to a location outside the corpus
     that no rule names, and any field held in such a location that no rule
-    covers (names and record counts only, never a value). A "fail" because
-    every writing command refuses to start until it is declared. An
-    installation with no location outside the corpus in use is "ok".
+    covers (names and record counts only, never a value). The first is a "fail"
+    because every writing command refuses to start until it is declared; the
+    second alone is a "warn", and its fix either names the command that prints a
+    covering entry or says why there is none (athenaeum#4481). An installation
+    with no location outside the corpus in use is "ok".
     """
     from athenaeum.storage import SUGGEST_ROUTES_COMMAND, StorageConfigError
     from athenaeum.vault_declaration import undeclared_report
@@ -2426,11 +2428,18 @@ def check_undeclared_vault_data(
         for u in report["uncovered_fields"]
     ]
     status: Status = "fail" if report["mappings"] else "warn"
+    fixes: list[str] = []
+    if report["suggested_routes"] or report["covering_routes"] or report["mappings"]:
+        fixes.append(f"run `{SUGGEST_ROUTES_COMMAND}` and add the printed storage.routes entries")
+    fixes += [
+        f"no entry is printed for {n['location']}: field {n['field']}: {n['reason']}"
+        for n in report["no_route"]
+    ]
     return CheckResult(
         "undeclared_vault_data",
         status,
         "undeclared vault data: " + "; ".join(parts),
-        fix=f"run `{SUGGEST_ROUTES_COMMAND}` and add the printed storage.routes entries",
+        fix="; ".join(fixes),
     )
 
 

@@ -1775,6 +1775,10 @@ def _recall_via_backend(
     )
 
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
+        if may_show is not None:
+            # Whatever the engine: one that does not take it fails.
+            options["readable"] = functools.partial(_may_show_page, may_show)
+
         def search(n: int) -> list[tuple[str, str, float]]:
             found: list[tuple[str, str, float]] = engine.query(
                 query,

@@ -213,13 +213,14 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.models import is_tombstone, parse_frontmatter, slugify
     from athenaeum.pending_merges import (
-        _make_id,
         classify_write_kind,
         filename_slug_by_uid,
         find_fold_target_collisions,
         find_merge_rejection_conflict,
         fold_key_for_canonical,
         identity_slug,
+        merge_proposal_id,
+        parse_pending_merges,
         write_pending_merge,
     )
 
@@ -511,7 +512,10 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         draft_source = "canonical page (verbatim)"
 
     derived_write_kind = classify_write_kind(merge_target_name, _store())
-    merge_id = _make_id(sources, merge_target_name)
+    merges_path = wiki_root / "_pending_merges.md"
+    merge_id, undone = merge_proposal_id(wiki_root, sources, merge_target_name)
+    if undone:
+        notes.append(f"this merge was made before as {undone} and undone.")
     rationale = (
         args.rationale
         or f"Operator-proposed fold of {len(source_paths)} page(s) into "
@@ -535,6 +539,18 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         "notes": notes,
     }
 
+    def _on_file() -> Any:
+        return next((pm for pm in parse_pending_merges(merges_path) if pm.id == merge_id), None)
+
+    earlier = _on_file()
+    if earlier is not None and earlier.resolved:
+        # athenaeum#4462: the writer skips an id it has seen, so nothing would be queued.
+        return _fail(
+            f"nothing queued: this fold was already proposed as {merge_id} and answered "
+            f"({earlier.decision or 'no decision recorded'}). `athenaeum ingest-merges` moves "
+            "answered proposals to the archive; after that it can be proposed again."
+        )
+
     if not args.apply:
         if args.json:
             sys.stdout.write(json.dumps(plan) + "\n")
@@ -553,7 +569,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
 
     try:
         write_pending_merge(
-            wiki_root / "_pending_merges.md",
+            merges_path,
             audit=audit_on_touch,
             merge_target_name=merge_target_name,
             sources=sources,
@@ -566,6 +582,9 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         )
     except ValueError as exc:
         return _fail(str(exc))
+    queued = _on_file()
+    if queued is None or queued.resolved:
+        return _fail(f"nothing queued: proposal {merge_id} is not open; one of the pages changed")
 
     if args.json:
         sys.stdout.write(json.dumps(plan) + "\n")
@@ -1225,9 +1244,10 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     a supersession (``superseded_by``) goes through
     :func:`athenaeum.supersession_undo.take_back`, which also goes on with one that an
     earlier run could not undo in full. Dry-run by default: reports what
-    would happen and writes nothing; ``--apply`` performs it. Exit 1 when something of
-    a supersession is left, named with the reason; exit 2 when the
-    page is neither folded nor superseded.
+    would happen and writes nothing; ``--apply`` performs it. Exit 1 when something is
+    left, named with the reason: a part of a supersession, a fold that only got a proposal,
+    a link that two folds share (athenaeum#4462). Exit 2 when the page is neither folded
+    nor superseded.
     """
     from athenaeum import supersession_undo, unfold
     from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
@@ -1281,11 +1301,29 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 f"Dry-run -- would {plan}: {path.name} (folded into {canonical}). "
                 "Re-run with --apply to do it.",
             )
+        lock = _acquire_or_exit(facade_for(knowledge_root), args, load_config(knowledge_root))
+        if isinstance(lock, int):
+            return lock
         try:
-            result = unfold.unfold_page(path, store=store)
+            result = unfold.unfold_page(path, store=store, lock=lock)
         except FoldBodyAgedOut as exc:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
+        finally:
+            lock.release()
         said = f"{result.action}: {path.name} ({result.details})"
+        left = ""
+        if result.action != unfold.UNFOLD_DIRECT:
+            left = (
+                f"{path.name} is still folded: only a question was queued "
+                f"({result.details.get('reason')})"
+            )
+        elif shared := result.details.get("links_skipped_ambiguous"):
+            left = (
+                "a link that two folds share was left as it is; correct it by hand in: "
+                + ", ".join(shared)
+            )
+        if left:
+            said += f"\nnot done: {left}"
         held: dict[str, Any] = {}
         merge_id = str(result.details.get("merge_id") or "")
         if settled_kind(store, merge_id) == KIND_MERGE and still_settled(store, merge_id):
@@ -1301,15 +1339,17 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             )
         return _emit(
             {
-                "ok": True,
+                "ok": not left,
                 "kind": kind,
                 "page": path.name,
                 "applied": True,
                 "action": result.action,
                 "details": result.details,
+                **({"error": left} if left else {}),
                 **held,
             },
             said,
+            1 if left else 0,
         )
     kind = "supersession"
     if apply:
@@ -1572,8 +1612,10 @@ def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentP
         help=(
             "Reverse a fold or a supersession: restore a folded page, or a superseded page "
             "with the contested flags, the question and the ruling of the answer that retired "
-            "it. Dry-run by default; --apply to write. Exits 1 and names what is left when "
-            "something of a supersession could not be undone; run it again to go on."
+            "it. The ruling and the answer behind a fold are taken back with it. Dry-run by "
+            "default; --apply to write. Exits 1 and names what is left when something could not "
+            "be undone: part of a supersession (run it again to go on), a page that only got a "
+            "question because its canonical page changed, or a link that two folds share."
         ),
     )
     add_path_json_args(unfold_p)

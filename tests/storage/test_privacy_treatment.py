@@ -38,7 +38,9 @@ from tests.storage.test_screening import PRIVATE, ROUTED, SentinelClassifier, co
 _OLD_FREE_TEXT: dict[str, frozenset[str]] = {
     "_answers_closed.jsonl": frozenset({"entity", "reason"}),  # athenaeum#4242
     "_corrections_applied.jsonl": frozenset({"submitter", "source"}),
-    "_merge_provenance.jsonl": frozenset({"aliases_added", "links_rewritten", "folded_sources"}),
+    "_merge_provenance.jsonl": frozenset(
+        {"aliases_added", "links_rewritten", "folded_sources"} | {"page_uids"}  # athenaeum#4462
+    ),
     "_rename_provenance.jsonl": frozenset({"old_name", "new_name", "reason", "by"}),
     "_axiom_governance.jsonl": frozenset({"reason"}),
     "_calibration.jsonl": frozenset({"reason", "note"}),

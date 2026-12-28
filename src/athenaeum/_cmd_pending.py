@@ -287,15 +287,22 @@ def _resolve_fold_question(
     from athenaeum.merge_resolution import resolve_merge
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
-        _make_id,
         filename_slug_by_uid,
         find_fold_target_collisions,
         fold_key_for_canonical,
         identity_slug,
+        merge_proposal_id,
+        parse_pending_merges,
         write_pending_merge,
     )
     from athenaeum.prior_rulings import rejection_still_binds
     from athenaeum.triage_settled import HELD_MESSAGE, held_by
+    from athenaeum.undone_folds import (
+        UNDONE_BEFORE_MESSAGE,
+        page_ref,
+        undone_between,
+        undone_between_pages,
+    )
     from athenaeum.verdict_effects import fold_canonical_id
 
     def _retire_refused_fold_proposal(
@@ -405,6 +412,14 @@ def _resolve_fold_question(
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
 
+        refs = [
+            page_ref(path.stem, parse_frontmatter(_read_page_text(path))[0])
+            for path in (path_a, path_b)
+        ]
+        if any(merge not in pq.description for merge in undone_between(wiki_dir, refs)):
+            # athenaeum#4462: the undo opened the pair again, under a question of its own.
+            return "closed", "asked before a merge of these pages was undone; not applied"
+
         pair_paths = [str(path_a), str(path_b)]
         if sources_are_settled(pair_paths):
             # athenaeum#4154: neither answer writes anything for such a pair.
@@ -490,9 +505,11 @@ def _resolve_fold_question(
             # athenaeum#4361: before anything is queued, so that the question stays open.
             if held := held_by([canonical_path, other_path]):
                 return "held", f"{HELD_MESSAGE} ({held})"
+            if undone := undone_between_pages(wiki_dir, [canonical_path, other_path]):
+                return "held", f"{UNDONE_BEFORE_MESSAGE} ({', '.join(undone)})"
 
         sources = [str(canonical_path), str(other_path)]
-        merge_id = _make_id(sources, merge_target_name)
+        merge_id, _undone = merge_proposal_id(wiki_dir, sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
 
         answerer = (
@@ -500,6 +517,7 @@ def _resolve_fold_question(
             if pq.answered_by_agent
             else "an unidentified answerer" if pq.answerer_unknown else "operator"
         )
+        asked = f"Fold question {pq.id} (athenaeum#2518): "
         try:
             write_pending_merge(
                 merges_path,
@@ -507,11 +525,7 @@ def _resolve_fold_question(
                 merge_target_name=merge_target_name,
                 display_name=display_name,
                 sources=sources,
-                rationale=(
-                    f'Fold question {pq.id} (athenaeum#2518): '
-                    f"{answerer} answered "
-                    f'"{answer_token}" via ingest-answers.'
-                ),
+                rationale=f'{asked}{answerer} answered "{answer_token}" via ingest-answers.',
                 # The canonical page's current text, verbatim — a fold's value
                 # is alias bookkeeping + source tombstoning, never a body
                 # rewrite (same default `merges propose-fold` uses with no
@@ -557,11 +571,19 @@ def _resolve_fold_question(
         if not result.get("ok"):
             error_code = result.get("error_code")
             if error_code == "already_resolved":
-                # Idempotent re-run posture (issue athenaeum#1804): a prior run
-                # already resolved this exact proposal — report the terminal
-                # outcome the decision implies rather than refusing again.
-                return ("folded" if decision == "approve" else "rejected"), (
-                    f"merge {merge_id} already resolved"
+                # athenaeum#4462: this answer decided nothing. Both pages are live, so
+                # nothing was folded either. The same rejection, given before, stands.
+                blocks = [pm for pm in parse_pending_merges(merges_path) if pm.id == merge_id]
+                earlier = {pm.decision for pm in blocks}
+                if decision == "reject" and earlier == {"reject"}:
+                    return "rejected", f"merge {merge_id} already resolved"
+                if earlier == {"reject"} and all(pm.rationale.startswith(asked) for pm in blocks):
+                    # This answer was held, and its own proposal was rejected since.
+                    return "closed", f"merge {merge_id}, queued by this answer, was rejected"
+                return "held", (
+                    f"merge {merge_id} was decided before "
+                    f"({', '.join(sorted(d or 'no decision' for d in earlier))}) and is not "
+                    "archived yet, so this answer did nothing; it is tried again on the next run"
                 )
             detail = f"{error_code}: {result.get('message')}"
             if error_code == "hold_not_recorded":
