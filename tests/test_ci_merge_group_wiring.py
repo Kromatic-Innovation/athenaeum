@@ -82,7 +82,7 @@ def test_the_required_aggregate_reports_on_every_event(workflow: dict[str, Any])
 #: Jobs and steps allowed to mention a pull-request-only input, with the reason each is safe
 #: on a merge_group event. A new use must be added here on purpose, with its own guard.
 GUARDED_BY_IF = {
-    ("pin-parity", "Tier exceptions only shrink"),
+    ("pin-parity", "Layering baselines only shrink"),
     ("storage-wave-scope", "<job if>"),
     ("storage-wave-scope", "Resolve the wave lane from the branch"),
 }
@@ -118,7 +118,7 @@ def test_the_guarded_steps_are_restricted_to_pull_requests(workflow: dict[str, A
     storage_wave = workflow["jobs"]["storage-wave-scope"]
     assert PR_ONLY_GUARD in storage_wave["if"]
     assert "&&" in storage_wave["if"]  # an AND, so the guard cannot be short-circuited away
-    tier = _step(workflow, "pin-parity", "Tier exceptions only shrink")
+    tier = _step(workflow, "pin-parity", "Layering baselines only shrink")
     assert tier["if"] == PR_ONLY_GUARD
 
 

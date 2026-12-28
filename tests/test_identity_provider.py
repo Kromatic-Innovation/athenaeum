@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from athenaeum.access.providers import request as ip
+from athenaeum.access.serve_auth import verified_asserter
 from athenaeum.models import asserter_identity_key
-from athenaeum.serve_auth import verified_asserter
 from athenaeum.storage import facade_for
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
