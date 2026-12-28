@@ -504,6 +504,30 @@ def test_an_index_that_needs_a_full_build_does_not_get_one(
     assert not index_refresh_owed.owed(cache)
 
 
+def test_a_command_that_rewrote_most_pages_embeds_none(
+    root: Path,
+    cache: Path,
+    embedded: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A backfill over the whole wiki would embed all of it."""
+    assert main(["reindex", "--path", str(root)]) == 0
+    monkeypatch.setattr(search, "_ONLY_UPDATE_PAGES", 1)
+    embedded.clear()
+
+    def backfill(path: Path) -> None:
+        _append(path)
+        _files(path).append("cccc3333-quentin-abara.md", b"\nAlso plays chess.\n")
+
+    _handler(monkeypatch, backfill)
+    assert _ingest(root) == 0
+    assert embedded == []
+    assert "2 of 2 pages changed" in capsys.readouterr().err
+    assert main(["reindex", "--path", str(root)]) == 0
+    assert _behind(root, cache) == 0
+
+
 def test_the_fts5_lock_is_free_while_a_page_is_embedded(
     root: Path, cache: Path, embedded: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

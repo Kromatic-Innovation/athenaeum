@@ -1470,6 +1470,11 @@ class IndexBusy(RuntimeError):
     """Another process is building an index this build needs; nothing was changed in it."""
 
 
+#: A build that may only update embeds this many pages at most, or half of all pages when
+#: that is more: past it, an update is a full rebuild in all but name.
+_ONLY_UPDATE_PAGES = 200
+
+
 class FullRebuildNeeded(RuntimeError):
     """A vector build that may only update found an index it cannot update.
 
@@ -3357,7 +3362,8 @@ class VectorBackend:
         many seconds to wait for it before :class:`IndexBusy`; ``None`` waits.
 
         With *only_update* the build never embeds the whole corpus: where it would
-        rebuild in full it raises :class:`FullRebuildNeeded` and changes nothing.
+        rebuild in full, or embed most of the pages, it raises
+        :class:`FullRebuildNeeded` and changes nothing.
         """
         try:
             self._get_chromadb()
@@ -3600,6 +3606,8 @@ class VectorBackend:
         # it says these ids are not indexed before anything is touched, so a
         # failure or a kill from here on leaves exactly them to redo.
         reindex = set(added) | set(changed)
+        if only_update and len(reindex) > max(_ONLY_UPDATE_PAGES, len(current) // 2):
+            raise FullRebuildNeeded(f"{len(reindex)} of {len(current)} pages changed")
         _mark_unindexed(manifest_path, [*removed, *changed, *added])
         to_delete = removed + changed
         if added:
