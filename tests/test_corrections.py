@@ -15,7 +15,7 @@ import pytest
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum import pii, pii_attribution
+from athenaeum import pii, pii_attribution, storage
 from athenaeum.corrections import (
     BatchOutcome,
     CorrectionRecordResult,
@@ -2346,7 +2346,7 @@ class TestSensitivityRoutingUsageClass:
             open_test_store(tmp_path),
             self._config(),
             "person-alex",
-            surface_class=pii.surface_class_for_page_class("person", self._config()),
+            surface_class=storage.surface_class_for_page_class("person", self._config()),
             include_excluded=True,
             usage_classes=[pii.USAGE_CLASS_OBSERVED],
             reader=content_reader_for(tmp_path, self._config())
@@ -2385,7 +2385,7 @@ class TestSensitivityRoutingUsageClass:
             open_test_store(tmp_path),
             self._config(),
             "person-alex",
-            surface_class=pii.surface_class_for_page_class("person", self._config()),
+            surface_class=storage.surface_class_for_page_class("person", self._config()),
             include_excluded=True, reader=content_reader_for(tmp_path, self._config())
         )
         assert read is not None
@@ -3008,7 +3008,7 @@ class TestRetireHeldBatch:
         raw_screening.install_raw_hold(config, unopened_store(root))
         # The hold is registered for this root, and the batch is unscreened: the hold
         # (not the absence of one) is what keeps it out of history.
-        assert raw_screening.hold_active(config) and has_raw_hold(root)
+        assert storage.hold_active(config) and has_raw_hold(root)
         assert facade_for(root, config).raw.unadopted() == [f"delivery-monitor/{batch.name}"]
         return batch
 

@@ -912,7 +912,7 @@ def _excluded_suffix_for_hit(
     if not uid:
         return ""
 
-    surface_class = pii.surface_class_for_page_class(str(fm.get("type") or ""), config)
+    surface_class = storage.surface_class_for_page_class(str(fm.get("type") or ""), config)
     # The gate, before any join: a class whose mapped surface is NOT excluded
     # resolves to the default wiki adapter, and joining there would scan the
     # wiki root as if it were the excluded store.
@@ -1102,7 +1102,7 @@ def _read_entity_to_stdout(
     only per-caller difference — the noun in the not-found message, which is
     presentation, never behaviour.
     """
-    from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
+    from athenaeum.pii import json_date_default, read_entity
     from athenaeum.storage import content_reader_for, facade_for, load_config
 
     knowledge_root = local.probe(path.expanduser()).resolved
@@ -1113,7 +1113,7 @@ def _read_entity_to_stdout(
         config,
         uid,
         reader=content_reader_for(knowledge_root, config),
-        surface_class=surface_class_for_page_class(page_class, config),
+        surface_class=storage.surface_class_for_page_class(page_class, config),
         include_excluded=include_excluded,
         usage_classes=usage_classes,
     )

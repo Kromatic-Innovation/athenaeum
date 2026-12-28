@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, recall_service
+from athenaeum import pii, recall_service, storage
 from athenaeum.recall_service import recall_search
 from athenaeum.storage import content_reader_for
 
@@ -73,7 +73,7 @@ EXCLUDED_CONFIG: dict[str, object] = {
 }
 
 #: The surface class the `person` route reads its record under.
-PERSON_SURFACE = pii.surface_class_for_page_class("person", EXCLUDED_CONFIG)
+PERSON_SURFACE = storage.surface_class_for_page_class("person", EXCLUDED_CONFIG)
 
 
 
@@ -259,9 +259,9 @@ class TestJoinReusesTheAssemblySeam:
 
 class TestPageClassToSurfaceClassMapping:
     def test_every_class_is_identity_without_a_route(self) -> None:
-        assert pii.surface_class_for_page_class("person", None) == "person"
-        assert pii.surface_class_for_page_class("vendor", None) == "vendor"
-        assert pii.surface_class_for_page_class("project", None) == "project"
+        assert storage.surface_class_for_page_class("person", None) == "person"
+        assert storage.surface_class_for_page_class("vendor", None) == "vendor"
+        assert storage.surface_class_for_page_class("project", None) == "project"
 
     def test_a_route_with_fields_gives_its_page_type_a_surface_class(self) -> None:
         config = {
@@ -271,12 +271,12 @@ class TestPageClassToSurfaceClassMapping:
             }
         }
 
-        assert pii.surface_class_for_page_class("vendor", config) != "vendor"
-        assert pii.surface_class_for_page_class("person", config) == "person"
+        assert storage.surface_class_for_page_class("vendor", config) != "vendor"
+        assert storage.surface_class_for_page_class("person", config) == "person"
 
     def test_blank_page_class_maps_to_nothing(self) -> None:
-        assert pii.surface_class_for_page_class("", None) == ""
-        assert pii.surface_class_for_page_class(None, None) == ""
+        assert storage.surface_class_for_page_class("", None) == ""
+        assert storage.surface_class_for_page_class(None, None) == ""
 
     def test_gate_refuses_a_class_whose_surface_is_not_excluded(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store

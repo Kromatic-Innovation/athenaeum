@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, storage
+from athenaeum import storage
 from athenaeum.storage import RouteDecision, StorageConfigError, route_for
 
 PII_EXCLUDED: dict[str, Any] = {"storage": {"mapping": {"pii": "excluded"}}}
@@ -30,10 +30,10 @@ def _reference_field_targets(
     page_type: str, field: str, config: dict[str, Any] | None, record_meta: Any = None
 ) -> tuple[str, ...]:
     """The pre-resolver computation, spelled out from its three inputs."""
-    surface_class = pii.surface_class_for_page_class(page_type, config)
+    surface_class = storage.surface_class_for_page_class(page_type, config)
     if not surface_class or not storage.is_excluded(surface_class, config):
         return ()
-    if field not in pii.resolve_excluded_fields(surface_class, config, record_meta):
+    if field not in storage.resolve_excluded_fields(surface_class, config, record_meta):
         return ()
     return (storage.resolve_adapter_for_class(surface_class, config).name,)
 
@@ -182,7 +182,7 @@ def test_surface_class_form_ignores_the_exclusion_gate() -> None:
     cfg = {
         "storage": {"routes": [{"page_type": "ledger", "fields": ["iban"], "to": ["excluded"]}]}
     }
-    ledger = pii.surface_class_for_page_class("ledger", cfg)
+    ledger = storage.surface_class_for_page_class("ledger", cfg)
     on = route_for(None, "iban", config=cfg, surface_class=ledger)
     assert on.targets == ("excluded",)
     assert on.rule == "storage.routes.ledger"
@@ -197,7 +197,7 @@ def test_assemble_excluded_read_consults_route_for(monkeypatch: pytest.MonkeyPat
     storage_mod = importlib.import_module("athenaeum.storage.routing")
     pii_mod = importlib.import_module("athenaeum.pii")
     calls: list[tuple[str | None, str | None, str | None]] = []
-    surface = pii_mod.surface_class_for_page_class("person", PII_DECLARED)
+    surface = storage.surface_class_for_page_class("person", PII_DECLARED)
     real = storage_mod.route_for
 
     def spy(page_type, field=None, **kwargs):  # type: ignore[no-untyped-def]

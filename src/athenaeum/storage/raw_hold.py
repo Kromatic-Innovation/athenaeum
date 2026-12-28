@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The hold that keeps unscreened raw files out of whole-directory commits (athenaeum#3178).
+
+:func:`make_raw_hold` builds the hold the git backend consults. It reads the
+ledger of screened files that :mod:`athenaeum.raw_screening` writes, and the
+scope rules both share. Whether a configuration asks for a hold at all is
+:func:`athenaeum.storage.routing.hold_active`.
+
+This module sits below :mod:`athenaeum.storage.routing`, which registers the hold
+while it builds a store, so it must not import it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from athenaeum.config import resolve_cache_dir, resolve_non_intake_sources
+from athenaeum.storage import local
+from athenaeum.storage.backend import BackendKeyError, ConflictError
+from athenaeum.storage.backends.git import RawHold
+from athenaeum.storage.wiki_dir import DirView
+
+__all__ = [
+    "ANSWERS_SOURCE",
+    "EXTRA_RAW_ROOTS",
+    "RAW_DIRNAME",
+    "STORAGE_ERRORS",
+    "STORE_RAW_DIRNAME",
+    "RawHold",
+    "in_scope",
+    "ledger_entries",
+    "ledger_object_at",
+    "make_raw_hold",
+    "out_of_scope_sources",
+    "parse_ledger",
+    "prefixes_at",
+    "read_ledger_bytes",
+    "sha",
+]
+
+RAW_DIRNAME = "raw"
+
+ANSWERS_SOURCE = "answers"
+
+#: Directory under ``raw/`` holding one raw-intake directory per store a single
+#: compiling install compiles (``raw/_stores/<store_id>/``; intake routing S15,
+#: ``docs/design/federation-intake-routing.md`` §8.1). It is raw intake of that
+#: store, never an indexed surface.
+STORE_RAW_DIRNAME = "_stores"
+
+#: What a read or write through the storage package can refuse besides ``OSError``.
+STORAGE_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
+
+#: Raw roots other than ``<knowledge root>/raw`` that a run was pointed at with
+#: ``--raw-root`` and that sit inside the knowledge root, by resolved knowledge
+#: root. Set by
+#: :func:`athenaeum.raw_screening.register_raw_root`, read by every scope check.
+EXTRA_RAW_ROOTS: dict[Path, set[str]] = {}
+
+
+def ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local.Area, str]:
+    """The raw-screened area and ledger name for the store whose folder is *knowledge_dir*."""
+    key = hashlib.sha256(
+        str(local.probe(Path(knowledge_dir)).resolved).encode("utf-8")
+    ).hexdigest()[:16]
+    return local.area("raw_screened", cache_dir=resolve_cache_dir(cache_dir)), f"{key}.json"
+
+
+def ledger_entries(area: local.Area, name: str) -> dict[str, dict[str, str]]:
+    try:
+        raw = read_ledger_bytes(area, name)
+    except (OSError, local.LocalRefusal):
+        return {}
+    return parse_ledger(raw)
+
+
+def parse_ledger(raw: bytes | None) -> dict[str, dict[str, str]]:
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return {}
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {
+        rel: entry
+        for rel, entry in files.items()
+        if isinstance(entry, dict) and isinstance(entry.get("sha"), str)
+    }
+
+
+def read_ledger_bytes(area: local.Area, name: str) -> bytes | None:
+    try:
+        return area.read(name)
+    except FileNotFoundError:
+        return None
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def out_of_scope_sources(config: dict[str, Any] | None) -> frozenset[str]:
+    return frozenset({ANSWERS_SOURCE, STORE_RAW_DIRNAME, *resolve_non_intake_sources(config)})
+
+
+def prefixes_at(knowledge_dir: Path) -> list[str]:
+    """The raw roots of the store whose folder is *knowledge_dir*."""
+    return [
+        RAW_DIRNAME,
+        *sorted(EXTRA_RAW_ROOTS.get(local.probe(Path(knowledge_dir)).resolved, ())),
+    ]
+
+
+def in_scope(rel: str, excluded: frozenset[str], prefixes: list[str]) -> bool:
+    for prefix in prefixes:
+        if not rel.startswith(prefix + "/"):
+            continue
+        rest = rel[len(prefix) + 1 :].split("/")
+        # A file directly in the raw root has no source directory; it is still intake.
+        return len(rest) == 1 or rest[0] not in excluded
+    return False
+
+
+def make_raw_hold(
+    root_view: Callable[[], DirView],
+    config: dict[str, Any] | None,
+) -> RawHold:
+    """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
+
+    Given the repository root and the changed paths under ``raw/``, returns those
+    that are in scope and whose current bytes are neither marked screened nor
+    marked processed. Reads only the files git reports as changed.
+
+    *root_view* gives a directory view of the knowledge root. It is called on every
+    commit: the hold is registered with the storage layer while a store is being built,
+    and outlives every store of that root, so it holds none (athenaeum#3919).
+    """
+    excluded = out_of_scope_sources(config)
+
+    def hold(repo: Path, rel_paths: list[str]) -> list[str]:
+        # *repo* is the place this hold is registered for (the git backend looks a hold
+        # up by directory identity), so it is the view's folder: read it through the view
+        # rather than the path the backend handed in (athenaeum#3919).
+        view = root_view()
+        ledger = ledger_entries(*ledger_object_at(view.root, None))
+        prefixes = prefixes_at(view.root)
+        held: list[str] = []
+        for rel in rel_paths:
+            if not in_scope(rel, excluded, prefixes):
+                continue
+            here = local.probe(Path(repo) / rel)
+            if here.is_symlink or not here.is_file:
+                continue
+            try:
+                data = view.files.read(rel)
+                if data is None:
+                    raise FileNotFoundError(rel)
+                digest = sha(data)
+            except STORAGE_ERRORS:
+                held.append(rel)  # cannot prove it screened
+                continue
+            entry = ledger.get(rel)
+            if entry is None or entry.get("sha") != digest:
+                held.append(rel)
+        return held
+
+    return hold

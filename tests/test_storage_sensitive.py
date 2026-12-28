@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import doctor, pii
+from athenaeum import doctor, storage
 from athenaeum.pii import assemble_excluded_read
 from athenaeum.storage import (
     WIKI_MARKDOWN_EMBEDDED,
@@ -140,7 +140,7 @@ def test_read_of_custom_outside_corpus_location_redacts_unless_flag(tmp_path: Pa
         {"uid": "alex"},
         meta,
         config=cfg,
-        surface_class=pii.surface_class_for_page_class("person", cfg),
+        surface_class=storage.surface_class_for_page_class("person", cfg),
         include_excluded=False,
     )
     assert fields == {} and [(m.field, m.value_count) for m in redactions] == [("emails", 1)]
@@ -149,7 +149,7 @@ def test_read_of_custom_outside_corpus_location_redacts_unless_flag(tmp_path: Pa
         {"uid": "alex"},
         meta,
         config=cfg,
-        surface_class=pii.surface_class_for_page_class("person", cfg),
+        surface_class=storage.surface_class_for_page_class("person", cfg),
         include_excluded=True,
     )
     assert fields == {"emails": ["alex@example.org"]} and redactions == ()

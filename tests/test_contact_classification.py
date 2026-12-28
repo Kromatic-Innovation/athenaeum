@@ -55,9 +55,8 @@ from athenaeum.pii import (
     is_outreach_eligible,
     read_bounce_record,
     read_entity,
-    surface_class_for_page_class,
 )
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import content_reader_for, surface_class_for_page_class
 from tests.store_support import root_store
 
 

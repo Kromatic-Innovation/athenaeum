@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from athenaeum import raw_screening, sensitivity
-from athenaeum.storage import local
+from athenaeum.storage import local, raw_hold
 from tests.storage_wave.support import assert_lane_clean
 from tests.test_3178_raw_screen_hold import (
     DISCARDED,
@@ -45,7 +45,7 @@ def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(raw_screening, "_EMITTED", set())
-    monkeypatch.setattr(raw_screening, "_EXTRA_RAW_ROOTS", {})
+    monkeypatch.setattr(raw_hold, "EXTRA_RAW_ROOTS", {})
     from athenaeum.storage.backends import git as git_backend
 
     monkeypatch.setattr(git_backend, "_RAW_HOLDS", {})

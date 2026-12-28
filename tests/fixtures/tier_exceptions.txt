@@ -42,9 +42,6 @@ relevance_policy -> storage.loading
 schemas -> storage
 spend -> storage.facade
 spend -> storage.wiki_dir
-storage.routing -> pii
-storage.routing -> raw_screening
-storage.routing -> store_rights
 store_boundary -> storage
 store_boundary -> storage.facade
 store_boundary -> storage.loading

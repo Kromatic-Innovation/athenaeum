@@ -207,7 +207,7 @@ disk.
 | `src/athenaeum/pii.py:read_entity` | wb02-pii | Sensitive entity read over the contacts surface. | Done (athenaeum#4024): records are located through `records_root_for_read`. |
 | `src/athenaeum/pii.py:read_entities` | wb02-pii | Batch form. | Done (athenaeum#4024), as above. |
 | `src/athenaeum/pii.py:read_identifier_facts` | wb02-pii | Reads identifier facts from records. | Done (athenaeum#4024), as above. |
-| `src/athenaeum/pii.py:resolve_excluded_fields` | wb02-pii | Which record fields are data, per surface class. | Unchanged: it reads the declared field list and resolves no location. |
+| `src/athenaeum/storage/routing.py:resolve_excluded_fields` | wb02-pii | Which record fields are data, per surface class. | Unchanged: it reads the declared field list and resolves no location. |
 | `src/athenaeum/pii.py:vault_page_path` | wb02-pii | Path of a vault page. | Done for the delivery edges (athenaeum#4024: `mcp_server` no longer calls it). It stays public for the whole-page reads of `pii`. |
 
 ## 6. Detectors: classifier inputs to the seam (stay)

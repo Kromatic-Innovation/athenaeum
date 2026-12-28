@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,6 @@ from athenaeum.storage import (
     DiscardedPlacement,
     PlacementConflictError,
     append_ledger,
-    field_destination,
     is_issued,
     location_destination,
     move_record,
@@ -25,7 +25,13 @@ from athenaeum.storage import (
     route_for,
     value_class_destination,
 )
+from athenaeum.storage import (
+    field_destination as _field_destination,
+)
 from tests.store_support import unopened_store as _at
+
+#: The page-type lookup a records-tier caller hands the store.
+field_destination = partial(_field_destination, entity_page_type=pii.entity_page_type)
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 CONTACT_FIELDS = ("emails", "phones", "former_emails", "alt_emails")
