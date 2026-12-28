@@ -944,7 +944,11 @@ def _acquire_once(
 
 
 def _renew(hold: _Hold, ttl: float) -> None:
-    """One renewal of *hold* (the table lock is the caller's)."""
+    """One renewal of *hold* (the table lock is the caller's).
+
+    :func:`athenaeum.storage.backend.renew_lease` reads the record first and raises
+    :class:`LeaseLostError` when it expired, or names another holder or fence.
+    """
     hold.lease = _b.renew_lease(hold.backend, hold.lease, ttl, now=hold.clock())
     hold.last_renewed = time.monotonic()
 
