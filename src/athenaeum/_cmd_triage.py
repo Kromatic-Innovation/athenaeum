@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum triage {run,report}`` — agent triage lane CLI (issue athenaeum#1995).
+"""``athenaeum triage {run,report,labels,measure}`` — agent triage lane CLI (issue athenaeum#1995).
 
 - ``run``     one pass over the unified decision queue
               (:func:`athenaeum.triage.run_triage`): authority items are
@@ -15,7 +15,13 @@
               (:func:`athenaeum.calibration.calibration_summary`), plus the
               confirmed-wrong-in-a-rolling-quarter threshold state
               (:func:`athenaeum.calibration.triage_confirmed_wrong_count` /
-              :func:`~athenaeum.calibration.triage_confirmed_wrong_threshold_breached`).
+              :func:`~athenaeum.calibration.triage_confirmed_wrong_threshold_breached`),
+              and the measured agreement with the operator
+              (:func:`athenaeum.triage_agreement.agreement_report`).
+- ``labels``  the items open in an earlier copy of the store that a person has
+              answered since, for the operator to read and prune (athenaeum#4360).
+- ``measure`` runs the page reader on those items against that copy and stores
+              how its answers compare (:mod:`athenaeum.triage_measure`).
 
 Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser`` — this
@@ -44,8 +50,9 @@ from athenaeum.calibration import (
     triage_summary_by_kind,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import facade_for, load_config, local
 from athenaeum.triage import coordinate_request_researcher, run_triage
+from athenaeum.triage_agreement import agreement_report, read_evidence
 from athenaeum.triage_recommendations import PageMap
 from athenaeum.triage_settings import (
     RESEARCHER_PAGE_READER,
@@ -56,11 +63,10 @@ from athenaeum.triage_settings import (
 )
 
 
-def _page_reader(args: argparse.Namespace, store: Any, config: Any) -> Any:
-    """The page reader when it is turned on and can be used, else ``None``."""
-    chosen = args.researcher or resolve_triage_researcher(config)
-    if chosen != RESEARCHER_PAGE_READER:
-        return None
+def _build_reader(
+    args: argparse.Namespace, store: Any, config: Any, pages: PageMap, **options: Any
+) -> Any:
+    """The page reader over *store*, within the limits of *args* and *config*."""
     limit = args.limit
     if limit is None:
         limit = resolve_triage_max_items_per_run(config)
@@ -68,21 +74,30 @@ def _page_reader(args: argparse.Namespace, store: Any, config: Any) -> Any:
 
     from athenaeum._cmd_audit import _load_cache_config_env
     from athenaeum.models import configure_model_rates
-    from athenaeum.triage_researcher import PageReaderUnavailable, build_page_reader
+    from athenaeum.triage_researcher import build_page_reader
 
     _load_cache_config_env()  # a model or key set only there counts
     configure_model_rates(resolve_model_rates(config))
-    pages = PageMap(store)
+    return build_page_reader(
+        store,
+        first=partial(coordinate_request_researcher, pages=pages),
+        config=config,
+        max_items=limit,
+        max_usd=max_usd,
+        pages=pages,
+        **options,
+    )
+
+
+def _page_reader(args: argparse.Namespace, store: Any, config: Any) -> Any:
+    """The page reader when it is turned on and can be used, else ``None``."""
+    chosen = args.researcher or resolve_triage_researcher(config)
+    if chosen != RESEARCHER_PAGE_READER:
+        return None
+    from athenaeum.triage_researcher import PageReaderUnavailable
+
     try:
-        return build_page_reader(
-            store,
-            first=partial(coordinate_request_researcher, pages=pages),
-            config=config,
-            max_items=limit,
-            max_usd=max_usd,
-            dry_run=args.dry_run,
-            pages=pages,
-        )
+        return _build_reader(args, store, config, PageMap(store), dry_run=args.dry_run)
     except PageReaderUnavailable as exc:
         print(
             f"triage: the page reader cannot run: {exc}. "
@@ -133,15 +148,167 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fail(message: object) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 1
+
+
+def _cmd_labels(args: argparse.Namespace) -> int:
+    from athenaeum.triage_measure import SnapshotRefused, collect_labels, open_snapshot
+
+    knowledge_root = _resolve_knowledge_root(args)
+    live = facade_for(knowledge_root, load_config(knowledge_root))
+    try:
+        with open_snapshot(args.snapshot.expanduser(), live) as snapshot:
+            found = collect_labels(live, snapshot)
+            # Never over an existing file: that may be the list already pruned.
+            local.export(args.out.expanduser()).create_only(found.text(), private=True)
+    except SnapshotRefused as exc:
+        return _fail(exc)
+    except local.VersionConflict:
+        return _fail(f"{args.out} is there already; name a new file")
+    except local.LocalRefusal:
+        return _fail("--out must be outside the live store and the snapshot")
+    unnamed = sum(not label.names_a_person for label in found.labels)
+    if args.json:
+        summary = {
+            "listed": len(found.labels),
+            "names_no_person": unnamed,
+            "not_listed": found.skipped,
+        }
+        sys.stdout.write(json.dumps(summary) + "\n")
+        return 0
+    print(f"{len(found.labels)} answered item(s) listed in {args.out}")
+    for reason, count in found.skipped.items():
+        print(f"  not listed, {reason.replace('_', ' ')}: {count}")
+    print(
+        f"{unnamed} of the listed answers name no person; each line says through which "
+        "channel the answer came. Read the file and delete every "
+        "answer that you did not give yourself, or gave after seeing a recommendation. "
+        "What is left counts as yours."
+    )
+    return 0
+
+
+def _cmd_measure(args: argparse.Namespace) -> int:
+    from athenaeum._cmd_audit import _load_cache_config_env
+    from athenaeum.triage_measure import measure, open_snapshot
+    from athenaeum.triage_researcher import PageReaderUnavailable, configured_version
+
+    knowledge_root = _resolve_knowledge_root(args)
+    # The live store's settings: a model or a limit in the snapshot does not count.
+    config = load_config(knowledge_root)
+    live = facade_for(knowledge_root, config)
+    _load_cache_config_env()  # a model set only there counts
+    try:
+        with open_snapshot(args.snapshot.expanduser(), live) as snapshot:
+            labels_text = local.export(args.labels.expanduser()).read().decode("utf-8")
+            report = measure(
+                live,
+                snapshot,
+                labels_text,
+                build_reader=lambda pages: _build_reader(
+                    args, snapshot, config, pages, spend_store=live
+                ),
+                researcher_version=configured_version(config),
+                config=config,
+            )
+    except PageReaderUnavailable as exc:
+        return _fail(f"the page reader cannot run: {exc}")
+    except (ValueError, local.LocalRefusal, FileNotFoundError, IsADirectoryError) as exc:
+        return _fail(exc)
+
+    if args.json:
+        sys.stdout.write(json.dumps(report.to_dict()) + "\n")
+        return 0
+    counts = report.to_dict()
+    print(
+        f"measured: {counts['agree']} agree, {counts['disagree']} differ, "
+        f"{counts['declined']} declined, {counts['not_measurable']} not measurable, "
+        f"{report.failed} failed, {report.not_reached} not reached; "
+        f"{report.already_measured} of {report.listed} measured before"
+    )
+    print(
+        f"labels: {report.refused_lines} line(s) refused, not the store's own record; "
+        f"{report.deleted_lines} of the store's own answers deleted from the file"
+    )
+    print(f"live answers compared: {report.live_rows} new row(s)")
+    notional = " at API prices, not billed" if report.cost_billed is False else ""
+    print(f"page reader: {report.items_read} read, cost ${report.cost_usd:.4f}{notional}")
+    if report.not_reached or report.failed:
+        print("Run the same command again to go on with the rest.")
+    return 0
+
+
+def _agreement(store: Any, config: Any) -> dict[str, Any]:
+    """The agreement figures of the researcher as it is set up now. Writes nothing."""
+    from athenaeum._cmd_audit import _load_cache_config_env
+    from athenaeum.triage_measure import live_comparison
+    from athenaeum.triage_researcher import configured_version
+
+    _load_cache_config_env()  # a model set only there counts
+    evidence = read_evidence(store, unsaved=live_comparison(store, config=config))
+    return agreement_report(evidence, researcher_version=configured_version(config), config=config)
+
+
+def _print_agreement(figures: dict[str, Any]) -> None:
+    share, answers = figures["min_agreement"], figures["min_answers"]
+    print(
+        f"agreement with the operator, {figures['researcher_version']} "
+        f"(bar: {share:.0%} of at least {answers} answers)"
+    )
+    if not figures["figures"] and not figures["kinds"]:
+        print("  nothing measured")
+
+    def bar(entry: dict[str, Any]) -> str:
+        met = "bar met" if entry["met"] else "bar not met"
+        return f"{entry['agreed']} of {entry['counted']} agree, {met}"
+
+    for entry in figures["figures"]:
+        name = " ".join(
+            entry[key] or "unknown" for key in ("kind", "answer_class", "confidence")
+        )
+        print(
+            f"  {name}: {bar(entry)}; {entry['seen_before_answering']} seen before "
+            f"answering, {entry['names_no_person']} name no person"
+        )
+        if "small_and_safe" in entry:
+            print(f"    small and safe: {bar(entry['small_and_safe'])}")
+    for kind, counts in figures["kinds"].items():
+        print(
+            f"  {kind}: {counts['declined']} declined, "
+            f"{counts['not_measurable']} not measurable, "
+            f"{counts['unmeasured']} not measured yet, "
+            f"{counts['left_out']} left out of the labels file"
+        )
+    if figures["audits_overturned_unattributed"]:
+        print(
+            f"  {figures['audits_overturned_unattributed']} overturned audit(s) "
+            "cannot be traced to a kind, so no bar is met"
+        )
+    if figures["rows_of_other_versions"]:
+        print(f"  {figures['rows_of_other_versions']} row(s) of another version")
+    if figures["damaged_lines"]:
+        print(
+            f"  {figures['damaged_lines']} ledger line(s) cannot be read; no bar is met "
+            "until they are repaired or removed"
+        )
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     wiki_root = _resolve_wiki_root(args)
     # A read-only report over the root's store (athenaeum#3919).
-    store = facade_for(wiki_root.parent)
+    config = load_config(wiki_root.parent)
+    store = facade_for(wiki_root.parent, config)
     summary = calibration_summary(store)
     triage_bucket = summary.get(TRIAGE_TIER_NAME, {})
     confirmed_wrong = triage_confirmed_wrong_count(store)
     breached = triage_confirmed_wrong_threshold_breached(store)
     by_kind = triage_summary_by_kind(store)
+    try:
+        figures = _agreement(store, config)
+    except ValueError as exc:  # an unusable setting
+        return _fail(exc)
 
     if args.json:
         sys.stdout.write(
@@ -153,6 +320,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     "confirmed_wrong_rolling_quarter": confirmed_wrong,
                     "confirmed_wrong_threshold": CONFIRMED_WRONG_QUARTER_THRESHOLD,
                     "confirmed_wrong_threshold_breached": breached,
+                    "agreement": figures,
                 }
             )
             + "\n"
@@ -174,6 +342,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"confirmed-wrong (rolling quarter): {confirmed_wrong} / "
         f"{CONFIRMED_WRONG_QUARTER_THRESHOLD}{flag}"
     )
+    _print_agreement(figures)
     return 0
 
 
@@ -183,7 +352,11 @@ def _cmd_triage_dispatch(args: argparse.Namespace) -> int:
         return _cmd_run(args)
     if target == "report":
         return _cmd_report(args)
-    print("usage: athenaeum triage {run,report} [...]", file=sys.stderr)
+    if target == "labels":
+        return _cmd_labels(args)
+    if target == "measure":
+        return _cmd_measure(args)
+    print("usage: athenaeum triage {run,report,labels,measure} [...]", file=sys.stderr)
     return 2
 
 
@@ -202,7 +375,7 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Agent triage lane over the unified decision queue: prepares authority items for the "
             "human, absorbs research-resolvable competence items through the same `decisions "
-            "answer` interface. Modes: run, report."
+            "answer` interface. Modes: run, report, labels, measure."
         ),
     )
     t_parser.set_defaults(func=_cmd_triage_dispatch)
@@ -252,7 +425,8 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         "report",
         help=(
             "Read-only agent-triage calibration summary, including the "
-            "confirmed-wrong-in-a-rolling-quarter threshold state."
+            "confirmed-wrong-in-a-rolling-quarter threshold state and how often the page "
+            "reader matched your own answers, per kind of item."
         ),
     )
     report_p.add_argument(
@@ -267,6 +441,76 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Emit machine-readable JSON instead of plain text.",
     )
     report_p.set_defaults(func=_cmd_report)
+
+    labels_p = t_sub.add_parser(
+        "labels",
+        help=(
+            "List the items that are open in an earlier copy of the store and that a person "
+            "has answered since, one JSON object per line, for `triage measure`. An answer "
+            "whose record names no person is listed and marked. Reading the file and deleting "
+            "every answer you did not give yourself is your job: what is left counts as "
+            "yours. Makes no model call and writes only the output file."
+        ),
+    )
+    measure_p = t_sub.add_parser(
+        "measure",
+        help=(
+            "Run the page reader on the items of a labels file against the earlier copy, and "
+            "store how its answers compare with yours. Reading and pruning the labels file "
+            "first is your job: every line left counts as your own answer. Calls a model "
+            "under the same limits as `triage run`; run it again to go on after a limit."
+        ),
+    )
+    for parser in (labels_p, measure_p):
+        parser.add_argument(
+            "--path",
+            type=Path,
+            default=DEFAULT_KNOWLEDGE_ROOT,
+            help="Knowledge directory of the live store (default: ~/knowledge)",
+        )
+        parser.add_argument(
+            "--snapshot",
+            type=Path,
+            required=True,
+            metavar="ROOT",
+            help=(
+                "An earlier copy of the store, from before the items were answered. Opened "
+                "read-only."
+            ),
+        )
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            help="Emit machine-readable JSON instead of plain text.",
+        )
+    labels_p.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help=(
+            "The file to write, readable by you alone, since it holds your answers. It must "
+            "not exist, and must lie outside both stores."
+        ),
+    )
+    labels_p.set_defaults(func=_cmd_labels)
+    measure_p.add_argument(
+        "--labels",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help=(
+            "The file `triage labels` wrote, after you have deleted lines from it. A line "
+            "that was added or changed is refused and counted."
+        ),
+    )
+    measure_p.add_argument(
+        "--limit",
+        type=_count,
+        metavar="N",
+        help="Most items the page reader reads, in place of triage.max_items_per_run.",
+    )
+    measure_p.set_defaults(func=_cmd_measure)
 
 
 __all__ = ["add_triage_subparser"]

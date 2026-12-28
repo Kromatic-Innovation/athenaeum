@@ -26,9 +26,15 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
+from athenaeum.config import (
+    resolve_decisions_max_item_context_tokens,
+    resolve_decisions_max_sources_per_merge,
+)
+from athenaeum.dimensions import resolve_dimensions
 from athenaeum.killswitch import DisabledError
 from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import TokenUsage, cache_usage_counts, model_has_price
@@ -50,6 +56,7 @@ from athenaeum.triage_evidence import (
     ItemEvidence,
     check_reply,
     collect_evidence,
+    evidence_shape,
     render_evidence,
 )
 from athenaeum.triage_recommendations import (
@@ -127,9 +134,37 @@ def _get_triage_model(config: dict[str, Any] | None = None) -> str:
     return resolve_model("triage", "ATHENAEUM_TRIAGE_MODEL", DEFAULT_TRIAGE_MODEL, config)
 
 
-def researcher_version(model: str) -> str:
-    """The model and a hash of the prompt: a change to either makes results stale."""
-    digest = hashlib.sha256(TRIAGE_SYSTEM.encode("utf-8")).hexdigest()[:12]
+def _max_tokens(config: dict[str, Any] | None) -> int:
+    return resolve_max_tokens("triage", "ATHENAEUM_TRIAGE_MAX_TOKENS", _MAX_TOKENS, config)
+
+
+def _thinking(config: dict[str, Any] | None, model: str) -> dict[str, str]:
+    return resolve_thinking(
+        "triage", "ATHENAEUM_TRIAGE_THINKING", "adaptive", config, model=model
+    )
+
+
+def configured_version(config: dict[str, Any] | None = None) -> str:
+    """The version of the page reader as *config* and the environment set it up.
+
+    The model, and a hash of everything else that shapes a result: the prompt and
+    how an item is put to the model, the provider, the thinking and token
+    settings, and the settings that decide what an item shows and accepts. A
+    change to any of them makes stored results stale.
+    """
+    model = _get_triage_model(config)
+    shape = {
+        "prompt": TRIAGE_SYSTEM,
+        "item": evidence_shape(),
+        "provider": resolve_provider(config, knob="triage"),
+        "thinking": _thinking(config, model),
+        "max_tokens": _max_tokens(config),
+        "max_sources": resolve_decisions_max_sources_per_merge(config),
+        "max_item_tokens": resolve_decisions_max_item_context_tokens(config),
+        "dimensions": [asdict(d) for d in resolve_dimensions(config)],
+    }
+    text = json.dumps(shape, sort_keys=True, default=str)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     return f"page-reader:{digest}:{model}"
 
 
@@ -151,6 +186,7 @@ class PageReader:
         max_items: int,
         max_usd: float,
         pages: PageMap,
+        spend_store: StorageFacade | None = None,
     ) -> None:
         self._first = first
         self._client = client
@@ -161,8 +197,11 @@ class PageReader:
         self._max_usd = max_usd
         self._pages = pages
         self._indexes: list[EntityIndex] = []
-        self._store: StorageFacade | None = None
-        self.version = researcher_version(model)
+        self._store: StorageFacade | None = spend_store
+        self.version = configured_version(config)
+        # Taken once, so that a run is of the version it names.
+        self._max_tokens = _max_tokens(config)
+        self._thinking = _thinking(config, model)
         self.items_read = 0
         self._booked = 0
         self.usage = TokenUsage(subscription_covered=provider == "claude-cli")
@@ -186,8 +225,9 @@ class PageReader:
         evidence = collect_evidence(item, store, pages=self._pages, indexes=self._indexes)
         if isinstance(evidence, TriageDecline):
             return evidence  # nothing was read by a model, so no limit applies
-        self._store = store
-        if reason := self._limit_reached(store):
+        if self._store is None:
+            self._store = store
+        if reason := self._limit_reached(self._store):
             raise TriageNotReached(reason)
         self.items_read += 1
         if self._client is None:
@@ -212,19 +252,13 @@ class PageReader:
 
     def _ask(self, evidence: ItemEvidence) -> str:
         """The model's reply to one item. Usage is counted whatever it says."""
-        max_tokens = resolve_max_tokens(
-            "triage", "ATHENAEUM_TRIAGE_MAX_TOKENS", _MAX_TOKENS, self._config
-        )
-        thinking = resolve_thinking(
-            "triage", "ATHENAEUM_TRIAGE_THINKING", "adaptive", self._config, model=self._model
-        )
         self.usage.api_calls += 1
         self.usage.record_attempt()
         try:
             response = self._client.messages.create(
                 model=self._model,
-                max_tokens=max_tokens,
-                thinking=thinking,
+                max_tokens=self._max_tokens,
+                thinking=self._thinking,
                 system=TRIAGE_SYSTEM,
                 messages=[{"role": "user", "content": render_evidence(evidence)}],
             )
@@ -295,12 +329,16 @@ def build_page_reader(
     max_usd: float,
     dry_run: bool = False,
     pages: PageMap | None = None,
+    spend_store: StorageFacade | None = None,
 ) -> PageReader:
     """A :class:`PageReader` for one run over *store*.
 
     *first* is the researcher asked before the model. ``dry_run`` builds no
-    client. Raises :class:`PageReaderUnavailable` when no model can be asked,
-    and when the model has no price, since the dollar limit could not hold.
+    client. *spend_store* is the store whose spending limits apply and that pays,
+    when the items are read from another one (athenaeum#4360).
+
+    Raises :class:`PageReaderUnavailable` when no model can be asked, and when
+    the model has no price, since the dollar limit could not hold.
     """
     model = _get_triage_model(config)
     provider = resolve_provider(config, knob="triage")
@@ -336,6 +374,7 @@ def build_page_reader(
         max_items=max_items,
         max_usd=max_usd,
         pages=pages or PageMap(store),
+        spend_store=spend_store,
     )
 
 
@@ -351,5 +390,5 @@ __all__ = [
     "PageReaderUnavailable",
     "TRIAGE_SYSTEM",
     "build_page_reader",
-    "researcher_version",
+    "configured_version",
 ]
