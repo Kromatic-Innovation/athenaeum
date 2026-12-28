@@ -12,8 +12,10 @@ import pytest
 
 from athenaeum import cli, triage_settled
 from athenaeum.calibration import read_calibration_ledger, record_audit_review
+from athenaeum.coordinate_undo import release_settled
 from athenaeum.decision_answers import write_decision_answer
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
+from athenaeum.erasure import ErasureKeyError
 from athenaeum.triage_settings import resolve_triage_confirm_first
 from athenaeum.triage_settled import (
     SETTLED_FILENAME,
@@ -281,6 +283,38 @@ def test_the_hold_ends_once_the_value_is_off_the_kept_page(
     assert f"still there: {kept.stem}: subject" in said and "run it again" in said
     kept.write_text(kept.read_text("utf-8").replace("subject: one\n", value), "utf-8")
     assert challenge(root, decision_id) == 0 and held_by([kept, *pages]) == ""
+
+
+def test_without_the_key_any_value_on_the_kept_page_keeps_the_hold(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decision_id = settled(root, live, client)
+    _fold(root, live, None)
+    kept = path_of(root, "canonical")
+    kept.write_text(kept.read_text("utf-8").replace("subject: one", "subject: mine"), "utf-8")
+
+    def gone(*args: Any) -> Any:
+        raise ErasureKeyError("no key")
+
+    done = {"ok": True, "values": {"status": "taken-back", "kept": []}}
+    with monkeypatch.context() as patch:
+        patch.setattr("athenaeum.coordinate_undo.key_source_from_config", gone)
+        held = release_settled(live, decision_id, done)
+        assert held == (True, [f"{kept.stem}: subject"])
+    assert release_settled(live, decision_id, done) == (False, [])
+
+
+def test_anything_else_that_is_kept_keeps_the_hold(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    """A question somebody has answered, for example: no field is left, but work is."""
+    decision_id = settled(root, live, client)
+    for page, value in zip(pages, ("one", "two"), strict=True):
+        page.write_text(page.read_text("utf-8").replace(f"subject: {value}\n", ""), "utf-8")
+    values: dict[str, Any] = {"status": "partial", "kept": [{"question": "q", "reason": "r"}]}
+    assert release_settled(live, decision_id, {"ok": False, "values": values}) == (True, [])
+    values["kept"] = []
+    assert release_settled(live, decision_id, {"ok": True, "values": values}) == (False, [])
 
 
 def test_a_damaged_ledger_does_not_hide_the_rest_of_the_report(
