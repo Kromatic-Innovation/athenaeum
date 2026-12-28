@@ -12,6 +12,7 @@ import pytest
 
 import athenaeum.supersession as supersession
 from athenaeum import cli
+from athenaeum.answers import parse_pending_questions
 from athenaeum.auto_apply import enact_verdict_effect
 from athenaeum.calibration import record_audit_review, sample_triage_decision
 from athenaeum.comparator import CompareOutcome, page_from_path
@@ -31,7 +32,7 @@ from tests.test_triage_evidence import (
     ALPHA,
     BETA,
     KEYS,
-    contradiction,
+    effect,
     fold,
     fold_merge,
     item_of,
@@ -140,13 +141,15 @@ def _answered(
         live, decision_id=item["id"], decision_type=kind, verdict=verdict, answerer=answerer
     )
     cli.main(["ingest-answers", "--path", str(root)])
-    assert (item["id"] in {i["id"] for i in _open(live)}) is not retired(root)
+    if kind == "question":  # not carried out means that it stays in the queue
+        queue = root / "wiki" / "_pending_questions.md"
+        waits = item["id"] in {q.id for q in parse_pending_questions(queue)}
+        assert waits is not retired(root)
 
 
-def _open(live: Any) -> list[Any]:
-    from athenaeum.decisions import list_pending_decisions
-
-    return list_pending_decisions(live)
+def conflict(root: Path, live: Any) -> None:
+    notes = [f"Invented note about {name}." for name in ("alpha", "beta")]
+    effect(root, live, verdict="contradiction", conflicting_passages=notes)
 
 
 def agents_merge(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -158,7 +161,7 @@ def agents_fold(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def agents_supersession(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    _answered(root, live, contradiction, "A supersedes B", AGENT)
+    _answered(root, live, conflict, "A supersedes B", AGENT)
 
 
 def resolver(root: Path, live: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,7 +205,7 @@ def test_once_a_person_has_confirmed_the_answer_it_goes_on_as_before(
 
 @pytest.mark.parametrize(
     ("raise_it", "verdict"),
-    [(fold_merge, "approve"), (fold, "approve"), (contradiction, "A supersedes B")],
+    [(fold_merge, "approve"), (fold, "approve"), (conflict, "A supersedes B")],
 )
 def test_a_person_may_always_do_it(root: Path, live: Any, raise_it: Any, verdict: str) -> None:
     append_settled(live, ANSWER)

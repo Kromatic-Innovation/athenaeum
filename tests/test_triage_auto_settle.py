@@ -159,6 +159,11 @@ def settled(root: Path, store: Any, client: FakeClient) -> str:
     return str(outcome.decision_id)
 
 
+def said_of_coordinates(report: Any) -> list[str]:
+    """What became of the coordinate items: an audit sample is an item of its own."""
+    return [o.action for o in report.outcomes if o.decision_type == "coordinate"]
+
+
 def open_items(root: Path) -> list[Any]:
     found = parse_pending_questions(root / "wiki" / "_pending_questions.md")
     return [q for q in found if not q.answered]
@@ -480,7 +485,7 @@ def test_an_answer_that_waits_is_not_applied_once_it_may_not_be_given(
     assert texts(pages) == before and len(open_items(root)) == 1
     # The item is a person's again, and is not settled a second time.
     report = run(live)
-    assert [o.action for o in report.outcomes] == ["recommended"]
+    assert said_of_coordinates(report) == ["recommended"]
     assert len(answers(root)) == 1
 
 
@@ -560,7 +565,7 @@ def _reply_for(names: tuple[str, str], values: tuple[str, str] = ("three", "four
             "value": json.dumps({"answers": [{"pair": pair, "dimensions": dimensions}]}),
             "confidence": "high",
             "rationale": "They are about different things.",
-            "evidence": [],
+            "evidence": [{"page": ids[0], "quote": f"Invented note about {names[0]}."}],
         }
     )
 
@@ -660,12 +665,10 @@ def test_an_authority_item_and_an_audit_are_never_offered(
 ) -> None:
     from athenaeum.answers import raise_pending_question
     configure(root)
-    raise_pending_question(
-        root / "wiki" / "_pending_questions.md",
-        "Delete it?",
-        "Two notes disagree.",
-        decision_kind="confirmation",
-    )
+    pending = root / "wiki" / "_pending_questions.md"
+    raise_pending_question(pending, "Delete it?", "Two notes disagree.")
+    text = pending.read_text("utf-8")
+    pending.write_text(text.rstrip() + "\n**Decision kind**: confirmation\n", "utf-8")
     sample_triage_decision(live, proposal_id="p", verdict="v", reason="r", config=load_config(root))
     measured(live)
     report = run(live)
@@ -765,7 +768,7 @@ def test_a_run_cut_short_leaves_no_answer_without_a_record(
             run(live)
     assert (root / "wiki" / SETTLED_FILENAME).exists() and answers(root) == []
     report = run(live)
-    assert [o.action for o in report.outcomes] == ["recommended"]
+    assert said_of_coordinates(report) == ["recommended"]
     assert dict(report.not_settled) == {"settled_before": 1}
     assert held_by(pages)  # and its pages stay with a person
 
@@ -832,8 +835,8 @@ def test_a_persons_answer_is_never_overtaken(
 
     monkeypatch.setattr(triage, "submit_answer", after_the_person)
     assert run(live).competence_settled == 1
-    older, newer = answers(root)
-    assert "auto-settle" in newer.read_text("utf-8")
+    [newer] = [p for p in answers(root) if "auto-settle" in p.read_text("utf-8")]
+    [older] = [p for p in answers(root) if p != newer]
     if whole_folder:
         outcomes = {o.path: o for o in ingest(live).outcomes}
         assert outcomes[older].applied and not outcomes[newer].applied
@@ -960,7 +963,7 @@ def test_every_entry_of_the_table_can_be_taken_back(
     [again] = open_items(root)
     assert again.id != decision_id and again.decision_kind == "coordinate"
     report = run(live)
-    assert [o.action for o in report.outcomes] == ["recommended"]
+    assert said_of_coordinates(report) == ["recommended"]
     assert dict(report.not_settled) == {"challenged_before": 1}
 
 
@@ -991,7 +994,10 @@ def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
     sides = [page_from_path(p) for p in pages]
     apply_verdict_effect(
         *sides,
-        CompareOutcome(verdict="contradiction", conflicting_passages=["Invented note"]),
+        CompareOutcome(
+            verdict="contradiction",
+            conflicting_passages=["Invented note about alpha.", "Invented note about beta."],
+        ),
         store=live,
         path_a=pages[0],
         path_b=pages[1],
@@ -1041,8 +1047,9 @@ def test_from_forty_measured_answers_to_a_settled_item(
     def read(params: dict[str, Any]) -> str:
         text = params["messages"][0]["content"]
         pair = next(p for p in names if p[0] in text)
+        quote = {"page": pair[0], "quote": f"Invented {pair[0]}."}
         return json.dumps(
-            {"value": said(pair), "confidence": "high", "rationale": "r", "evidence": []}
+            {"value": said(pair), "confidence": "high", "rationale": "r", "evidence": [quote]}
         )
 
     client.replies = [read]
@@ -1062,7 +1069,10 @@ def test_from_forty_measured_answers_to_a_settled_item(
     assert cli.main(["triage", "measure", *base, "--labels", str(out)]) == 0
     capsys.readouterr()
     report = run(live)
-    assert [o.action for o in report.outcomes] == ["settled", "settled"], report.to_dict()
+    assert said_of_coordinates(report) == ["settled", "settled"], (
+        report.not_settled,
+        report.settling,
+    )
     applied = ingest(live)
     assert applied.applied == 2, [o.message for o in applied.outcomes if not o.applied]
     # Settled answers add nothing to the figure.
