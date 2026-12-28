@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """athenaeum#3859: the librarian retire, finalize and run-level file writers are bound.
 
-One test per entry point of group G12 (``_run_retire``, ``_run_finalize_phase``,
+One test per entry point of group G12 (``run_retire``, ``_run_finalize_phase``,
 ``_run_audit_nightly_drain_phase``, ``write_stuck_ledger``,
 ``write_quarantine_candidates``, ``_write_deferred_manifest`` and ``rebuild_index``),
 each driving the REAL function inside ``record_unbound_writes``, asserting the write
@@ -23,9 +23,9 @@ import pytest
 from athenaeum.librarian import (
     _run_audit_nightly_drain_phase,
     _run_finalize_phase,
-    _run_retire,
     _write_deferred_manifest,
 )
+from athenaeum.memory_passes import run_retire
 from athenaeum.run_bookkeeping import write_quarantine_candidates, write_stuck_ledger
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
@@ -43,6 +43,7 @@ _GROUP = (
     "compile_file.py",
     "compile_io.py",
     "librarian.py",
+    "memory_passes.py",
     "retire.py",
     "run_bookkeeping.py",
     "stuck_ledger.py",
@@ -78,7 +79,7 @@ def _retire_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
 
     def run() -> None:
         with scratch_store(kr) as store:
-            report = _run_retire(
+            report = run_retire(
                 [entry], store, config=_config(), dry_run=False, projects_root=None
             )
         assert report is not None and report.committed is True
@@ -183,7 +184,7 @@ def _rebuild_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
 
 
 _SCENARIOS = {
-    "_run_retire": _retire_scenario,
+    "run_retire": _retire_scenario,
     "_run_finalize_phase": _finalize_scenario,
     "_run_audit_nightly_drain_phase": _drain_scenario,
     "write_stuck_ledger": _stuck_scenario,
@@ -221,7 +222,7 @@ def test_negative_control_unowned_views_are_seen_unbound(
 
 
 # ---------------------------------------------------------------------------
-# athenaeum#3919: _run_retire hands run_retire_pass the store, not the path
+# athenaeum#3919: run_retire hands run_retire_pass the store, not the path
 # ---------------------------------------------------------------------------
 
 
@@ -241,14 +242,14 @@ def test_run_retire_outcome_pinned_live_and_dry_run(tmp_path: Path) -> None:
     head = _git_head(kr)
 
     with scratch_store(kr) as store:
-        dry = _run_retire([entry], store, config=_config(), dry_run=True, projects_root=None)
+        dry = run_retire([entry], store, config=_config(), dry_run=True, projects_root=None)
     assert dry is not None and dry.dry_run is True and dry.committed is False
     assert member.exists()
     assert "project_repo_owned_skills_contract.md" in index.read_text("utf-8")
     assert _git_head(kr) == head
 
     with scratch_store(kr) as store:
-        live = _run_retire([entry], store, config=_config(), dry_run=False, projects_root=None)
+        live = run_retire([entry], store, config=_config(), dry_run=False, projects_root=None)
     assert live is not None and live.committed is True
     assert not member.exists()
     assert (member.parent / "feedback_kept.md").exists()
@@ -281,7 +282,7 @@ def test_run_retire_hands_the_scopes_live_store(
 
     monkeypatch.setattr("athenaeum.retire.run_retire_pass", _record)
     _settle(kr)
-    report = _run_retire(
+    report = run_retire(
         [entry], unopened_store(kr), config=_config(), dry_run=False, projects_root=None
     )
     assert report is not None and report.committed is True

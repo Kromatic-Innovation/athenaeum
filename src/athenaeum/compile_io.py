@@ -8,7 +8,8 @@ directory view. Every refusal a storage door can raise is an ``OSError`` here, s
 :mod:`athenaeum.librarian` so a routine it calls can use them too (athenaeum#3348).
 
 :func:`run_wiki` and :func:`run_raw` read a run context's wiki and raw directory as a store
-and a location in it (athenaeum#3919).
+and a location in it, :func:`run_knowledge_store` its knowledge root and
+:func:`run_raw_folder` the folder of raw intake it is limited to (athenaeum#3919).
 
 Layering: tier 4 records.
 """
@@ -134,3 +135,22 @@ def remove_path(path: Path) -> None:
         raise OSError(str(exc)) from exc
     if not removed:
         raise FileNotFoundError(2, "No such file or directory", str(path))
+
+
+def run_raw_folder(ctx: Any) -> str | None:
+    """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
+
+    athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
+    corrections and the retention check take it beside :func:`run_raw`, so refs and
+    ledger keys stay the ones a run over all of the intake gives.
+    """
+    return getattr(ctx, "raw_folder", None)
+
+
+def run_knowledge_store(ctx: Any) -> Any:
+    """The run's knowledge root as a store (athenaeum#3919).
+
+    For a callee that is handed the wiki's and the raw side's store and location apart
+    from it, so the wiki need not be ``<knowledge root>/wiki``.
+    """
+    return run_resolved(ctx, "knowledge_res").store

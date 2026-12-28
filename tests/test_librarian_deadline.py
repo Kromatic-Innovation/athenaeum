@@ -375,7 +375,7 @@ def test_dedup_backlog_over_its_limit_does_not_starve_entity_or_auto_memory(
     )
     compile_calls: list[object] = []
     monkeypatch.setattr(
-        "athenaeum.librarian._compile_auto_memory",
+        "athenaeum.librarian.compile_auto_memory",
         lambda *a, **k: compile_calls.append(1) or [],
     )
     monkeypatch.setattr(
@@ -477,7 +477,7 @@ def test_run_catches_merge_deadline_and_exits_75(
         )
         raise RunDeadlineExceeded("C4 contradiction detector / resolver")
 
-    monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _boom)
+    monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _boom)
 
     rc = run(
         _store_over(root),
@@ -543,7 +543,7 @@ def test_461_entity_runs_first_then_automemory_deadline_trips_75(
         clock.now = 5000.0
         raise RunDeadlineExceeded("C4 contradiction detector / resolver")
 
-    monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _slow_compile)
+    monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _slow_compile)
 
     rc = run(
         _store_over(root),
@@ -570,7 +570,7 @@ def test_461_entity_deadline_trip_skips_automemory_block(
 ) -> None:
     """AC2: a deadline trip DURING the entity phase skips the auto-memory
     block entirely (gated on ``not deadline_tripped``) and exits
-    EXIT_GRACEFUL_PARTIAL (75) — proving `_compile_auto_memory` is never
+    EXIT_GRACEFUL_PARTIAL (75) — proving `compile_auto_memory` is never
     invoked once the entity loop has already spent the shared deadline.
     """
     root = _seed_knowledge_root(tmp_path, n_files=3)
@@ -590,7 +590,7 @@ def test_461_entity_deadline_trip_skips_automemory_block(
         _writing_process_one_factory(root / "wiki", bump_clock=_bump, bump_after=1),
     )
 
-    # Spy on _compile_auto_memory — it must NEVER be called once the entity
+    # Spy on compile_auto_memory — it must NEVER be called once the entity
     # loop has tripped the deadline.
     compile_calls: list[object] = []
 
@@ -598,7 +598,7 @@ def test_461_entity_deadline_trip_skips_automemory_block(
         compile_calls.append((args, kwargs))
         return []
 
-    monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _spy_compile)
+    monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _spy_compile)
     # Auto-memory discovery would find a scope if reached — proving the
     # skip is about the auto-memory BLOCK (gated on deadline_tripped), not
     # merely an empty discovery result.
@@ -703,7 +703,7 @@ def _trip_c4_deadline(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         )
         raise RunDeadlineExceeded("C4 contradiction detector / resolver")
 
-    monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _boom)
+    monkeypatch.setattr("athenaeum.librarian.compile_auto_memory", _boom)
 
 
 def test_761_phase_boundary_deadline_pushes_after_partial_commit(

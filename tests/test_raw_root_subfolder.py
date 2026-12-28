@@ -463,7 +463,7 @@ def test_the_owner_bridge_is_skipped_for_a_sub_folder_run(
         calls.append(1)
         return 0
 
-    monkeypatch.setattr("athenaeum.librarian.bridge_owner_memories", bridge)
+    monkeypatch.setattr("athenaeum.memory_passes.bridge_owner_memories", bridge)
     monkeypatch.setattr(
         "athenaeum.librarian.process_one",
         _writing_process_one_factory(root / "wiki"),

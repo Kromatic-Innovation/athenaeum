@@ -147,6 +147,7 @@ mcp_server,wb05-mcp-memory
 measurement_docs,wb24-metrics
 memory_class_backfill,wb05-mcp-memory
 memory_discovery,wb05-mcp-memory
+memory_passes,wl1-wl3-librarian
 merge,wb10-merge-dedupe
 merge_resolution,wb04-pending-merges
 merge_settings,wa1-config

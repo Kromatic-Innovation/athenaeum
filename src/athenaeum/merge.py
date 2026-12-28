@@ -1462,7 +1462,7 @@ def merge_clusters_to_wiki(
             merge. ``None`` (the default) merges every cluster — today's
             whole-corpus behaviour, byte-for-byte.
         out_stats: Issue athenaeum#464 (slice E of athenaeum#460). Optional mutable out-param
-            (mirrors :func:`athenaeum.librarian._compile_auto_memory`'s
+            (mirrors :func:`athenaeum.memory_passes.compile_auto_memory`'s
             ``out_delta_taken`` convention). When given, populated immediately
             before return with ``entries_merged`` (the entries written under the wiki
             root; every entry on a dry run) so the

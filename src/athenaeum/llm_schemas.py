@@ -360,7 +360,7 @@ class DecayBucketResponse(BaseModel):
     It is deliberately absent from :data:`STRICT_CONTRACTS`, a
     decided-from-measurement registry — revisit once a representative window
     exists. It ships with a live nightly caller
-    (``librarian._stamp_unbucketed_auto_memory``) regardless.
+    (``memory_passes.stamp_unbucketed_auto_memory``) regardless.
     """
 
     model_config = ConfigDict(extra="allow")

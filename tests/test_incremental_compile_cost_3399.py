@@ -486,10 +486,10 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     import anthropic as anthropic_mod
 
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: MagicMock())
-    monkeypatch.setattr(lib, "_stamp_unbucketed_auto_memory", lambda *a, **k: None)
+    monkeypatch.setattr(lib, "stamp_unbucketed_auto_memory", lambda *a, **k: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
     # The claim-kind stamper would call the (mock) model; it is not under test.
-    monkeypatch.setattr(lib, "_stamp_unclassified_claim_kinds", lambda *a, **k: None)
+    monkeypatch.setattr(lib, "stamp_unclassified_claim_kinds", lambda *a, **k: None)
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     return cache
@@ -872,8 +872,8 @@ def _pair_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     import anthropic as anthropic_mod
 
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: MagicMock())
-    monkeypatch.setattr(lib, "_stamp_unbucketed_auto_memory", lambda *a, **k: None)
-    monkeypatch.setattr(lib, "_stamp_unclassified_claim_kinds", lambda *a, **k: None)
+    monkeypatch.setattr(lib, "stamp_unbucketed_auto_memory", lambda *a, **k: None)
+    monkeypatch.setattr(lib, "stamp_unclassified_claim_kinds", lambda *a, **k: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))

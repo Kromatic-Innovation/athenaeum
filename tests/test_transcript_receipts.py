@@ -12,7 +12,7 @@ Covers:
   including the flag-off byte-identical pin and the athenaeum#752
   frontmatter-forgery pin extended to the receipt path.
 * :class:`athenaeum.transcript_receipts.ReceiptsRunStats` and
-  ``librarian._write_transcript_receipts`` — issue athenaeum#2129: the
+  ``memory_passes.write_transcript_receipts`` — issue athenaeum#2129: the
   per-run counts, and the log line + run-summary phase entry that make a
   ZERO-receipt nightly visible instead of silent.
 """
@@ -1777,7 +1777,7 @@ class TestReceiptsRunStats:
 
 
 # ---------------------------------------------------------------------------
-# librarian._write_transcript_receipts — issue athenaeum#2129 AC2/AC3: the
+# memory_passes.write_transcript_receipts — issue athenaeum#2129 AC2/AC3: the
 # call site logs and summarises the counts on EVERY run that reaches the
 # writer, including an all-zero one, and records a failure as a failure.
 # ---------------------------------------------------------------------------
@@ -1833,7 +1833,7 @@ class TestLibrarianReceiptsInstrumentation:
     def test_zero_receipts_still_logs_one_line_and_one_summary_entry(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
-        from athenaeum.librarian import _write_transcript_receipts
+        from athenaeum.memory_passes import write_transcript_receipts
 
         (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
         member = _stats_member(
@@ -1841,8 +1841,8 @@ class TestLibrarianReceiptsInstrumentation:
         )
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
-        with lock, caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            _write_transcript_receipts(ctx, [member])
+        with lock, caplog.at_level(logging.INFO, logger="athenaeum.memory_passes"):
+            write_transcript_receipts(ctx, [member])
 
         lines = [r for r in caplog.records if r.message.startswith("transcript receipts:")]
         assert len(lines) == 1  # exactly ONE line, and it is emitted at zero.
@@ -1877,17 +1877,17 @@ class TestLibrarianReceiptsInstrumentation:
             return real(wiki, *args, **kwargs)
 
         monkeypatch.setattr("athenaeum.transcript_receipts.write_receipts_for_files", _record)
-        from athenaeum.librarian import _write_transcript_receipts
+        from athenaeum.memory_passes import write_transcript_receipts
 
         with lock:
-            _write_transcript_receipts(ctx, [])
+            write_transcript_receipts(ctx, [])
         assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
 
     def test_flag_off_logs_nothing_and_adds_no_summary_entry(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """The run summary stays byte-identical to a pre-athenaeum#2129 one."""
-        from athenaeum.librarian import _write_transcript_receipts
+        from athenaeum.memory_passes import write_transcript_receipts
 
         _write_transcript(tmp_path / "projects", "scopeA", "sess-ok", [_user_record("claim ok")])
         member = _stats_member(
@@ -1895,33 +1895,33 @@ class TestLibrarianReceiptsInstrumentation:
         )
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {}, lock)  # flag resolves off
-        with lock, caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            _write_transcript_receipts(ctx, [member])
+        with lock, caplog.at_level(logging.INFO, logger="athenaeum.memory_passes"):
+            write_transcript_receipts(ctx, [member])
 
         assert not [r for r in caplog.records if r.message.startswith("transcript receipts")]
         assert ctx.run_profile == []
         assert "transcript-receipts" not in _phases(ctx)
 
     def test_dry_run_and_no_lock_add_no_summary_entry(self, tmp_path: Path) -> None:
-        from athenaeum.librarian import _write_transcript_receipts
+        from athenaeum.memory_passes import write_transcript_receipts
 
         config = {"librarian": {"transcript_receipts_enabled": True}}
         lock = RunLock(tmp_path)
         dry = _receipts_ctx(tmp_path, config, lock)
         dry.dry_run = True
-        _write_transcript_receipts(dry, [])
+        write_transcript_receipts(dry, [])
         assert dry.run_profile == []
 
         unlocked = _receipts_ctx(tmp_path, config, lock)
         unlocked.lock = None
-        _write_transcript_receipts(unlocked, [])
+        write_transcript_receipts(unlocked, [])
         assert unlocked.run_profile == []
 
     def test_raising_writer_keeps_the_warning_and_records_failed(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import athenaeum.transcript_receipts as receipts_mod
-        from athenaeum.librarian import _write_transcript_receipts
+        from athenaeum.memory_passes import write_transcript_receipts
 
         def _boom(*_a: Any, **_k: Any) -> ReceiptsRunStats:
             raise RuntimeError("ledger unwritable")
@@ -1929,8 +1929,8 @@ class TestLibrarianReceiptsInstrumentation:
         monkeypatch.setattr(receipts_mod, "write_receipts_for_files", _boom)
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
-        with lock, caplog.at_level(logging.WARNING, logger="athenaeum.librarian"):
-            _write_transcript_receipts(ctx, [])
+        with lock, caplog.at_level(logging.WARNING, logger="athenaeum.memory_passes"):
+            write_transcript_receipts(ctx, [])
 
         warnings = [
             r

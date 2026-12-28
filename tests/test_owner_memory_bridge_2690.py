@@ -244,7 +244,7 @@ def test_no_owner_api_calls_match_a_run_without_the_feature(
 
     baseline = make_env(with_owner=False, label="b")
     _unstamped(baseline)
-    monkeypatch.setattr(librarian_mod, "_bridge_owner_memories", lambda ctx, files: 0)
+    monkeypatch.setattr(librarian_mod, "run_owner_memory_bridge", lambda ctx, files: 0)
     assert baseline.run() == 0
 
     assert len(with_feature.stub.prompts) == len(baseline.stub.prompts)
@@ -403,7 +403,7 @@ def test_bridge_makes_no_model_call(make_env, monkeypatch: pytest.MonkeyPatch) -
 
     baseline = make_env(label="b")
     _unstamped(baseline)
-    monkeypatch.setattr(librarian_mod, "_bridge_owner_memories", lambda ctx, files: 0)
+    monkeypatch.setattr(librarian_mod, "run_owner_memory_bridge", lambda ctx, files: 0)
     assert baseline.run() == 0
     assert baseline.bridge_notes() == []
 

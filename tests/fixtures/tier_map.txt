@@ -258,6 +258,7 @@ memory_class 0 foundation
 memory_class_backfill 6 routines
 memory_discovery 6 routines
 memory_index 4 records
+memory_passes 6 routines
 merge 6 routines
 merge_drop_guard 4 records
 merge_resolution 6 routines

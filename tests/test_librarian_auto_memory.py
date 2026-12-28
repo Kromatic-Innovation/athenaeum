@@ -1478,7 +1478,7 @@ class TestRetireIntegrationViaRun:
         self, retire_root: Path, mock_anthropic
     ) -> None:
         # Issue athenaeum#1728 Quine follow-up: the merge_only=True tests above
-        # exercise only ONE of the two `_run_retire(...)` call sites in
+        # exercise only ONE of the two `run_retire(...)` call sites in
         # librarian.py (the merge_only-specific one) -- the DEFAULT full
         # pipeline (merge_only=False, cluster_only=False) calls a SEPARATE
         # one (librarian.py ~8753). Threading `live_session_guard=None`

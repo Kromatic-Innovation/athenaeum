@@ -1121,7 +1121,7 @@ class ReceiptsRunStats:
     skipped_not_classified: int = 0
     #: Every file skipped because the flag is off. Deliberately NOT in
     #: :meth:`as_profile_fields`: the flag-off path writes no run-summary
-    #: entry at all (see ``librarian._write_transcript_receipts``), so this
+    #: entry at all (see ``memory_passes.write_transcript_receipts``), so this
     #: count would be a constant zero in every entry that IS written.
     skipped_flag_off: int = 0
     flag_off: bool = False
