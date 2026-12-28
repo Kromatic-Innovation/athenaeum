@@ -37,7 +37,7 @@ SECRET = b"riley@example.invalid"
 
 
 def test_routed_field_round_trips_through_remember_with_nothing_on_disk(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
     from athenaeum.request_context import acting_as
 
     root = tmp_path / "knowledge"

@@ -20,8 +20,8 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.mcp_server import remember_write
 from athenaeum.recall_service import recall_search
+from athenaeum.remember import remember_write
 from athenaeum.storage import facade_for
 
 

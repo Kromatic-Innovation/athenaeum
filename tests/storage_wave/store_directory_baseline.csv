@@ -201,7 +201,6 @@ librarian,_write_stuck_ledger,1
 mcp_server,_corpus_relative_saved_reply,1
 mcp_server,_refresh_extra_root_index,1
 mcp_server,create_server,2
-mcp_server,remember_write,3
 memory_class_backfill,discover_wiki_pages,1
 merge,_off_corpus_erasure_class_slugs,1
 merge,_route_merged_entry_write,1
@@ -316,6 +315,7 @@ relevance_policy_edit,_plan_edit,1
 relevance_policy_edit,apply_rule_edit,1
 relevance_policy_edit,audit_path,1
 relevance_policy_edit,proposals_path,1
+remember,remember_write,3
 repair,_iter_wiki_files,1
 repair,find_board_retellings,1
 repair,migrate_legacy_source_slugs,1

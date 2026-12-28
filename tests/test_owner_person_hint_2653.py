@@ -20,7 +20,6 @@ import pytest
 from athenaeum.batch import process_batch_run
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
 from athenaeum.librarian import process_one
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import ClassifiedEntity, EntityAction, EntityIndex, RawFile, TokenUsage
 from athenaeum.person_hints import (
     PERSON_HINT_MAX_CANDIDATES,
@@ -28,6 +27,7 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.remember import remember_write
 from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,

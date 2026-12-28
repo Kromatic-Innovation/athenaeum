@@ -14,8 +14,8 @@ from athenaeum import access
 from athenaeum.access import source
 from athenaeum.access.vocab import Authorship
 from athenaeum.intake import persist_recovered_origin_session_id
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import parse_frontmatter
+from athenaeum.remember import remember_write
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import Key, Ref, RunLock, facade_for
 from athenaeum.storage.authz import NoStamper

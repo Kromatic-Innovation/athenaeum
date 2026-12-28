@@ -34,7 +34,7 @@ class TestNoSecondCopy:
         assert repair._DEFAULTED_INFERRED_SOURCE is DEFAULTED_INFERRED_SOURCE
 
     def test_defaulted_inferred_source_scalar_is_byte_identical(self) -> None:
-        # ``mcp_server._DEFAULT_INFERRED_SOURCE`` carries the "KEEP THIS
+        # ``remember.DEFAULT_INFERRED_SOURCE`` carries the "KEEP THIS
         # SCALAR BYTE-IDENTICAL" comment and is pinned against `repair`'s
         # alias by tests/test_mcp_server.py; this is the same pin at the
         # scalar's new home.

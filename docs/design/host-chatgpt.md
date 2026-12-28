@@ -54,7 +54,7 @@ each of them:
    already returns `None` in that case, so this degrades rather than fails.
 4. **Claude-shaped provenance defaults.** `remember` defaults `source` to
    `"claude-session"` and, when no `sources` is passed, stamps
-   `_DEFAULT_INFERRED_SOURCE = "claude:inferred"`. `_resolve_inferred_session_id`
+   `DEFAULT_INFERRED_SOURCE = "claude:inferred"`. `_resolve_inferred_session_id`
    reads `CLAUDE_CODE_SESSION_ID` and already documents that under an HTTP or shared
    server it should stamp nothing. A ChatGPT write would still be labeled as a Claude
    inference, which is wrong.

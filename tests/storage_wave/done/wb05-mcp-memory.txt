@@ -12,3 +12,4 @@ memory_class_backfill
 memory_discovery
 owner_memory_bridge
 recall_service
+remember
