@@ -28,7 +28,7 @@ have since been withdrawn by operator ruling, both under athenaeum#1597 AC1:
    about that person; a claim it affirms is then verified (and written) by
    ``tiers.tier3_merge``, never by tier 0 directly.
 3. :func:`~athenaeum.intake.tier0_passthrough` /
-   :func:`~athenaeum.librarian.tier0_handle_upsert` apply structured field
+   :func:`~athenaeum.tier0_marks.tier0_handle_upsert` apply structured field
    updates to a registry person record with ZERO LLM provider calls — this
    is a SEPARATE tier-0 path (structured, frontmatter-driven field updates,
    never free-text) and is unaffected by athenaeum#1866.
@@ -56,10 +56,11 @@ import pytest
 
 from athenaeum.identity_resolution import resolve_person_mention
 from athenaeum.intake import tier0_passthrough
-from athenaeum.librarian import process_one, tier0_handle_upsert
+from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.storage import facade_for
+from athenaeum.tier0_marks import tier0_handle_upsert
 from athenaeum.tiers import tier1_programmatic_match
 from tests.store_support import wiki_index, wiki_store
 

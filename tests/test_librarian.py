@@ -870,7 +870,7 @@ class TestTier0HandleUpsert:
     def test_merges_handles_onto_existing_page(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)
@@ -895,7 +895,7 @@ class TestTier0HandleUpsert:
     def test_reseed_no_delta_is_noop(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki, extra_fm="domains:\n  - x.example\n")
@@ -918,7 +918,7 @@ class TestTier0HandleUpsert:
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
     def test_dry_run_does_not_write(self, tmp_path: Path, content_reader, open_test_store) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)
@@ -943,7 +943,7 @@ class TestTier0HandleUpsert:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """No existing page → tier0_passthrough owns it; upsert declines."""
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -967,7 +967,7 @@ class TestTier0HandleUpsert:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """An ordinary note re-intake (no source handles) is left to the LLM tiers."""
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
@@ -989,7 +989,7 @@ class TestTier0HandleUpsert:
     def test_unstructured_and_wrong_type_fall_through(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
@@ -1035,7 +1035,7 @@ class TestTier0HandleUpsert:
     def test_uid_less_seed_resolves_by_name_and_merges(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # uid: company-x, name: X
@@ -1063,7 +1063,7 @@ class TestTier0HandleUpsert:
     def test_uid_less_seed_resolves_by_alias(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki, extra_fm="aliases:\n  - Xco\n")
@@ -1084,7 +1084,7 @@ class TestTier0HandleUpsert:
     def test_uid_less_reseed_is_idempotent_noop(
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki, extra_fm="domains:\n  - x.example\n")
@@ -1107,7 +1107,7 @@ class TestTier0HandleUpsert:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """A uid-less raw carrying no source handles is left to the LLM tiers."""
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
@@ -1133,7 +1133,7 @@ class TestTier0HandleUpsert:
         rather than silently degrading to prose — the athenaeum#692 defect."""
         import logging
 
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)  # only entity "X" exists
@@ -1159,7 +1159,7 @@ class TestTier0HandleUpsert:
     ) -> None:
         """A name that resolves to a same-named entity of a DIFFERENT type is not
         upserted cross-type."""
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -1255,7 +1255,7 @@ class TestTier0HandleUpsert:
         """
         import logging
 
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         company, person = self._two_same_named(wiki)
@@ -1295,7 +1295,7 @@ class TestTier0HandleUpsert:
         same-named entity is left untouched. Together the pair document that
         ambiguity is resolved silently by filename sort order, not by type.
         """
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         company, person = self._two_same_named(wiki)
@@ -1344,7 +1344,7 @@ class TestTier0HandleUpsert:
         were deleted. `test_type_allowlist_gate_declines_in_isolation` pins
         that clause on its own; this table pins the aggregate behaviour.
         """
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # uid: company-x, type: company, name: X
@@ -1398,7 +1398,7 @@ class TestTier0HandleUpsert:
         decline this seed is the allowlist gate — deleting it makes the upsert
         proceed and this test fail, which is what makes it a regression test.
         """
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # type: company
@@ -1447,7 +1447,7 @@ class TestTier0HandleUpsert:
         """
         import logging
 
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
