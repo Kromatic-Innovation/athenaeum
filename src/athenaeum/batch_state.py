@@ -67,7 +67,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import config
-from athenaeum.spend import _migrate_legacy_ledger
 from athenaeum.storage import ANY, BackendError, local, read_file
 
 if TYPE_CHECKING:
@@ -858,19 +857,19 @@ def reconcile_ledger_path(
     *wiki_root* by default with a bare-``exists()`` legacy-cache-dir
     fallback — true at the time, no longer true. This resolver now always
     returns the cache-dir path, and on the way there performs a real
-    one-time migration via :func:`athenaeum.spend._migrate_legacy_ledger` —
-    the same helper :func:`athenaeum.spend.reservation_ledger_path` uses for
+    one-time migration via
+    :meth:`athenaeum.storage.facade.StorageFacade.migrate_legacy_ledger` —
+    the same method :func:`athenaeum.spend.reservation_ledger_path` calls for
     the sibling batch-reservation ledger: a populated legacy file at
     *wiki_root* has every record merged into the cache-dir file (none
     duplicated, safe under two racing processes) and is then removed, gated
-    by :func:`athenaeum.spend._has_migrated_content` rather than bare
-    existence. *store*'s wiki is where that legacy file is looked for.
+    by the file holding bytes rather than by bare existence. *store*'s wiki
+    is where that legacy file is looked for.
     """
     new_path = Path(
         cache_dir if cache_dir is not None else resolve_cache_dir()
     ) / RECONCILE_LEDGER_FILENAME
-    legacy_path = store.directory("wiki") / RECONCILE_LEDGER_FILENAME
-    _migrate_legacy_ledger(legacy_path, new_path)
+    store.migrate_legacy_ledger(RECONCILE_LEDGER_FILENAME, new_path)
     return new_path
 
 

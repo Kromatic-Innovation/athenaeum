@@ -19,7 +19,7 @@ from athenaeum.relevance_classify import (
     gate_classified_entities,
     parse_escalation_response,
 )
-from athenaeum.relevance_policy import load_relevance_policy
+from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     Tier2ParseStats,

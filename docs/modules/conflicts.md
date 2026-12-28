@@ -58,7 +58,7 @@ later, in which case supersession applies instead of precedence.
   transcript on every call — never the member's own `source_type` frontmatter, which is
   self-declared and could let a model grant itself deletion authority by writing a string.
 - For a merge proposal, each candidate member's `memory_class:` frontmatter
-  (`merge_type_gate.read_memory_class`) and pairwise/mean cosine similarity from the
+  (`wiki_dedupe.read_memory_class`) and pairwise/mean cosine similarity from the
   clustering pass.
 - `librarian.reasoning_tier_auditing_enabled` and
   `librarian.reasoning_tier_t2_auto_apply_enabled` — the two independent opt-ins that gate

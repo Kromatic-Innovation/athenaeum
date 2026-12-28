@@ -3,7 +3,7 @@
 
 Drives ``spend.reservation_ledger_path`` and ``batch_state.reconcile_ledger_path``
 over a knowledge root holding a legacy-format ledger in its wiki directory, and
-asserts the move and delete in ``spend._migrate_legacy_ledger`` never take the
+asserts the move and delete in ``storage.legacy_ledger.migrate_legacy_ledger`` never take the
 unbound branch of ``DirView._access``, while the migration itself still happens.
 """
 
@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import batch_state, spend, storage
+from athenaeum import batch_state, spend
+from athenaeum.storage import facade as storage_facade
 from tests.store_support import unopened_store
 from tests.unbound_writes import record_unbound_writes
 
@@ -70,7 +71,7 @@ def test_legacy_migration_writes_are_bound_to_an_open_store(
     assert not legacy.exists()
     assert not (wiki_root / (filename + ".migrating")).exists()
     # ... and none of its move/delete went through an unbound view.
-    assert not writes.from_modules("spend.py"), writes.describe()
+    assert not writes.from_modules("storage/legacy_ledger.py"), writes.describe()
 
 
 @pytest.mark.parametrize(("resolve", "filename"), CASES)
@@ -80,15 +81,15 @@ def test_negative_control_unbound_without_the_store(
     resolve: Callable[..., Path],
     filename: str,
 ) -> None:
-    """With the store open removed, the recorder does see spend.py's writes."""
-    monkeypatch.setattr(storage, "facade_for", lambda *_a, **_k: None)
+    """With the store open removed, the recorder does see the migration's writes."""
+    monkeypatch.setattr(storage_facade, "facade_for", lambda *_a, **_k: None)
     wiki_root, cache_dir = _roots(tmp_path)
     (wiki_root / filename).write_text(RECORDS, encoding="utf-8")
 
     with record_unbound_writes() as writes:
         resolve(wiki_root, cache_dir=cache_dir)
 
-    ops = {w.op for w in writes.from_modules("spend.py")}
+    ops = {w.op for w in writes.from_modules("storage/legacy_ledger.py")}
     assert {"put", "delete"} <= ops, writes.describe()
 
 

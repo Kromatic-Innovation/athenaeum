@@ -84,7 +84,7 @@ manifest's owned topic strings. There is no semantic-similarity/embedding
 comparison anywhere in this path — a memory either names a topic the manifest
 says a source owns, or it doesn't.
 
-`athenaeum.authority.find_duplicates_in_wiki(store, manifest)` runs the
+`athenaeum.authority_pages.find_duplicates_in_wiki(store, manifest)` runs the
 same lookup over every top-level `wiki/*.md` page (mirroring the shallow scan
 `athenaeum.wiki_dedupe.discover_wiki_dedupe_candidates` uses) and is
 **read-only** — it never mutates a page. The CLI lint (below) is a thin
@@ -102,7 +102,7 @@ with a single line naming the title and the authoritative location:
 ```
 
 This is deliberately **not a bare delete** — recall still needs to find
-*something* that points at the skill/source. `convert_page_to_pointer_stub`
+*something* that points at the skill/source. `athenaeum.authority_pages.convert_page_to_pointer_stub`
 is the file-reading convenience wrapper; neither function writes — callers
 decide when/whether to persist, matching the read/transform/write split used
 elsewhere in this codebase (e.g. `athenaeum.repair`).

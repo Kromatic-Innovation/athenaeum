@@ -66,7 +66,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions revoke-merge-rejection`](#athenaeum-decisions-revoke-merge-rejection) (command) — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - [`athenaeum decisions scan-retractions`](#athenaeum-decisions-scan-retractions) (command) — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
 - [`athenaeum decisions scrub-pii`](#athenaeum-decisions-scrub-pii) (command) — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
-- [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+- [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 - [`athenaeum decompose-page`](#athenaeum-decompose-page) (command) — Redistribute an aggregate page's per-entity facts onto the company/person pages they concern, then rewrite the page itself. Default is dry-run: it writes a JSON report to --report and changes nothing. --apply attaches the facts and rewrites the source page, and refuses outright while any bullet is unresolved, sourceless or ambiguously sourced without a ruling in --resolutions. Makes no LLM call.
 - [`athenaeum dedupe`](#athenaeum-dedupe) (group) — Find or merge duplicate wiki entries.
 - [`athenaeum dedupe persons`](#athenaeum-dedupe-persons) (command) — Person-wiki dedupe (shared strong identifier, LinkedIn URL or Google contact id, or exact name). --find prints a YAML report; --apply reads it and merges the HIGH pairs. Pages that share an id but whose names only partly agree are REVIEW, merged only with `approved: true` in the report; with no word in common they are WRONG_ID, never merged.
@@ -183,8 +183,9 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum subject-population`](#athenaeum-subject-population) (command) — Meaning-based subject: population over the comparator-eligible wiki pages (concept/reference/principle) -- the operator CLI over athenaeum.subject_population. Default is dry run (streams a JSONL report); apply happens separately, from that report, via --from-report PATH --apply.
 - [`athenaeum surface-divergence`](#athenaeum-surface-divergence) (command) — Report the two-surface divergence for a REGISTERED field (wiki frontmatter vs. the contacts/excluded surface) and, by default, exit non-zero when it exceeds the field's declared allowance. Generalizes bounce-divergence / do-not-email-divergence into one per-field guard. Read-only; output is safe to paste publicly.
 - [`athenaeum test-mcp`](#athenaeum-test-mcp) (command) — Smoke-test MCP remember/recall against a synthetic knowledge dir
-- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit.
+- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit, confirm-settled.
 - [`athenaeum triage accept-version`](#athenaeum-triage-accept-version) (command) — Accept the page reader's present version after seeing its results next to those of every other version. Until then, answers that another version was measured on first do not count for it. Needs a terminal, and asks for the version by name.
+- [`athenaeum triage confirm-settled`](#athenaeum-triage-confirm-settled) (command) — Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
 - [`athenaeum triage labels`](#athenaeum-triage-labels) (command) — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - [`athenaeum triage measure`](#athenaeum-triage-measure) (command) — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - [`athenaeum triage place-audit`](#athenaeum-triage-place-audit) (command) — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
@@ -671,7 +672,7 @@ Subcommands:
 - `athenaeum decisions revoke-merge-rejection` — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - `athenaeum decisions scan-retractions` — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
 - `athenaeum decisions scrub-pii` — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
-- `athenaeum decisions unfold` — Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+- `athenaeum decisions unfold` — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 
 ## `athenaeum decisions answer`
 
@@ -886,7 +887,7 @@ Redact contact data out of merge-proposal bodies in place. The zero-LLM purge pa
 
 ## `athenaeum decisions unfold`
 
-Reverse a fold or an automatic supersession: restore a folded page, or clear a page's superseded marking. Dry-run by default; --apply to write.
+Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. Dry-run by default; --apply to write. Exits 1 and names what is left when something of a supersession could not be undone; run it again to go on.
 
 **Positional arguments:**
 
@@ -895,8 +896,10 @@ Reverse a fold or an automatic supersession: restore a folded page, or clear a p
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Perform the reversal. Default: dry-run -- print the plan, write nothing. |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum decompose-page`
 
@@ -2411,11 +2414,12 @@ Smoke-test MCP remember/recall against a synthetic knowledge dir
 
 ## `athenaeum triage`
 
-Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit.
+Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit, confirm-settled.
 
 Subcommands:
 
 - `athenaeum triage accept-version` — Accept the page reader's present version after seeing its results next to those of every other version. Until then, answers that another version was measured on first do not count for it. Needs a terminal, and asks for the version by name.
+- `athenaeum triage confirm-settled` — Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
 - `athenaeum triage labels` — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - `athenaeum triage measure` — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - `athenaeum triage place-audit` — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
@@ -2429,6 +2433,18 @@ Accept the page reader's present version after seeing its results next to those 
 **Positional arguments:**
 
 - `version` — The version set up now, as `triage report` names it.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum triage confirm-settled`
+
+Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
+
+**Positional arguments:**
+
+- `answer_id` — The answer, as `triage report` names it.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

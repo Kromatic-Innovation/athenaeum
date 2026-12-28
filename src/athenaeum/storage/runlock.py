@@ -28,16 +28,16 @@ misread:
 * A ``.athenaeum.lock`` file left on disk naming a PID that is no longer alive
   is the **normal, expected steady state after every run** — :meth:`RunLock.release`
   drops the ``flock`` and closes the fd but deliberately does NOT unlink the
-  file (only ``--force`` / auto-break's :meth:`_break_lock` unlinks). That
+  file (only ``--force``'s :meth:`_break_lock` unlinks). That
   residual file **blocks nothing**: :meth:`RunLock.acquire` re-flocks the path
   and succeeds immediately, because the kernel released the dead holder's
   ``flock`` the instant it exited. It never inspects the file's contents to
   decide whether the lock is held. So "a dead-PID lockfile is present" is NOT a
   leak, NOT a wedge, and NOT the cause of any ``LockHeld`` — do not chase it.
 * The ONE case that actually blocks and is actionable is the opposite: a holder
-  that is still **alive** but has hung (its heartbeat has gone stale). That is
-  the athenaeum#397 auto-break / ``warn_stale_after`` path below. A dead holder
-  is benign; only an alive-but-stalled one needs intervention.
+  that is still **alive** but has hung. That is what the stale-heartbeat
+  warnings below and ``--force`` are for. A dead holder is benign; only an
+  alive-but-stalled one needs intervention.
 
 Behavior:
 
@@ -68,12 +68,13 @@ line) purely for diagnostics; mutual exclusion comes from the kernel
 holding process dies, so a crashed run never wedges the lock permanently —
 the stale *content* only affects the diagnostic message.
 
-**ALIVE-but-wedged recovery (issue athenaeum#397).** A crashed holder is already
-handled — the kernel drops its ``flock`` the moment it dies. The gap is a
-holder that is still alive (so ``is_stale``/the kernel see it as healthy) but
-has hung and stopped making progress; it holds the ``flock`` indefinitely and
-blocks every other writer until a human notices and runs ``--force``. Two
-complementary mechanisms close that gap:
+**An alive holder is never broken automatically (issue athenaeum#397, revised).**
+A crashed holder is already handled — the kernel drops its ``flock`` the moment
+it dies. So a contended ``flock`` always means a holder that is still alive, and
+no reading of the clock can show that it has stopped for good: a laptop that
+slept for seven hours leaves a seven-hour-old heartbeat, and the run goes on
+writing when it wakes. Until this was revised, a waiter arriving in the seconds
+before the woken holder's next heartbeat broke its lock, and both wrote.
 
 * **Heartbeat.** A background daemon thread (issue athenaeum#1271), started the
   moment :meth:`RunLock.acquire` succeeds and stopped by :meth:`RunLock.release`,
@@ -93,17 +94,14 @@ complementary mechanisms close that gap:
   older lockfiles that predate this field). A wedged holder's thread dies
   with the rest of the process, so its heartbeat goes stale exactly when the
   process itself stops being alive to refresh it.
-* **Auto-break + loud warning.** A contended :meth:`RunLock.acquire` with
-  ``break_stale_after`` set will, once the holder's heartbeat age exceeds that
-  threshold AND the holder PID is still alive, log a loud warning and break
-  the lock automatically — the same unlink-and-reacquire path ``--force``
-  uses, just gated on staleness instead of unconditional. Below that
-  threshold (or with auto-break disabled), ``warn_stale_after`` independently
-  logs a prominent "likely wedged" warning naming the holder so an operator
-  can intervene with ``--force``, without changing the raised
-  :class:`LockHeld`. Both are ``None``/``<=0``-disabled by default on the
-  class; the CLI wires in concrete defaults (see
-  :func:`athenaeum.config.resolve_lock_break_stale_after` and
+* **Loud warnings, never a break.** A contended :meth:`RunLock.acquire` that
+  finds a live holder's heartbeat older than ``break_stale_after`` logs that
+  the holder is stopped, asleep or hung and that it is NOT being broken, and
+  names ``--force``. ``warn_stale_after`` logs the earlier "likely wedged"
+  warning. Neither changes the raised :class:`LockHeld`. ``break_stale_after``
+  keeps its name so existing settings stay valid. Both are
+  ``None``/``<=0``-disabled by default on the class; the CLI wires in concrete
+  defaults (see :func:`athenaeum.config.resolve_lock_break_stale_after` and
   :func:`athenaeum.config.resolve_lock_warn_stale_after`).
 
 **Staleness contract for a waiter reading the lockfile directly (issue
@@ -119,20 +117,17 @@ reasonable grounds to suspect the holder is gone. This threshold is
 **advisory only** — reported in the ``LockHeld`` message and meant for a human
 or agent judgment call, exactly like the pre-existing ``is_stale`` diagnostic
 above. It does **not** gate anything: it is deliberately a different (much
-tighter) number than ``break_stale_after``/``warn_stale_after``, which remain
-the only thresholds that ever trigger an automatic break, and whose own
-defaults are UNCHANGED by this issue — this module now bumps far more
-reliably, but nothing here makes it any easier to break a live lock. See
+tighter) number than ``break_stale_after``/``warn_stale_after``, which only
+choose when a warning is logged. Nothing breaks a live lock but ``--force``. See
 ``docs/reference/configuration.md``'s "Run lock" section for the full contract written
 up for operators.
 ``flock``, no other cooperating athenaeum process may proceed past
 :meth:`RunLock.acquire` on the same ``knowledge_root`` — that is the entire
-guard against interleaved wiki/sidecar writes. It breaks only three ways: (1)
+guard against interleaved wiki/sidecar writes. It breaks only two ways: (1)
 the holder dies (kernel drops the ``flock`` automatically — safe, self-healing);
 (2) an operator passes ``--force`` (unconditional break — safe only if the
-holder is actually dead/hung, since two concurrent ``--force`` calls both
-"succeed" and defeat the guard); (3) ``break_stale_after`` auto-breaks a
-heartbeat-stale-but-alive holder (safe by construction, gated on staleness).
+holder is actually dead/hung: a holder that is broken and then resumes goes on
+writing, and two concurrent ``--force`` calls both "succeed").
 A process that mutates the knowledge root WITHOUT going through
 :class:`RunLock` is invisible to this guard entirely — the lock only protects
 cooperating callers.
@@ -148,16 +143,16 @@ mechanism is MOVED to :mod:`athenaeum.storage.filestore`
 generalized from this module's hardcoded
 ``knowledge_root/.athenaeum.lock`` to an arbitrary lockfile path — see that
 module's docstring for the full explanation and why the two modules split the
-work this way (this module keeps the wait/force/staleness-auto-break POLICY
+work this way (this module keeps the wait/force/staleness-warning POLICY
 and every existing exception/log message; ``athenaeum.storage.filestore`` owns the raw
 open/flock/inode-check/metadata-write mechanism). Otherwise unchanged: this
 module owns the lock/heartbeat *policy* — it has no knowledge of what a "run"
 does; that belongs to :mod:`athenaeum.librarian` and the CLI, which call
 :meth:`RunLock.acquire` / :meth:`RunLock.heartbeat` around their own logic.
 
-**Heartbeat audit (issue athenaeum#1230).** ``break_stale_after`` is only safe if
-every holder that can plausibly run long enough to approach it actually calls
-:meth:`RunLock.heartbeat`. athenaeum#1230 found one gap by observation (``athenaeum
+**Heartbeat audit (issue athenaeum#1230).** The stale-heartbeat warnings are only
+useful if every holder that can plausibly run long enough to approach them
+actually calls :meth:`RunLock.heartbeat`. athenaeum#1230 found one gap by observation (``athenaeum
 ingest``, whose heartbeat age equalled its total run time); this table
 records a full sweep of every acquisition site in ``src/athenaeum/`` so the
 next holder that skips it is a deliberate, reviewed decision rather than a
@@ -213,10 +208,12 @@ plausible path to the 6h default threshold, not a formal proof.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -272,8 +269,7 @@ HEARTBEAT_INTERVAL_SECONDS = 30.0
 #: **Advisory only** — reported in :class:`LockHeld`'s message, never used to
 #: gate an automatic break; see the module docstring's "Staleness contract"
 #: section. Deliberately NOT wired to an env/yaml knob: it is display text
-#: for a human/agent judgment call, not an operational policy switch like
-#: ``break_stale_after``.
+#: for a human/agent judgment call.
 LIKELY_ABANDONED_AFTER_SECONDS = 300.0
 
 
@@ -420,6 +416,60 @@ def _age_str(iso_ts: str | None) -> str:
 #: references these by bare name, which Python resolves against THIS module's
 #: globals at call time regardless of where the function object was
 #: originally defined, so patching ``runlock.<name>`` still intercepts it.
+
+
+@dataclass(frozen=True)
+class StaleHolder:
+    """A process that holds the run lock and has not refreshed its heartbeat for long."""
+
+    pid: str
+    since: str  #: the last heartbeat, as written in the lockfile (ISO 8601, UTC)
+    age_seconds: float
+
+    def describe(self) -> str:
+        return (
+            f"PID {self.pid} holds the run lock and has shown no sign of life since "
+            f"{self.since} ({self.age_seconds / 3600:.1f}h): it is stopped or hung, or this "
+            "machine just woke up. No other writing command can run until it lets go"
+        )
+
+    @staticmethod
+    def fix() -> str:
+        return (
+            "wait a minute and look again; if the heartbeat stays old, end that process, or "
+            "run the next command with --force once you are sure it will not resume"
+        )
+
+
+def stale_holder(knowledge_root: Path | str, threshold: float | None) -> StaleHolder | None:
+    """Who holds the run lock of *knowledge_root* with a heartbeat older than *threshold*.
+
+    ``None`` when the lock is free, its holder is fresh, or *threshold* is unset. Read-only:
+    nothing is written or created. The lockfile stays behind after every run, so its age
+    alone says nothing; only when it is old is the kernel asked, with a shared lock given
+    back at once, whether somebody holds it.
+    """
+    lockfile = Path(knowledge_root) / LOCKFILE_NAME
+    age = heartbeat_age_seconds(lockfile)
+    if threshold is None or age is None or age <= threshold or fcntl is None:
+        return None
+    try:
+        fd = os.open(lockfile, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass  # held
+    except OSError:
+        return None
+    else:
+        return None
+    finally:
+        os.close(fd)
+    holder = read_holder(lockfile) or {}
+    since = holder.get("heartbeat") or holder.get("timestamp") or "unknown"
+    return StaleHolder(holder.get("pid", "unknown"), since, age)
 
 
 class JournalTransitionHeld(LockHeld):
@@ -651,17 +701,15 @@ class RunLock:
                 # FRESH fd and verifies the inode it flocked is still the one
                 # currently at the lock path (FileLease.__enter__ does this
                 # internally) — never reuses a descriptor across polls, so a
-                # concurrent break (--force or an auto-break from another
-                # waiter) rotating the lockfile mid-wait can never leave this
-                # waiter holding a stale orphan inode.
+                # concurrent --force rotating the lockfile mid-wait can never
+                # leave this waiter holding a stale orphan inode.
                 lease = _attempt(force=False)
                 if lease is not None:
                     self._finish_acquire(lease)
                     return self
 
         # Still contended. Determine the holder's heartbeat age once and reuse
-        # it for both the auto-break and the loud-warning checks below
-        # (issue athenaeum#397 — recovery for an ALIVE-but-wedged holder).
+        # it for both warnings below (issue athenaeum#397).
         # Named distinctly from the `age` string above (`_age_str` return) —
         # this is the numeric seconds value, not a human-friendly string.
         heartbeat_age = heartbeat_age_seconds(self.lockfile)
@@ -674,10 +722,10 @@ class RunLock:
                 holder_pid = None
         holder_alive = holder_pid is not None and _pid_alive(holder_pid)
 
-        # Option 1: auto-break a wedged-but-alive holder once its heartbeat is
-        # stale beyond the configured threshold. Breaks exactly like --force
-        # (unlink + re-create + reflock) but gated on staleness, not
-        # unconditional, and does not loop.
+        # Never break a live holder on the age of its heartbeat. The kernel lock is
+        # contended, so the holder exists; an old heartbeat only says it was not
+        # running for a while (a laptop asleep, a stopped process), and it goes on
+        # writing when it resumes. Only a person can tell that it never will.
         if (
             self.break_stale_after is not None
             and heartbeat_age is not None
@@ -685,23 +733,17 @@ class RunLock:
             and holder_alive
         ):
             log.warning(
-                "runlock: auto-breaking wedged lock held by PID %s — heartbeat "
-                "stale %.0fs (> threshold %.0fs); holder alive but making no "
-                "progress",
+                "runlock: the holder (PID %s) is alive but its heartbeat is %.0fs old "
+                "(> threshold %.0fs): this machine was asleep, or the holder is stopped "
+                "or hung. NOT breaking its lock, because it would go on writing when it "
+                "resumes; if it does not, end that process or pass --force",
                 holder_pid,
                 heartbeat_age,
                 self.break_stale_after,
             )
-            lease = _attempt(force=True)
-            if lease is not None:
-                self._finish_acquire(lease)
-                return self
-            # A live holder re-grabbed the fresh inode between unlink and open.
-            raise LockHeld(self.lockfile, self._holder_view())
 
-        # Option 2: even when auto-break is off or below threshold, loudly
-        # warn that the holder looks wedged so an operator can --force it.
-        if (
+        # The earlier, lower threshold: the holder looks wedged.
+        elif (
             self.warn_stale_after is not None
             and heartbeat_age is not None
             and heartbeat_age > self.warn_stale_after
@@ -709,8 +751,7 @@ class RunLock:
         ):
             log.warning(
                 "runlock: holder alive but lock age %.0fs (PID %s) — likely "
-                "wedged; break with --force or lower "
-                "librarian.lock_break_stale_after",
+                "wedged; if it does not resume, end that process or pass --force",
                 heartbeat_age,
                 holder_pid,
             )
@@ -877,7 +918,7 @@ class RunLock:
         "Release" means the kernel ``flock`` is dropped and the fd is closed —
         it does **NOT** remove the lockfile. ``release`` contains no
         ``os.unlink``; the only code that unlinks is :meth:`_break_lock`
-        (reached solely via ``--force`` or auto-break). So a residual
+        (reached solely via ``--force``). So a residual
         ``.athenaeum.lock`` on disk naming a now-exited PID is the **normal,
         expected steady state after every run**, and it is harmless: mutual
         exclusion comes from the kernel ``flock`` (dropped the instant this

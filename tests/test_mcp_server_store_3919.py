@@ -279,7 +279,7 @@ class _Seen(Exception):
 #: tool, its arguments, and the function it hands its store to (first argument).
 _HANDS_ITS_STORE_TO = [
     ("entity_schema", {}, "athenaeum.mcp_server", "resolve_entity_classes_cached"),
-    ("relevance_policy", {}, "athenaeum.relevance_policy", "load_relevance_policy"),
+    ("relevance_policy", {}, "athenaeum.relevance_policy_file", "load_relevance_policy"),
     (
         "set_capture_rule",
         {"verdict": "never", "tag": "personal"},

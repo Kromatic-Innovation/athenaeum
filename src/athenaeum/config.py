@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -1002,6 +1003,19 @@ def _resolve_access_ledger_number(
     return value if valid and (value == 0 or value >= floor) else default
 
 
+@lru_cache(maxsize=None)
+def _warn_classify_note_chars(written: str, used: int) -> None:
+    """Say once per process that the setting is not used as it was written."""
+    logger.warning(
+        "librarian.classify_note_chars: expected a whole number from %d to %d, such as "
+        "12000; got %s, so %d is used",
+        DEFAULT_CLASSIFY_NOTE_CHARS,
+        MAX_CLASSIFY_NOTE_CHARS,
+        written,
+        used,
+    )
+
+
 def resolve_classify_note_chars(config: dict[str, Any] | None = None) -> int:
     """Resolve ``librarian.classify_note_chars`` -- how much of a note the classifier reads.
 
@@ -1009,9 +1023,11 @@ def resolve_classify_note_chars(config: dict[str, Any] | None = None) -> int:
     named after character 4,000 is not seen (athenaeum#4308). A higher number
     reads further in the same request, and what a long note holds past it goes
     into the note's question. 12,000 adds about 2,000 input tokens to the
-    request of a note that long; a note of up to 4,000 characters costs and gives the same
-    at any setting. A number under 4,000 counts as 4,000 and one over 20,000
-    as 20,000; a value that is not a whole number counts as the default. Change
+    request of a note that long; a note of up to 4,000 characters costs and gives
+    the same at any setting. A number under 4,000 counts as 4,000, one over 20,000
+    as 20,000, and a value that is not a whole number (``12000.0``, ``"12,000"``)
+    as the default, each with a warning. For a note whose ``access`` is stricter
+    than ``internal`` the question says how much was not read and leaves it out. Change
     it when no classify batch is waiting to be collected: the answer is taken to
     cover what the setting says at that time.
 
@@ -1021,8 +1037,12 @@ def resolve_classify_note_chars(config: dict[str, Any] | None = None) -> int:
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
             raw = cfg.get("classify_note_chars")
+            used = DEFAULT_CLASSIFY_NOTE_CHARS
             if isinstance(raw, int) and not isinstance(raw, bool):
-                return min(max(raw, DEFAULT_CLASSIFY_NOTE_CHARS), MAX_CLASSIFY_NOTE_CHARS)
+                used = min(max(raw, DEFAULT_CLASSIFY_NOTE_CHARS), MAX_CLASSIFY_NOTE_CHARS)
+            if raw is not None and (used != raw or isinstance(raw, float)):
+                _warn_classify_note_chars(repr(raw), used)
+            return used
     return DEFAULT_CLASSIFY_NOTE_CHARS
 
 

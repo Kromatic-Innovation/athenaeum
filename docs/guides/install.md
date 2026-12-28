@@ -428,6 +428,19 @@ on stderr naming `athenaeum reindex`. The next `run`, `session-end` or
 `reindex` catches the index up, so a cron job does not need its own
 `reindex` step.
 
+**So does every other command that changes pages or raw notes**: `ingest`
+(the scheduled `ingest --if-triggered` too), `ingest-answers`, `decisions`,
+`dedupe`, `repair` and the rest. Each refreshes the index when it ends, and one
+that changed nothing does no index work. These refreshes only ever update the
+vector index, by at most 200 pages. When it needs more, because it was never
+built, `embedding_model` changed or many pages changed at once, the command
+prints a note, refreshes the FTS5 index, removes deleted pages from the vector
+index and leaves the rest to `run` or `reindex`. Until then `athenaeum doctor`
+warns under `index_rebuild`. If a refresh is busy, fails or is killed, a mark in
+`index-refresh-owed.json` in the cache directory stays, and the next
+`athenaeum ingest` finishes the work, even when it has nothing to compile.
+`athenaeum serve` leaves the same mark when a tool changes a page.
+
 ## What happens when a prerequisite is missing
 
 Each of these degrades or fails in a different, specific way — none of them

@@ -21,7 +21,7 @@ from typing import Any, Callable
 import pytest
 
 from athenaeum import claude_code_lifecycle as lc
-from athenaeum.storage import local, repository
+from athenaeum.storage import LockHeld, local, repository
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -1036,6 +1036,18 @@ def test_graceful_partial_reindexes_and_still_advances_the_stamp(kroot: Path, ca
     assert fake.calls[-1][0] == "reindex"
     log = _log(cache)
     assert "resumable-partial (rc=75)" in log and "stamp advanced" in log
+
+
+def test_a_refused_run_lock_is_not_logged_as_partial_progress_and_holds_the_stamp(
+    kroot: Path, cache: Path, tmp_path: Path
+) -> None:
+    said = str(LockHeld(tmp_path / ".athenaeum.lock", {"pid": "4242"}))
+    fake = FakeAthenaeum({"session-end": _done(75, err=f"error: {said}\n")})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    log = _log(cache)
+    assert "partial" not in log and "PID 4242" in log
+    assert "session-end did not run (rc=75)" in log
+    assert not (cache / "rebuild.stamp").exists()  # nothing was ingested: try again
 
 
 def test_failed_ingest_degrades_to_reindex_and_holds_the_stamp(kroot: Path, cache: Path) -> None:

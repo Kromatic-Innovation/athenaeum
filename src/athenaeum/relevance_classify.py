@@ -47,7 +47,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from athenaeum import storage
-from athenaeum._retry import with_retry
 from athenaeum.config import DEFAULT_REASONING_T2_MODEL, resolve_model
 from athenaeum.intake_decision import (
     CAPTURE_DROP,
@@ -59,7 +58,7 @@ from athenaeum.intake_decision import (
 )
 from athenaeum.models import ClassifiedEntity, EntityAction, parse_frontmatter
 from athenaeum.prompt_safety import fence_untrusted
-from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
 from athenaeum.relevance_policy import (
     CLASS_PREFIX,
     CONFIDENCE_HIGH,
@@ -479,7 +478,7 @@ def gate_auto_memory_classes(
     :func:`escalate_category` call and prompt the entity path uses, and the
     note is then judged by the same :func:`decide`. A note a ``never`` rule
     covers is refused (never deleted: it belongs to the host tool). The refused
-    entries are shaped like :func:`athenaeum.relevance_policy.filter_relevance_never`'s,
+    entries are shaped like :func:`athenaeum.relevance_policy_file.filter_relevance_never`'s,
     so the caller ledgers them the same way.
 
     A no-op returning every file (and making no call) unless a ``never`` rule

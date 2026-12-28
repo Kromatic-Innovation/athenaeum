@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import provenance
+from athenaeum import merge_provenance
 from athenaeum.contact_record_fold import (
     fold_contact_records_after_merge,
     resolve_contacts_root,
@@ -163,7 +163,7 @@ def test_the_never_raising_wrappers_degrade_on_a_seam_refusal(tmp_path: Path) ->
 
 def test_find_fold_record_takes_a_store(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    ledger = provenance.default_merge_provenance_path(wiki)
+    ledger = merge_provenance.default_merge_provenance_path(wiki)
     ledger.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "v": 1,

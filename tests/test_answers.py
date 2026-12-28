@@ -2621,7 +2621,8 @@ class TestStorageConflicts:
         calls = _race_once(monkeypatch, answer_ingest, pending_path, concurrent_writer)
         assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
-        assert len(calls) == 2
+        # Refused, then the two rewrites: applied blocks marked, then taken out.
+        assert len(calls) == 3
         text = pending_path.read_text()
         assert "Still Open" in text and "Raced In" in text
         assert "Acme Corp" not in text  # the answered block was archived, not kept

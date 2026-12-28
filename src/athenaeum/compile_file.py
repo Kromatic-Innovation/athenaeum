@@ -15,7 +15,7 @@ import functools
 import inspect
 import logging
 from pathlib import Path
-from typing import Any, Callable, ParamSpec, TypeVar
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 from athenaeum import pii_attribution
 from athenaeum import storage as _storage
@@ -54,6 +54,7 @@ from athenaeum.relevance_classify import gate_classified_entities, gate_update_a
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.screening import keep_note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.storage import (
     MISSING,
@@ -65,6 +66,7 @@ from athenaeum.storage import (
     discarded_page_types,
     load_config,
     note_vault_page,
+    off_page_fields,
     refuse_read_only_write,
 )
 from athenaeum.store_links import admit_page_write
@@ -77,6 +79,7 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
     UnreadableClassificationError,
+    access_is_stricter_than_default,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     first_names,
@@ -156,7 +159,25 @@ def _under_call_config(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     return wrapper
 
 
+def _tell_pages_written(
+    apply: Callable[Concatenate[ProcessingResult, _P], None],
+) -> Callable[Concatenate[ProcessingResult, _P], None]:
+    """An ``OSError`` out of *apply* says how many pages were written before it: a retry
+    merges the note into those pages a second time."""
+
+    @functools.wraps(apply)
+    def told(result: ProcessingResult, /, *args: _P.args, **kwargs: _P.kwargs) -> None:
+        try:
+            apply(result, *args, **kwargs)
+        except OSError as exc:
+            exc.athenaeum_pages_written = result.pages_written  # type: ignore[attr-defined]
+            raise
+
+    return told
+
+
 @_under_call_config
+@_tell_pages_written
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -377,6 +398,7 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             continue
         write_page_text(_update_path, _update_content)
+        result.pages_written += 1
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
 
@@ -458,7 +480,7 @@ def _apply_tier3_results(
         validate_wiki_meta(
             rendered_meta,
             declared_types=resolve_admitted_wiki_types(_wres.store, location=_wres.location),
-            config=config,
+            off_page=off_page_fields(config),
         )
         # Write-boundary type guard (issue athenaeum#1196): a backstop BEHIND
         # validate_wiki_meta's UserWarning-only check above — a type outside
@@ -528,6 +550,7 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             continue
         write_page_text(page_path, rendered)
+        result.pages_written += 1
         if _create_vault is None:
             index.register(entity, root=_create_root)
         else:
@@ -1218,14 +1241,9 @@ def process_one(
 
         # Enforce the sticky intake access (issue athenaeum#320 §5) on every NEW entity the
         # LLM created from this raw: the screener's label is authoritative and is
-        # never downgraded — take the more restrictive of (raw label, LLM guess).
-        # Scoped to new entities only; a merge into a pre-existing page (below) does
-        # not relabel that page from this one raw file.
-        if sticky_access:
-            from athenaeum.screening import more_restrictive
-
-            for c in classified:
-                c.access = more_restrictive(c.access, sticky_access)
+        # never downgraded. Scoped to new entities only; a merge into a pre-existing
+        # page (below) does not relabel that page from this one raw file.
+        keep_note_access(classified, sticky_access)
 
         # Issue athenaeum#680: a candidate whose name is a filename/path (a code artifact)
         # must NOT become a wiki entity — the repo is the source of truth for its own
@@ -1442,7 +1460,15 @@ def process_one(
             else unread_passages(raw.content, config)
         )
         address_escalations.extend(
-            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked, unread)
+            left_out_escalations(
+                actions,
+                left_out,
+                raw.ref,
+                late_left,
+                unchecked,
+                unread,
+                withhold_unread=access_is_stricter_than_default(raw.content),
+            )
         )
 
         if not actions:

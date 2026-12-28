@@ -23,12 +23,13 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.merge_type_gate import (
     CROSS_CLASS_REJECTED,
     build_cite_proposal,
     cross_class_precheck,
-    read_memory_class,
 )
+from athenaeum.wiki_dedupe import read_memory_class
 
 # ---------------------------------------------------------------------------
 # Shared fixtures: wiki pages with memory_class frontmatter
@@ -91,7 +92,7 @@ class TestCrossClassPrecheck:
             tmp_path, "guideline-a.md", memory_class="guideline", body=_BODY_GUIDELINE
         )
 
-        rejection = cross_class_precheck([fact_page, guideline_page])
+        rejection = cross_class_precheck([fact_page, guideline_page], read_class=read_memory_class)
 
         assert rejection is not None
         assert rejection.reason == CROSS_CLASS_REJECTED
@@ -106,10 +107,10 @@ class TestCrossClassPrecheck:
 
         fact_page = _write_page(tmp_path, "f.md", memory_class="fact", body="x")
         axiom_page = _write_page(tmp_path, "ax.md", memory_class="axiom", body="y")
-        rejection = cross_class_precheck([fact_page, axiom_page])
+        rejection = cross_class_precheck([fact_page, axiom_page], read_class=read_memory_class)
         assert rejection is not None
         # Must be json.dumps-able (machine-readable reason-record contract,
-        # mirrors athenaeum.provenance.build_merge_provenance_record).
+        # mirrors athenaeum.merge_provenance.build_merge_provenance_record).
         encoded = json.dumps(rejection.to_dict())
         assert "cross_class_incompatible" in encoded
 
@@ -117,7 +118,7 @@ class TestCrossClassPrecheck:
         p1 = _write_page(tmp_path, "p1.md", memory_class="fact", body="a")
         p2 = _write_page(tmp_path, "p2.md", memory_class="guideline", body="b")
         p3 = _write_page(tmp_path, "p3.md", memory_class="decision", body="c")
-        rejection = cross_class_precheck([p1, p2, p3])
+        rejection = cross_class_precheck([p1, p2, p3], read_class=read_memory_class)
         assert rejection is not None
         assert set(rejection.classes_seen) == {"fact", "guideline", "decision"}
 
@@ -132,14 +133,14 @@ class TestSameClassPrecheckPasses:
         a = _write_page(tmp_path, "a.md", memory_class="fact", body=_BODY_A)
         b = _write_page(tmp_path, "b.md", memory_class="fact", body=_BODY_B)
         c = _write_page(tmp_path, "c.md", memory_class="fact", body=_BODY_C)
-        assert cross_class_precheck([a, b, c]) is None
+        assert cross_class_precheck([a, b, c], read_class=read_memory_class) is None
 
     def test_all_untyped_cluster_passes(self, tmp_path: Path) -> None:
         # Conservative untyped policy: legacy pages with no memory_class at
         # all must not be blocked by the new gate.
         a = _write_page(tmp_path, "a.md", body=_BODY_A)
         b = _write_page(tmp_path, "b.md", body=_BODY_B)
-        assert cross_class_precheck([a, b]) is None
+        assert cross_class_precheck([a, b], read_class=read_memory_class) is None
 
     def test_typed_plus_untyped_passes(self, tmp_path: Path) -> None:
         # One typed + one untyped member: untyped is compatible-with-anything
@@ -147,14 +148,14 @@ class TestSameClassPrecheckPasses:
         # present -> passes.
         typed = _write_page(tmp_path, "typed.md", memory_class="fact", body=_BODY_A)
         untyped = _write_page(tmp_path, "untyped.md", body=_BODY_B)
-        assert cross_class_precheck([typed, untyped]) is None
+        assert cross_class_precheck([typed, untyped], read_class=read_memory_class) is None
 
     def test_singleton_passes(self, tmp_path: Path) -> None:
         a = _write_page(tmp_path, "a.md", memory_class="fact", body=_BODY_A)
-        assert cross_class_precheck([a]) is None
+        assert cross_class_precheck([a], read_class=read_memory_class) is None
 
     def test_empty_passes(self) -> None:
-        assert cross_class_precheck([]) is None
+        assert cross_class_precheck([], read_class=read_memory_class) is None
 
 
 # ---------------------------------------------------------------------------
@@ -170,10 +171,12 @@ class TestBuildCiteProposal:
         guideline_page = _write_page(
             tmp_path, "guideline-a.md", memory_class="guideline", body=_BODY_GUIDELINE
         )
-        rejection = cross_class_precheck([fact_page, guideline_page])
+        rejection = cross_class_precheck([fact_page, guideline_page], read_class=read_memory_class)
         assert rejection is not None
 
-        cite = build_cite_proposal([fact_page, guideline_page], rejection)
+        cite = build_cite_proposal(
+            [fact_page, guideline_page], rejection, read_class=read_memory_class
+        )
 
         assert str(fact_page) in cite.cited
         assert str(fact_page) not in cite.citing
@@ -193,9 +196,13 @@ class TestBuildCiteProposal:
         decision_page = _write_page(
             tmp_path, "d.md", memory_class="decision", body="Decided to use X."
         )
-        rejection = cross_class_precheck([guideline_page, decision_page])
+        rejection = cross_class_precheck(
+            [guideline_page, decision_page], read_class=read_memory_class
+        )
         assert rejection is not None
-        cite = build_cite_proposal([guideline_page, decision_page], rejection)
+        cite = build_cite_proposal(
+            [guideline_page, decision_page], rejection, read_class=read_memory_class
+        )
 
         assert str(decision_page) in cite.citing
         assert str(guideline_page) in cite.cited
@@ -287,6 +294,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         with lock:
             results = propose_wiki_page_merges(
                 open_test_store(tmp_path),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),
@@ -318,6 +326,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         with lock:
             results = propose_wiki_page_merges(
                 open_test_store(tmp_path),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -350,6 +359,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         with lock:
             results = propose_wiki_page_merges(
                 open_test_store(tmp_path),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -378,7 +388,9 @@ class TestRejectionLogging:
             tmp_path, "g.md", memory_class="guideline", body="y"
         )
         with caplog.at_level(logging.INFO, logger="athenaeum.merge_type_gate"):
-            rejection = cross_class_precheck([fact_page, guideline_page])
+            rejection = cross_class_precheck(
+                [fact_page, guideline_page], read_class=read_memory_class
+            )
         assert rejection is not None
         assert any(
             CROSS_CLASS_REJECTED in record.message or "REJECTED" in record.message
@@ -409,6 +421,7 @@ class TestRejectionLogging:
         with caplog.at_level(logging.INFO, logger="athenaeum.wiki_dedupe"), lock:
             propose_wiki_page_merges(
                 open_test_store(tmp_path),
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),

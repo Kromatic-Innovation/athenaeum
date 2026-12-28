@@ -62,12 +62,14 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
+    _add_lock_args,
     _resolve_knowledge_root,
     _resolve_wiki_root,
     add_path_json_args,
     exit_when_compile_disabled,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.models import _FM_RE
 from athenaeum.pending_merges import (
     _universal_newlines,
@@ -76,7 +78,6 @@ from athenaeum.pending_merges import (
     read_file_text,
     resolved_path,
 )
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import BackendKeyError, facade_for, load_config, local
 
 if TYPE_CHECKING:
@@ -1221,14 +1222,19 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     A folded page (``status: folded``) goes through
     :func:`athenaeum.unfold.unfold_page` (restored directly when the canonical
     is untouched since the fold, otherwise a queued proposal); a page retired by
-    automatic supersession (``superseded_by``) goes through
-    :func:`athenaeum.unfold.unsupersede_page`. Dry-run by default: reports what
-    would happen and writes nothing; ``--apply`` performs it. Exit 2 when the
+    a supersession (``superseded_by``) goes through
+    :func:`athenaeum.supersession_undo.take_back`, which also goes on with one that an
+    earlier run could not undo in full. Dry-run by default: reports what
+    would happen and writes nothing; ``--apply`` performs it. Exit 1 when something of
+    a supersession is left, named with the reason; exit 2 when the
     page is neither folded nor superseded.
     """
-    from athenaeum import unfold
+    from athenaeum import supersession_undo, unfold
     from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
     from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+    from athenaeum.triage_kinds import KIND_MERGE
+    from athenaeum.triage_measure import count_taken_back
+    from athenaeum.triage_settled import release_answer, settled_kind, still_settled
 
     wiki_root = _resolve_wiki_root(args)
 
@@ -1279,6 +1285,20 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             result = unfold.unfold_page(path, store=store)
         except FoldBodyAgedOut as exc:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
+        said = f"{result.action}: {path.name} ({result.details})"
+        held: dict[str, Any] = {}
+        merge_id = str(result.details.get("merge_id") or "")
+        if settled_kind(store, merge_id) == KIND_MERGE and still_settled(store, merge_id):
+            # athenaeum#4362: triage approved it, and a person takes it back.
+            count_taken_back(store, merge_id)
+            if result.action == unfold.UNFOLD_DIRECT and "still_folded" not in result.details:
+                release_answer(store, merge_id)
+            held = {"held": still_settled(store, merge_id)}
+            said += f"\ntriage approved merge {merge_id} without a person; its pages are " + (
+                "still held from automatic folds, because not every page of it is restored"
+                if held["held"]
+                else "no longer held from automatic folds"
+            )
         return _emit(
             {
                 "ok": True,
@@ -1287,25 +1307,79 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 "applied": True,
                 "action": result.action,
                 "details": result.details,
+                **held,
             },
-            f"{result.action}: {path.name} ({result.details})",
+            said,
         )
-    if meta.get("superseded_by"):
-        kind = "supersession"
-        if not apply:
+    kind = "supersession"
+    if apply:
+        lock = _acquire_or_exit(facade_for(knowledge_root), args, load_config(knowledge_root))
+        if isinstance(lock, int):
+            return lock
+        try:
+            taken = supersession_undo.take_back(store, path, lock=lock)
+        except supersession_undo.TakeBackNotPossible as exc:
+            return _emit({"ok": False, "kind": kind, "error": str(exc)}, f"error: {exc}", 1)
+        except supersession_undo.NothingToTakeBack:
+            pass
+        else:
             return _emit(
-                {"ok": True, "kind": kind, "page": path.name, "applied": False},
-                f"Dry-run -- would clear superseded_by/superseded_claim/superseded_at "
-                f"on {path.name} (superseded by {meta['superseded_by']}). "
-                "Re-run with --apply to do it.",
+                {
+                    "kind": kind,
+                    "page": path.name,
+                    "applied": True,
+                    "action": taken["status"],
+                    **taken,
+                },
+                "\n".join(_taken_back_lines(path.name, taken)),
+                0 if taken["ok"] else 1,
             )
-        result = unfold.unsupersede_page(path, store=store)
+        finally:
+            lock.release()
+    elif winner := supersession_undo.superseded_by(store, path):
         return _emit(
-            {"ok": True, "kind": kind, "page": path.name, "applied": True, "action": result.action},
-            f"{result.action}: {path.name} is live again",
+            {"ok": True, "kind": kind, "page": path.name, "applied": False},
+            f"Dry-run -- would take back the supersession of {path.name} by {winner}: the page, "
+            "the contested flags that the answer lifted, its question and its ruling. "
+            "Re-run with --apply to do it.",
         )
     msg = f"{path.name} is neither a folded page nor a superseded page; nothing to reverse"
     return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+
+
+def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
+    """The plain-text report of a supersession that was taken back."""
+    if taken["ok"]:
+        now = taken["superseded_by"]
+        lines = [
+            f"restored: {name} is superseded by {now} again, as before"
+            if now
+            else f"restored: {name} is live again"
+        ]
+    else:
+        lines = [
+            f"partial: {taken['left']} thing(s) of the supersession of {name} are left, named "
+            "below; run the command again when that is settled"
+        ]
+    for outcome, page_text, question_text in (
+        ("restored", "put back as before", "open again"),
+        ("kept", "NOT put back", "NOT opened again"),
+    ):
+        for item in taken[outcome]:
+            reason = f": {item['reason']}" if "reason" in item else ""
+            if "question" in item:
+                lines.append(f"question {item['question']}: {question_text}{reason}")
+            elif "file" in item:
+                lines.append(f"{item['file']}{reason}")
+            else:
+                if not item["fields"]:
+                    lines.append(f"{item['page']}{reason}")
+                    continue
+                fields = ", ".join(item["fields"])
+                lines.append(f"{item['page']}: {fields}: {page_text}{reason}")
+    if taken["marked_stale"]:
+        lines.append("the pair is compared again on the next run: its ruling does not stand")
+    return lines
 
 
 # Issue athenaeum#2456: each of the five functions below builds ONE verb's
@@ -1496,9 +1570,10 @@ def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentP
     unfold_p = sub.add_parser(
         "unfold",
         help=(
-            "Reverse a fold or an automatic supersession: restore a folded page, "
-            "or clear a page's superseded marking. Dry-run by default; --apply "
-            "to write."
+            "Reverse a fold or a supersession: restore a folded page, or a superseded page "
+            "with the contested flags, the question and the ruling of the answer that retired "
+            "it. Dry-run by default; --apply to write. Exits 1 and names what is left when "
+            "something of a supersession could not be undone; run it again to go on."
         ),
     )
     add_path_json_args(unfold_p)
@@ -1512,6 +1587,7 @@ def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentP
         action="store_true",
         help="Perform the reversal. Default: dry-run -- print the plan, write nothing.",
     )
+    _add_lock_args(unfold_p)
     return unfold_p
 
 

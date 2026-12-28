@@ -80,6 +80,7 @@ import sqlite3
 import sys
 import time
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -1459,10 +1460,19 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
     the warning says so, so a rebuild that can never finish is not silent.
     Read-only.
     """
-    from athenaeum import index_rebuild_marker
+    from athenaeum import index_rebuild_marker, index_refresh_owed
 
     marker = index_rebuild_marker.read_marker(cache_dir)
     if marker is None:
+        left = index_refresh_owed.vector_left(cache_dir)
+        if left is not None:
+            return CheckResult(
+                name="index_rebuild",
+                status="warn",
+                detail=f"the vector index is behind since {left[0]}: {left[1]}",
+                fix="run `athenaeum reindex --path <knowledge-root>`, or let the nightly "
+                "`athenaeum run` catch it up",
+            )
         return CheckResult(
             name="index_rebuild", status="ok", detail="no full index rebuild pending"
         )
@@ -1585,6 +1595,52 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
+    """WARN about notes that failed too often to be tried again, and about a machine that
+    refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
+    from athenaeum.librarian import _WRITE_CHECK_BYTES
+    from athenaeum.run_settings import librarian_stuck_file_threshold
+    from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
+
+    parts, fixes = [], []
+    # First: a folder that takes no write takes no list of failed notes either.
+    closed = local.folder_refuses_write(wiki_folder, _WRITE_CHECK_BYTES)
+    if closed is not None:
+        parts.append(f"the wiki folder takes no write now ({closed}), so no note is compiled")
+    ledger = load_stuck_ledger(store)
+    raws = discover_raw_files(store, config, reader=store.content_reader()) if ledger else []
+    reasons = held_raw_refs(
+        store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
+    )
+    held = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
+    refused = machine_failures(ledger, raws)
+    if held:
+        kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
+        listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+        parts.append(
+            f"{len(held)} note(s) held: they failed too many times in a row ({listed}) "
+            "and are not tried again until their text changes"
+        )
+        fixes.append(
+            "`last_error_detail` in wiki/_stuck_files.json says why; edit a note to "
+            "have it tried again"
+        )
+    if refused:
+        last = refused[0]
+        parts.append(
+            f"{len(refused)} note(s) not compiled because this machine refused the write "
+            f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
+            "tried again by themselves"
+        )
+    if closed is not None or refused:
+        fixes.append("free disk space, or make the folder writable")
+    if not parts:
+        return CheckResult("held_notes", "ok", "no note is held")
+    return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
+
+
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
     """WARN about files whose batch requests keep failing (athenaeum#4222)."""
     from athenaeum.config import resolve_batch_failure_report_after
@@ -1609,6 +1665,21 @@ def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResul
 # ---------------------------------------------------------------------------
 # Check 8: schedule state -- scheduled or not (issue athenaeum#2304 AC4).
 # ---------------------------------------------------------------------------
+
+
+def check_run_lock(knowledge_dir: Path, config: dict | None) -> CheckResult:
+    """WARN when a live process holds the run lock but its heartbeat is old.
+
+    Such a holder is never broken automatically, so every writing command is refused
+    until a person acts. The age is ``librarian.lock_warn_stale_after``.
+    """
+    from athenaeum.config import resolve_lock_warn_stale_after
+    from athenaeum.storage import stale_holder
+
+    stale = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
+    if stale is None:
+        return CheckResult("run_lock", "ok", "no stuck holder of the run lock")
+    return CheckResult("run_lock", "warn", stale.describe(), fix=stale.fix())
 
 
 def check_schedule_state(
@@ -2991,6 +3062,7 @@ def _checks_without_store(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        check_run_lock(wiki_folder.parent, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
@@ -3243,7 +3315,9 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
         check_batch_request_errors(store, config),
+        check_run_lock(knowledge_dir, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),

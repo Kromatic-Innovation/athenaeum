@@ -74,10 +74,12 @@ it, except one that :func:`coordinate_request_researcher` gives for the item as
 well: that one only repeats values the pages already carry, and is asked again
 here, so that no other researcher can pass itself off as it.
 
-**What is never answered.** ``run_triage`` submits no answer for a ``merge``
-item, nor for a ``question`` whose ``conflict_type`` is ``duplicate`` (a fold);
-both may be recommended on. It says nothing about what an answer it does submit
-leads to: a ``coordinate`` answer re-runs the comparator, and a widen answer
+**What is never answered.** ``run_triage`` submits no answer for a ``question``
+whose ``conflict_type`` is ``duplicate`` (a fold). For a ``merge`` item it submits
+``approve`` only, under the conditions above and
+:func:`athenaeum.triage_merge_safety.settle_refusal` (athenaeum#4362); a rejection
+or any other answer to one stays a recommendation. This says nothing about what an
+answer it does submit leads to: a ``coordinate`` answer re-runs the comparator, and a widen answer
 completes a fold a human had already approved.
 
 **Why only `question`/`coordinate` are answered, and why the shipped
@@ -85,8 +87,9 @@ researcher only ever resolves the latter.** ``merge`` and ``audit`` are also
 competence-routed and answerable, but both are deliberately EXCLUDED from
 absorption:
 
-- ``merge`` — answering approve/reject on a merge proposal IS re-judging
-  the comparator's verdict, which this issue's "Out of scope" section
+- ``merge`` — a :class:`TriageResolution` of one is refused; the approval of a
+  small merge above is the only exception. Answering approve/reject on a merge
+  proposal IS re-judging the comparator's verdict, which this issue's "Out of scope" section
   rules out explicitly ("triage only answers framed decisions, it never
   re-judges a verdict").
 - ``audit`` — an audit item IS the calibration measurement surface itself
@@ -319,6 +322,7 @@ from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import LeaseLostError
 from athenaeum.triage_kinds import (
+    KIND_MERGE,
     KIND_QUESTION_FOLD,
     KIND_QUESTION_SHORT_NAME,
     KIND_QUESTION_WIDEN,
@@ -327,6 +331,7 @@ from athenaeum.triage_kinds import (
     item_kind,
 )
 from athenaeum.triage_measure import live_comparison
+from athenaeum.triage_merge_safety import MERGE_APPROVAL, settle_refusal
 from athenaeum.triage_recommendations import (
     CONFIDENCE_BANDS,
     CONFIDENCE_HIGH,
@@ -351,8 +356,14 @@ from athenaeum.triage_recommendations import (
     reason_code,
 )
 from athenaeum.triage_researcher import PageReader, configured_version
-from athenaeum.triage_settings import resolve_triage_auto_settle
-from athenaeum.triage_settled import SETTLED_ADAPTER, Settled, append_settled, was_settled
+from athenaeum.triage_settings import resolve_triage_auto_settle, resolve_triage_confirm_first
+from athenaeum.triage_settled import (
+    SETTLED_ADAPTER,
+    Settled,
+    append_settled,
+    confirmed_count,
+    was_settled,
+)
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex
@@ -859,7 +870,20 @@ class TriageReport:
     @property
     def competence_settled(self) -> int:
         """Recommendations submitted without a person; never part of ``absorbed``."""
-        return sum(1 for o in self.outcomes if o.action in (ACTION_SETTLED, ACTION_SETTLED_DRY_RUN))
+        return sum(self.settled_by_kind.values())
+
+    @property
+    def settled_by_kind(self) -> dict[str, int]:
+        """The settled items, counted per kind. The type of such an item is its kind."""
+        return dict(
+            sorted(
+                Counter(
+                    o.decision_type
+                    for o in self.outcomes
+                    if o.action in (ACTION_SETTLED, ACTION_SETTLED_DRY_RUN)
+                ).items()
+            )
+        )
 
     @property
     def quotes_dropped(self) -> int:
@@ -915,6 +939,7 @@ class TriageReport:
             **(
                 {
                     "competence_settled": self.competence_settled,
+                    "settled_by_kind": self.settled_by_kind,
                     "settling": self.settling,
                     "not_settled": dict(sorted(self.not_settled.items())),
                 }
@@ -1076,6 +1101,8 @@ def _answer_is_refused(
     if preflight_answer_record(answer, live) is not None:
         return True
     verdict = answer.verdict.strip()
+    if answer.decision_type == "merge" and is_settled_answer(answer):
+        return bool(settled_refusal(store, answer, None, config))
     if answer.decision_type == "merge":
         return verdict.lower() not in MERGE_VERDICTS
     if answer.decision_type == "coordinate":
@@ -1238,8 +1265,11 @@ def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) 
     """The paths of the pages *item* is about, for its audit sample."""
     found = [str(s["path"]) for s in item.get("subjects") or [] if s.get("resolved")]
     payload = item.get("payload")
-    members = payload.get("members") if isinstance(payload, dict) else None
-    for member in members or []:
+    if not isinstance(payload, dict):
+        payload = {}
+    if item.get("type") == "merge":
+        found += [str(s["path"]) for s in payload.get("sources") or [] if s.get("path")]
+    for member in payload.get("members") or []:
         for page_id in str(member.get("pair") or "").split("+"):
             path = _find_page_path_by_id(store, page_id, names=pages.all_names)
             if path is not None:
@@ -1289,6 +1319,19 @@ class _Settling:
         self._version = configured_version(config) if self.kinds else ""
         self._measured = _is_the_reader(researcher, config)
 
+    def _check_coordinate(self, decision_id: str, value: str, judged: dict[str, str]) -> str:
+        store, config = self._store, self._config
+        code, _message, plan = validate_coordinate_answer(
+            store, decision_id=decision_id, verdict=value, config=config
+        )
+        if code is not None:
+            return NOT_SETTLED_INVALID
+        if challenged_pairs(store, [step[0] for step in plan]):
+            return NOT_SETTLED_CHALLENGED
+        return gate.writes_refusal(
+            plan, gate.read_meta, resolve_dimensions(config)
+        ) or gate.pages_as_judged(plan, {uid: {seen} for uid, seen in judged.items()})
+
     def _check(
         self,
         item: dict[str, Any],
@@ -1303,7 +1346,7 @@ class _Settling:
         kind = item_kind(source) or ""
         if kind not in self.kinds:
             return gate.NOT_LISTED, "", ""
-        if not self._measured or type(value) is not str or type(confidence) is not str:
+        if not self._measured:
             return gate.NOT_THE_READER, "", ""
         given = answer_class(source, value, config=config) or ""
         if why := gate.not_eligible(kind, given, confidence, config):
@@ -1311,16 +1354,10 @@ class _Settling:
         decision_id = str(source.get("id"))
         if was_settled(store, decision_id):
             return NOT_SETTLED_TWICE, given, ""
-        code, _message, plan = validate_coordinate_answer(
-            store, decision_id=decision_id, verdict=value, config=config
-        )
-        if code is not None:
-            return NOT_SETTLED_INVALID, given, ""
-        if challenged_pairs(store, [step[0] for step in plan]):
-            return NOT_SETTLED_CHALLENGED, given, ""
-        why = gate.writes_refusal(
-            plan, gate.read_meta, resolve_dimensions(config)
-        ) or gate.pages_as_judged(plan, {uid: {seen} for uid, seen in judged.items()})
+        if kind == KIND_MERGE:
+            why = "" if value == MERGE_APPROVAL else gate.NOT_REVERSIBLE
+        else:
+            why = self._check_coordinate(decision_id, value, judged)
         if why:
             return why, given, ""
         why, _figure = gate.standing(
@@ -1340,6 +1377,8 @@ class _Settling:
         now = live.item(decision_type, decision_id)
         if now is None or state_digest_for(now) != state_digest:
             return NOT_SETTLED_CHANGED, given, ""
+        if kind == KIND_MERGE and (why := settle_refusal(now, store, judged, config)):
+            return why, given, ""
         current = live.fingerprints(decision_type, decision_id)
         shown = str(item.get("fingerprint") or "")
         fingerprint = shown if shown in current else min(current)
@@ -1430,6 +1469,8 @@ class _Settling:
             confidence=confidence,
             researcher_version=version,
             sources=_answered_pages(store, item, self._pages),
+            every=confirmed_count(store, kind, version)
+            < resolve_triage_confirm_first(self._config),
             config=self._config,
         )
         submission = submit_answer(

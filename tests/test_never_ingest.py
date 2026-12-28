@@ -40,6 +40,7 @@ from athenaeum.never_ingest import (
     filter_never_ingest,
 )
 from athenaeum.request_context import RequestContext
+from athenaeum.storage import read_file
 from tests.store_support import run_roots, wiki_index
 
 
@@ -194,7 +195,9 @@ class TestFilterNeverIngest:
         assert len(files) == 2
 
         cache_dir = tmp_path / "cache"
-        kept, refused = filter_never_ingest(files, _manifest(), cache_dir=cache_dir)
+        kept, refused = filter_never_ingest(
+            files, _manifest(), read_file=read_file, cache_dir=cache_dir
+        )
 
         assert {f.path.name for f in kept} == {"reference_recall_architecture.md"}
         assert len(refused) == 1
@@ -212,7 +215,7 @@ class TestFilterNeverIngest:
         )
         original_text = refused_path.read_text(encoding="utf-8")
 
-        filter_never_ingest(files, _manifest(), cache_dir=tmp_path / "cache")
+        filter_never_ingest(files, _manifest(), read_file=read_file, cache_dir=tmp_path / "cache")
 
         assert refused_path.exists()
         assert refused_path.read_text(encoding="utf-8") == original_text
@@ -228,7 +231,8 @@ class TestFilterNeverIngest:
         cache_dir = tmp_path / "cache"
 
         kept, refused = filter_never_ingest(
-            files, _manifest(), cache_dir=cache_dir, dry_run=True
+            files, _manifest(),
+            read_file=read_file, cache_dir=cache_dir, dry_run=True
         )
 
         assert len(refused) == 1  # still reported to the caller
@@ -242,7 +246,9 @@ class TestFilterNeverIngest:
         files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         manifest = _manifest(classes=())
 
-        kept, refused = filter_never_ingest(files, manifest, cache_dir=tmp_path / "cache")
+        kept, refused = filter_never_ingest(
+            files, manifest, read_file=read_file, cache_dir=tmp_path / "cache"
+        )
 
         assert len(kept) == len(files)
         assert refused == []
@@ -264,7 +270,9 @@ class TestNoRefusalLedgerWritten:
         files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         cache_dir = tmp_path / "cache"
 
-        kept, refused = filter_never_ingest(files, _manifest(), cache_dir=cache_dir)
+        kept, refused = filter_never_ingest(
+            files, _manifest(), read_file=read_file, cache_dir=cache_dir
+        )
 
         assert len(refused) == 1  # the refusal itself is unchanged
         assert not list(tmp_path.rglob("_never_ingest_refusals.jsonl"))

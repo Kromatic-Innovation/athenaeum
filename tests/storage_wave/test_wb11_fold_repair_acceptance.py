@@ -186,7 +186,7 @@ def test_fold_target_repair_ledger_replans_on_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.fold_target_repair import repair_dangling_fold_targets
-    from athenaeum.provenance import default_merge_provenance_path
+    from athenaeum.merge_provenance import default_merge_provenance_path
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()

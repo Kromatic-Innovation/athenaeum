@@ -1323,7 +1323,7 @@ def adjudicate_corpus_pii(
 # below is designed to avoid.
 
 #: Schema version stamped on every record (mirrors
-#: :data:`athenaeum.provenance.MERGE_PROVENANCE_VERSION`) so a future reader
+#: :data:`athenaeum.merge_provenance.MERGE_PROVENANCE_VERSION`) so a future reader
 #: can migrate.
 OBSERVATION_LOG_VERSION = 1
 
@@ -1459,7 +1459,7 @@ def append_observation(
 ) -> Observation:
     """Append one observation record. Raises on a write failure (not best-effort).
 
-    Unlike :func:`athenaeum.provenance.record_merge_provenance` (which
+    Unlike :func:`athenaeum.merge_provenance.record_merge_provenance` (which
     swallows write failures because the merge's file-level side effects have
     already happened by the time it runs), an observation append IS the
     entire side effect here — there is nothing else to protect, so a failure
@@ -1545,7 +1545,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
     Tolerates a torn/partial trailing line (a crash mid-write) or a hand-edit
     — such lines are skipped, not fatal, mirroring
-    :func:`athenaeum.provenance.read_merge_provenance`. Returns ``[]`` when
+    :func:`athenaeum.merge_provenance.read_merge_provenance`. Returns ``[]`` when
     the file does not exist.
     """
     if not _present(path):

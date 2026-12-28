@@ -84,6 +84,7 @@ __all__ = [
     "records_root_for_read",
     "remove_record",
     "remove_record_entry",
+    "stale_holder",
     "value_class_destination",
     "vault_of_page",
     "corpus_policy_for_class",
@@ -118,6 +119,7 @@ __all__ = [
     "raw_hold",
     "note_discard",
     "note_vault_page",
+    "off_page_fields",
     "open_history_store",
     "open_store",
     "deferred_journals",
@@ -341,6 +343,7 @@ __all__ = [
     "flush_counts",
     "holding_ledger_lock",
     "is_own_read",
+    "page_changes",
 ]
 
 
@@ -374,6 +377,7 @@ _BACKEND_MODULES: dict[str, str] = {
             "LeaseLostError",
             "Meta",
             "NotFoundError",
+            "page_changes",
             "Page",
         ),
         "athenaeum.storage.backend",
@@ -612,7 +616,7 @@ _WAVE_NAMES: dict[str, str] = {
         ),
         _GIT,
     ),
-    **dict.fromkeys(("LockHeld", "RunLock"), "athenaeum.storage.runlock"),
+    **dict.fromkeys(("LockHeld", "RunLock", "stale_holder"), "athenaeum.storage.runlock"),
     **dict.fromkeys(
         ("LEASE_HELD", "LEASE_NOT_TAKEN", "LEASE_TAKEN", "release_all_leases"),
         "athenaeum.storage.sync_lease",
