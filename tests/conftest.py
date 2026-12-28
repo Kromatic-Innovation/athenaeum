@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import ipaddress
 import logging
 import os
@@ -314,12 +315,16 @@ def strip_git_config_env(env: dict[str, str] | None = None) -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def _isolated_git_config_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A global git config whose only setting points ``core.hooksPath`` at an empty dir."""
+    """A global git config: ``core.hooksPath`` at an empty dir, and no flush to the disk.
+
+    ``core.fsync = none`` is git's half of :func:`_no_disk_flush_in_default_suite`: a
+    commit in a temporary repository need not survive a power cut.
+    """
     root = tmp_path_factory.mktemp("isolated-git-config")
     hooks = root / "no-hooks"
     hooks.mkdir()
     cfg = root / "gitconfig"
-    cfg.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    cfg.write_text(f"[core]\n\thooksPath = {hooks}\n\tfsync = none\n")
     return cfg
 
 
@@ -530,6 +535,41 @@ def _offline_embedding_function(
     from tests.offline_embeddings import OfflineONNXMiniLMStub
 
     monkeypatch.setattr(onnx_module, "ONNXMiniLM_L6_V2", OfflineONNXMiniLMStub)
+
+
+#: Directories whose tests keep the real ``os.fsync``: the storage layer's own tests are
+#: where the kernel's answer to a flush is part of what is tested.
+_REAL_FSYNC_DIRS = ("tests/storage/",)
+
+
+def _checked_no_fsync(fd: Any) -> None:
+    """``os.fsync`` without the wait: the descriptor is still checked as the kernel does.
+
+    A closed or invalid descriptor is refused, and so is a Linux ``O_PATH`` one, which
+    cannot be flushed.
+    """
+    number = fd if isinstance(fd, int) else fd.fileno()
+    flags = fcntl.fcntl(number, fcntl.F_GETFL)
+    if flags & getattr(os, "O_PATH", 0):
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+
+
+@pytest.fixture(autouse=True)
+def _no_disk_flush_in_default_suite(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not wait for the disk after each durable write.
+
+    One compile run makes dozens of durable writes, and CI runs four workers against one
+    disk. What a flush buys, surviving a power cut, no test can observe. That the
+    product asks for it is tested by the tests that put their own spy on ``os.fsync``
+    (tests/storage/test_files_backend.py, tests/storage/test_dir_view.py,
+    tests/test_access_ledger_bounds_4171.py); they are not affected. The real call stays
+    for ``_REAL_FSYNC_DIRS``, for tests that use real resources, and in every child
+    process.
+    """
+    if _default_selection(request) and not request.node.nodeid.startswith(_REAL_FSYNC_DIRS):
+        monkeypatch.setattr(os, "fsync", _checked_no_fsync)
 
 
 @pytest.fixture(autouse=True)

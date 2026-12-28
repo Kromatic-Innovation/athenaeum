@@ -1029,21 +1029,27 @@ def names_within(
                 pass
         ids = _ancestor_ids(path_dir)
         folded = {_fold(name) for name in path_rest}
-        out: list[list[str] | None] = []
-        for root in roots:
+        # A caller may name one root several times (as a live store and as a recorded one):
+        # each spelling is looked at once per call, and the answer is never kept longer.
+        answers: dict[str, list[str] | None] = {}
+        for root in map(os.fspath, roots):
+            if root in answers:
+                continue
             try:
                 st = os.stat(root)
             except OSError as exc:
                 if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                    raise PathRefused(f"{os.fspath(root)!r} cannot be examined") from exc
-                out.append(_planned_names(root, path_dir, path_rest, folded))
+                    raise PathRefused(f"{root!r} cannot be examined") from exc
+                answers[root] = _planned_names(root, path_dir, path_rest, folded)
                 continue
             if not stat_mod.S_ISDIR(st.st_mode) or _ident(st) not in ids:
-                out.append(None)
+                answers[root] = None
                 continue
             depth = ids.index(_ident(st))
-            out.append(_names_down(path, path_dir, path_rest, depth, root) + list(path_rest))
-        return out
+            down = _names_down(path, path_dir, path_rest, depth, root)
+            answers[root] = down + list(path_rest)
+        found = [answers[os.fspath(root)] for root in roots]
+        return [None if names is None else list(names) for names in found]
     finally:
         os.close(path_dir)
 
