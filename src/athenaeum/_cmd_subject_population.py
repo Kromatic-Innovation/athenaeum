@@ -204,8 +204,8 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         )
         return 1
 
+    from athenaeum.embedding import embed_texts
     from athenaeum.models import TokenUsage
-    from athenaeum.search import embed_texts
     from athenaeum.spend import ceiling_tripped
     from athenaeum.subject_population import (
         SubjectRegistry,

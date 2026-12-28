@@ -62,9 +62,9 @@ def _stub_client(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _stub_embed(monkeypatch: pytest.MonkeyPatch) -> None:
-    import athenaeum.search as search_mod
+    from athenaeum import embedding
 
-    monkeypatch.setattr(search_mod, "embed_texts", lambda texts: None)
+    monkeypatch.setattr(embedding, "embed_texts", lambda texts: None)
 
 
 class TestIncludeRawMembersDryRun:

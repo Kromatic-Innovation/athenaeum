@@ -30,9 +30,10 @@ in the dispatchers named in :data:`DISPATCHERS`.
 
 Five libraries have a home: ``anthropic`` in the provider group, ``fastmcp``
 and ``mcp`` in the surfaces tier (``mcp`` also in ``cli_tool_bridge``),
-``urllib.request`` in the seams tier (also in ``doctor``), ``chromadb`` and
-``onnxruntime`` in ``search`` only. ``from athenaeum import <name>`` inside the
-package fails when the name is neither a submodule nor ``__version__``.
+``urllib.request`` in the seams tier (also in ``doctor``), ``onnxruntime`` in
+``embedding`` only and ``chromadb`` in ``embedding`` and ``search`` only.
+``from athenaeum import <name>`` inside the package fails when the name
+is neither a submodule nor ``__version__``.
 
 What exists today that breaks these rules is listed in
 ``tests/fixtures/tier_exceptions.txt``. That file only shrinks: a new
@@ -92,8 +93,11 @@ LIBRARY_EXTRA_HOMES: frozenset[tuple[str, str]] = frozenset(
     {("mcp", "cli_tool_bridge"), ("urllib.request", "doctor")}
 )
 
-#: The only module allowed to import each of these libraries.
-LIBRARY_ONLY_HOME: dict[str, str] = {"chromadb": "search", "onnxruntime": "search"}
+#: The only modules allowed to import each of these libraries.
+LIBRARY_ONLY_HOMES: dict[str, frozenset[str]] = {
+    "chromadb": frozenset({"embedding", "search"}),
+    "onnxruntime": frozenset({"embedding"}),
+}
 
 #: Where a computed ``import_module`` name is allowed: (module, function).
 #: A function of ``None`` allows the whole module.
@@ -224,8 +228,8 @@ def _in_storage_group(placement: Placement) -> bool:
 def _library_allowed(importer: str, library: str, placement: Placement) -> bool:
     if (library, importer) in LIBRARY_EXTRA_HOMES:
         return True
-    if library in LIBRARY_ONLY_HOME:
-        return importer == LIBRARY_ONLY_HOME[library]
+    if library in LIBRARY_ONLY_HOMES:
+        return importer in LIBRARY_ONLY_HOMES[library]
     if library == "anthropic":
         return placement.tier == SEAM_TIER and placement.group == "provider"
     if library in ("fastmcp", "mcp"):
@@ -523,10 +527,11 @@ def test_library_homes(tmp_path: Path) -> None:
     ]
 
 
-def test_chromadb_outside_search_is_reported(tmp_path: Path) -> None:
+def test_embedding_libraries_outside_their_homes_are_reported(tmp_path: Path) -> None:
     src = _tree(
         tmp_path,
         {
+            "embedding.py": "import chromadb\nimport onnxruntime\n",
             "search.py": "import chromadb\nimport onnxruntime\n",
             "routine.py": "import chromadb\n",
             "cli_tool_bridge.py": "import mcp\n",
@@ -535,12 +540,14 @@ def test_chromadb_outside_search_is_reported(tmp_path: Path) -> None:
     )
     tier_map = parse_tier_map(
         "__init__ 8 surfaces\ncli_tool_bridge 6 routines\ndoctor 7 orchestration\n"
-        "routine 6 routines\nsearch 5 recall\n"
+        "embedding 3 provider\nroutine 6 routines\nsearch 5 recall\n"
     )
     report = evaluate(scan_imports(src), tier_map, Exceptions())
     assert report.failures == [
         "new libraries import: routine (tier 6 routines) -> chromadb "
-        "at src/athenaeum/routine.py:1 [top]"
+        "at src/athenaeum/routine.py:1 [top]",
+        "new libraries import: search (tier 5 recall) -> onnxruntime "
+        "at src/athenaeum/search.py:2 [top]",
     ]
 
 

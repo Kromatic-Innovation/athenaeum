@@ -34,7 +34,7 @@ WHAT COUNTS AS A VIOLATION. An import is a violation when all three hold:
      package), AND
   3. it is not guarded by `try: ... except ImportError` -- a guarded import is a
      deliberate optional-feature probe that degrades instead of crashing
-     (`onnxruntime` in `search.py`, `chromadb` in `tests/conftest.py`).
+     (`onnxruntime` in `embedding.py`, `chromadb` in `tests/conftest.py`).
 
 A LAZY import (inside a function body) is NOT exempt: deferring the failure from
 import time to call time does not make an undeclared dependency declared. The

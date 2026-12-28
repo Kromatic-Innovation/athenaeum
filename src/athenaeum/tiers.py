@@ -115,6 +115,7 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records_after_removal,
 )
 from athenaeum.decision_provider import DecisionBackend
+from athenaeum.embedding import embed_texts
 from athenaeum.entity_resolution import (
     Ambiguous,
     Match,
@@ -208,7 +209,6 @@ from athenaeum.schema_text import (  # noqa: F401
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
 )
-from athenaeum.search import embed_texts
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
@@ -1869,7 +1869,7 @@ def _apply_similarity_resolution(
     type-scoping rule (never compares a ``type: person`` candidate against a
     ``type: project`` page). Calls
     :func:`athenaeum.entity_resolution.resolve_same_subject` with the real
-    embedder default (:func:`athenaeum.search.embed_texts`) and, when
+    embedder default (:func:`athenaeum.embedding.embed_texts`) and, when
     *client* is supplied, :func:`_tier2_confirm_same_subject` as the
     confirmer.
 
@@ -9150,7 +9150,7 @@ def tier4_escalate(
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
-    # embedder is embed_texts from athenaeum.search; it memoizes the EF
+    # embedder is embed_texts from athenaeum.embedding; it memoizes the EF
     # internally and returns None when chromadb is absent (graceful
     # degradation). The threshold was config/env-overridable until
     # athenaeum#2463 removed the (deprecated, athenaeum#262) override surface --

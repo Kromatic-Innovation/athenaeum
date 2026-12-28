@@ -61,7 +61,7 @@ Per this issue's plan, the MiniLM-embedding figures are **quoted from
 not re-run here:
 
 > **MiniLM embedding neighbourhood** (the rung athenaeum#1576 named next).
-> Measured with `athenaeum.search.embed_texts` over the same text fields
+> Measured with `athenaeum.embedding.embed_texts` over the same text fields
 > this module uses. It reaches full recall at k>=3 but drags two spurious
 > edges in with it (`model-handover-ladder -> ops-escalation-path` at
 > cosine 0.488, ABOVE its 0.481 to the correct target, and

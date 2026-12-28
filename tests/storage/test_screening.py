@@ -571,6 +571,7 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
     tmp_path: Path, owner: Any
 ) -> None:
     from athenaeum import off_corpus
+    from athenaeum.search import build_fts5_index, build_vector_index
 
     def cfg(root: Path) -> dict[str, Any]:
         return {
@@ -614,7 +615,13 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
         kstore = store or facade_for(kb, c)
         off_corpus.append_verdict_off_corpus(c, kstore, entry, at="2026-02-03", store=store)
         assert off_corpus.erase_off_corpus_record(
-            c, kstore, base / "cache", "notes/a.md", store=store
+            c,
+            kstore,
+            base / "cache",
+            "notes/a.md",
+            build_fts5_index=build_fts5_index,
+            build_vector_index=build_vector_index,
+            store=store,
         )
         seen[mode] = {
             str(p.relative_to(archive)): p.read_bytes() for p in archive.rglob("*") if p.is_file()

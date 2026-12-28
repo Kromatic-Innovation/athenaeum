@@ -1,4 +1,5 @@
 # Storage wave lane wb16-search-index: modules with zero storage-boundary hits (athenaeum#3262).
+embedding
 index_rebuild_marker
 off_corpus
 search

@@ -67,14 +67,12 @@ one directory a user would feel safe deleting" (design note §6.4's R3
 corollary, the same reasoning that relocated ``spend.jsonl`` et al. off the
 cache dir in S5/athenaeum#980).
 
-Layering: L3 domain module, a peer of :mod:`athenaeum.quarantine` and
-:mod:`athenaeum.verdicts`. Imports :mod:`athenaeum.storage` (L2, which
-serves the file store's names) upward, and
-:mod:`athenaeum.search` (L3) function-locally (mirroring how
-:mod:`athenaeum.librarian` already imports ``search`` lazily, so importing this module
-costs nothing extra at process start). Deliberately has NO import of :mod:`athenaeum.verdicts` — the
-verdict ledger shard's caller (:func:`athenaeum.verdicts.record_pair_decision`)
-imports THIS module, one direction only, and passes an already-serialized
+Layering: tier 3, storage group. Imports only :mod:`athenaeum.storage`. The
+functions that build and query the index shards belong to :mod:`athenaeum.search`
+(tier 5), so the caller passes them in (athenaeum#3345). Deliberately has NO
+import of :mod:`athenaeum.verdicts` — the verdict ledger shard's caller
+(:func:`athenaeum.verdicts.record_pair_decision`) imports THIS module,
+one direction only, and passes an already-serialized
 ``dict`` to :func:`append_verdict_off_corpus` rather than this module
 importing :class:`~athenaeum.verdicts.VerdictEntry`, so the two modules can
 never form an import cycle.
@@ -84,7 +82,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from athenaeum import storage
 from athenaeum.storage import (  # noqa: F401  (the first three are this module's public names)
@@ -187,6 +185,8 @@ def build_off_corpus_index(
     store: storage.StorageFacade,
     cache_dir: Path,
     *,
+    build_fts5_index: Callable[..., int],
+    build_vector_index: Callable[..., int],
     incremental: bool = True,
 ) -> dict[str, int] | None:
     """Build the off-corpus FTS5 AND vector index shards — both, always, so
@@ -194,6 +194,9 @@ def build_off_corpus_index(
     lexical+vector the same way the main corpus is (issue athenaeum#984
     judgement call: "hybrid lexical+vector layers stay both load-bearing
     across the federation").
+
+    *build_fts5_index* and *build_vector_index* are the functions of those names in
+    :mod:`athenaeum.search`; the caller passes them in (athenaeum#3345).
 
     ``None`` (a strict no-op — the wiring the nightly librarian run, issue
     athenaeum#984 Wiring AC, calls unconditionally from
@@ -212,8 +215,6 @@ def build_off_corpus_index(
     root = off_corpus_root(config, store)
     if root is None:
         return None
-
-    from athenaeum.search import build_fts5_index, build_vector_index
 
     # athenaeum#3919: the off-corpus surface is a location of *store* (a
     # ``storage.adapters`` entry), so the builds read it through *store*.
@@ -243,11 +244,17 @@ def query_off_corpus(
     cache_dir: Path,
     query: str,
     *,
+    get_backend: Callable[[str], Any],
+    degraded_error: type[Exception],
     backend_name: str,
     top_k: int,
     type_filter: Any = None,
 ) -> tuple[list[tuple[str, str, float]], Path] | None:
     """Query the off-corpus index shard. ``None`` when off-corpus is disabled.
+
+    *get_backend* and *degraded_error* are :func:`athenaeum.search.get_backend` and
+    :class:`athenaeum.search.DegradedIndexError`, passed in by the caller
+    (athenaeum#3345).
 
     Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.recall_service`)
     needs the root to resolve hit filenames back to on-disk paths, the same
@@ -263,8 +270,6 @@ def query_off_corpus(
     root = off_corpus_root(config, store)
     if root is None:
         return None
-
-    from athenaeum.search import DegradedIndexError, get_backend
 
     oc_cache = off_corpus_cache_dir(cache_dir)
     try:
@@ -287,7 +292,7 @@ def query_off_corpus(
             wiki_location=oc_location,
             type_filter=type_filter,
         )
-    except (DegradedIndexError, NotImplementedError):
+    except (degraded_error, NotImplementedError):
         return [], root
     return hits, root
 
@@ -341,6 +346,8 @@ def erase_off_corpus_record(
     cache_dir: Path,
     relpath: str,
     *,
+    build_fts5_index: Callable[..., int],
+    build_vector_index: Callable[..., int],
     store: Any = None,
 ) -> bool:
     """Single-store erasure delete (issue athenaeum#984 AC2): content + both
@@ -353,7 +360,8 @@ def erase_off_corpus_record(
     that calls this once and then calls :func:`query_off_corpus` again
     observes the record gone from content AND from the federated recall
     path, with no separate reindex step for the caller to remember (the
-    "same operation" the AC's test asserts).
+    "same operation" the AC's test asserts). *build_fts5_index* and
+    *build_vector_index* are passed to :func:`build_off_corpus_index`.
 
     Raises :class:`OffCorpusConfigError` if off-corpus is not
     enabled/configured — an erasure request against a surface that does not
@@ -394,7 +402,14 @@ def erase_off_corpus_record(
             path=None if surface is None else surface / relpath,
             uids={page_uid(erased)} - {""},
         )
-    build_off_corpus_index(config, knowledge_store, cache_dir, incremental=True)
+    build_off_corpus_index(
+        config,
+        knowledge_store,
+        cache_dir,
+        build_fts5_index=build_fts5_index,
+        build_vector_index=build_vector_index,
+        incremental=True,
+    )
     return deleted
 
 

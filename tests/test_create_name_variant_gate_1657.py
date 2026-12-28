@@ -32,7 +32,7 @@ One test class per acceptance criterion (issue athenaeum#1657's own numbering):
   fold decision lands as a real page update with no new page minted, on
   both transports.
 
-The embedder (:func:`athenaeum.search.embed_texts`) is stubbed to ``None`` in
+The embedder (:func:`athenaeum.embedding.embed_texts`) is stubbed to ``None`` in
 every test that supplies both an ``index`` and an ``entity_type`` on a create
 whose name does NOT exactly collide — the SAME "tests MUST inject a stub
 embedder" convention ``tests/test_1615_similarity_wiring.py`` established —

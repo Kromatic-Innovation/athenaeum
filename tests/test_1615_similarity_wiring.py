@@ -15,9 +15,9 @@ the same shape, through the real ``validate_create_name`` /
 ``gate_create_name_classifications`` wiring this issue adds, folds into the
 one existing page instead.
 
-The embedder (:func:`athenaeum.search.embed_texts`, chromadb-backed) and the
+The embedder (:func:`athenaeum.embedding.embed_texts`, chromadb-backed) and the
 tier-2 confirmation LLM call are both stubbed — see
-:func:`athenaeum.search.embed_texts`'s own docstring ("Tests MUST inject a
+:func:`athenaeum.embedding.embed_texts`'s own docstring ("Tests MUST inject a
 stub embedder — never rely on real chromadb in the test suite.") — via
 ``monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", ...)`` (the
 module-global lookup :func:`athenaeum.entity_resolution.resolve_same_subject`

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import embedding
 from athenaeum import search as search_module
 from athenaeum.models import WikiEntity, parse_frontmatter
 from athenaeum.search import (
@@ -493,7 +494,7 @@ class TestOnnxruntimeTelemetryDisable:
         it before every test in this class so one test's memoized call can't
         mask another's call-count assertion (mirrors ``_reset_ef_memo`` for
         the ``_EF``/``_EF_LOADED`` pair above)."""
-        monkeypatch.setattr(search_module, "_ORT_TELEMETRY_DISABLED", False)
+        monkeypatch.setattr(embedding, "_ORT_TELEMETRY_DISABLED", False)
 
     @pytest.fixture(autouse=True)
     def _require_chromadb(self) -> None:
@@ -2761,9 +2762,9 @@ class TestEmbedTextsFallbackObservability:
         """The ``_get_ef``/``embed_texts`` memo flags are process-global module
         state — reset them before every test in this class so one test's
         memoized failure can't mask another's warning assertion."""
-        monkeypatch.setattr(search_module, "_EF", None)
-        monkeypatch.setattr(search_module, "_EF_LOADED", False)
-        monkeypatch.setattr(search_module, "_EMBED_TEXTS_NONE_WARNED", False)
+        monkeypatch.setattr(embedding, "_EF", None)
+        monkeypatch.setattr(embedding, "_EF_LOADED", False)
+        monkeypatch.setattr(embedding, "_EMBED_TEXTS_NONE_WARNED", False)
 
     def test_the_model_is_built_once_and_held_to_few_threads(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2791,7 +2792,7 @@ class TestEmbedTextsFallbackObservability:
                 return [[1.0] for _ in texts]
 
         monkeypatch.setattr(minilm, "ONNXMiniLM_L6_V2", _Model)
-        embedder = search_module._get_ef()
+        embedder = embedding._get_ef()
 
         embedder(["one"])
         embedder(["two"])
@@ -2828,7 +2829,7 @@ class TestEmbedTextsFallbackObservability:
             def _download_model_if_not_exists(self) -> None:
                 pass
 
-        search_module._pad_to_longest(_Model(), ["a b", "c d e", "f"])
+        embedding._pad_to_longest(_Model(), ["a b", "c d e", "f"])
 
         assert padded == [3]
 
@@ -2843,9 +2844,9 @@ class TestEmbedTextsFallbackObservability:
         import sys
 
         monkeypatch.setitem(sys.modules, "chromadb.utils", None)
-        caplog.set_level(logging.WARNING, logger="athenaeum.search")
+        caplog.set_level(logging.WARNING, logger="athenaeum.embedding")
 
-        first = search_module._get_ef()
+        first = embedding._get_ef()
         assert first is None
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
@@ -2853,7 +2854,7 @@ class TestEmbedTextsFallbackObservability:
         assert "ModuleNotFoundError" in msg
 
         caplog.clear()
-        second = search_module._get_ef()
+        second = embedding._get_ef()
         assert second is None
         assert not caplog.records  # memoized — no repeat warning on the second call
 
@@ -2867,16 +2868,16 @@ class TestEmbedTextsFallbackObservability:
         import sys
 
         monkeypatch.setitem(sys.modules, "chromadb.utils", None)
-        caplog.set_level(logging.WARNING, logger="athenaeum.search")
+        caplog.set_level(logging.WARNING, logger="athenaeum.embedding")
 
-        first = search_module.embed_texts(["hello"])
+        first = embedding.embed_texts(["hello"])
         assert first is None
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         fallback_hashing = [r for r in warnings if "fallback-hashing" in r.getMessage()]
         assert fallback_hashing, [r.getMessage() for r in warnings]
 
         caplog.clear()
-        second = search_module.embed_texts(["hello"])
+        second = embedding.embed_texts(["hello"])
         assert second is None
         assert not caplog.records  # both _get_ef's and embed_texts' flags are one-time
 
@@ -2892,11 +2893,11 @@ class TestEmbedTextsFallbackObservability:
             def __call__(self, texts: list[str]) -> list[list[float]]:
                 raise RuntimeError("boom: embedding call failed")
 
-        monkeypatch.setattr(search_module, "_EF", _BoomEF())
-        monkeypatch.setattr(search_module, "_EF_LOADED", True)
-        caplog.set_level(logging.WARNING, logger="athenaeum.search")
+        monkeypatch.setattr(embedding, "_EF", _BoomEF())
+        monkeypatch.setattr(embedding, "_EF_LOADED", True)
+        caplog.set_level(logging.WARNING, logger="athenaeum.embedding")
 
-        first = search_module.embed_texts(["hello"])
+        first = embedding.embed_texts(["hello"])
         assert first is None
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
@@ -2905,7 +2906,7 @@ class TestEmbedTextsFallbackObservability:
         assert "fallback-hashing" in msg
 
         caplog.clear()
-        second = search_module.embed_texts(["hello"])
+        second = embedding.embed_texts(["hello"])
         assert second is None
         assert not caplog.records  # one-time — no repeat warning
 

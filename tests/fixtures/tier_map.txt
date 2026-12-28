@@ -207,6 +207,7 @@ drain 7 orchestration
 drain_advisor 6 routines
 drops 4 records
 drops_migrate 6 routines
+embedding 3 provider
 entity_index_cache 4 records
 entity_rename 6 routines
 entity_resolution 6 routines
