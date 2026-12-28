@@ -35,7 +35,7 @@ DEFAULT_SERVE_PATH_PREFIX = "/mcp"
 #: will bind anything other than a loopback address (issues athenaeum#2382,
 #: athenaeum#2384). Issue athenaeum#2384 wired it: ``cmd_serve`` resolves the
 #: whole ``serve.auth.*`` block into an
-#: :class:`athenaeum.serve_auth.ServeAuth` before the bind guard runs, and
+#: :class:`athenaeum.access.serve_auth.ServeAuth` before the bind guard runs, and
 #: :func:`_non_loopback_bind_refusal` lifts the refusal when one was built.
 #: Configuring an issuer therefore does TWO things at once, which is the
 #: point: it permits a routable bind, and it is also the thing that makes
@@ -344,7 +344,7 @@ def _non_loopback_bind_refusal(host: str, *, authenticated: bool = False) -> str
 
     *authenticated* is issue athenaeum#2384's half: ``True`` means
     ``cmd_serve`` successfully built an
-    :class:`athenaeum.serve_auth.ServeAuth` from the ``serve.auth.*`` block,
+    :class:`athenaeum.access.serve_auth.ServeAuth` from the ``serve.auth.*`` block,
     so every request to this endpoint will carry a bearer token verified
     against the configured issuer and pinned to the configured audience —
     which is exactly the premise the refusal exists for the absence of. It
@@ -418,7 +418,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _serve(args: argparse.Namespace) -> int:
-    from athenaeum.audit_log import resolve_audit_log_file
+    from athenaeum.access import (
+        build_serve_auth,
+        fetch_discovery_document,
+        resolve_audit_log_file,
+    )
     from athenaeum.config import (
         resolve_cache_dir,
         resolve_screening,
@@ -442,11 +446,7 @@ def _serve(args: argparse.Namespace) -> int:
     )
     from athenaeum.mcp_server import create_server
     from athenaeum.remote_policy import RemotePolicyError, build_remote_policy
-    from athenaeum.serve_auth import (
-        ServeAuthError,
-        build_serve_auth,
-        fetch_discovery_document,
-    )
+    from athenaeum.serve_settings import ServeAuthError
     from athenaeum.storage import load_config
 
     # Issue athenaeum#540 (M25): the MCP server process previously configured NO logging

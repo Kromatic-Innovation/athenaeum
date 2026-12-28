@@ -2,8 +2,8 @@
 """Turn the context of a request into a principal (issue athenaeum#3171).
 
 Layering: tier 3, access group (imports :mod:`athenaeum.config`, tier 2,
-:mod:`athenaeum.models`, tier 1, and :mod:`athenaeum.serve_auth`, tier 0, through
-the provider modules). Code outside the access package reaches the four public
+:mod:`athenaeum.models`, tier 1, and, through the provider modules,
+:mod:`athenaeum.access.serve_auth`). Code outside the access package reaches the four public
 functions through the :mod:`athenaeum.access` facade (``access.startup_provider_name``,
 ``access.get_identity_provider``, ``access.register_identity_provider``,
 ``access.request_principal``).
@@ -20,7 +20,7 @@ identity. Two providers ship:
   ``None`` when no owner is configured.
 * ``oidc`` returns the principal of a bearer token the network server has
   ALREADY verified. The token-to-key mapping is
-  :func:`athenaeum.serve_auth.verified_asserter` fed to
+  :func:`athenaeum.access.serve_auth.verified_asserter` fed to
   :func:`~athenaeum.models.asserter_identity_key`, so a token and an
   ``asserter`` block for the same person give equal keys, for the ``(iss,
   sub)`` shape and for the Microsoft Entra tenant-scoped shape alike.

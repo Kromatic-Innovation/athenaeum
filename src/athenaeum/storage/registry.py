@@ -2347,14 +2347,14 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="machine-local",
         location="cache dir",
-        source_ref="audit_log.py AUDIT_LOG_FILENAME",
+        source_ref="access/audit_log.py AUDIT_LOG_FILENAME",
         face="local",
         kind="audit_log",
         anchor="cache",
         path="remote-audit.jsonl",
         private=True,
         owners=(
-            "audit_log.py:AUDIT_LOG_FILENAME",
+            "access/audit_log.py:AUDIT_LOG_FILENAME",
         ),
     ),
     ArtifactDeclaration(

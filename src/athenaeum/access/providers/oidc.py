@@ -5,7 +5,7 @@ Layering: tier 3, access group.
 
 Reads the claims of a bearer token the network server has ALREADY verified, at
 :attr:`~athenaeum.access.vocab.IdentityProof.TOKEN_VERIFIED`. The token-to-key
-mapping is :func:`athenaeum.serve_auth.verified_asserter` fed to
+mapping is :func:`athenaeum.access.serve_auth.verified_asserter` fed to
 :func:`athenaeum.models.asserter_identity_key`, so a token and an ``asserter``
 block for the same person give equal keys. No role, group, audience or scope
 claim is read. The client id comes from ``azp`` (else ``client_id``) and the
@@ -15,9 +15,9 @@ expiry from ``exp``.
 from __future__ import annotations
 
 from athenaeum.access.providers.base import Authenticated, Evidence, _Principal
+from athenaeum.access.serve_auth import verified_asserter
 from athenaeum.access.vocab import IdentityProof
 from athenaeum.models import asserter_identity_key
-from athenaeum.serve_auth import verified_asserter
 
 __all__ = ["OidcProvider"]
 

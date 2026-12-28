@@ -304,10 +304,8 @@ def _imports(path: Path) -> set[str]:
 def test_storage_imports_request_context_and_no_access_module() -> None:
     access_modules = {
         "athenaeum.access",
-        "athenaeum.audit_log",
         "athenaeum.store_rights",
         "athenaeum.store_access",
-        "athenaeum.serve_auth",
         "athenaeum.access.providers.request",
     }
     for relative in ("storage/authz.py", "storage/facade.py", "request_context.py"):
