@@ -103,7 +103,7 @@ using the writer's classification as an input.
 |---|---|---|---|
 | `src/athenaeum/merge.py:_route_merged_entry_write` | wb10-merge-dedupe | Calls `classify_inference_taint`; if tainted, writes the page to `off_corpus_store` itself, else to the wiki. With off-corpus unconfigured it writes the tainted page to the corpus and logs a warning. | Done (athenaeum#3526, step 3b): the writer still asks `classify_inference_taint` what is tainted; where the bytes go is `src/athenaeum/storage/off_corpus_route.py:route_erasure_class_write`, which refuses with `ErasureRouteRefused` when off-corpus is unconfigured. The page is skipped, logged and counted in `out_stats["erasure_refused"]`; nothing lands in the corpus, and `merge_clusters_to_wiki` returns only the entries it wrote under `wiki/`, so the retire pass never takes a refused or off-corpus-routed page. |
 | `src/athenaeum/merge.py:_off_corpus_erasure_class_slugs` | wb10-merge-dedupe | Lists off-corpus slugs to feed the taint check. | Done (athenaeum#3526, step 3b): reads membership through `src/athenaeum/storage/off_corpus_route.py:off_corpus_page_stems`; it supplies the classifier's input set and builds no store. |
-| `src/athenaeum/answers.py:ingest_answers` | wb06-answers | Classifies a re-ingested answer by provenance (`classify_by_provenance`) and writes it under `off_corpus_root(...)/answers/` itself, or to raw intake with a warning. | Done (athenaeum#3526, step 3b): `classify_by_provenance` stays the classifier; the write goes through `route_erasure_class_write`. Unconfigured, the answer is refused: its block stays pending (never archived), is retried next run, and `IngestAnswersReport.erasure_refused` counts it. |
+| `src/athenaeum/answer_ingest.py:ingest_answers` | wb06-answers | Classifies a re-ingested answer by provenance (`classify_by_provenance`) and writes it under `off_corpus_root(...)/answers/` itself, or to raw intake with a warning. | Done (athenaeum#3526, step 3b): `classify_by_provenance` stays the classifier; the write goes through `route_erasure_class_write`. Unconfigured, the answer is refused: its block stays pending (never archived), is retried next run, and `IngestAnswersReport.erasure_refused` counts it. |
 | `src/athenaeum/decay_sweep.py:build_sweep_report` | wb09-retire-erasure | Decides per page that the retention pack makes it erasure-class and queues it for off-corpus routing. | Done (athenaeum#3526, step 3b): stays the classifier, and now classifies through the retention pack whether or not off-corpus is configured. Unconfigured, an erasure-class page is left in place and named in `report.refused` (printed by `athenaeum decay-sweep`, no effect on its exit code); it no longer falls back to the `valid_until` sweep. |
 | `src/athenaeum/decay_sweep.py:_apply_off_corpus_routing` | wb09-retire-erasure | Writes each queued page to `off_corpus_store` and `git rm`s the corpus copy. | Done (athenaeum#3526, step 3b): the page write goes through `route_erasure_class_write`; with off-corpus unconfigured at apply time it reports the refusal at error level and leaves the page where it is. |
 | `src/athenaeum/pii_verdicts.py:record_is_pii` | wb03-pii-attribution | Writes an is-PII verdict to the off-corpus ledger shard itself when off-corpus is configured. | Done (athenaeum#3526, step 3b): writes through `src/athenaeum/storage/off_corpus_route.py:append_erasure_class_verdict`; unconfigured it still returns `erasure_class_refused`. |
@@ -123,17 +123,17 @@ using the writer's classification as an input.
 
 These resolve or display off-corpus or contacts-surface content on the read
 path. They choose no write location, so step 3's scan must not flag them:
-`src/athenaeum/mcp_server.py:_resolve_hit_path`,
-`src/athenaeum/mcp_server.py:_recall_via_backend`,
-`src/athenaeum/mcp_server.py:_drop_vanished_hits`,
-`src/athenaeum/mcp_server.py:_excluded_block_for_hit`,
+`src/athenaeum/recall_service.py:resolve_hit_path`,
+`src/athenaeum/recall_service.py:_recall_via_backend`,
+`src/athenaeum/recall_service.py:drop_vanished_hits`,
+`src/athenaeum/recall_service.py:_excluded_block_for_hit`,
 `src/athenaeum/off_corpus.py:query_off_corpus`,
 `src/athenaeum/off_corpus.py:build_off_corpus_index`,
 `src/athenaeum/pii_verdicts.py:_iter_off_corpus_pii_entries`,
 `src/athenaeum/_cmd_query.py:_excluded_suffix_for_hit`, the recall re-rankers
-`src/athenaeum/mcp_server.py:_reorder_hits_by_currency`,
-`src/athenaeum/mcp_server.py:_reorder_hits_by_supersession` and
-`src/athenaeum/mcp_server.py:_reorder_hits_uncompiled_last`, and the index
+`src/athenaeum/recall_service.py:_reorder_hits_by_currency`,
+`src/athenaeum/recall_service.py:_reorder_hits_by_supersession` and
+`src/athenaeum/recall_service.py:_reorder_hits_uncompiled_last`, and the index
 rebuilds `src/athenaeum/_cmd_index.py:_rebuild_off_corpus_index_if_live` and
 `src/athenaeum/librarian.py:reindex`.
 
@@ -187,8 +187,8 @@ disk.
 | `src/athenaeum/_cmd_attribution.py:_cmd_place` | wb27-cli-ledgers | CLI that places a value with `place_contact_value`. | Done (athenaeum#4020): `--contacts-root` stays as an explicit override. |
 | `src/athenaeum/retire_targets.py:_apply_contacts` | wb09-retire-erasure | Retires and erases the contact records of the retire targets, resolving the erasure key source itself. | Done (athenaeum#4019): the cache invalidation root comes from `record_destination`; a refused placement retires nothing. |
 | `src/athenaeum/contact_index_cache.py:erase_contact_record` | wb17-recall-surfaces | Erases a contact record and its index entry. | Done (athenaeum#4019): accepts the destination the store issued. It has no production caller; only tests call it. |
-| `src/athenaeum/librarian.py:_record_correspondent_contact` | wl1-wl3-librarian | Records a correspondent's address on a page the compile created. | Done (athenaeum#4018): `field_destination` for the address, the `pii` class destination when no rule places it; the copy-to-every-destination mirror is gone. |
-| `src/athenaeum/librarian.py:tier0_bounce_mark` | wl1-wl3-librarian | Writes bounce marks during tier 0. | Done (athenaeum#4018): `record_destination` for the `pii` class. |
+| `src/athenaeum/tier0_marks.py:record_correspondent_contact` | wl1-wl3-librarian | Records a correspondent's address on a page the compile created. | Done (athenaeum#4018): `field_destination` for the address, the `pii` class destination when no rule places it; the copy-to-every-destination mirror is gone. |
+| `src/athenaeum/tier0_marks.py:tier0_bounce_mark` | wl1-wl3-librarian | Writes bounce marks during tier 0. | Done (athenaeum#4018): `record_destination` for the `pii` class. |
 | `src/athenaeum/corrections.py:store_pending_value` | wb08-corrections | Stores a withheld correction value on the record. | Done (athenaeum#4022): one routed destination; the vault is opened through `location_destination` (athenaeum#3526 gate lane). |
 | `src/athenaeum/corrections.py:store_withheld_corrections` | wb08-corrections | Keeps allowlist-withheld values in a vault. | Done, as above. |
 | `src/athenaeum/corrections.py:pending_vault_targets` | wb08-corrections | Chooses the vault targets for a correction. | Done (athenaeum#4022): refuses a placement that names several locations. |
@@ -312,7 +312,7 @@ requires an open store).
 4. **Three writers keep a warn-and-keep fallback.** When off-corpus is not
    configured, `merge._route_merged_entry_write` writes the tainted page into
    the ordinary corpus with an `erasure-taint-not-routed` warning,
-   `answers.ingest_answers` writes the tainted answer into ordinary raw intake
+   `answer_ingest.ingest_answers` writes the tainted answer into ordinary raw intake
    with the same warning, and `decay_sweep._apply_off_corpus_routing` logs an
    error and leaves the erasure-class page in the corpus. **Operator ruling
    (athenaeum#3526): refuse.** A tainted or erasure-class write with off-corpus
@@ -341,11 +341,11 @@ is by dependency.
    wb05, wb28, wl1-wl3, wb23. After 1.
 3. **Privacy seam (3b/5): erasure taint and provenance as classifier inputs.**
    Scope: `storage/screen.py` (the refusal lives in the seam), `merge.py`,
-   `answers.py`, `decay_sweep.py`, `retire_targets.py`, `verdicts.py`,
+   `answer_ingest.py`, `decay_sweep.py`, `retire_targets.py`, `verdicts.py`,
    `pii_verdicts.py`, `off_corpus.py`. Builds the finding 4 ruling, refuse: a
    tainted or erasure-class write with off-corpus unconfigured is refused at
    all three fallbacks (`merge._route_merged_entry_write`,
-   `answers.ingest_answers`, `decay_sweep._apply_off_corpus_routing`), never
+   `answer_ingest.ingest_answers`, `decay_sweep._apply_off_corpus_routing`), never
    written to the ordinary corpus. Tests:
    `tests/test_no_caller_side_routing.py`, `tests/test_erasure.py`,
    `tests/test_erasure_wiring.py`, and a refusal test that writes tainted

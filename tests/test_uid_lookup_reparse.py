@@ -16,8 +16,8 @@ from typing import Any
 import pytest
 
 from athenaeum import access, contact_index_cache, erasure, identity_resolution, pii, storage
-from athenaeum.mcp_server import _excluded_block_for_hit, entity_read, recall_search
 from athenaeum.models import EntityIndex
+from athenaeum.recall_service import _excluded_block_for_hit, entity_read, recall_search
 from athenaeum.request_context import acting_as
 from athenaeum.storage import local
 from athenaeum.storage.authz import AccessDenied
@@ -733,7 +733,7 @@ def _audit_ops(tmp_path: Path, read: Any) -> tuple[list[tuple[str, str]], Any]:
 def test_a_registry_look_up_writes_the_rows_an_uncached_one_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum import mcp_server
+    from athenaeum import recall_service
     from athenaeum.person_registry import PersonRegistry
 
     at = _Layout(tmp_path, "registry", monkeypatch)
@@ -748,7 +748,7 @@ def test_a_registry_look_up_writes_the_rows_an_uncached_one_does(
 
     at.read("ref-3", at.cache)
     found, missing = rows("ref-3"), rows("nobody")
-    monkeypatch.setattr(mcp_server, "person_page_for_uid", reading_every_file)
+    monkeypatch.setattr(recall_service, "person_page_for_uid", reading_every_file)
 
     assert found == rows("ref-3")
     # One row fewer for a uid no unchanged file carries: no file is read.

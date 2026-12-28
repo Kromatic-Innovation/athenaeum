@@ -2926,7 +2926,7 @@ class TestAutoModePreflight:
         runs once per run and a demoted class logs its WARNING exactly
         once per run. Before the cache this added, that was false:
         ``build_attribution_context`` called it UNCONDITIONALLY on every
-        build, and real call sites (``librarian._record_correspondent_contact``,
+        build, and real call sites (``tier0_marks.record_correspondent_contact``,
         the tier-3 scrub wiring in ``librarian.py``) build a fresh context
         once per raw file inside a run-length loop while reusing the SAME
         ``ExcludedRecordIndex`` across that whole loop (issue athenaeum#883)

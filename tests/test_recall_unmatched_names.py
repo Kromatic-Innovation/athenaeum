@@ -6,7 +6,7 @@ appends one line saying so, so an agent asked about an unknown person stops
 re-searching the surname and the given name. This module unit-tests the pure
 check (:func:`athenaeum.recall_overflow.unmatched_name_terms`), the renderer
 (:func:`athenaeum.recall_overflow.render_unmatched_names_line`), and the
-wiring through :func:`athenaeum.mcp_server.recall_search`.
+wiring through :func:`athenaeum.recall_service.recall_search`.
 
 The query/result pairs in ``_GRID_*`` below are modelled on the stored rows
 of the 2026-11-20 native-memory grid (run 44783114473), with each result
@@ -21,13 +21,13 @@ from typing import Any
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
 from athenaeum.recall_overflow import (
     UNMATCHED_NAMES_TEMPLATE_NAME,
     load_unmatched_names_template,
     render_unmatched_names_line,
     unmatched_name_terms,
 )
+from athenaeum.recall_service import recall_search
 
 
 def _wiki_store(wiki: Path) -> Any:

@@ -15,7 +15,6 @@ import pytest
 
 from athenaeum.intake_destination import destination_for_entity
 from athenaeum.librarian import _apply_tier3_results
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import (
     EntityIndex,
     ProcessingResult,
@@ -26,6 +25,7 @@ from athenaeum.models import (
 from athenaeum.page_relations import resolve_page_meta_by_uid
 from athenaeum.pii import read_entity
 from athenaeum.push_metrics import opaque_push_id_from_filename
+from athenaeum.recall_service import recall_search
 from athenaeum.request_context import RequestContext
 from athenaeum.search import get_backend
 from athenaeum.storage import (

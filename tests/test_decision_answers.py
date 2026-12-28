@@ -341,7 +341,8 @@ class TestBackCompatLegacyRecords:
     decision-answer applier, never treated as a decision answer."""
 
     def test_legacy_record_has_no_decision_id(self, tmp_path: Path) -> None:
-        from athenaeum.answers import PendingQuestion, _render_answer_raw_file
+        from athenaeum.answer_ingest import _render_answer_raw_file
+        from athenaeum.answers import PendingQuestion
 
         pq = PendingQuestion(
             id="legacy1",
@@ -364,7 +365,8 @@ class TestBackCompatLegacyRecords:
     def test_apply_skips_legacy_records_untouched(
         self, wiki_root: Path, raw_root: Path
     ) -> None:
-        from athenaeum.answers import PendingQuestion, _render_answer_raw_file
+        from athenaeum.answer_ingest import _render_answer_raw_file
+        from athenaeum.answers import PendingQuestion
 
         answers_dir = raw_root / "answers"
         answers_dir.mkdir(parents=True)
@@ -420,7 +422,7 @@ class TestApplyQuestion:
         """Applying the decision answer, then running the existing
         ``ingest_answers`` pass right after (mirrors ``cmd_ingest_answers``'s
         wiring) completes the write-back + archival — AC2's "next tick"."""
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
 
         # Issue athenaeum#1804: the default block's source ref must resolve, or
         # this non-empty-answer/detector-raised block is now HELD instead of
@@ -1470,7 +1472,7 @@ class TestApplyShortNameEscalated:
         pending_text = pending_path.read_text(encoding="utf-8")
         assert "- [x]" in pending_text
 
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
 
         count = ingest_answers(pending_path, _raw_store(raw_root), client=None, config=None)
         assert count == 1
@@ -1535,7 +1537,7 @@ class TestApplyShortNameEscalated:
         """Seer review finding (PR athenaeum#2632): does ``ingest_answers``
         archive a ``short_name_escalated`` block regardless of whether the
         applier actually ran? No — archival in
-        :func:`athenaeum.answers.ingest_answers` is gated on
+        :func:`athenaeum.answer_ingest.ingest_answers` is gated on
         ``pq.answered`` (checked BEFORE ``writeback_class`` is even
         consulted), and the checkbox is flipped ONLY by
         :func:`athenaeum.decision_answers._apply_short_name_escalated_answer`
@@ -1546,7 +1548,7 @@ class TestApplyShortNameEscalated:
         is neither archived nor silently dropped, and the parked
         observation is still sitting in the (unanswered, still-open)
         primary file afterward."""
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
 
         pending_path = wiki_root / "_pending_questions.md"
         qid = _write_short_name_escalated_block(

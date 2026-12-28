@@ -8,13 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import mcp_server
-from athenaeum.mcp_server import (
-    _recall_metadata_lines,
-    _snippet,
-    recall_search,
-    remember_write,
-)
+from athenaeum import mcp_server, recall_service
+from athenaeum.mcp_server import remember_write
+from athenaeum.recall_service import _recall_metadata_lines, _snippet, recall_search
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_store
@@ -1366,7 +1362,8 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
             "Some auto-memory content about widgets.\n"
         )
         pytest.importorskip("fastmcp")
-        from athenaeum.mcp_server import create_server, recall_search
+        from athenaeum.mcp_server import create_server
+        from athenaeum.recall_service import recall_search
 
         server = create_server(facade_for(wiki.parent))
         schema_fn = self._get_fn(server, "entity_schema")
@@ -3064,7 +3061,7 @@ class TestRecallSearchHybridOffCorpusInteraction:
             counts = off_corpus.build_off_corpus_index(config, kstore, cache_dir)
             assert counts is not None and counts["fts5"] == 1
 
-            with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
+            with caplog.at_level(logging.WARNING, logger="athenaeum.recall_service"):
                 result = recall_search(
                     kstore,
                     "Zephyrwidgets",
@@ -3132,7 +3129,7 @@ class TestRecallSearchVectorHybridDispatch:
         VectorBackend().build_index(_store_over(wiki.parent), cache)
         assert not (cache / "wiki-index.db").is_file()
 
-        with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
+        with caplog.at_level(logging.WARNING, logger="athenaeum.recall_service"):
             result = recall_search(
                 wiki_store(wiki), "Acme", top_k=5, search_backend="vector", cache_dir=cache
             )
@@ -3541,13 +3538,13 @@ class TestParentSubPagesLaziness:
             "Lonely Co has no relation and no outbound links at all.\n"
         )
         calls: list[str] = []
-        original = mcp_server._LinkNameIndex.meta_for
+        original = recall_service._LinkNameIndex.meta_for
 
-        def _spy(self: "mcp_server._LinkNameIndex", uid: str) -> object:
+        def _spy(self: "recall_service._LinkNameIndex", uid: str) -> object:
             calls.append(uid)
             return original(self, uid)
 
-        monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
+        monkeypatch.setattr(recall_service._LinkNameIndex, "meta_for", _spy)
         result = recall_search(wiki_store(wiki), "Lonely Co")
         assert "Lonely Co" in result
         assert calls == []
@@ -3564,13 +3561,13 @@ class TestParentSubPagesLaziness:
             wiki, children=[("company-acme-finance", "Acme Finance", None)]
         )
         calls: list[str] = []
-        original = mcp_server._LinkNameIndex.meta_for
+        original = recall_service._LinkNameIndex.meta_for
 
-        def _spy(self: "mcp_server._LinkNameIndex", uid: str) -> object:
+        def _spy(self: "recall_service._LinkNameIndex", uid: str) -> object:
             calls.append(uid)
             return original(self, uid)
 
-        monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
+        monkeypatch.setattr(recall_service._LinkNameIndex, "meta_for", _spy)
         recall_search(wiki_store(wiki), "Acme Finance sub-page")
         assert calls  # the child hit's Parent line resolved at least one uid
 

@@ -2470,8 +2470,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         operational_scope="machine-local",
         location="cache dir",
         source_ref="storage.local kind place_counts (athenaeum#4304): the most files each "
-        "folder of a store has held and since when it holds fewer; folder paths and "
-        "counts, no page name and no content",
+        "folder of a store has held and since when it holds fewer; folder paths, counts "
+        "and, for raw/ and the intake folders, a digest of each file name there or "
+        "missing, with times (athenaeum#4412); no file name and no content",
         face="local",
         kind="place_counts",
         anchor="cache",
@@ -2719,6 +2720,18 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="spend.jsonl.lock",
         private=False,
+    ),
+    ArtifactDeclaration(
+        name="fts5-build-lock",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind fts5_build_lock (athenaeum#4418)",
+        face="local",
+        kind="fts5_build_lock",
+        anchor="cache",
+        path=".fts5-build.lock",
+        private=True,
     ),
     ArtifactDeclaration(
         name="vector-write-lock",
@@ -3489,18 +3502,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="rebuild_stamp",
         anchor="cache",
         path="rebuild.stamp",
-        private=False,
-    ),
-    ArtifactDeclaration(
-        name="fts5-secondary-stamp",
-        persistence_class="operational",
-        operational_scope="machine-local",
-        location="cache dir",
-        source_ref="claude_code_lifecycle.py Rebuild (issue athenaeum#3361) — written after the FTS5 secondary index is refreshed for the vector backend",
-        face="local",
-        kind="fts5_secondary_stamp",
-        anchor="cache",
-        path="fts5-secondary.stamp",
         private=False,
     ),
     ArtifactDeclaration(

@@ -25,9 +25,9 @@ from athenaeum.contact_record_repair import ContactRepairPlan, apply_contact_rec
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.entity_rename import RenamePreview, apply_rename
 from athenaeum.fold_target_repair import repair_dangling_fold_targets
-from athenaeum.mcp_server import entity_read, recall_search
 from athenaeum.models import ProcessingResult, RawFile
 from athenaeum.pending_merges import _apply_fold_into_existing, resolve_merge
+from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.repair import repair_tag_indent
 from athenaeum.retire_pages import RetireCandidate, apply_retirement
 from athenaeum.schema_migrate import PageOutcome, apply_migrations, build_migrate_report

@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, tier0_marks
 from athenaeum.models import RawFile
 from athenaeum.pii import (
     EXCLUDED_RECORD_BOOKKEEPING_FIELDS,
@@ -675,7 +675,6 @@ class TestLibrarianThreadsOneIndex:
     def test_tier0_bounce_mark_passes_its_index_through_to_mark_bounced(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
-        from athenaeum import librarian
 
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
@@ -690,10 +689,10 @@ class TestLibrarianThreadsOneIndex:
             seen.append(kwargs.get("index"))
             return contacts_root / "x.md", False
 
-        monkeypatch.setattr(librarian, "mark_bounced", _spy)
+        monkeypatch.setattr(tier0_marks, "mark_bounced", _spy)
 
         raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
-        fact = librarian.tier0_bounce_mark(
+        fact = tier0_marks.tier0_bounce_mark(
             raw, open_test_store(knowledge), config=EXCLUDED_CONFIG, excluded_index=index
         )
 
@@ -704,7 +703,6 @@ class TestLibrarianThreadsOneIndex:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """Every existing caller keeps today's behaviour AND today's cost."""
-        from athenaeum import librarian
 
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
@@ -716,10 +714,10 @@ class TestLibrarianThreadsOneIndex:
             seen.append(kwargs.get("index"))
             return tmp_path / "x.md", False
 
-        monkeypatch.setattr(librarian, "mark_bounced", _spy)
+        monkeypatch.setattr(tier0_marks, "mark_bounced", _spy)
 
         raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
-        librarian.tier0_bounce_mark(raw, open_test_store(knowledge), config=EXCLUDED_CONFIG)
+        tier0_marks.tier0_bounce_mark(raw, open_test_store(knowledge), config=EXCLUDED_CONFIG)
 
         assert seen == [None]
 

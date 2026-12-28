@@ -10,7 +10,7 @@ Three acceptance-critical shapes, matching the issue's own AC list:
   or not an earlier call already applied it.
 - compile-does-not-revert (``TestCompileDoesNotRevertRenamedName``): the
   sharpest AC — a real, deterministic compile path
-  (:func:`athenaeum.librarian.tier0_handle_upsert`) run against a page this
+  (:func:`athenaeum.tier0_marks.tier0_handle_upsert`) run against a page this
   module already renamed must not revert ``name:`` back to the pre-rename
   value, whether the compile path resolves the page by uid or by its
   now-aliased old name.
@@ -371,7 +371,7 @@ class TestCompileDoesNotRevertRenamedName:
     """The sharp AC: a later compile must not revert a renamed `name:`.
 
     Exercises a real, deterministic, LLM-free compile path
-    (:func:`athenaeum.librarian.tier0_handle_upsert`) against a page THIS
+    (:func:`athenaeum.tier0_marks.tier0_handle_upsert`) against a page THIS
     module's own rename primitive already renamed, feeding it a raw seed
     that still carries the page's PRE-rename name — the realistic shape of
     a stale seed/source-handle re-intake arriving after an operator has
@@ -405,7 +405,7 @@ class TestCompileDoesNotRevertRenamedName:
         return wiki
 
     def test_uid_resolved_seed_does_not_revert_name(self, tmp_path: Path, content_reader) -> None:
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = self._renamed_page(tmp_path)
         page_path = wiki / "company-x-acme.md"
@@ -435,7 +435,7 @@ class TestCompileDoesNotRevertRenamedName:
         """Same as above, but the seed declares NO uid — resolved instead by
         `index.lookup("acme")`, which only succeeds because the rename
         itself recorded "acme" as an alias of the renamed page."""
-        from athenaeum.librarian import tier0_handle_upsert
+        from athenaeum.tier0_marks import tier0_handle_upsert
 
         wiki = self._renamed_page(tmp_path)
         page_path = wiki / "company-x-acme.md"

@@ -16,9 +16,9 @@ import pytest
 
 from athenaeum import search
 from athenaeum.cli import main
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
 from athenaeum.recall_overflow import unmatched_name_terms
+from athenaeum.recall_service import recall_search
 from athenaeum.search import FTS5Backend, promote_exact_name_hits, reciprocal_rank_fusion
 
 if TYPE_CHECKING:

@@ -312,7 +312,7 @@ def test_pull_api_reaches_a_reference_tag_recall_alone_cannot_show(tmp_path: Pat
 
     ``person_not_repo``'s planted tag (``Ashcaldera``) sits on the last line
     of a 587-character page, outside the 400-character window
-    ``athenaeum.mcp_server._snippet`` gives every ``recall`` hit. Under the
+    ``athenaeum.recall_service._snippet`` gives every ``recall`` hit. Under the
     reference-tag grading contract (issue athenaeum#1753) an arm can only
     grade correct by citing that tag -- so before this issue, api-mode PULL
     could not answer this probe correctly however good its retrieval was.

@@ -31,9 +31,9 @@ from pathlib import Path
 from athenaeum import storage
 from athenaeum.answers import (
     PendingQuestion,
-    _parse_block,
-    _split_blocks,
     join_question_blocks,
+    parse_block,
+    split_question_blocks,
 )
 from athenaeum.clock import now_iso
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
@@ -300,6 +300,26 @@ def withdraw_items(
     return [item.id for item in _sweep(wiki, decide, apply=True, now=now).retired]
 
 
+def withdraw_pairs(
+    wiki: DirView, pairs: Mapping[str, Collection[str]], reason: str
+) -> list[str]:
+    """Take *pairs* (item id -> pair keys) out of open coordinate items; an item with no
+    pair left is archived, the others keep their id. Returns the ids changed."""
+
+    def decide(
+        pq: PendingQuestion,
+    ) -> tuple[QueueItemRetirement | None, QueueItemRetirement | None]:
+        members = [str(m["pair"]) for m in parse_coordinate_batch_members(pq.description)]
+        gone = tuple(pair for pair in members if pair in pairs.get(pq.id, ()))
+        if pq.answered or not gone:
+            return None, None
+        item = QueueItemRetirement(pq.id, "coordinate", reason, gone, gone)
+        return (item, None) if len(gone) == len(members) else (None, item)
+
+    result = _sweep(wiki, decide, apply=True, now=None)
+    return [item.id for item in (*result.retired, *result.trimmed)]
+
+
 def _sweep(
     wiki: DirView,
     decide: Callable[
@@ -321,8 +341,8 @@ def _sweep(
         result = QueueRetirementResult()
         kept: list[str] = []
         archived: list[tuple[str, str]] = []
-        for index, block in enumerate(_split_blocks(raw.decode("utf-8")), start=1):
-            pq = _parse_block(block, block_index=index)
+        for index, block in enumerate(split_question_blocks(raw.decode("utf-8")), start=1):
+            pq = parse_block(block, block_index=index)
             retire, trim = decide(pq) if pq is not None else (None, None)
             if pq is not None and retire is not None:
                 result.retired.append(retire)

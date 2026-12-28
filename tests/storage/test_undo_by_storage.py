@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.clock import now_epoch
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import dir_view, erase_file, redact_file, registry, undo
 from athenaeum.storage.backend import Key
@@ -252,6 +253,42 @@ def test_replace_or_delete_files_an_undo_copy_first(
     undo_id = undo.find_undo(Ref(key.namespace, key.name, None, location), cache_dir=cache)[0]
     undo.restore_undo(store, undo_id, cache_dir=cache)
     assert store.read(ref) == OLD
+
+
+@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize("medium", ["git", "files"])
+def test_only_what_was_removed_is_listed_as_removed(tmp_path: Path, medium: str, op: str) -> None:
+    store, root, cache = _open(tmp_path, medium)
+    ref = Ref("raw", "src/note.md", None, None)
+    store.put(ref, OLD)
+    path = _view_path(store, ref)
+    OPS[op](store, root, ref)
+    assert len(_entries(cache)) == 1
+    expected = set() if path.exists() else {str(path)}
+    assert undo.removed_paths(0.0, cache_dir=cache) == expected
+    assert undo.removed_paths(now_epoch() + 60, cache_dir=cache) == set()
+
+
+def test_the_newest_copy_says_whether_a_path_was_removed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+
+    def copied(when: int, *, replaced: bool) -> None:
+        header = undo._header(None, "/k/raw/a.md", None, when, 1, replaced=replaced)
+        undo._put_entry(header, b"x", cache, when)
+
+    copied(1, replaced=False)
+    assert undo.removed_paths(0.0, cache_dir=cache) == {"/k/raw/a.md"}
+    copied(2, replaced=True)  # it was there again, and written
+    assert undo.removed_paths(0.0, cache_dir=cache) == set()
+    copied(3, replaced=False)
+    assert undo.removed_paths(0.0, cache_dir=cache) == {"/k/raw/a.md"}
+
+
+def test_a_damaged_undo_entry_is_not_listed_as_removed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    (cache / "undo").mkdir(parents=True, mode=0o700)
+    (cache / "undo" / "000000000000001-deadbeef.undo").write_bytes(b"not a header\n")
+    assert undo.removed_paths(0.0, cache_dir=cache) == set()
 
 
 @pytest.mark.parametrize("medium", ["git", "files"])
@@ -529,6 +566,7 @@ _CALLER_CACHE = (
     "storage layer files its copy under the owning store's cache directory"
 )
 EXPLICIT_UNDO_CALLERS: dict[str, str] = {
+    "coordinate_record.py": "the id is recorded in the claims ledger before the page is replaced",
     "corrections.py": "batch retire: " + _CALLER_CACHE + ", and a git-history store removes "
     "the batch with git rm, which no storage write path sees",
     "decay_sweep.py": "copies every swept page before the first removal, so one failed copy "
@@ -588,7 +626,10 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
 
     off_dir = tmp_path / "off-corpus-store"
     off_dir.mkdir()
-    secret = b"---\nname: Claim\ntype: erasure-claim\n---\na fact that must be erasable\n"
+    secret = (
+        b"---\nname: Claim\nuid: 1234abcd1234abcd\ntype: erasure-claim\n---\n"
+        b"a fact that must be erasable\n"
+    )
     (off_dir / "claim.md").write_bytes(secret)
     config: dict[str, Any] = {
         "off_corpus": {"enabled": True, "adapter": "off-corpus-test"},
@@ -613,7 +654,12 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
     store = open_store(config, root, create=True, cache_dir=cache)
     ref = Ref("pages", "claim.md", None, "off-corpus-test")
     store.put(ref, secret + b"v2\n")  # an earlier replace filed a copy of the record
-    assert _entries(cache)
+    # So did one from before the record was renamed; only its uid says so (athenaeum#4359).
+    old_ref = Ref("pages", "earlier-name.md", None, "off-corpus-test")
+    store.put(old_ref, secret)
+    store.put(old_ref, secret + b"v2\n")
+    (off_dir / "earlier-name.md").unlink()
+    assert len(_entries(cache)) == 2
     assert off_corpus.erase_off_corpus_record(
         config, store, cache, "claim.md", store=store if through_store else None
     )

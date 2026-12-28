@@ -632,7 +632,7 @@ def _view_write(
                 mark_raw = (inner, access.location, existing)
     if op == "put":
         if not erasure:
-            _view_undo(view, access, name)
+            _view_undo(view, access, name, replaced=True)
         version = engine.put(name, stored, expect, mode, modified)
         if mark_raw is not None:
             access.facade._mark_view_raw(mark_raw[0], mark_raw[1], stored)
@@ -648,7 +648,7 @@ def _view_write(
         return None
     assert src is not None
     if overwrite:
-        _view_undo(view, access, name)  # the destination is replaced
+        _view_undo(view, access, name, replaced=True)  # the destination
     if stored == data:
         engine.move(src, name, overwrite)
     else:  # the step changed the bytes: the destination gets them, the source goes
@@ -657,7 +657,9 @@ def _view_write(
     return None
 
 
-def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
+def _view_undo(
+    view: DirView, access: _Access, name: str, *, replaced: bool = False
+) -> str | None:
     """File the current bytes of *name* in the undo area before a view replaces or removes it.
 
     The view's half of the storage undo hook (athenaeum#3790): only store content is
@@ -689,7 +691,7 @@ def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
             mode = stat_mod.S_IMODE(st.st_mode) if stat_mod.S_ISREG(st.st_mode) else None
         except OSError:
             mode = None
-    return str(access.facade._view_undo_copy(path, data, mode))
+    return str(access.facade._view_undo_copy(path, data, mode, replaced=replaced))
 
 
 def _view_delete(view: DirView, name: str, expect: str | object) -> bool:
@@ -1854,11 +1856,14 @@ def redact_file(
     # Removing the file's undo history is as destructive as an erasure: gated as ``erase``
     # before anything changes, as :meth:`StorageFacade.forget_undo` is.
     view._access("erase", _checked(name))
+    before = files.read(name)
     version = _view_write(view, "put", name, data, expect=expect, erasure=True)
     assert version is not None
     access = view._access("put", name)
     if access.facade is not None:
-        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+        access.facade._forget_undo_path(
+            os.path.join(os.path.abspath(view.root), name), (before, data)
+        )
     return version
 
 
@@ -1875,9 +1880,12 @@ def erase_file(path: str | os.PathLike[str]) -> bool:
     view = files._view
     # Gated as ``erase`` before anything changes: no undo copy is kept and earlier ones go.
     view._access("erase", name)
+    before = files.read(name)
     access = view._access("delete", name)
     _refuse_unbound_store_write(view, access, name)
     removed = access.engine.delete(name, ANY)
     if access.facade is not None:
-        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+        access.facade._forget_undo_path(
+            os.path.join(os.path.abspath(view.root), name), (before,)
+        )
     return bool(removed)

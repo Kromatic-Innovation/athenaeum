@@ -51,6 +51,7 @@ _cmd_viewer,wb17-recall-surfaces
 _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
 adapter_provenance,wb05-mcp-memory
+answer_ingest,wb06-answers
 answers,wb06-answers
 attribution_settings,wa1-config
 audit,wb26-ops-health
@@ -77,6 +78,7 @@ cluster_comparator,wb10-merge-dedupe
 clusters,wb10-merge-dedupe
 codex_adapter,wb05-mcp-memory
 comparator,wb10-merge-dedupe
+compile_io,wl1-wl3-librarian
 compile_routing,wb21-storage-ops
 compiled_exempt,wb18-relevance-rules
 config,wa1-config
@@ -200,6 +202,7 @@ reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
+recall_service,wb05-mcp-memory
 recall_settings,wa1-config
 receipt_sealers,wb08-corrections
 receipt_settings,wa1-config
@@ -261,6 +264,7 @@ sweep_provenance_redaction_migrate,wb21-storage-ops
 sync_filing_checks,wb19-sync-federation
 sync_integrate,wb19-sync-federation
 sync_machine_local,wb19-sync-federation
+tier0_marks,wl1-wl3-librarian
 tier_movement_proposals,wb27-cli-ledgers
 tiers,wb01-tiers
 tombstone_repair,wb29-uncovered-modules

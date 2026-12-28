@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import FTS5Backend, build_fts5_index, query_fts5_index
 from athenaeum.storage import CorpusPolicy, StorageAdapter, register_adapter
 from tests.store_support import wiki_store
@@ -254,7 +254,7 @@ class TestPerPageEmbeddedOverrideEnforcement:
     def test_tombstone_invisible_via_recall_search_entry_point(
         self, tmp_path: Path
     ) -> None:
-        """"Invisible to recall": driven through ``mcp_server.recall_search``
+        """"Invisible to recall": driven through ``recall_service.recall_search``
         itself (the entry point the MCP tool and ``_cmd_query.py`` both sit
         on top of), not the raw ``KeywordBackend.query`` call — a page-level
         override proven only at the raw backend would not discharge this

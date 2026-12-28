@@ -176,7 +176,7 @@ class TestC1InlineElsewhere:
         """PR review finding (issue athenaeum#2258): several callers build a
         NEW ``AttributionContext`` per record/batch-file but pass in an
         ALREADY-BUILT ``EntityIndex`` specifically so that reuse is cheap
-        (e.g. ``answers.py``'s ``_apply_field_correction``,
+        (e.g. ``answer_ingest.py``'s ``_apply_field_correction``,
         ``corrections.py``'s ``process_batch_file``). Design §5.1 requires
         the child-C indexes be built "once per run", not once per context —
         with those call sites, once-per-context is NOT once-per-run. This

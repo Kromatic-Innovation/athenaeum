@@ -731,7 +731,7 @@ class TestMcpAndCliSurfaces:
     """
 
     def test_mcp_entity_read_filters_by_class(self, tmp_path: Path) -> None:
-        from athenaeum.mcp_server import entity_read
+        from athenaeum.recall_service import entity_read
 
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
@@ -751,7 +751,7 @@ class TestMcpAndCliSurfaces:
     def test_mcp_entity_read_exposes_classification_by_default(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum.mcp_server import entity_read
+        from athenaeum.recall_service import entity_read
 
         knowledge, _ = _person_with_two_addresses(tmp_path)
 

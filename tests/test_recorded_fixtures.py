@@ -45,9 +45,9 @@ import yaml
 from athenaeum.audit import audit_page
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.contradictions import ContradictionResult, detect_contradictions
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import AutoMemoryFile, EntityAction
 from athenaeum.query_topics import extract_topics
+from athenaeum.recall_service import recall_search
 from athenaeum.resolutions import (
     MergeProposal,
     ResolutionProposal,

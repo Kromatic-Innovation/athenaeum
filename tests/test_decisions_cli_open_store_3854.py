@@ -30,6 +30,7 @@ from tests.test_decision_answers import _write_question_block
 from tests.unbound_writes import record_unbound_writes
 
 _GROUP = (
+    "answer_ingest.py",
     "answers.py",
     "decision_answers.py",
     "retraction_cascade.py",
@@ -160,7 +161,7 @@ def test_challenge_coordinate_marks_stale_bound(tmp_path: Path) -> None:
         append_verdict(seed, entry, lock=lock)
     with record_unbound_writes() as writes:
         argv = ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path)]
-        assert main(argv) == 0
+        assert main(argv) == 1  # the answer has no record: its values were not restored
     with _seed_store(tmp_path) as seed:
         assert [e.stale for _, e in iter_live_entries(seed)] == [True]
     _assert_bound(writes)

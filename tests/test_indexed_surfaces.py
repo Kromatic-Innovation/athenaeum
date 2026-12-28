@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.mcp_server import _resolve_hit_path, recall_search
+from athenaeum.recall_service import recall_search, resolve_hit_path
 from athenaeum.search import (
     FTS5Backend,
     get_backend,
@@ -243,12 +243,12 @@ class TestIndexContents:
         root.mkdir()
         surfaces = [IndexedSurface(prefix="projects", root=root)]
         wiki_store = open_test_store.for_directory(kb / "wiki").store
-        path, label = _resolve_hit_path("projects/a.md", wiki_store, surfaces)
+        path, label = resolve_hit_path("projects/a.md", wiki_store, surfaces)
         assert path == root / "a.md"
         assert label == "projects/a.md"
-        assert _resolve_hit_path("projects-notes/a.md", wiki_store, surfaces)[0] is None
+        assert resolve_hit_path("projects-notes/a.md", wiki_store, surfaces)[0] is None
         # A bare Path keeps the historical folder-basename prefix.
-        assert _resolve_hit_path("projects-notes/a.md", wiki_store, [root])[0] == root / "a.md"
+        assert resolve_hit_path("projects-notes/a.md", wiki_store, [root])[0] == root / "a.md"
 
 
 class TestByteIdenticalManifestWithoutSurfaces:

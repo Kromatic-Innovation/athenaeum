@@ -284,9 +284,9 @@ def validate_coordinate_payload(payload: Any) -> list[str]:
 #: imported from :mod:`athenaeum.tiers` — this module never imports the
 #: tier pipeline, matching :data:`WIDEN_CANDIDATES_LABEL`'s own "the lowest
 #: layer that needs to read it" placement above. Duplicated as a literal
-#: in :mod:`athenaeum.answers` (its own ``_NO_SOURCE_WRITEBACK`` set) rather
+#: in :mod:`athenaeum.answer_ingest` (its own ``_NO_SOURCE_WRITEBACK`` set) rather
 #: than imported, for the same reason :mod:`athenaeum.answers`'s own
-#: ``_FOLD_CONFLICT_TYPE`` is a local literal and not imported from anywhere
+#: ``FOLD_CONFLICT_TYPE`` is a local literal and not imported from anywhere
 #: else either.
 SHORT_NAME_ESCALATED_CONFLICT_TYPE = "short_name_escalated"
 

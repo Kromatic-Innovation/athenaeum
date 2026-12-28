@@ -50,7 +50,7 @@ Ranking is not the fault, and a missing page explains 1.8%.
   `recall.relevance_floor.push.<backend>` or `ATHENAEUM_RECALL_PUSH_MIN_SCORE_*`.
   `search.meets_relevance_floor` (`search.py:3161`) compares it in each
   backend's own direction. Only the MCP `recall_search` path applies it
-  (`mcp_server.py:2115-2122`). `context.py` has no reference to either.
+  (`recall_service.py`). `context.py` has no reference to either.
   athenaeum#1492 shipped the mechanism and deliberately left it off; it chose
   no value, and it left open whether the push should be stricter.
 

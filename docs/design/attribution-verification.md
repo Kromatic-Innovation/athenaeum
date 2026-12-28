@@ -53,7 +53,7 @@ check, and stayed because page deletion does not clean up the contact record.
 | Importer fixes (first-address-on-the-deal-box aliasing, referrer addresses in free text, relay deny-lists) | the importer's own repository | Producer side. This design catches what an importer gets wrong. It does not fix the importer. |
 | Running the report over a real store, working the suspect list, and changing existing values | operator | Capability ships here; its use on a live deployment is operator-side and untracked. |
 | Provider adapters beyond Anthropic | athenaeum#1101 (wont) | The tier seam is provider-agnostic (§6.4). Only Anthropic models are measured for now. |
-| Raw addresses embedded in existing escalation descriptions | follow-up issue | `librarian._record_correspondent_contact` writes `ref.address!r` into `_pending_questions.md`, which lives in the wiki. Child A fixes the two sites it touches. A repository-wide sweep is a separate issue. |
+| Raw addresses embedded in existing escalation descriptions | follow-up issue | `tier0_marks.record_correspondent_contact` writes `ref.address!r` into `_pending_questions.md`, which lives in the wiki. Child A fixes the two sites it touches. A repository-wide sweep is a separate issue. |
 
 ### 2.3 Repository split
 
@@ -554,10 +554,10 @@ No value is ever deleted by this design.
 whenever exactly one was created, without checking its name. For an intro
 email, the correspondent (the sender) is the introducer, who usually already
 has a page. The one page created is the introducee's.
-`_record_correspondent_contact` then records the introducer's address on the
+`record_correspondent_contact` then records the introducer's address on the
 introducee as `observed`.
 
-The fix is deterministic, local to `librarian.py`, and independent of the
+The fix is deterministic, local to `tier0_marks.py`, and independent of the
 seam:
 
 1. If `compile_routing.resolve_correspondent_page` resolves the address to an
@@ -569,7 +569,7 @@ seam:
 3. Otherwise (no name, one created page), require the local part to
    name-match the created page under C2's full-name or `flast` rule.
    Otherwise decline and escalate.
-4. Every escalation `_record_correspondent_contact` raises masks the address
+4. Every escalation `record_correspondent_contact` raises masks the address
    (§8.1) in both its description and its `entity_name`, instead of
    embedding `ref.address!r`. One escalation description — shared by the
    three decline paths above — sets `entity_name=ref.display_name or

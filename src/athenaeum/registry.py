@@ -176,7 +176,7 @@ class UnplaceableSourceHandleError(Exception):
     disk untouched (nothing from this call is written), the run's per-file
     failure/stuck-file ledger records it, and the file is retried next run.
 
-    :func:`athenaeum.librarian.tier0_handle_upsert` (and ``tier0_passthrough``)
+    :func:`athenaeum.tier0_marks.tier0_handle_upsert` (and ``tier0_passthrough``)
     are the deterministic paths that ordinarily place a source handle as
     frontmatter without ever reaching here. This is the backstop for
     whatever those decline onto, or that never reaches tier0 at all.

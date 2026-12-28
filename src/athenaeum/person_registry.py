@@ -29,7 +29,7 @@ surface into a separate, consult-only registry:
   decides whether to act on, and tier-3 ``tier3_merge`` verifies before
   writing.
 - The ``person_registry=`` keyword on :func:`athenaeum.intake.tier0_passthrough`
-  and :func:`athenaeum.librarian.tier0_handle_upsert` routes a ``type: person``
+  and :func:`athenaeum.tier0_marks.tier0_handle_upsert` routes a ``type: person``
   raw through THIS registry instead of the general *wiki_root*/*index*: a
   NEW person page is placed under ``person_registry.root`` and registered
   here, and an EXISTING person's uid/name resolution (for a handle-seed
@@ -151,7 +151,7 @@ class PersonRegistry:
     primitive, of its own — this is a pure read/consult index. A caller that
     needs to write a person page merges and writes the frontmatter itself
     (:func:`athenaeum.intake.tier0_passthrough`,
-    :func:`athenaeum.librarian.tier0_handle_upsert`), not through this class.
+    :func:`athenaeum.tier0_marks.tier0_handle_upsert`), not through this class.
     """
 
     def __init__(

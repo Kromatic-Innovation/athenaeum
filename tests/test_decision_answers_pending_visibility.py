@@ -327,7 +327,8 @@ class TestDecisionIsOpenArchivalPolarity:
         """A real `question` decision, answered and taken all the way
         through archival (apply_decision_answers + ingest_answers), so its
         id is no longer in `_pending_questions.md` at all. Returns the id."""
-        from athenaeum.answers import ingest_answers, parse_pending_questions
+        from athenaeum.answer_ingest import ingest_answers
+        from athenaeum.answers import parse_pending_questions
         from athenaeum.decision_answers import apply_decision_answers
         from athenaeum.storage.runlock import RunLock
 

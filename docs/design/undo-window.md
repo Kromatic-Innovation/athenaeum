@@ -55,6 +55,10 @@ The area is implemented in `athenaeum.storage.undo` (tracked in
 - **Modes.** Entries are `0600` files in a `0700` directory.
 - **Put.** `put_undo` reads the object through the store facade and files an undo copy: the
   bytes, the original reference and path, the file mode and the time. It returns an id.
+- **What was removed.** `removed_paths` lists the paths removed since a time. The entry of
+  an object that a storage write replaced says `replaced`, and a path whose newest entry
+  says so is left out. The answer pass
+  uses it to tell a file that was compiled from one that went missing (athenaeum#4412).
 - **Restore.** `restore_undo` writes an entry back through the store facade and re-applies the
   recorded file mode. The entry stays until it ages out.
 - **Purge.** `purge_undo` removes entries older than the window and nothing newer. It is
@@ -121,14 +125,19 @@ An erasure must not leave the erased bytes in the undo area. `StorageFacade.eras
 `athenaeum.storage.erase_file` (the erasure counterpart of `remove_file`, used by
 `erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
 delete of the same object filed in the store's undo area. An entry is matched by its
-reference or by its file path, so a copy filed by path alone is removed too. If an entry in
-the area cannot be read, the purge raises `UndoError` instead of reporting that no copy is
-left.
+reference or by its file path, so a copy filed by path alone is removed too, and by the `uid`
+in the page's frontmatter, so a copy filed before the page was renamed is removed as well. Only
+copies of pages are matched by `uid`: a raw note that carries the same one keeps its copy. If
+another page shares the `uid`, its copies go too, because they may be from before a rename,
+and the log names that page. A page without a `uid` has no such link to its earlier names. If an entry in the area cannot be
+read, the purge raises `UndoError` instead of reporting that no copy is left.
 
 Both `erase_file` and `redact_file` require the `erase` authorization on the file's location
 before they change anything, as `StorageFacade.forget_undo` does: removing a file's undo
 history is as destructive as erasing it, so a caller allowed only to write or delete cannot
-use them to opt out of the copy.
+use them to opt out of the copy. The copies matched by `uid` go wherever the page was when
+they were filed, also at another location of the store: they hold the same page, and leaving
+one behind would undo the erasure.
 
 One gap remains. A few explicit callers (listed under "Explicit copies that remain" below)
 accept a `cache_dir` argument and file their copy in that directory's undo area. An erasure
@@ -150,7 +159,8 @@ A few callers still file their own copy with `put_undo` / `put_undo_for_path`, i
 `undo_operation()` so the storage layer does not file a second one. Each is listed, with its
 reason, in `EXPLICIT_UNDO_CALLERS` in `tests/storage/test_undo_by_storage.py`, and a test
 fails on any other `put_undo*` call outside `athenaeum/storage/`. The reasons are: the caller
-records the id before the write that needs it (the fold stub, the recompile ledger); it copies
+records the id before the write that needs it (the fold stub, the recompile ledger, the
+record of what a `coordinate` answer wrote); it copies
 a whole batch before the first removal so one failed copy removes nothing; a git-history store
 removes the file with `git rm`, which no storage write path sees; or it names its own undo
 area (a caller-chosen cache directory) where the storage layer would use the owning store's.

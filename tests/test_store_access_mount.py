@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from athenaeum import librarian, storage, store_rights
-from athenaeum.mcp_server import entity_read, recall_search
+from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import StorageConfigError, resolve_indexed_surfaces, resolve_locator_surfaces
 from tests.store_support import root_store, wiki_store

@@ -7,7 +7,7 @@ into one outbound queue. The path back IN was still per-type: three MCP
 tools (``resolve_question``, ``resolve_merge``, ``review_audit_item``) each
 mutated their own store directly and immediately. This module makes the
 inbound path uniform too, extending the existing ``raw/answers/*.md``
-raw-intake convention (:mod:`athenaeum.answers`) with the fields needed to
+raw-intake convention (:mod:`athenaeum.answer_ingest`) with the fields needed to
 name *which* decision an answer resolves:
 
 - ``decision_id`` — the id being resolved (from ``list_pending_decisions``).
@@ -37,7 +37,7 @@ answered once. ``client=None`` (every pre-athenaeum#2515 caller, and every
 other decision type) keeps this branch exactly as deterministic as before —
 see :func:`_judge_scope_sameness`'s ``client is None`` fallback. A file with NO
 ``decision_id`` is a legacy ``pending_question_answer`` provenance record
-(:mod:`athenaeum.answers`'s existing output format) or any other file that
+(:mod:`athenaeum.answer_ingest`'s existing output format) or any other file that
 happens to live alongside them — :func:`apply_decision_answers` leaves it
 untouched, exactly as it parses today; there was never a consumer for it and
 this module does not become one.
@@ -206,7 +206,7 @@ VALID_DECISION_TYPES: frozenset[str] = frozenset(
 )
 
 #: Frontmatter ``source:`` tag stamped on every decision-answer file, distinct
-#: from :mod:`athenaeum.answers`'s ``pending_question_answer`` legacy tag so
+#: from :mod:`athenaeum.answer_ingest`'s ``pending_question_answer`` legacy tag so
 #: the two formats are distinguishable at a glance even before checking for
 #: ``decision_id``.
 DECISION_ANSWER_SOURCE_TAG = "decision_answer"
@@ -874,7 +874,7 @@ def write_decision_answer(
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
-    mirrors :func:`athenaeum.answers.ingest_answers`'s collision handling.
+    mirrors :func:`athenaeum.answer_ingest.ingest_answers`'s collision handling.
     Returns the path written.
 
     ``origin_decision_type`` (issue athenaeum#1996): see
@@ -1351,7 +1351,7 @@ def _decision_is_open(
     block's checkbox in place, so right after
     :func:`apply_decision_answers` alone, :func:`preflight_question` still
     reports ``already_answered`` for it — but the FULL ``ingest-answers``
-    tick runs :func:`athenaeum.answers.ingest_answers` immediately after,
+    tick runs :func:`athenaeum.answer_ingest.ingest_answers` immediately after,
     which (when the block's source resolves — the common case for a real
     question; a coordinate item's synthetic ``coordinate-batch:`` source
     never resolves, so it is NEVER archived this way and stays
@@ -3756,6 +3756,12 @@ def _apply_coordinate_answer(
         page_from_path,
         record_comparison,
     )
+    from athenaeum.coordinate_record import (
+        PageWrite,
+        WriteNotRecorded,
+        is_challenged_file,
+        record_answer_writes,
+    )
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.pending_merges import _write_coordinate
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
@@ -3819,6 +3825,9 @@ def _apply_coordinate_answer(
             "coordinate answers require an active run lock to stale-mark and "
             "re-compare the affected pair(s)",
         )
+
+    if is_challenged_file(store, answer.decision_id, answer.path.name, location=location):
+        return _refuse("answer_challenged", "this answer was challenged; answer the item again")
 
     recompared: list[str] = []
     # A spending limit: each pair is written as it is reached, so whether any of
@@ -3909,9 +3918,45 @@ def _apply_coordinate_answer(
                             "conflict_type": "ambiguous",
                         }
 
+            new_a = render_frontmatter(meta_a) + body_a
+            new_b = render_frontmatter(meta_b) + body_b
+            writes = [
+                PageWrite(
+                    page_id,
+                    path,
+                    before,
+                    after,
+                    tuple(
+                        dimension
+                        for name, values in dims_for_pair.items()
+                        if page_id in values and (dimension := registry.get(name)) is not None
+                    ),
+                )
+                for page_id, path, before, after in (
+                    (id_a, path_a, text_a, new_a),
+                    (id_b, path_b, text_b, new_b),
+                )
+            ]
             try:
-                _write_text(path_a, render_frontmatter(meta_a) + body_a, expect=version_a)
-                _write_text(path_b, render_frontmatter(meta_b) + body_b, expect=version_b)
+                with storage.undo_operation():  # the recorded copy is the one undo copy
+                    # athenaeum#4359: recorded first, so a write is never without its record.
+                    record_answer_writes(
+                        store,
+                        decision_id=answer.decision_id,
+                        answer_file=answer.path.name,
+                        pair=pair_key,
+                        writes=writes,
+                        config=config,
+                        location=location,
+                    )
+                    _write_text(path_a, new_a, expect=version_a)
+                    _write_text(path_b, new_b, expect=version_b)
+            except WriteNotRecorded as exc:
+                return _refuse(
+                    "undo_record_failed",
+                    f"pair {pair_key!r} was not written, because the answer could not be "
+                    f"taken back later ({exc}); it is tried again on the next pass",
+                )
             except storage.ConflictError:
                 continue  # a page changed since it was read: re-read both and re-plan the pair
             break

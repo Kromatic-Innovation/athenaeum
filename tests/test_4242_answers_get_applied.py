@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import answers, storage
-from athenaeum.answers import IngestAnswersReport, parse_pending_questions
+from athenaeum import answer_ingest, answers, storage
+from athenaeum.answer_ingest import IngestAnswersReport
+from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decision_notify import NotifySettings, maybe_notify
@@ -34,7 +35,8 @@ def _later(monkeypatch: pytest.MonkeyPatch, hours: float) -> None:
     """From here on the passes read a clock *hours* ahead."""
     at = datetime.now(timezone.utc) + timedelta(hours=hours)
     stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
-    monkeypatch.setattr(answers, "now_iso", lambda *_a, **_k: stamp)
+    for module in (answers, answer_ingest):
+        monkeypatch.setattr(module, "now_iso", lambda *_a, **_k: stamp)
 
 
 def _seen_twice(root: Path, monkeypatch: pytest.MonkeyPatch) -> IngestAnswersReport:

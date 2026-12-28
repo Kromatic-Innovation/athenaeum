@@ -18,9 +18,6 @@
 # that no longer matches one.
 
 [upward]
-answers -> corrections
-answers -> pii_attribution
-answers -> resolutions
 fingerprint -> search
 pending_merges -> audit_on_touch
 pending_merges -> comparator

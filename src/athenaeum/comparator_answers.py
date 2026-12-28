@@ -12,7 +12,7 @@ ledger so the pair is not raised again while both pages are unchanged:
   supersession uses;
 - "A" / "B" to a direction question writes ``refines:`` on that side.
 
-:func:`athenaeum.answers.ingest_answers` is handed
+:func:`athenaeum.answer_ingest.ingest_answers` is handed
 :func:`apply_comparator_answer` by its caller: this module imports the effect
 layer, which ``answers`` must not.
 """
@@ -30,7 +30,7 @@ from typing import Any, Protocol
 import yaml
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
+from athenaeum.answers import PendingQuestion, answer_body, parse_pending_questions
 from athenaeum.comparator import (
     AGENT_RULING_VERSION,
     COEXIST_SEPARATOR,
@@ -596,10 +596,20 @@ def direction_pages_as_asked(
 
 def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> None:
     """Lift the contested flag from each side no other open question still names."""
+    lift_contested_flag(
+        [(side.page_id, side.path) for side in sides], pending_path, except_for=pq.id
+    )
+
+
+def lift_contested_flag(
+    pages: list[tuple[str, Path | None]], pending_path: Path, *, except_for: str
+) -> None:
+    """Lift the contested flag from each ``(page id, path)`` that no open question names,
+    apart from the question *except_for*."""
     open_blocks = [
         other.raw_block
         for other in parse_pending_questions(pending_path)
-        if not other.answered and other.id != pq.id and other.conflict_type != "duplicate"
+        if not other.answered and other.id != except_for and other.conflict_type != "duplicate"
         and not other.source.startswith("coordinate-batch:")
     ]
 
@@ -608,18 +618,18 @@ def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path
         if meta.get("status") == CONTRADICTION_STATUS_FLAGGED:
             del meta["status"]
 
-    for side in sides:
-        if side.path is None:
+    for page_id, path in pages:
+        if path is None:
             continue
-        named = re.compile(rf"(?<![\w-]){re.escape(side.page_id)}(?![\w-])")
+        named = re.compile(rf"(?<![\w-]){re.escape(page_id)}(?![\w-])")
         if any(named.search(block) for block in open_blocks):
             continue
-        assert side.page is not None
+        meta = page_from_path(path).meta
         if (
-            "contradictions_detected" in side.page.meta
-            or side.page.meta.get("status") == CONTRADICTION_STATUS_FLAGGED
+            "contradictions_detected" in meta
+            or meta.get("status") == CONTRADICTION_STATUS_FLAGGED
         ):
-            _rewrite_frontmatter(side.path, _clear)
+            _rewrite_frontmatter(path, _clear)
 
 
 def _record(
@@ -694,7 +704,7 @@ def _apply(
         return "held", f"malformed pair reference {pq.source!r}"
     sides = _find_sides(pending_path, ids, pages)
     missing = [s.page_id for s in sides if s.path is None]
-    body = _answer_body(pq)
+    body = answer_body(pq)
     reading = read_answer(pq.source, pq.description, body)
     if tag := _AGENT_TAG_RE.search(body):
         pq = replace(pq, answered_by_agent=pq.answered_by_agent or tag.group("agent").strip())

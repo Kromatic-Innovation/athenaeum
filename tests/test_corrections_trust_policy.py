@@ -24,7 +24,7 @@ import yaml
 
 from athenaeum import corrections
 from athenaeum import trust_policy as tp
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.cli import main
 from athenaeum.corrections import (
     correction_ref,

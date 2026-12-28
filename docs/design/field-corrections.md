@@ -88,7 +88,7 @@ Corrections are **patches the librarian applies**, not pages a writer submits.
 
 ### 1.3 The precedent this generalizes
 
-`librarian.tier0_handle_upsert` (athenaeum#486, athenaeum#692) already does deterministic, LLM-free,
+`tier0_marks.tier0_handle_upsert` (athenaeum#486, athenaeum#692) already does deterministic, LLM-free,
 field-level merge onto an *existing* page: it resolves the target by `uid` or by
 name/alias through the `EntityIndex`, gates the write on an actual delta (so a re-submit
 is byte-for-byte a no-op), schema-validates the merged frontmatter, and writes atomically.
@@ -694,7 +694,7 @@ answer `ratify` with a fabricated correction id, exactly as anything with `raw/`
 access can already forge a `source`. This introduces no new boundary, only a second
 surface the existing one already covers.
 
-`athenaeum ingest-answers` is the applier (`src/athenaeum/answers.py`); see §5.4 above for
+`athenaeum ingest-answers` is the applier (`src/athenaeum/answer_ingest.py`); see §5.4 above for
 the answer grammar and the hold behavior when the applier cannot act.
 
 ---

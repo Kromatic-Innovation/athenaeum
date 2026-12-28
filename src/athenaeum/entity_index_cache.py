@@ -50,7 +50,7 @@ exactly one such page qualifies, else fall back to the persisted cache above."
 Originally private to :mod:`athenaeum.identity_resolution`
 (``_page_by_uid_filename``/``_locate_page``), moved here rather than copied
 into each of the three single-uid readers that now share it
-(:func:`athenaeum.mcp_server.entity_read`, :func:`athenaeum.pii.read_entity`,
+(:func:`athenaeum.recall_service.entity_read`, :func:`athenaeum.pii.read_entity`,
 :func:`athenaeum.pii.read_identifier_facts`) — this module already owns the
 cache-fallback tier these functions complete, is L2 (below both ``pii`` and
 ``identity_resolution``), and needs no import neither of those two modules
@@ -608,7 +608,7 @@ def entity_index_for_uid(
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
 
     For a caller that needs an actual index object rather than a bare path —
-    :func:`athenaeum.mcp_server.entity_read` and :func:`athenaeum.pii.read_entity`
+    :func:`athenaeum.recall_service.entity_read` and :func:`athenaeum.pii.read_entity`
     both pass the result onward to code that calls ``.get_by_uid`` again, and
     the former also registers a non-wiki-root fallback hit (issue athenaeum#1394)
     directly into the returned index's ``_by_uid`` map.
