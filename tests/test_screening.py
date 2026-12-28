@@ -18,9 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.config import resolve_screening
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import parse_frontmatter
 from athenaeum.recall_service import recall_search
+from athenaeum.remember import remember_write
 from athenaeum.screening import (
     ScreeningConfigError,
     is_medical,

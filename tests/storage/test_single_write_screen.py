@@ -23,8 +23,8 @@ import pytest
 from athenaeum import sensitivity_routing
 from athenaeum.init import init_knowledge_dir
 from athenaeum.librarian import process_one
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile
+from athenaeum.remember import remember_write
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
 

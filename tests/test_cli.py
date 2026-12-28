@@ -540,7 +540,7 @@ class TestTestMcp:
         import logging
 
         pytest.importorskip("fastmcp")
-        with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
+        with caplog.at_level(logging.WARNING, logger="athenaeum.remember"):
             rc = main(["test-mcp"])
         assert rc == 0
         assert not [

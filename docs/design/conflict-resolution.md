@@ -247,7 +247,10 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
   - `dedupe persons --apply` stops before any write unless every page of the
     report is in the last git commit as it is now, or `--without-history` is
     given.
-  - A run stopped between the page merge and what follows it is finished by
+  - Links are repointed in one pass over the wiki after the last merge, in the
+    order of the merges, so in a chain they end at the final page
+    (athenaeum#4441).
+  - A run stopped between a page merge and what follows it is finished by
     applying the same report again: the contact record is folded and links are
     repointed for a pair whose absorbed page some page's `merged_from` names.
   - List union uses `repr(item)` as the dedupe key for dict/list members — a

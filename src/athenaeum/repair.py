@@ -528,7 +528,7 @@ def _legacy_source_edit(text: str) -> tuple[str, tuple[str, str] | None] | None:
 # 4. Source backfill — re-classify DEFAULTED ``claude:inferred`` (issue athenaeum#328)
 
 # The scalar that :func:`athenaeum.mcp_server.remember` stamps when a caller
-# supplies no ``sources`` (mirrors ``mcp_server._DEFAULT_INFERRED_SOURCE``).
+# supplies no ``sources`` (mirrors ``remember.DEFAULT_INFERRED_SOURCE``).
 # Only memories carrying EXACTLY this defaulted scalar are candidates — a
 # caller-declared source is never second-guessed.
 #

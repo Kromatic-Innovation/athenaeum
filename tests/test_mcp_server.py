@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import mcp_server, recall_service
-from athenaeum.mcp_server import remember_write
+from athenaeum import recall_service, remember
 from athenaeum.recall_service import _recall_metadata_lines, _snippet, recall_search
+from athenaeum.remember import remember_write
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_store
@@ -941,7 +941,7 @@ class TestRememberSources:
     ) -> None:
         raw = tmp_path / "raw"
         raw.mkdir()
-        with caplog.at_level("WARNING", logger="athenaeum.mcp_server"):
+        with caplog.at_level("WARNING", logger="athenaeum.remember"):
             result = remember_write(facade_for(raw.parent), "Some claim")
         assert "Saved to" in result
         text = list((raw / "claude-session").glob("*.md"))[0].read_text()
@@ -3594,7 +3594,7 @@ class TestRememberWriteOpensTheConfiguredStore:
         (root / "wiki").mkdir()
         config = {"storage": {"history": "none", "backend": "memory"}}
         with storage.acting_as(storage.Caller.system("cli")):
-            result = mcp_server.remember_write(
+            result = remember.remember_write(
                 facade_for(root, config),
                 "Riley prefers terse status updates.",
                 config=config,
@@ -3625,20 +3625,20 @@ class TestNewestAssistantModelThroughHostDir:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._transcript(tmp_path, monkeypatch)
-        assert mcp_server._newest_assistant_model("sess-1") == "model-new"
+        assert remember._newest_assistant_model("sess-1") == "model-new"
 
     def test_reads_only_the_tail_of_a_large_transcript(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = self._transcript(tmp_path, monkeypatch)
         head = json.dumps({"type": "assistant", "message": {"model": "model-head"}}) + "\n"
-        filler = "x" * (mcp_server._INFERRED_MODEL_TAIL_READ_BYTES + 10) + "\n"
+        filler = "x" * (remember._INFERRED_MODEL_TAIL_READ_BYTES + 10) + "\n"
         path.write_text(head + filler, encoding="utf-8")
-        assert mcp_server._newest_assistant_model("sess-1") == ""
+        assert remember._newest_assistant_model("sess-1") == ""
 
     @pytest.mark.parametrize("session_id", ["", "nope", "../sess-1", "a/b"])
     def test_unknown_or_unsafe_session_ids_name_no_transcript(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str
     ) -> None:
         self._transcript(tmp_path, monkeypatch)
-        assert mcp_server._newest_assistant_model(session_id) == ""
+        assert remember._newest_assistant_model(session_id) == ""

@@ -12,8 +12,10 @@ This module imports nothing from athenaeum.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 #: The shipped researcher: frontmatter only, no model call.
@@ -26,6 +28,14 @@ TRIAGE_RESEARCHERS = (RESEARCHER_DETERMINISTIC, RESEARCHER_PAGE_READER)
 
 DEFAULT_TRIAGE_MAX_ITEMS_PER_RUN = 50
 DEFAULT_TRIAGE_MAX_USD_PER_RUN = 1.00
+
+#: The bar: the lowest share of the operator's answers a researcher must match,
+#: over the fewest answers, before a kind of item may be settled without a
+#: person. Both can be raised and neither can be lowered (athenaeum#4360).
+DEFAULT_TRIAGE_MIN_AGREEMENT = 0.95
+DEFAULT_TRIAGE_MIN_ANSWERS = 40
+
+log = logging.getLogger(__name__)
 
 
 def _triage_value(config: Mapping[str, Any] | None, key: str) -> Any:
@@ -90,13 +100,56 @@ def resolve_triage_max_usd_per_run(config: Mapping[str, Any] | None) -> float:
     return float(value)
 
 
+@lru_cache(maxsize=None)  # one warning per value, though the bar is asked for often
+def _raised(key: str, value: float, floor: float) -> None:
+    log.warning("triage.%s is %s, below its lowest value; using %s", key, value, floor)
+
+
+def resolve_triage_min_agreement(config: Mapping[str, Any] | None) -> float:
+    """Resolve ``triage.min_agreement``: the share of answers that must agree.
+
+    Default 0.95. A lower value is raised to the default, with a warning.
+    Anything that is not a number, or is over 1, raises ``ValueError``.
+    """
+    value = _triage_value(config, "min_agreement")
+    if value is None:
+        return DEFAULT_TRIAGE_MIN_AGREEMENT
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value <= 1:
+        raise ValueError(f"triage.min_agreement must be a number up to 1, not {value!r}")
+    if value < DEFAULT_TRIAGE_MIN_AGREEMENT:
+        _raised("min_agreement", value, DEFAULT_TRIAGE_MIN_AGREEMENT)
+        return DEFAULT_TRIAGE_MIN_AGREEMENT
+    return float(value)
+
+
+def resolve_triage_min_answers(config: Mapping[str, Any] | None) -> int:
+    """Resolve ``triage.min_answers``: the fewest answers the share is taken over.
+
+    Default 40. A lower value is raised to the default, with a warning.
+    Anything that is not a whole number raises ``ValueError``.
+    """
+    value = _triage_value(config, "min_answers")
+    if value is None:
+        return DEFAULT_TRIAGE_MIN_ANSWERS
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"triage.min_answers must be a whole number, not {value!r}")
+    if value < DEFAULT_TRIAGE_MIN_ANSWERS:
+        _raised("min_answers", value, DEFAULT_TRIAGE_MIN_ANSWERS)
+        return DEFAULT_TRIAGE_MIN_ANSWERS
+    return value
+
+
 __all__ = [
     "DEFAULT_TRIAGE_MAX_ITEMS_PER_RUN",
     "DEFAULT_TRIAGE_MAX_USD_PER_RUN",
+    "DEFAULT_TRIAGE_MIN_AGREEMENT",
+    "DEFAULT_TRIAGE_MIN_ANSWERS",
     "RESEARCHER_DETERMINISTIC",
     "RESEARCHER_PAGE_READER",
     "TRIAGE_RESEARCHERS",
     "resolve_triage_max_items_per_run",
     "resolve_triage_max_usd_per_run",
+    "resolve_triage_min_agreement",
+    "resolve_triage_min_answers",
     "resolve_triage_researcher",
 ]

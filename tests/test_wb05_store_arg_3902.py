@@ -5,6 +5,7 @@ store from the ``store`` fixture as for one no path lookup finds."""
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +65,7 @@ def test_sidecar_context_reads_any_store_of_the_root(store: Any, tmp_path: Path)
 
 
 def test_remember_write_files_under_the_stores_raw_folder(store: Any, tmp_path: Path) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     raw = tmp_path / "raw"
     reply = remember_write(store, "A fact about widgets.", "s", sources="user:x")
@@ -73,17 +74,21 @@ def test_remember_write_files_under_the_stores_raw_folder(store: Any, tmp_path: 
     assert "A fact about widgets." in note.read_text()
 
 
-@pytest.mark.parametrize("function", ["remember_write", "create_server"])
-def test_the_server_entry_points_refuse_a_folder(tmp_path: Path, function: str) -> None:
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [("remember", "remember_write"), ("mcp_server", "create_server")],
+)
+def test_the_server_entry_points_refuse_a_folder(
+    tmp_path: Path, module: str, function: str
+) -> None:
     """athenaeum#3919: they take the store; a folder or nothing raises."""
-    from athenaeum import mcp_server
-
+    entry_point = getattr(importlib.import_module(f"athenaeum.{module}"), function)
     raw = tmp_path / "raw"
     raw.mkdir()
     args = () if function == "create_server" else ("A fact about widgets.",)
     for value in (None, raw, str(raw)):
         with pytest.raises(TypeError, match=f"{function}\\(\\) takes a StorageFacade"):
-            getattr(mcp_server, function)(value, *args)
+            entry_point(value, *args)
     assert not any(raw.iterdir())
 
 

@@ -43,6 +43,7 @@ from athenaeum import (
     supersession,
     tier_movement_proposals,
     transcript_receipts,
+    triage_agreement,
     triage_recommendations,
     verdicts,
     wiki_write_guard,
@@ -215,6 +216,20 @@ def _plain(row_id: str) -> dict[str, Any]:
     return {"v": 1, "id": row_id}
 
 
+def _agreement(row_id: str) -> dict[str, Any]:
+    return triage_agreement.agreement_row(
+        at="2026-12-27T00:00:00Z",
+        source=triage_agreement.SOURCE_LABELS,
+        decision_id=row_id,
+        kind="merge",
+        researcher_version="v",
+        outcome=triage_agreement.AGREE,
+        answered_at="2026-12-26T00:00:00Z",
+        seen_before_answering=False,
+        names_a_person=True,
+    )
+
+
 def _named(field: str, **more: Any) -> Callable[[str], dict[str, Any]]:
     return lambda row_id: {**more, field: row_id}
 
@@ -308,6 +323,11 @@ BY_NAME: dict[str, tuple[str, Callable[[str], dict[str, Any]], Callable[[Any], o
         triage_recommendations.RECOMMENDATIONS_FILENAME,
         _plain,
         triage_recommendations.read_recommendations,
+    ),
+    "agreement": (
+        triage_agreement.AGREEMENT_FILENAME,
+        _agreement,
+        lambda s: triage_agreement.read_evidence(s).rows,
     ),
     "sweep": (decay_sweep.SWEEP_LEDGER_FILENAME, _plain, decay_sweep.read_sweep_ledger),
     "quarantine": (

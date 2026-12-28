@@ -43,9 +43,9 @@ from athenaeum.librarian import (
     discover_auto_memory_files,
     run,
 )
-from athenaeum.mcp_server import remember_write
 from athenaeum.merge import compile_as_of
 from athenaeum.models import TokenUsage
+from athenaeum.remember import remember_write
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import facade_for, load_config, wiki_dir
 from athenaeum.storage.runlock import RunLock

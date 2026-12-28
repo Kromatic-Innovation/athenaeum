@@ -51,7 +51,7 @@ def _held(root: Path, config: dict[str, Any]) -> Iterator[Any]:
 def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """``remember`` plus a raw file dropped by something else, adopted through the facade."""
     _import_pipeline()
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
     from athenaeum.request_context import acting_as
 
     def go(store: Any) -> None:

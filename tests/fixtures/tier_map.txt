@@ -351,6 +351,7 @@ relatedness 6 routines
 relevance_classify 6 routines
 relevance_policy 2 policy
 relevance_policy_edit 6 routines
+remember 6 routines
 remote_policy 0 foundation
 repair 6 routines
 request_context 0 foundation
@@ -463,8 +464,11 @@ tombstone_sources 4 records
 transcript_receipts 4 records
 transcript_verify 0 foundation
 triage 7 orchestration
+triage_agreement 4 records
 triage_evidence 6 routines
 triage_kinds 6 routines
+triage_measure 7 orchestration
+triage_merge_safety 7 orchestration
 triage_recommendations 4 records
 triage_researcher 6 routines
 triage_settings 1 settings

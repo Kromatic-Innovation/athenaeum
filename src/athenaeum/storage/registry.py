@@ -229,6 +229,7 @@ LEDGERS_WITHOUT_FREE_TEXT: frozenset[str] = frozenset(
         "_note_corrections_applied.jsonl",
         "_decision_budget_events.jsonl",
         "_decision_budget_shapes.jsonl",
+        "_triage_agreement.jsonl",
         "_raise_ledger.jsonl",
         "_raise_acceptance.jsonl",
         "_decay_sweep_records.jsonl",
@@ -1545,6 +1546,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_triage_recommendations.jsonl",
         owners=(
             "triage_recommendations.py:RECOMMENDATIONS_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="triage-agreement-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="triage_agreement.py AGREEMENT_FILENAME (athenaeum#4360)",
+        face="store",
+        namespace="ledgers",
+        anchor="knowledge-root",
+        path="wiki/_triage_agreement.jsonl",
+        owners=(
+            "triage_agreement.py:AGREEMENT_FILENAME",
         ),
     ),
     ArtifactDeclaration(

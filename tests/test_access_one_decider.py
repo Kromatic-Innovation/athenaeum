@@ -1011,8 +1011,8 @@ def test_single_user_owner_reads_writes_and_performs_every_act(
 
 def test_single_user_raw_item_gets_the_engine_written_label(single_user_kb: Path) -> None:
     from athenaeum import access
-    from athenaeum.mcp_server import remember_write
     from athenaeum.models import parse_frontmatter
+    from athenaeum.remember import remember_write
     from athenaeum.request_context import acting_as
     from athenaeum.storage.facade import open_store
 

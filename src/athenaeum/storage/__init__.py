@@ -429,6 +429,9 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "owns_path": ("athenaeum.storage.facade", "owns_path"),
     "ScanStore": ("athenaeum.storage.scan", "ScanStore"),
     "place_file": ("athenaeum.storage.facade", "place_file"),
+    # athenaeum#4360: opening a copy of a store that nothing may write to.
+    "WRITE_OPERATIONS": ("athenaeum.storage.authz", "WRITE_OPERATIONS"),
+    "is_within_path": ("athenaeum.storage.paths", "is_within_path"),
     "GIT_MISSING_MESSAGE": ("athenaeum.storage.backends.git", "GIT_MISSING_MESSAGE"),
     "HistoryUnavailable": ("athenaeum.storage.backends.git", "HistoryUnavailable"),
     "InitResult": ("athenaeum.storage.backends.git", "InitResult"),
