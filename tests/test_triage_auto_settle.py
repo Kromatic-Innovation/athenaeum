@@ -1502,11 +1502,11 @@ def test_exit_0_is_not_given_while_the_ledger_still_holds_the_pages(
     assert challenge(root, decision_id) == 1 and held_by(pages)
 
 
-def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
+def test_a_supersession_is_not_in_the_table_although_unfold_undoes_it(
     root: Path, live: Any, pages: list[Path]
 ) -> None:
-    """``decisions unfold`` leaves the pages without the contested flag they had, and the
-    verdict stands. When this test fails, the entry can be looked at again."""
+    """``decisions unfold`` brings both pages back as they were, so the reason for leaving
+    the answer out of the table is gone. Adding it is a decision of its own."""
     sides = [page_from_path(p) for p in pages]
     apply_verdict_effect(
         *sides,
@@ -1531,7 +1531,7 @@ def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
     loser = next(p for p in pages if "superseded_by" in p.read_text("utf-8"))
     assert cli.main(["decisions", "unfold", loser.stem, "--path", str(root), "--apply"]) == 0
     assert not any("superseded_by" in t for t in texts(pages))
-    assert texts(pages) != before
+    assert texts(pages) == before
     assert ("question-contradiction", "supersedes") not in REVERSIBLE_ANSWERS
 
 

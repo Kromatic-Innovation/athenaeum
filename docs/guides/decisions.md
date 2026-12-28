@@ -630,9 +630,10 @@ athenaeum decisions revoke-merge-rejection --a PAGE --b PAGE [--apply]
                                                     # reverse a previous reject verdict between two
                                                     # pages. Dry-run by default.
 athenaeum decisions unfold PAGE [--apply] [--json]
-                                                    # reverse a fold (restore a folded page) or an
-                                                    # automatic supersession (clear a page's
-                                                    # superseded marking). Dry-run by default.
+                                                    # reverse a fold (restore a folded page) or a
+                                                    # supersession (restore the page, and undo the
+                                                    # rest of the answer that retired it). Dry-run
+                                                    # by default.
 ```
 
 **`revalidate` is the first move for "is the merge queue healthy?"** It
@@ -656,12 +657,53 @@ frontmatter gains `superseded_by`, `superseded_claim` and `superseded_at`, an
 not queued. If the page cannot be retired (no on-disk path, a write failure),
 the contradiction is queued exactly as with the switch off and the failure is
 logged. With the switch off, nothing is retired and the contradiction is
-queued. `athenaeum decisions unfold PAGE` reverses either kind of change: for a
-page retired this way it removes the three keys and appends a `reversed` record
-to the ledger; for a folded page it restores it when the canonical page is
+queued. `athenaeum decisions unfold PAGE` reverses either kind of change: a
+page retired this way is restored as described below; a folded page is
+restored when the canonical page is
 unchanged since the fold, and otherwise queues a proposal for a human to
 decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
 is neither folded nor superseded.
+
+`superseded_claim` holds the passage of each page. If more people may read the retired page
+than the other one, a fixed sentence stands for the other page's passage, and the outcome of
+the answer says so.
+
+**Undoing a supersession.** `athenaeum decisions unfold PAGE --apply` on a page
+that was retired by the answer "A supersedes B", or by athenaeum itself, takes back all
+of it:
+
+- the page loses `superseded_by`, `superseded_claim` and `superseded_at`. If this
+  supersession had replaced an earlier one that still stands, the page gets that one back;
+- the pair is asked about again, in a new question made from the pages as they are now. It
+  names the old one and has an id of its own, so no answer given before is applied to it;
+- the contested flag (`status: contradiction-flagged` and `contradictions_detected`)
+  goes back on the pages the answer lifted it from;
+- the ruling no longer stands, so the next run compares the pair again. Athenaeum does
+  not supersede the pair by itself a second time, also with
+  `librarian.auto_supersession_enabled` on: it asks.
+
+A later change stays. If somebody has set `status` since, or a later ruling
+decided the pair, that part is left alone and named. If the pages do not hold the
+passages any more, or one is marked `pii` since, the pair is not asked about: a passage that
+is gone may have been redacted. The flag then stays off, because only an answer lifts it, and
+the next comparison decides. Nothing is taken over from the archived question or its answers.
+
+If a page has an `audience`, `embedded: false` or an `access` other than `open`, the new
+question holds the ids of the two pages and nothing that is on them, and the command names
+the page. Look at the pages themselves to answer it.
+
+When something is left that can still be undone, the command says `partial`, names it with
+the reason and exits with 1; run it again when that is settled. This is so when a page of the
+pair is folded or not found, and for an answer applied by a version that did not
+yet record which flags it lifted: set those by hand. If an answer that would retire the page
+is still in the queue, as when `ingest-answers` was stopped, nothing is changed: let
+`ingest-answers` finish first. If it holds that answer, the command says how to go on. When the
+record in `wiki/_supersessions.jsonl` is missing or damaged, the command does what it still
+can, names the file and exits with 1. The command takes the run lock, and exits with 75 while
+another run holds it.
+
+Undoing a fold restores the pages and the links, but not what was decided: the pair is not
+compared again, and the approved proposal stays approved.
 
 **What a fold leaves in the wiki.** Approving a merge into an existing page
 turns each folded-away page into a redirect stub: the frontmatter keeps
