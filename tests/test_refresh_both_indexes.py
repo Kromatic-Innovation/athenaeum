@@ -1025,6 +1025,80 @@ def test_a_script_newer_than_the_package_says_so_in_one_line(
     assert "Traceback" not in said + done.stderr
 
 
+@pytest.mark.parametrize("backend", ["fts5", "vector"])
+@pytest.mark.parametrize("script", ["rebuild-index.sh", "session-start-recall.sh"])
+def test_a_hook_script_keeps_never_notes_out_of_the_index(
+    root: Path, tmp_path: Path, script: str, backend: str
+) -> None:
+    """The scripts build as the hook: with no caller the policy is unreadable and ignored."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    schema = root / "wiki" / "_schema"
+    schema.mkdir(parents=True, exist_ok=True)
+    (schema / "relevance-policy.md").write_text(
+        "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | person | | |\n",
+        encoding="utf-8",
+    )
+    notes = root / "raw" / "claude-session"
+    notes.mkdir(parents=True, exist_ok=True)
+    for kind, word in (("person", "quokkanever"), ("concept", "quokkakept")):
+        (notes / f"20261228T000000Z-{kind[:4]}0001.md").write_text(
+            f"---\ntype: {kind}\nname: {word}\n---\n{word}\n", encoding="utf-8"
+        )
+    (root / "athenaeum.yaml").write_text(f"search_backend: {backend}\n", encoding="utf-8")
+    home = tmp_path.with_name(tmp_path.name + "-home")
+    home.mkdir()
+    said = home / "said"
+    # The vector build is replaced by a scan of the same records: no model is loaded.
+    python = home / "python"
+    python.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(_SRC.parent)!r})\n"
+        "if sys.argv[1] != '-c':\n"
+        "    import os; os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+        "code, args = sys.argv[2], sys.argv[3:]\n"
+        "from athenaeum import search\n"
+        "real = search.refresh_search_indexes\n"
+        "def spy(store, cache, *, backend, wiki_location, **kw):\n"
+        "    read = search._load_intake_relevance_policy(store, location=wiki_location)\n"
+        f"    with open({str(said)!r}, 'a') as f: print(backend, read is not None, file=f)\n"
+        "    kw.pop('lock_wait', None)\n"
+        "    return real(store, cache, backend='fts5', wiki_location=wiki_location, **kw)\n"
+        "search.refresh_search_indexes = spy\n"
+        "sys.argv = ['-c', *args]\n"
+        "exec(compile(code, '<hook>', 'exec'), {'__name__': '__main__'})\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    cache = home / "cache"
+    command = ["bash", str(_SRC.parents[1] / "examples" / "claude-code" / script)]
+    if script == "session-start-recall.sh" and backend == "vector":
+        command.append("--run-background-build")  # the hook's own detached vector build
+    done = subprocess.run(
+        command,
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "KNOWLEDGE_ROOT": str(root),
+            "SEARCH_BACKEND": backend,
+            "ATHENAEUM_CACHE_DIR": str(cache),
+            "ATHENAEUM_PYTHON": str(python),
+            "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
+            "ATHENAEUM_TEST_NO_AUTOFORK": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    calls = said.read_text(encoding="utf-8").splitlines()
+    assert calls and set(calls) == {f"{backend} True"}
+    if backend == "fts5":
+        with sqlite3.connect(cache / "wiki-index.db") as db:
+            count = "SELECT count(*) FROM wiki WHERE wiki MATCH ?"
+            assert db.execute(count, ("quokkakept",)).fetchone() == (1,)
+            assert db.execute(count, ("quokkanever",)).fetchone() == (0,)
+
+
 def test_the_module_loads_by_path_as_older_hook_scripts_load_it() -> None:
     code = (
         "import importlib.util as u, sys\n"
