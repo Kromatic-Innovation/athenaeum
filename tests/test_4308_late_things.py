@@ -459,7 +459,8 @@ def test_a_higher_setting_never_reads_less_than_the_default(note: str, read: int
     shown = tiers.classify_text(note, _config(read))
     left = tiers.unread_passages(note, _config(read))
 
-    assert shown.startswith(default) and len(shown) <= read
+    # The default may cut between a letter and its accent, so not its last character.
+    assert shown.startswith(default[:-1]) and len(default) <= len(shown) <= read
     assert left[0][0] <= len(shown)
 
 
