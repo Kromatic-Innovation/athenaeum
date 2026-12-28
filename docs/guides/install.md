@@ -432,8 +432,8 @@ on stderr naming `athenaeum reindex`. The next `run`, `session-end` or
 (the scheduled `ingest --if-triggered` too), `ingest-answers`, `decisions`,
 `dedupe`, `repair` and the rest. Each refreshes the index when it ends, and one
 that changed nothing does no index work. These refreshes only ever update the
-vector index. When it needs a full rebuild, because it was never built or
-`embedding_model` changed, the command prints a note, refreshes the FTS5 index
+vector index. When it needs a full rebuild, because it was never built,
+`embedding_model` changed or a command rewrote most of the pages, the command prints a note, refreshes the FTS5 index
 alone and leaves the rebuild to `run` or `reindex`. If a refresh is busy, fails
 or is killed, the file `index-refresh-owed.json` stays in the cache directory
 and the next `athenaeum ingest` finishes the work, even when it has nothing to
