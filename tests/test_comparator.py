@@ -159,8 +159,9 @@ class TestAC1LandedDark:
         assert not hasattr(config_module, "resolve_comparator_enabled")
 
     def test_comparator_module_not_imported_by_pipeline_entry_points(self) -> None:
-        """Neither ``librarian.py`` nor the per-file compile it calls
-        (``compile_file.py``) imports this module, DIRECTLY or otherwise.
+        """Neither ``librarian.py`` nor the per-file compile and the
+        bookkeeping it calls (``compile_file.py``, ``run_bookkeeping.py``)
+        imports this module, DIRECTLY or otherwise.
         Issue athenaeum#715's cut-over does wire the comparator into the
         pipeline — but through ``athenaeum.wiki_dedupe`` (see
         ``tests/test_comparator_phase2_integration.py::TestPhase2StaysDark``
@@ -169,7 +170,7 @@ class TestAC1LandedDark:
         contradiction detector is separately unaffected and still does not
         reach this module at all."""
         repo_root = Path(__file__).resolve().parents[1]
-        for module in ("librarian.py", "compile_file.py"):
+        for module in ("librarian.py", "compile_file.py", "run_bookkeeping.py"):
             src = (repo_root / "src/athenaeum" / module).read_text(encoding="utf-8")
             assert "athenaeum.comparator" not in src
             assert "import comparator" not in src
