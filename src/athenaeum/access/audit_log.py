@@ -53,12 +53,12 @@ mirroring ``append_line_durable``'s own reasoning: a single ``write(2)`` call to
 against other writers (thread or process), so two callers racing this
 function can interleave lines but never interleave WITHIN a line.
 
-Layering: L1 — stdlib-only (``hashlib``/``json``/``pathlib``), the tier-zero
-:mod:`athenaeum.storage.local`, plus one
-L1 import (:func:`athenaeum.clock.now_iso`, the package's one UTC-ISO
-renderer); no L2-or-above import, so both :mod:`athenaeum.mcp_server` and
-:mod:`athenaeum.mcp_auth` (L5) can depend on it without reaching through
-each other.
+Layering: tier 3, access group. Stdlib-only (``hashlib``/``json``/``pathlib``)
+plus the tier-zero :mod:`athenaeum.storage.local` and
+:func:`athenaeum.clock.now_iso`, the package's one UTC-ISO renderer.
+:mod:`athenaeum.mcp_server` and :mod:`athenaeum.mcp_auth` take
+:func:`record_tool_call` from the :mod:`athenaeum.access` facade. This is not the
+decision log, which is :mod:`athenaeum.access.audit`.
 """
 
 from __future__ import annotations

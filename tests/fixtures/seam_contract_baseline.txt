@@ -26,20 +26,6 @@ triage_measure -> storage : WRITE_OPERATIONS
 triage_measure -> storage : is_within_path
 
 [access]
-_cmd_access -> access.audit : TORN
-_cmd_serve -> audit_log : resolve_audit_log_file
-_cmd_serve -> serve_auth : ServeAuthError
-_cmd_serve -> serve_auth : build_serve_auth
-_cmd_serve -> serve_auth : fetch_discovery_document
-doctor -> access.audit : TORN
-doctor -> access.audit : closed_stray
-doctor -> access.audit : reseal_would_repair
-mcp_auth -> audit_log : record_tool_call
-mcp_auth -> serve_auth : SIGNING_ALGORITHM
-mcp_auth -> serve_auth : ServeAuth
-mcp_server -> audit_log : record_tool_call
-mcp_server -> serve_auth : ServeAuth
-sync_integrate -> access.arrival : ArrivalCheck
 
 [provider]
 _cmd_audit -> provider : build_llm_client

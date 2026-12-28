@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The read-only check behind the ``store access check`` subcommand.
 
-Layering: L3 (imports :mod:`athenaeum.store_rights`, L2, :mod:`athenaeum.store_access`,
-L2, :mod:`athenaeum.store_access_evidence`, L2, and :mod:`athenaeum.storage`, L1).
+Layering: tier 7, orchestration (imports :mod:`athenaeum.store_rights` and
+:mod:`athenaeum.store_access`, tier 3, and :mod:`athenaeum.storage`, tier 3). It is a
+diagnostic, like :mod:`athenaeum.storage_status`, and not part of the access group: it
+reports on declared rights, and nothing consults it to allow or refuse anything. The
+evidence is passed in by the caller.
 
 Design: ``docs/design/federation-store-access.md`` §9 ("The check"), §7 (the
 one-writer rule, a software librarian) and §13 ruling 5, slice S5.

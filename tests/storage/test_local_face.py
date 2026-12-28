@@ -672,7 +672,7 @@ def test_new_private_kinds_resolve_to_todays_paths_and_modes(cache):
 
 
 def test_audit_log_is_private_through_its_ledger_kind(tmp_path: Path) -> None:
-    from athenaeum import audit_log
+    from athenaeum.access import audit_log
 
     assert local.kind("audit_log").private is True
     fresh = tmp_path / "fresh.jsonl"
@@ -971,7 +971,8 @@ def test_spend_ledger_override_matches_spend_resolve_ledger_path(
 
 
 def test_default_spend_and_audit_locations_are_todays(cache, monkeypatch):
-    from athenaeum import audit_log, spend
+    from athenaeum import spend
+    from athenaeum.access import audit_log
 
     monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
     monkeypatch.delenv("ATHENAEUM_SERVE_AUDIT_LOG", raising=False)

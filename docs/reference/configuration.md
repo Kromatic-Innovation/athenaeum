@@ -5645,9 +5645,9 @@ Resolve an explicit per-call remote-audit-log path override.
 
 Returns the operator's override, or ``None`` to take the default --
 ``<cache_dir>/remote-audit.jsonl`` (see
-`athenaeum.audit_log.default_audit_log_path`). This resolver only
+`athenaeum.access.audit_log.default_audit_log_path`). This resolver only
 ever returns an explicit override or ``None``; folding ``None`` with the
-resolved cache directory is `athenaeum.audit_log.resolve_audit_log_file`'s
+resolved cache directory is `athenaeum.access.audit_log.resolve_audit_log_file`'s
 job, the same split `resolve_spend_ledger_path` /
 `athenaeum.spend.resolve_ledger_path` already use for the spend
 ledger, because the cache directory itself is not known inside this
@@ -5701,8 +5701,8 @@ with full access). There is no environment variable and no flag, because
 neither has a shape for the per-client ``read_only`` cap.
 
 Entries are validated, and an empty list refused, by
-`athenaeum.serve_auth.build_serve_auth`. Raises
-`athenaeum.serve_auth.ServeAuthError` here on a value that is
+`athenaeum.access.serve_auth.build_serve_auth`. Raises
+`athenaeum.access.serve_auth.ServeAuthError` here on a value that is
 neither a list nor a string. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_allowed_identities`
@@ -5723,7 +5723,7 @@ not an oracle for the allowlist.
 
 An EMPTY value resolves to ``None``, not to the empty set: the two would
 be indistinguishable here, and the distinction is drawn one level up --
-`athenaeum.serve_auth.build_serve_auth` refuses an empty allowlist
+`athenaeum.access.serve_auth.build_serve_auth` refuses an empty allowlist
 outright when any other ``serve.auth.*`` pin IS set, rather than reading
 it as "every identity the issuer vouches for". That is the one reading a
 typo produces, and on a public authorization server it means everyone who
@@ -5737,7 +5737,7 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.auth.allowed_identities`` -- a yaml list (or comma string).
 - ``None`` -- no allowlist configured.
 
-Raises `athenaeum.serve_auth.ServeAuthError` on a yaml value that
+Raises `athenaeum.access.serve_auth.ServeAuthError` on a yaml value that
 is neither a list nor a string, and on a list entry that is not a string.
 No seed in ``_DEFAULTS``.
 
@@ -5753,12 +5753,12 @@ Resolve the ``nbf`` / ``iat`` clock-skew leeway in seconds.
 
 A token whose ``nbf`` or ``iat`` is later than now plus this is refused.
 Non-negative; ``0`` means no tolerance. Default
-`athenaeum.serve_auth.DEFAULT_CLOCK_LEEWAY` (60). It does not widen
+`athenaeum.access.serve_auth.DEFAULT_CLOCK_LEEWAY` (60). It does not widen
 ``exp``: an expired token is refused regardless.
 
 Precedence CLI > env > yaml > default: ``cli_value``,
 ``ATHENAEUM_SERVE_AUTH_CLOCK_LEEWAY``, ``serve.auth.clock_leeway``.
-Raises `athenaeum.serve_auth.ServeAuthError` on a negative or
+Raises `athenaeum.access.serve_auth.ServeAuthError` on a negative or
 non-integer value. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_issuer`
@@ -5774,7 +5774,7 @@ Resolve the OAuth authorization server issuer.
 Returns the issuer identifier whose signatures this resource server
 trusts -- the value a bearer token's ``iss`` claim must carry, and the
 base the JSON Web Key Set URI is derived from
-(`athenaeum.serve_auth.JWKS_PATH`). ``None`` means no auth is
+(`athenaeum.access.serve_auth.JWKS_PATH`). ``None`` means no auth is
 configured, which is the shipped default and keeps
 ``athenaeum serve --transport http`` refusing every non-loopback bind.
 
@@ -5788,13 +5788,13 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.auth.issuer`` -- yaml string.
 - ``None`` -- no auth.
 
-Raises `athenaeum.serve_auth.ServeAuthError` on a non-string yaml
+Raises `athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml
 value rather than falling through to ``None``. Falling through is the
 unsafe direction for this one knob specifically: ``None`` here is what
 LIFTS nothing and keeps the loopback-only refusal, but a half-read issuer
 next to a configured resource would make the whole block look unset. The
 URL itself is validated once, with the resource, by
-`athenaeum.serve_auth.build_serve_auth`. No seed in ``_DEFAULTS``.
+`athenaeum.access.serve_auth.build_serve_auth`. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_jwks_refetch_interval`
 
@@ -5810,12 +5810,12 @@ A token whose ``kid`` is not in the cached key set triggers a fetch; at
 most one such fetch happens per interval, and further unknown-``kid``
 tokens inside it are refused without one. Non-negative (``0`` disables the
 throttle); default
-`athenaeum.serve_auth.DEFAULT_JWKS_REFETCH_INTERVAL` (60).
+`athenaeum.access.serve_auth.DEFAULT_JWKS_REFETCH_INTERVAL` (60).
 
 Precedence CLI > env > yaml > default: ``cli_value``,
 ``ATHENAEUM_SERVE_AUTH_JWKS_REFETCH_INTERVAL``,
 ``serve.auth.jwks_refetch_interval``. Raises
-`athenaeum.serve_auth.ServeAuthError` on a negative or non-integer
+`athenaeum.access.serve_auth.ServeAuthError` on a negative or non-integer
 value. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_jwks_uri`
@@ -5830,13 +5830,13 @@ Resolve the optional explicit JSON Web Key Set URL.
 
 When set it is used verbatim, with no discovery. ``None`` (the default)
 means: discover ``jwks_uri`` from the issuer's metadata, else derive
-`athenaeum.serve_auth.JWKS_PATH` under the issuer. The URL is
+`athenaeum.access.serve_auth.JWKS_PATH` under the issuer. The URL is
 validated as an absolute http(s) URL by
-`athenaeum.serve_auth.build_serve_auth`.
+`athenaeum.access.serve_auth.build_serve_auth`.
 
 Precedence CLI > env > yaml > default: ``cli_value``,
 ``ATHENAEUM_SERVE_AUTH_JWKS_URI``, ``serve.auth.jwks_uri``. Raises
-`athenaeum.serve_auth.ServeAuthError` on a non-string yaml value.
+`athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml value.
 No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_max_token_lifetime`
@@ -5855,7 +5855,7 @@ from now. ``None`` (the default) sets no ceiling.
 
 Precedence CLI > env > yaml > default: ``cli_value``,
 ``ATHENAEUM_SERVE_AUTH_MAX_TOKEN_LIFETIME``, ``serve.auth.max_token_lifetime``.
-Raises `athenaeum.serve_auth.ServeAuthError` on a non-positive or
+Raises `athenaeum.access.serve_auth.ServeAuthError` on a non-positive or
 non-integer value rather than ignoring it. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_auth_resource`
@@ -5878,7 +5878,7 @@ is a serve-time pin and not a per-request value.
 It is NEVER read back from a token claim or a request parameter. A token
 that carries an audience-like claim naming something broader is still
 served this process's pin -- see
-`athenaeum.serve_auth`'s module docstring.
+`athenaeum.access.serve_auth`'s module docstring.
 
 Precedence follows the repo convention CLI > env > yaml > default:
 
@@ -5887,7 +5887,7 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.auth.resource`` -- yaml string.
 - ``None`` -- no auth.
 
-Raises `athenaeum.serve_auth.ServeAuthError` on a non-string yaml
+Raises `athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml
 value, for the same reason `resolve_serve_auth_issuer` does. No seed
 in ``_DEFAULTS``.
 
@@ -5903,15 +5903,15 @@ Resolve the read/write scope names.
 
 Returns ``{"read": <name>, "write": <name>}`` -- the OAuth scope a caller
 must hold to invoke a read tool and a write tool respectively -- or
-``None`` to take `athenaeum.serve_auth.DEFAULT_READ_SCOPE` /
-`athenaeum.serve_auth.DEFAULT_WRITE_SCOPE`. The read/write class of
+``None`` to take `athenaeum.access.serve_auth.DEFAULT_READ_SCOPE` /
+`athenaeum.access.serve_auth.DEFAULT_WRITE_SCOPE`. The read/write class of
 each tool is NOT configurable: it is read off the tool's own MCP
 ``readOnlyHint`` annotation at registration, so it cannot drift from what
 the server actually serves.
 
 A mapping is the yaml spelling; a ``read=<name>,write=<name>`` string is
 the CLI/env spelling. Both roles are required in both spellings --
-`athenaeum.serve_auth.parse_scope_pair` refuses a single name rather
+`athenaeum.access.serve_auth.parse_scope_pair` refuses a single name rather
 than applying it to both roles, because that would make the read scope
 sufficient for every write tool.
 
@@ -5922,7 +5922,7 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.auth.scopes`` -- a yaml mapping (or the same string form).
 - ``None`` -- the default pair.
 
-Raises `athenaeum.serve_auth.ServeAuthError` on anything it cannot
+Raises `athenaeum.access.serve_auth.ServeAuthError` on anything it cannot
 read as a complete pair, rather than falling back to the defaults: a
 deployment that renamed its scopes and typo'd the rename would otherwise
 silently enforce ``athenaeum:read``/``athenaeum:write``, which its

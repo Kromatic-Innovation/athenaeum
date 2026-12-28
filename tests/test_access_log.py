@@ -460,7 +460,7 @@ def test_cli_chain_option_and_bad_name(cache: Path, capsys: pytest.CaptureFixtur
 
 
 def test_tool_call_rows_carry_request_id() -> None:
-    from athenaeum.audit_log import build_audit_record
+    from athenaeum.access.audit_log import build_audit_record
 
     row = build_audit_record(tool_name="recall", outcome="ok", request_id="req-7")
     assert row["request_id"] == "req-7"

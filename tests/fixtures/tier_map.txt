@@ -97,6 +97,7 @@ access.acts 3 access
 access.admin 3 access
 access.arrival 3 access
 access.audit 3 access
+access.audit_log 3 access
 access.authorization 3 access
 access.conformance 3 access
 access.context 3 access
@@ -122,6 +123,7 @@ access.providers.base 3 access
 access.providers.local 3 access
 access.providers.oidc 3 access
 access.providers.request 3 access
+access.serve_auth 3 access
 access.signing 3 access
 access.source 3 access
 access.vocab 0 foundation
@@ -134,7 +136,6 @@ answers 4 records
 answers_closed 4 records
 attribution_settings 1 settings
 audit 6 routines
-audit_log 3 access
 audit_on_touch 6 routines
 audit_queue 7 orchestration
 audit_settings 1 settings
@@ -386,7 +387,6 @@ self_resolving 0 foundation
 sensitivity 2 policy
 sensitivity_lint 7 orchestration
 sensitivity_routing 3 storage
-serve_auth 3 access
 serve_settings 1 settings
 session_recovery 0 foundation
 shadow_linkage 7 orchestration
@@ -435,8 +435,8 @@ storage_move 6 routines
 storage_settings 1 settings
 storage_status 7 orchestration
 store_access 3 access
-store_access_check 3 access
-store_access_evidence 3 access
+store_access_check 7 orchestration
+store_access_evidence 4 records
 store_boundary 2 policy
 store_decisions 4 records
 store_ids 0 foundation

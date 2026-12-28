@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.access import ServeAuth
 from athenaeum.config import (
     resolve_cache_dir,
 )
@@ -92,7 +93,6 @@ from athenaeum.recall_service import (
 from athenaeum.remember import DEFAULT_INFERRED_SOURCE, remember_write
 from athenaeum.remote_policy import ACT_TOOLS as _ACT_TOOLS
 from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
-from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     IndexedRoot,
@@ -1290,7 +1290,7 @@ def create_server(
             side (``tests/test_mcp_remote_profile.py`` asserts that).
         serve_auth: Resolved OAuth 2.1 resource-server pins (issue
             athenaeum#2384) from
-            :func:`athenaeum.serve_auth.build_serve_auth`. ``None`` (default)
+            :func:`athenaeum.access.serve_auth.build_serve_auth`. ``None`` (default)
             is every pre-athenaeum#2384 install and every ``stdio`` server:
             no auth provider is attached, no tool gains a scope check, and
             ``tools/list`` is byte-identical to before. A non-``None`` value
@@ -1345,11 +1345,11 @@ def create_server(
             is identical on both transports, by construction and by test.
         audit_log_path: Issue athenaeum#2603 — this process's resolved
             ``serve.audit_log`` location (``athenaeum.config.resolve_serve_audit_log``
-            folded with ``athenaeum.audit_log.resolve_audit_log_file``), or
+            folded with ``athenaeum.access.audit_log.resolve_audit_log_file``), or
             ``None``. Only consulted when *serve_auth* is set: every
             scope-gated tool dispatch and every token/identity refusal then
             appends one JSON line (never the token, never argument text,
-            never page bodies — see ``athenaeum.audit_log``'s module
+            never page bodies — see ``athenaeum.access.audit_log``'s module
             docstring). With *serve_auth* ``None`` — every ``stdio`` server
             and every unauthenticated HTTP one — this is inert even if set:
             there is no scope guard to wrap and no verifier to attribute a
@@ -1632,7 +1632,7 @@ def create_server(
         """
         from fastmcp.exceptions import ToolError
 
-        from athenaeum.audit_log import record_tool_call
+        from athenaeum.access import record_tool_call
 
         # Every call site below only calls this when `audit_log_path is
         # not None` -- asserted rather than re-checked so mypy narrows
@@ -1689,7 +1689,7 @@ def create_server(
         point for every scope-gated dispatch — the "wrap the guarded
         dispatch point once" the issue's plan names. Three outcomes, one
         record each, through ``_record_or_raise`` (below), which wraps
-        ``athenaeum.audit_log.record_tool_call``: ``refused`` when
+        ``athenaeum.access.audit_log.record_tool_call``: ``refused`` when
         *required_scope* is missing (covering both a narrower-than-needed
         token and the degenerate absent-token case above), ``error`` when
         *fn* raises (the exception's TYPE NAME is recorded as ``reason`` —
