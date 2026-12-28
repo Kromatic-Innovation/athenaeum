@@ -5317,8 +5317,11 @@ def truncated_create_escalation(
     it is the right unit here rather than the whole raw file.
     """
     if why:
-        return unwritten_claim_escalation(
-            action.name, source_ref, why, action.observations or ""
+        return replace(
+            unwritten_claim_escalation(
+                action.name, source_ref, why, action.observations or ""
+            ),
+            page_type=action.entity_type,
         )
     observation = (action.observations or "").strip()
     carried = (
@@ -5337,6 +5340,7 @@ def truncated_create_escalation(
             "Entity left unwritten pending human review (issue "
             f"athenaeum#2112).{carried}"
         ),
+        page_type=action.entity_type,
     )
 
 
@@ -9191,6 +9195,22 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     return "\n".join(lines) + ("\n" if block.endswith("\n") else "")
 
 
+def _page_locations_of(
+    item: EscalationItem, store: storage.StorageFacade, pending_path: Path
+) -> list[str]:
+    """The locations to stamp on the question that asks *item*.
+
+    ``[]`` when they are not known, and in a store that keeps every page in one
+    location, whose blocks have no such line.
+    """
+    if len(storage.page_locations(store)) < 2:
+        return []
+    if item.compiled_page:
+        page = pending_path.parent / item.compiled_page
+        return sorted(storage.locations_of_path(store, page))
+    return [store.location_for(item.page_type)] if item.page_type else []
+
+
 def _pending_wiki(store: storage.StorageFacade, pending_path: Path) -> str:
     """The location of *store* behind *pending_path* (athenaeum#3919).
 
@@ -9479,6 +9499,7 @@ def tier4_escalate(
     # pair that re-fires deserves a fresh block (resurrection case).
     from athenaeum.answers import (
         ID_SALT_PREFIX,
+        PAGE_LOCATION_PREFIX,
         mint_unique_block_id,
         parse_block,
         render_conflicting_claims_field,
@@ -9637,6 +9658,10 @@ def tier4_escalate(
         pages_as_asked_line = (
             f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
         )
+        locations = _page_locations_of(item, store, pending_path)
+        page_location_line = (
+            f"{PAGE_LOCATION_PREFIX} {', '.join(locations)}\n" if locations else ""
+        )
         conflicting_claims_field = (
             f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
             if item.conflicting_claims.strip()
@@ -9667,6 +9692,7 @@ def tier4_escalate(
             f"{observation_field}"
             f"{compiled_page_line}"
             f"{pages_as_asked_line}"
+            f"{page_location_line}"
             f"{conflicting_claims_field}"
             f"{fingerprint_line}"
             f"{decision_kind_line}"

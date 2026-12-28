@@ -235,6 +235,8 @@ def load_with_stats(
     stop: Callable[[], bool] | None = None,
     skipped: Callable[[Path, Exception], None] | None = None,
     found: list[tuple[Path, PageIndexRecord]] | None = None,
+    wiki: bool = True,
+    partial: bool = False,
 ) -> tuple[EntityIndex, LoadStats]:
     """Build an :class:`EntityIndex` for *store*'s wiki, re-parsing only changed pages.
 
@@ -249,14 +251,25 @@ def load_with_stats(
     left out; both are read by a later call, and a refusal of the caller is raised.
     With *found*, every record is appended to it, two pages of one uid both, and the
     index returned is empty (athenaeum#4229).
+
+    *partial* says *surfaces* are only the ones this caller may read (*wiki* ``False``:
+    and not the wiki): what the cache holds of the others stays as it is.
     """
     wiki_root = store.directory("wiki", location=location)
-    locator = PageLocator(wiki_root, surfaces, reader=reader)
+    locator = PageLocator(wiki_root, surfaces, reader=reader, wiki=wiki)
     cached = _read_cache(cache_dir, wiki_root)
     cache_was_valid = cached is not None
     old = cached or {}
 
     fresh, ordered, reparsed = _records_reusing(locator, old, reader, stop, skipped)
+    pages = len(fresh)
+    if partial:
+        walked = {prefix for prefix, _root in locator.surfaces} | ({""} if wiki else set())
+        fresh.update(
+            (key, entry)
+            for key, entry in old.items()
+            if (key.partition("/")[0] if "/" in key else "") not in walked
+        )
     removed = len(set(old) - set(fresh))
     wrote = False
     if not cache_was_valid or reparsed or removed:
@@ -267,7 +280,7 @@ def load_with_stats(
         ordered = []
     index = EntityIndex.from_page_records(store, ordered, locator, location=location)
     return index, LoadStats(
-        pages=len(fresh),
+        pages=pages,
         reparsed=reparsed,
         removed=removed,
         cache_was_valid=cache_was_valid,
@@ -384,9 +397,13 @@ def load_entity_index(
     *,
     reader: ContentReader,
     location: str | None = None,
+    wiki: bool = True,
+    partial: bool = False,
 ) -> EntityIndex:
     """:func:`load_with_stats` without the stats."""
-    return load_with_stats(store, cache_dir, surfaces, reader=reader, location=location)[0]
+    return load_with_stats(
+        store, cache_dir, surfaces, reader=reader, location=location, wiki=wiki, partial=partial
+    )[0]
 
 
 #: A uid safe to splice into a filename glob: no path separator, no glob
@@ -603,6 +620,8 @@ def entity_index_for_uid(
     reader: ContentReader,
     location: str | None = None,
     every_page: bool = False,
+    wiki: bool = True,
+    partial: bool = False,
 ) -> EntityIndex:
     """An :class:`EntityIndex` whose ``get_by_uid(uid)`` answers correctly,
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
@@ -626,6 +645,9 @@ def entity_index_for_uid(
     *every_page* is for a read whose records are the pages themselves: it must
     know every page carrying *uid* (``pages_by_uid``), which the filename fast
     path cannot, so the persisted cache answers it.
+
+    *partial* and *wiki* are for a caller who may not read every surface: see
+    :func:`load_with_stats`.
     """
     lookup = _SHARED_LOOKUP.get()
     if lookup is not None and cache_dir is None and not surfaces:
@@ -638,7 +660,7 @@ def entity_index_for_uid(
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
         fast = (
             None
-            if surfaces or every_page
+            if surfaces or every_page or partial
             else page_by_uid_filename(store, uid, reader=reader, location=location)
         )
         if fast is not None:
@@ -650,5 +672,13 @@ def entity_index_for_uid(
                     PageLocator(wiki_root, reader=reader),
                     location=location,
                 )
-        return load_entity_index(store, cache_dir, surfaces, reader=reader, location=location)
-    return _scan_entity_index(store, surfaces, reader=reader, location=location)
+        return load_entity_index(
+            store,
+            cache_dir,
+            surfaces,
+            reader=reader,
+            location=location,
+            wiki=wiki,
+            partial=partial,
+        )
+    return _scan_entity_index(store, surfaces, reader=reader, location=location, wiki=wiki)

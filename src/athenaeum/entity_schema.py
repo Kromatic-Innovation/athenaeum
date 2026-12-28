@@ -230,7 +230,12 @@ def resolve_entity_classes_cached(
     Staleness is the same contract ``create_server`` already documented for
     the pre-athenaeum#1194 compute-once-at-construction behavior: a ``types.md``
     or corpus edit takes effect on the NEXT server start.
+
+    The memo is of the wiki's pages, so a caller who may not read them is neither
+    answered from it nor remembered in it.
     """
+    if store.read_refusal(location) is not None:
+        return resolve_entity_classes(store, include_split=include_split, location=location)
     root = store.directory("wiki", location=location)
     key = (
         os.path.normpath(root) if root.is_absolute() else str(root),

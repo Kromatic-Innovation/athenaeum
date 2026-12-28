@@ -327,6 +327,7 @@ push_state 4 records
 push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
+queue_access 4 records
 queue_text 4 records
 queue_tombstones 6 routines
 quiesce 1 settings
