@@ -5,7 +5,7 @@ Extracted out of :mod:`athenaeum.merge`'s ``_declared_relationship``
 (issue athenaeum#167 / athenaeum#715), which pairwise-compared two
 ``AutoMemoryFile``s' own declared ``refines``/``supersedes``/
 ``merge_rejected_with`` frontmatter to short-circuit a pair that has
-already been adjudicated by a human (or by ``pending_merges.resolve_merge``
+already been adjudicated by a human (or by ``merge_resolution.resolve_merge``
 on the reviewer's behalf) — no LLM call needed. C4 also had a chunk-level
 pruning helper that wrapped this primitive with N-way bookkeeping, which
 only existed because C4 batched multiple cluster members into one Haiku

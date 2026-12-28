@@ -67,7 +67,7 @@ retirement), :mod:`athenaeum.pii_attribution` (L3 sibling; the issue athenaeum#2
 attribution seam — a same-layer edge exactly like the ``pii`` one above, and
 one :mod:`athenaeum.pii_attribution` never reciprocates), :mod:`athenaeum.models`
 (L1) and :mod:`athenaeum.storage.filestore` (L0). The merge paths that call it
-(:mod:`athenaeum.dedupe`, :mod:`athenaeum.pending_merges`) are L4; the
+(:mod:`athenaeum.dedupe`, :mod:`athenaeum.merge_resolution`) are L4; the
 repair, which needs :mod:`athenaeum.pending_merges`' target resolver, lives in
 :mod:`athenaeum.contact_record_repair` so this module never imports upward.
 """
@@ -1009,7 +1009,7 @@ def fold_contact_records_after_merge(
         if root is None:
             return ContactFoldSummary()
         # Issue athenaeum#2210: this IS the real production entry point every
-        # merge path (dedupe.py, pending_merges.py) calls, so the
+        # merge path (dedupe.py, merge_resolution.py) calls, so the
         # attribution context is built HERE rather than threaded as a new
         # parameter through every merge caller — those callers already
         # have no attribution concept and should not need one.

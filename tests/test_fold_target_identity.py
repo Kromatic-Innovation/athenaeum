@@ -22,12 +22,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
-from athenaeum.pending_merges import (
-    parse_pending_merges,
-    resolve_merge,
-    write_pending_merge,
-)
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.unfold import _path_for_slug, can_unfold_directly, find_fold_record
 from tests.conftest import init_git_repo

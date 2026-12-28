@@ -86,12 +86,7 @@ from athenaeum.contact_patterns import (
 )
 from athenaeum.dimensions import DEFAULT_REGISTRY, DimensionRegistry
 from athenaeum.models import TokenUsage, parse_frontmatter
-from athenaeum.pending_merges import (
-    PendingMerge,
-    _is_file,
-    _read_text,
-    parse_pending_merges,
-)
+from athenaeum.pending_merges import PendingMerge, is_file, parse_pending_merges, read_file_text
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
     PiiAllowlistEntry,
@@ -216,13 +211,13 @@ def resolve_source_path(
     """
     wiki_path = store.directory("wiki")
     candidate = Path(source)
-    if candidate.is_absolute() and _is_file(candidate):
+    if candidate.is_absolute() and is_file(candidate):
         return candidate
     basename = wiki_path / candidate.name
-    if _is_file(basename):
+    if is_file(basename):
         return basename
     relative = wiki_path / source
-    if _is_file(relative):
+    if is_file(relative):
         return relative
     return None
 
@@ -290,7 +285,7 @@ def identify_pii_hazards(
     reasons: list[str] = []
     for path in paths:
         try:
-            text = _read_text(path)
+            text = read_file_text(path)
         except (OSError, local.LocalRefusal, BackendKeyError) as exc:  # pragma: no cover
             reasons.append(f"{path.name}: unreadable ({exc})")
             continue

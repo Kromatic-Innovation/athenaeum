@@ -7,9 +7,9 @@
 (``librarian.reversible_verdict_auto_apply_enabled`` on, plus a FRESH
 verdict basis — :func:`athenaeum.verdicts.can_authorize_auto_operation`) but
 cannot itself WRITE the fold: its own module docstring forbids importing
-:mod:`athenaeum.pending_merges` (the only module that owns the fold-write
+:mod:`athenaeum.merge_resolution` (the only module that owns the fold-write
 machinery) or taking any LLM client, and
-:func:`athenaeum.pending_merges.resolve_merge` — the only fold-write entry
+:func:`athenaeum.merge_resolution.resolve_merge` — the only fold-write entry
 point — is shaped for a HUMAN approval (a mandatory ``confidence`` and a
 draft body this module's sibling is banned from fabricating). Lane 716-C
 found this honestly and stopped there rather than override either
@@ -50,7 +50,7 @@ scalar as a decision input.
 
 **Reuses, does not reimplement.** The actual write goes through
 :func:`athenaeum.pending_merges.write_pending_merge` +
-:func:`athenaeum.pending_merges.resolve_merge` (``decision="approve"``,
+:func:`athenaeum.merge_resolution.resolve_merge` (``decision="approve"``,
 ``auto_applied=True``) — the SAME fold machinery a human approval or
 :mod:`athenaeum.name_collisions`'s own deterministic auto-merge path uses:
 the provenance-snapshot commit, alias accumulation, inbound-link rewrite,
@@ -64,8 +64,8 @@ marker invented for this call site, per this issue's own instruction.
 :func:`athenaeum.verdict_effects._duplicate_auto_apply_authorization` are
 imported directly rather than re-derived — the same "import the sibling
 module's private single-source-of-truth helper, documented" shape already
-established in this codebase (:mod:`athenaeum.pending_merges` imports
-:func:`athenaeum.comparator._widen_dimension`;
+established in this codebase (:mod:`athenaeum.merge_resolution` imports
+:func:`athenaeum.comparator.widen_dimension`;
 :mod:`athenaeum.reasoning_screens` imports
 :func:`athenaeum.pending_merges._make_id`) — recomputing the two-gate
 authorization check or the canonical-side tiebreak here would risk the two
@@ -89,12 +89,12 @@ byte, so every existing test of that function is untouched by this module's
 existence. A source already tombstoned (defensive — not reachable from
 today's live pipeline, which does not re-compare a folded page, but this
 module's own "no silent no-op, no double-fold" discipline requires it fail
-LOUDLY rather than let :func:`athenaeum.pending_merges.resolve_merge`'s own
+LOUDLY rather than let :func:`athenaeum.merge_resolution.resolve_merge`'s own
 ``fold_source_already_tombstoned``/``fold_target_is_tombstone`` refusal be
 the only signal) is refused the same way, named in the result.
 
 Layering: L4 domain/pipeline, a peer of (not above, in the numbered sense)
-:mod:`athenaeum.verdict_effects` and :mod:`athenaeum.pending_merges` —
+:mod:`athenaeum.verdict_effects` and :mod:`athenaeum.merge_resolution` —
 same-layer imports are not upward edges
 (``tests/test_layer_boundary.py`` only forbids ``importer_layer <
 imported_layer``), and neither composed module imports this one or the
@@ -112,14 +112,9 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.audit_on_touch import audit_on_touch
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
+from athenaeum.merge_resolution import resolve_merge, same_file
 from athenaeum.models import is_tombstone
-from athenaeum.pending_merges import (
-    _same_file,
-    parse_pending_merges,
-    resolve_merge,
-    resolve_target_page,
-    write_pending_merge,
-)
+from athenaeum.pending_merges import parse_pending_merges, resolve_target_page, write_pending_merge
 from athenaeum.prior_rulings import rejection_still_binds
 from athenaeum.verdict_effects import (
     EffectResult,
@@ -189,7 +184,7 @@ def enact_verdict_effect(
     :mod:`athenaeum.wiki_dedupe`'s wiring) — same positional/keyword shape
     for every parameter that function already takes, plus
     ``cache_dir``/``search_backend``/``embedding_model``, forwarded
-    verbatim to :func:`athenaeum.pending_merges.resolve_merge`'s own
+    verbatim to :func:`athenaeum.merge_resolution.resolve_merge`'s own
     same-named parameters for its optional vector-purge hygiene on a real
     fold (see that function's docstring) — ``None`` (the default) for all
     three is the same "skip the purge" behavior ``resolve_merge`` already
@@ -317,7 +312,7 @@ def enact_verdict_effect(
     # (athenaeum#4047). Decided before anything is proposed: a proposal left
     # behind without fold evidence is compared again, at a cost, on every run.
     target = resolve_target_page(canonical_path.stem, store, location=location)
-    if target is None or not _same_file(target, canonical_path):
+    if target is None or not same_file(target, canonical_path):
         return _not_applied("fold_target_mismatch")
 
     merges_path = wiki_path / "_pending_merges.md"
@@ -373,7 +368,7 @@ def enact_verdict_effect(
         # would have this auto-apply refused forever by the fold-apply
         # preflight's merge_rejected_with check, against STALE on-disk
         # frontmatter the pair loop only ever lifts in memory. Computed
-        # HERE (not inside pending_merges.resolve_merge) because that
+        # HERE (not inside merge_resolution.resolve_merge) because that
         # module cannot import athenaeum.prior_rulings — see
         # _apply_fold_into_existing's docstring for the import-cycle
         # reason.

@@ -12,12 +12,8 @@ from athenaeum import answer_ingest, corrections, decisions, storage
 from athenaeum.answer_ingest import ingest_answers
 from athenaeum.answers import parse_pending_questions
 from athenaeum.intake import discover_auto_memory_files, discover_raw_files
-from athenaeum.pending_merges import (
-    _holding_sources,
-    parse_pending_merges,
-    render_block,
-    resolve_merge,
-)
+from athenaeum.merge_resolution import _holding_sources, resolve_merge
+from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.storage import facade as storage_facade
 from athenaeum.storage import load_config
 from athenaeum.tiers import reresolve_open_questions

@@ -35,8 +35,8 @@ from athenaeum.comparator import _json_safe_dates
 from athenaeum.config import StorageConfigError
 from athenaeum.dimensions import coordinate_value
 from athenaeum.erasure import ErasureKeyError, erasure_content_hash, key_source_from_config
+from athenaeum.merge_resolution import write_coordinate
 from athenaeum.models import parse_frontmatter, slugify
-from athenaeum.pending_merges import _write_coordinate
 from athenaeum.resolution_claims import (
     RESOLUTION_CLAIMS_VERSION,
     REVOCATION_KIND,
@@ -98,7 +98,7 @@ def _fields_of(dimension: Dimension) -> tuple[str, ...]:
     if dimension.name == "valid-time":
         return ("valid_from", "valid_until")
     probe: dict[str, Any] = {}
-    _write_coordinate(probe, dimension, "x")
+    write_coordinate(probe, dimension, "x")
     return tuple(probe)
 
 

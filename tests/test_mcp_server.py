@@ -2662,7 +2662,7 @@ class TestToolAnnotations:
         """issue athenaeum#2543: approving a `fold-into-existing` merge
         TOMBSTONES the source wiki files (`status: folded`, `folded_into:`
         set, file kept via `git add` -- see
-        `athenaeum.pending_merges.stamp_tombstone` callers) -- it never
+        `athenaeum.merge_resolution.stamp_tombstone` callers) -- it never
         deletes them. Guards the PUBLISHED tool description (what a caller
         actually reads via `list_tools()`), not just the source docstring,
         against this wording regressing."""

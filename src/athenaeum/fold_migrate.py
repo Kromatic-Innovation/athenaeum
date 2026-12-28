@@ -56,7 +56,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
-from athenaeum.pending_merges import _split_blocks, strip_draft_bodies
+from athenaeum.pending_merges import split_merge_blocks, strip_draft_bodies
 from athenaeum.prior_rulings import ARCHIVE_FILENAME
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local, undo_operation
 
@@ -174,7 +174,7 @@ def _scan(
 
 
 def _draft_blocks(archive_text: str) -> list[str]:
-    return [b for b in _split_blocks(archive_text) if strip_draft_bodies(b)[1] > 0]
+    return [b for b in split_merge_blocks(archive_text) if strip_draft_bodies(b)[1] > 0]
 
 
 def _fingerprint(
@@ -325,12 +325,12 @@ def _merge_restored_archive(
     pre_text = after[0] if after else ""
     after_version = after[1] if after else None
     originals: dict[str, list[str]] = {}
-    for block in _split_blocks(pre_text):
+    for block in split_merge_blocks(pre_text):
         if strip_draft_bodies(block)[1] > 0:
             key, _ = strip_draft_bodies(block, marker=DRAFT_STRIPPED_PREFIX + undo_id)
             originals.setdefault(key, []).append(block)
     merged: list[str] = []
-    for block in _split_blocks(before):
+    for block in split_merge_blocks(before):
         queue = originals.get(block)
         if queue:
             merged.append(queue.pop(0))

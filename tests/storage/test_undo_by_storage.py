@@ -500,7 +500,7 @@ def test_an_unreadable_entry_fails_the_purge_loudly(tmp_path: Path) -> None:
 
 
 def test_a_redacting_link_rewrite_keeps_no_copy_of_the_old_link(tmp_path: Path) -> None:
-    from athenaeum.pending_merges import _rewrite_inbound_wikilinks
+    from athenaeum.merge_resolution import rewrite_inbound_wikilinks
 
     store, root, cache = _open(tmp_path, "files")
     wiki = root / "wiki"
@@ -511,7 +511,7 @@ def test_a_redacting_link_rewrite_keeps_no_copy_of_the_old_link(tmp_path: Path) 
     view.put("sibling.md", b"---\nname: sibling\n---\nSee [[jane-example-com]] again.\n")
     assert any(b"jane-example-com" in body for _head, body in _entries(cache))
 
-    assert _rewrite_inbound_wikilinks(store, ["jane-example-com"], "jane-doe", redact=True) == 1
+    assert rewrite_inbound_wikilinks(store, ["jane-example-com"], "jane-doe", redact=True) == 1
 
     assert b"[[jane-doe]]" in sibling.read_bytes()
     assert not any(b"jane-example-com" in body for _head, body in _entries(cache))

@@ -3244,7 +3244,7 @@ Resolve T2's unreviewed-auto-apply opt-in. DEFAULT OFF.
 
 Split out of `resolve_reasoning_tier_auditing_enabled`: T1 (a harmless reject-or-pass-up screen with no write
 authority) and T2 (which can auto-apply a safe-class merge into the wiki
-with NO human review, via ``pending_merges.resolve_merge(...,
+with NO human review, via ``merge_resolution.resolve_merge(...,
 auto_applied=True)``) used to share one flag. This key is T2's OWN,
 independent opt-in — resolved separately from, and NOT implied by,
 `resolve_reasoning_tier_auditing_enabled` (T1's key). A config can

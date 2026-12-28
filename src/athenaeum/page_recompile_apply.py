@@ -184,6 +184,7 @@ from athenaeum.declared_relationships import (
 )
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE, parse_footnote_definitions
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.merge_resolution import add_merge_rejected_with_to_frontmatter
 from athenaeum.models import (
     EntityIndex,
     TokenUsage,
@@ -245,7 +246,6 @@ from athenaeum.page_relations import (
     resolve_page_meta_by_uid,
     set_relation,
 )
-from athenaeum.pending_merges import _add_merge_rejected_with_to_frontmatter
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     AccessDenied,
@@ -1602,7 +1602,7 @@ def compute_apply(
         # Issue athenaeum#2651: a never-merge ruling is per claim, not per
         # file, so every sub-page inherits each ``merge_rejected_with`` entry
         # the parent holds -- via the same carry helper a fold uses.
-        sub_meta = _add_merge_rejected_with_to_frontmatter(sub_meta, parent_rejections)
+        sub_meta = add_merge_rejected_with_to_frontmatter(sub_meta, parent_rejections)
         sub_text = render_frontmatter(sub_meta) + "\n" + sub_body
 
         sub_root = _new_page_root(entity.type, entity)

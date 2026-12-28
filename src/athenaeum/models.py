@@ -893,7 +893,7 @@ def parse_merge_rejected_with(meta: dict[str, object] | None) -> list[str]:
     """Coerce a frontmatter ``merge_rejected_with:`` value into a clean list of slugs.
 
     Issue athenaeum#715: the HONEST, non-directional counterpart to
-    ``refines:``. Written by :func:`athenaeum.pending_merges.resolve_merge`
+    ``refines:``. Written by :func:`athenaeum.merge_resolution.resolve_merge`
     when a human REJECTS a merge proposal — recording "these two are NOT
     the same claim" without fabricating a directional relationship
     (``refines:`` is reserved for a genuine specialization verdict and
@@ -1024,7 +1024,7 @@ def parse_deprecated(meta: Mapping[str, object] | None) -> bool:
 # ``git rm``-ed) but become a TOMBSTONE — excluded from every index, invisible
 # to recall, and never (re-)embedded. This lane builds the REPRESENTATION and
 # the exclusion only; a later lane (716-B) is what makes
-# ``pending_merges._apply_fold_into_existing`` write one instead of deleting
+# ``merge_resolution._apply_fold_into_existing`` write one instead of deleting
 # the source.
 
 #: Frontmatter key already defined by :mod:`athenaeum.pii` (``FOLDED_INTO_FIELD``,
@@ -1807,7 +1807,7 @@ class AutoMemoryFile:
     # Issue athenaeum#715: honest, non-directional counterpart to ``refines``.
     # Lists ``name:`` slugs of memories a human REJECTED a merge proposal
     # against (this memory is NOT the same claim as those). Written by
-    # ``pending_merges.resolve_merge`` on a ``reject`` decision instead of
+    # ``merge_resolution.resolve_merge`` on a ``reject`` decision instead of
     # fabricating a ``refines:`` declaration. Matching is by ``name:`` slug,
     # same as ``refines``/``supersedes``.
     merge_rejected_with: list[str] = field(default_factory=list)

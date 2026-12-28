@@ -19,10 +19,6 @@
 
 [upward]
 fingerprint -> search
-pending_merges -> comparator
-pending_merges -> contact_record_fold
-pending_merges -> decision_framing
-pending_merges -> search
 transcript_receipts -> intake
 wiki_dedupe -> decisions
 

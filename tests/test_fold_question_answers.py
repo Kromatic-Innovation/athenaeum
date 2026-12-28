@@ -14,7 +14,7 @@ The fix routes a fold question's answer through
 `athenaeum.answer_ingest.ingest_answers` as its `fold_applier` callback -- which
 hands the pair to the normal merge machinery
 (`athenaeum.pending_merges.write_pending_merge` +
-`athenaeum.pending_merges.resolve_merge`) so the fold applies immediately,
+`athenaeum.merge_resolution.resolve_merge`) so the fold applies immediately,
 in the same `ingest-answers` pass, with the SAME safety checks any other
 merge is subject to.
 
@@ -180,7 +180,7 @@ class TestFoldSafetyCheckRefusal:
         def _full(*_a: object, **_k: object) -> str:
             raise FoldBodyUndoError("the undo area is full")
 
-        monkeypatch.setattr("athenaeum.pending_merges._stash_fold_source", _full)
+        monkeypatch.setattr("athenaeum.merge_resolution._stash_fold_source", _full)
         report = IngestAnswersReport()
         count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 

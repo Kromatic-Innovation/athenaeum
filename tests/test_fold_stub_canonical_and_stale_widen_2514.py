@@ -22,12 +22,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum.answers import parse_pending_questions, raise_pending_question
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
-from athenaeum.pending_merges import (
-    parse_pending_merges,
-    resolve_merge,
-    write_pending_merge,
-)
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
@@ -130,7 +127,7 @@ class TestStubCanonicalBackfill:
         fold-level assertion could not tell the other dimensions apart from
         the widen that already covers the draft."""
         from athenaeum.dimensions import DEFAULT_REGISTRY
-        from athenaeum.pending_merges import _backfill_stub_canonical_coordinates
+        from athenaeum.merge_resolution import _backfill_stub_canonical_coordinates
 
         stub: dict = {}
         filled = _backfill_stub_canonical_coordinates(
@@ -158,7 +155,7 @@ class TestStubCanonicalBackfill:
 
     def test_backfill_helper_refuses_a_non_stub_and_a_non_human_fold(self) -> None:
         from athenaeum.dimensions import DEFAULT_REGISTRY
-        from athenaeum.pending_merges import _backfill_stub_canonical_coordinates
+        from athenaeum.merge_resolution import _backfill_stub_canonical_coordinates
 
         non_stub = {"name": "Canonical"}
         assert (
