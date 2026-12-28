@@ -59,9 +59,10 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.storage import RunLock
-from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
+from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision, records_between
 from athenaeum.verdict_effects import (
     CONTRADICTION_STATUS_FLAGGED,
+    TEXT_HIDDEN,
     _enact_applied_supersession,
     _rewrite_frontmatter,
     passages_of,
@@ -822,7 +823,24 @@ def _apply(
     assert winner is not None
     passages = passages_of(pq.description)
     loser = sides[1 - winner]
-    assert loser.page is not None and sides[winner].page is not None
+    winning = sides[winner].page
+    assert loser.page is not None and winning is not None
+    if TEXT_HIDDEN in pq.description:
+        # Asked again without its passages: they are in the record of the first time.
+        made = records_between(
+            store, loser.page, winning, action=SUPERSESSION_APPLIED, location=location
+        )
+        passages = next(
+            (
+                found
+                for row in reversed(made)
+                if isinstance(found := row.get("located_passages"), list)
+                and passages_located(found, loser.page.body, winning.body)
+            ),
+            [],
+        )
+        if not passages:
+            return "held", "page changed since the question was raised"
     decision = SupersessionDecision(
         action=SUPERSESSION_APPLIED,
         winner_id=sides[winner].page_id,

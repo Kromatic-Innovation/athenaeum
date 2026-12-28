@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import supersession_undo
+from athenaeum import supersession, supersession_undo
 from athenaeum.cli import main
 from athenaeum.comparator import (
     COEXIST_SEPARATOR,
@@ -27,6 +27,7 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.decision_answers import write_decision_answer
+from athenaeum.models import stamp_tombstone
 from athenaeum.storage.runlock import RunLock
 from athenaeum.supersession import read_supersession_records
 from athenaeum.verdict_effects import apply_verdict_effect
@@ -114,13 +115,19 @@ def stale(store: Any) -> bool:
     return entry.stale
 
 
+def asked_anew(store: Any, question: str) -> bool:
+    """Whether the pair is asked about once, in a new question that names the old one."""
+    (asked,) = open_questions(store)
+    return asked.id != question and f"({question})" in asked.description
+
+
 def test_every_page_is_as_it_was_and_the_ruling_does_not_stand(store: Any, tmp_path: Path) -> None:
     a, b, before, question = ruled(store, tmp_path)
     assert meta_of(b)["superseded_by"] == "page-a" and not FLAG & {*meta_of(a), *meta_of(b)}
     assert not stale(store) and open_questions(store) == []
     assert unfold(tmp_path) == 0
     assert texts(a, b) == before
-    assert stale(store) and [q.id for q in open_questions(store)] == [question]
+    assert stale(store) and asked_anew(store, question)
 
 
 # -- What is decided again ------------------------------------------------------------------
@@ -135,7 +142,7 @@ def test_the_old_answer_is_not_applied_again_and_nobody_is_asked_twice(
     assert texts(a, b) == before
     assert compare(store, tmp_path, a, b)["skipped"] != "fresh"
     ingest(tmp_path)
-    assert [q.id for q in open_questions(store)] == [question]
+    assert asked_anew(store, question)
     assert texts(a, b) == before
 
 
@@ -156,36 +163,58 @@ def test_the_open_question_can_be_answered_and_undone_again(store: Any, tmp_path
     assert texts(a, b) == settled and open_questions(store) == [] and not stale(store)
 
 
-def test_a_question_that_is_asked_anew_does_not_take_the_old_answer(
-    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Without its block in the archive the question cannot be opened again. The next pass
-    asks on the same day in the same words, and gets an id of its own."""
-    a, b, _before, question = ruled(store, tmp_path)
+def test_the_question_does_not_need_the_archive(store: Any, tmp_path: Path) -> None:
+    a, b, before, question = ruled(store, tmp_path)
     (store.directory("wiki") / "_pending_questions_archive.md").unlink()
-    code, report = report_of(tmp_path, capsys)
-    assert code == 1 and "not found in the archive" in reasons(report)["question"]
-    # A flag without a question could never be lifted.
-    assert not FLAG & {*meta_of(a), *meta_of(b)}
+    assert unfold(tmp_path) == 0
+    assert texts(a, b) == before and asked_anew(store, question)
+
+
+def test_a_question_that_the_engine_asks_does_not_take_the_old_answer(
+    store: Any, tmp_path: Path
+) -> None:
+    a, b, _before, question = ruled(store, tmp_path)
+    a.write_text(a.read_text("utf-8").replace("on Jan 1", "in January"), "utf-8")
+    assert unfold(tmp_path) == 0
+    assert open_questions(store) == []
+    # The same passages again, on the same day: the engine asks in the same words.
+    a.write_text(a.read_text("utf-8").replace("in January", "on Jan 1"), "utf-8")
     compare(store, tmp_path, a, b)
-    (again,) = open_questions(store)
-    assert again.id != question and question in again.description
+    assert asked_anew(store, question)
     ingest(tmp_path)
     assert "superseded_by" not in meta_of(b)
     rule(store, tmp_path)
     assert meta_of(b)["superseded_by"] == "page-a"
 
 
-def test_an_automatic_supersession_is_not_made_again(store: Any, tmp_path: Path) -> None:
-    def dated(day: int) -> dict[str, Any]:
-        return {
-            **SAME,
-            "asserter": {"type": "person", "iss": "https://accounts.example.com", "sub": "sam"},
-            "claim_kind": "fact",
-            "observed_at": date(2026, 5, day),
-            "recorded_at": datetime(2026, 5, day, tzinfo=timezone.utc),
-        }
+def dated(day: int) -> dict[str, Any]:
+    """What the engine needs to supersede one page by another without asking."""
+    return {
+        **SAME,
+        "asserter": {"type": "person", "iss": "https://accounts.example.com", "sub": "sam"},
+        "claim_kind": "fact",
+        "observed_at": date(2026, 5, day),
+        "recorded_at": datetime(2026, 5, day, tzinfo=timezone.utc),
+    }
 
+
+@pytest.mark.parametrize("side", ["loser", "winner"])
+def test_a_page_that_was_renamed_is_not_superseded_again(
+    store: Any, tmp_path: Path, side: str
+) -> None:
+    a, b = two_pages(store, dated(2), dated(1))
+    on = {"librarian": {"auto_supersession_enabled": True}}
+    compare(store, tmp_path, a, b, on)
+    assert unfold(tmp_path) == 0
+    if side == "loser":
+        b = b.rename(b.with_name("page-new.md"))
+    else:
+        a = a.rename(a.with_name("page-new.md"))
+    compare(store, tmp_path, a, b, on)
+    assert "superseded_by" not in meta_of(b) and len(open_questions(store)) == 1
+
+
+def test_an_automatic_supersession_is_not_made_again(store: Any, tmp_path: Path) -> None:
     a, b = two_pages(store, dated(2), dated(1))
     on = {"librarian": {"auto_supersession_enabled": True}}
     before = texts(a, b)
@@ -226,26 +255,78 @@ def test_a_passage_that_was_redacted_since_does_not_come_back(
     assert "superseded_by" not in meta_of(b)
 
 
-@pytest.mark.parametrize(
-    ("change", "why"),
-    [({"pii": True}, "private data"), ({"name": "Another name"}, "does not hold|do not hold")],
-)
-def test_a_page_that_is_private_or_named_otherwise_now_is_not_asked_about(
-    store: Any,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    change: dict[str, Any],
-    why: str,
+def test_nothing_about_a_page_that_is_private_now_goes_into_the_queue(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     a, b, _before, _question = ruled(store, tmp_path)
-    edit(a, **change)
+    edit(a, pii=True)
     code, report = report_of(tmp_path, capsys)
-    assert code == 0 and any(w in reasons(report)["question"] for w in why.split("|"))
+    assert code == 0 and "private data" in reasons(report)["question"]
     assert open_questions(store) == [] and "superseded_by" not in meta_of(b)
 
 
-def test_a_later_ruling_stands(
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"access": "confidential"},
+        {"access": "something odd"},
+        {"audience": ["sam"]},
+        {"audience": "sam"},
+        {"embedded": False},
+    ],
+)
+def test_a_question_about_a_page_that_few_may_read_shows_no_text(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], change: dict[str, Any]
+) -> None:
+    a, b, _before, question = ruled(store, tmp_path)
+    edit(a, name="Red kite", **change)
+    code, report = report_of(tmp_path, capsys)
+    assert code == 0 and "not everybody" in reasons(report)["page-a"]
+    assert asked_anew(store, question)
+    queue = (store.directory("wiki") / "_pending_questions.md").read_text("utf-8")
+    assert not any(text in queue for text in ("Red kite", "Jan 1", "July 4"))
+    # The next pass does not ask beside it, and it can be answered.
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path)
+    assert meta_of(b)["superseded_by"] == "page-a"
+    assert unfold(tmp_path) == 0 and "superseded_by" not in meta_of(b)
+
+
+def test_nothing_from_the_archived_question_comes_back(store: Any, tmp_path: Path) -> None:
+    """Only what the pages say now is asked: not a refused answer, nor an old name."""
+    a, b = two_pages(store, {**SAME, "name": "Old name"}, SAME)
+    a.write_text(a.read_text("utf-8") + "Red kite lives at 12 Elm Row.\n", "utf-8")
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path, "A supersedes B because red kite lives at 12 Elm Row")
+    a_moment_later()
+    rule(store, tmp_path)
+    assert meta_of(b)["superseded_by"] == "page-a"
+    a.write_text(
+        a.read_text("utf-8").replace("Red kite lives at 12 Elm Row.", "").replace("Old", "New"),
+        "utf-8",
+    )
+    assert unfold(tmp_path) == 0
+    queue = (store.directory("wiki") / "_pending_questions.md").read_text("utf-8")
+    assert "New name" in queue and "Elm Row" not in queue and "Old name" not in queue
+
+
+def test_a_later_answer_under_the_same_question_id_stands(
     store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, question = ruled(store, tmp_path)
+    a.write_text(a.read_text("utf-8") + "More.\n", "utf-8")
+    compare(store, tmp_path, a, b)
+    a_moment_later()
+    assert rule(store, tmp_path, "B supersedes A") == question
+    code, report = report_of(tmp_path, capsys)
+    assert code == 0 and "later ruling" in reasons(report)["question"]
+    assert not stale(store) and open_questions(store) == []
+    assert meta_of(a)["superseded_by"] == "page-b" and "superseded_by" not in meta_of(b)
+
+
+@pytest.mark.parametrize("verdict", ["distinct", "contradiction"])
+def test_a_later_ruling_stands(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], verdict: str
 ) -> None:
     a, b, _before, _question = ruled(store, tmp_path)
     with RunLock(tmp_path) as lock:
@@ -254,8 +335,8 @@ def test_a_later_ruling_stands(
             page_from_path(a),
             page_from_path(b),
             CompareOutcome(
-                verdict="distinct",
-                separator=[COEXIST_SEPARATOR],
+                verdict=verdict,
+                separator=[COEXIST_SEPARATOR] if verdict == "distinct" else [],
                 comparator_version=HUMAN_RULING_VERSION,
             ),
             lock=lock,
@@ -310,13 +391,13 @@ def test_going_on_does_not_undo_the_supersession_that_came_back(
             raise KeyboardInterrupt
 
         with monkeypatch.context() as patch:
-            patch.setattr(supersession_undo, "asked_again", stop)
+            patch.setattr(supersession_undo, "ask_contradiction", stop)
             with pytest.raises(KeyboardInterrupt):
                 unfold(tmp_path)
     assert meta_of(b)["superseded_by"] == "page-a"
     assert unfold(tmp_path) == 0
     assert meta_of(b)["superseded_by"] == "page-a" and not stale(store)
-    assert [q.id for q in open_questions(store)] == [second] != [first]
+    assert asked_anew(store, second) and first != second
     assert unfold(tmp_path) == 0  # and now the earlier one, by its own command
     assert "superseded_by" not in meta_of(b) and stale(store)
 
@@ -376,7 +457,7 @@ def test_a_page_that_is_away_is_named_and_done_later(
     assert read_supersession_records(store) == rows  # it says the same, so nothing is added
     aside.rename(a)
     assert unfold(tmp_path) == 0
-    assert texts(a, b) == before and [q.id for q in open_questions(store)] == [question]
+    assert texts(a, b) == before and asked_anew(store, question)
     assert unfold(tmp_path) == 2
 
 
@@ -398,7 +479,7 @@ def test_a_question_that_was_opened_and_answered_is_not_opened_by_a_second_run(
 
 
 @pytest.mark.parametrize(
-    "step", ["asked_again", "_set_fields", "append_supersession_record", "mark_pairs_stale"]
+    "step", ["ask_contradiction", "_set_fields", "append_supersession_record", "mark_pairs_stale"]
 )
 def test_an_interrupted_run_can_be_run_again(
     store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
@@ -413,7 +494,7 @@ def test_an_interrupted_run_can_be_run_again(
         with pytest.raises(KeyboardInterrupt):
             unfold(tmp_path)
     assert unfold(tmp_path) == 0
-    assert texts(a, b) == before and [q.id for q in open_questions(store)] == [question]
+    assert texts(a, b) == before and asked_anew(store, question)
     assert stale(store)
     assert unfold(tmp_path) == 2
 
@@ -460,7 +541,7 @@ def test_an_answer_from_before_this_was_recorded_is_named(
     as_recorded_before(store)
     code, report = report_of(tmp_path, capsys)
     assert code == 1 and set(reasons(report)) == {"page-a", "page-b"}
-    assert report["question"] == question and [q.id for q in open_questions(store)] == [question]
+    assert report["question"] == question and asked_anew(store, question)
     assert "superseded_by" not in meta_of(b) and stale(store)
     for path in (_a, b):  # set by hand, as the reason says
         edit(path, status="contradiction-flagged", contradictions_detected=True)
@@ -522,3 +603,168 @@ def test_undoing_an_approved_fold_restores_the_pages_and_their_flags(
     gone = a if meta_of(a).get("status") == "folded" else b
     assert unfold(tmp_path, gone.stem) == 0
     assert texts(a, b, other) == before
+
+
+# -- A run of ingest-answers that was stopped, and a damaged ledger ----------------------------
+
+
+def stopped(store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An ingest that was killed after it had retired the page and before the ledger row."""
+    a, b = two_pages(store, SAME, SAME)
+    compare(store, tmp_path, a, b)
+    before = texts(a, b)
+    (question,) = open_questions(store)
+    write_decision_answer(
+        store, decision_id=question.id, decision_type="question", verdict="A supersedes B"
+    )
+
+    def stop(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(supersession, "append_supersession_record", stop)
+        with pytest.raises(KeyboardInterrupt):
+            main(["ingest-answers", "--path", str(tmp_path)])
+    assert meta_of(b)["superseded_by"] == "page-a" and read_supersession_records(store) == []
+    return a, b, before
+
+
+@pytest.mark.parametrize("unfold_first", [False, True])
+def test_an_answer_whose_ingest_was_stopped_can_be_undone(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unfold_first: bool
+) -> None:
+    a, b, before = stopped(store, tmp_path, monkeypatch)
+    if unfold_first:
+        now = texts(a, b)
+        assert unfold(tmp_path) == 1  # the next ingest would retire the page again
+        assert texts(a, b) == now
+    ingest(tmp_path)
+    assert unfold(tmp_path) == 0
+    assert texts(a, b) == before
+    ingest(tmp_path)
+    assert texts(a, b) == before
+
+
+def test_a_damaged_byte_in_the_ledger_does_not_lose_a_question(store: Any, tmp_path: Path) -> None:
+    a, b = two_pages(store, SAME, SAME)
+    ledger = store.directory("wiki") / "_supersessions.jsonl"
+    ledger.write_bytes(b'{"action":"applied","reason":"caf\xe9"}\n')
+    assert compare(store, tmp_path, a, b)["verdict"] == "contradiction"
+    assert len(open_questions(store)) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("lifted", ["x"]),
+        ("lifted", {"page-a": "x"}),
+        ("lifted", {"page-a": [{"field": "status"}]}),
+        ("lifted", {"page-a": [{"field": "name", "value": "x", "after": ""}]}),
+        ("replaced", "x"),
+        ("replaced", {"by": 3}),
+        ("uids", "x"),
+        ("question", ["x"]),
+        ("located_passages", 3),
+    ],
+)
+def test_a_damaged_row_counts_as_not_recorded(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, value: Any
+) -> None:
+    _a, b, _before, _question = ruled(store, tmp_path)
+    ledger = store.directory("wiki") / "_supersessions.jsonl"
+    row = {**json.loads(ledger.read_text("utf-8")), name: value}
+    ledger.write_text(json.dumps(row) + "\n", "utf-8")
+    code, report = report_of(tmp_path, capsys)
+    assert "superseded_by" not in meta_of(b) and meta_of(b)["name"] == "page-b"
+    assert code == (1 if name == "lifted" else 0), report
+
+
+# -- Pages that were renamed, folded or removed -------------------------------------------------
+
+
+@pytest.mark.parametrize("uid", [True, False])
+def test_a_renamed_page_is_found(store: Any, tmp_path: Path, uid: bool) -> None:
+    a, b = two_pages(store, SAME, SAME)
+    if not uid:
+        edit(a, uid=None)
+        edit(b, uid=None)
+    compare(store, tmp_path, a, b)
+    before = texts(a, b)
+    question = rule(store, tmp_path)
+    b = b.rename(b.with_name("page-new.md"))
+    assert unfold(tmp_path, "page-new") == 0
+    assert texts(a, b) == before and asked_anew(store, question) and stale(store)
+    assert "Side B: page-new" in open_questions(store)[0].description
+
+
+def test_a_renamed_page_without_a_uid_can_be_gone_on_with(store: Any, tmp_path: Path) -> None:
+    a, b = two_pages(store, SAME, {**SAME})
+    edit(b, uid=None)
+    compare(store, tmp_path, a, b)
+    before = texts(a, b)
+    rule(store, tmp_path)
+    b = b.rename(b.with_name("page-new.md"))
+    aside = a.rename(a.with_suffix(".aside"))
+    assert unfold(tmp_path, "page-new") == 1
+    aside.rename(a)
+    assert unfold(tmp_path, "page-new") == 0
+    assert texts(a, b) == before
+
+
+def test_a_folded_page_is_named(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, _b, _before, _question = ruled(store, tmp_path)
+    edit(a, **stamp_tombstone(meta_of(a), "page-c"))
+    code, report = report_of(tmp_path, capsys)
+    assert code == 1 and "folded" in reasons(report)["question"]
+    assert open_questions(store) == [] and meta_of(a)["status"] == "folded"
+
+
+@pytest.mark.parametrize("change", [{"pii": True}, {"access": "confidential"}])
+def test_a_passage_of_a_page_that_is_private_now_does_not_come_back(
+    store: Any, tmp_path: Path, change: dict[str, Any]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    c = store.directory("wiki") / "page-c.md"
+    write_page(c, "The launch is on Jan 1.\n", uid="c" * 16, **SAME)
+    compare(store, tmp_path, b, c)
+    rule(store, tmp_path, "B supersedes A")
+    edit(a, **change)
+    assert unfold(tmp_path) == 0
+    assert meta_of(b)["superseded_by"] == "page-a" and "superseded_claim" not in meta_of(b)
+
+
+def test_an_earlier_winner_that_is_gone_is_said(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    c = store.directory("wiki") / "page-c.md"
+    write_page(c, "The launch is on Jan 1.\n", uid="c" * 16, **SAME)
+    compare(store, tmp_path, b, c)
+    rule(store, tmp_path, "B supersedes A")
+    a.unlink()
+    capsys.readouterr()
+    assert unfold(tmp_path) == 0
+    said = capsys.readouterr().out
+    assert "live again" not in said and "superseded by page-a again" in said
+    assert "was not found" in said and meta_of(b)["superseded_by"] == "page-a"
+    unfold(tmp_path)
+    assert "superseded_by" not in meta_of(b)
+
+
+def test_an_edit_that_comes_in_between_is_kept(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _a, b, _before, _question = ruled(store, tmp_path)
+    real, done = supersession_undo.render_frontmatter, []
+
+    def edited_meanwhile(meta: dict[str, Any]) -> str:
+        if not done:
+            done.append(True)
+            edit(b, note="mine")
+        return real(meta)
+
+    monkeypatch.setattr(supersession_undo, "render_frontmatter", edited_meanwhile)
+    assert unfold(tmp_path) == 0
+    assert meta_of(b)["note"] == "mine" and "superseded_by" not in meta_of(b)

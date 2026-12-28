@@ -1332,7 +1332,12 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
 def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
     """The plain-text report of a supersession that was taken back."""
     if taken["ok"]:
-        lines = [f"restored: {name} is live again"]
+        now = taken["superseded_by"]
+        lines = [
+            f"restored: {name} is superseded by {now} again, as before"
+            if now
+            else f"restored: {name} is live again"
+        ]
     else:
         lines = [
             f"partial: {taken['left']} thing(s) of the supersession of {name} are left, named "
@@ -1347,6 +1352,9 @@ def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
             if "question" in item:
                 lines.append(f"question {item['question']}: {question_text}{reason}")
             else:
+                if not item["fields"]:
+                    lines.append(f"{item['page']}{reason}")
+                    continue
                 fields = ", ".join(item["fields"])
                 lines.append(f"{item['page']}: {fields}: {page_text}{reason}")
     if taken["marked_stale"]:
