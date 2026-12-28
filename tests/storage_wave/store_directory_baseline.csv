@@ -208,8 +208,8 @@ merge,compile_as_of,1
 merge,merge_clusters_to_wiki,1
 merge_resolution,_apply_fold_into_existing,1
 merge_resolution,_find_git_repo,1
-merge_resolution,rewrite_inbound_wikilinks,1
 merge_resolution,resolve_merge,1
+merge_resolution,rewrite_inbound_wikilinks,1
 models,EntityIndex.wiki_directory,1
 name_collisions,_fold_target_matches_canonical,1
 name_collisions,resolve_name_collisions,1
