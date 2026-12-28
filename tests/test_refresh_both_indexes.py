@@ -686,11 +686,7 @@ def test_a_refresh_that_finds_the_lock_taken_records_nothing(
     assert "new.md" in _rows(cache)
 
 
-def test_the_next_build_undoes_the_commit_of_a_killed_writer(
-    root: Path, cache: Path, store: StorageFacade
-) -> None:
-    search.build_fts5_index(store, cache)
-    code = """
+_KILLED_COMMIT = """
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)
 conn.execute("PRAGMA cache_size = 1")
@@ -700,8 +696,14 @@ conn.execute("CREATE TABLE big (b)")
 conn.executemany("INSERT INTO big VALUES (?)", ((os.urandom(4000),) for _ in range(200)))
 os.kill(os.getpid(), 9)
 """
+
+
+def test_the_next_build_undoes_the_commit_of_a_killed_writer(
+    root: Path, cache: Path, store: StorageFacade
+) -> None:
+    search.build_fts5_index(store, cache)
     db, journal = cache / "wiki-index.db", cache / "wiki-index.db-journal"
-    subprocess.run([sys.executable, "-c", code, str(db)], timeout=60)
+    subprocess.run([sys.executable, "-c", _KILLED_COMMIT, str(db)], timeout=60)
     torn = db.read_bytes()
     assert search._exact_name_candidates("Rosalind Ettinger", cache) == []
     assert journal.exists() and db.read_bytes() == torn  # a reader repairs nothing
@@ -710,6 +712,108 @@ os.kill(os.getpid(), 9)
     assert search.reindex_would_change(store, cache_dir=cache, config=config, backend=None)
     search.build_fts5_index(store, cache)
     assert not journal.exists() and set(_rows(cache)) == {"target.md", "other.md"}
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_session_end_repairs_the_index_a_killed_build_left(
+    root: Path, cache: Path, store: StorageFacade, changed: bool
+) -> None:
+    """With ``fts5`` there is no other index, and a session end puts full rebuilds off
+    (athenaeum#4447)."""
+    (root / "athenaeum.yaml").write_text("search_backend: fts5\n", encoding="utf-8")
+
+    def recall(query: str) -> str:
+        return recall_search(store, query, search_backend="fts5", cache_dir=cache)
+
+    session_end(store, cache_dir=cache)
+    assert "target.md" in recall("Rosalind Ettinger")
+    db = cache / "wiki-index.db"
+    killed = subprocess.run([sys.executable, "-c", _KILLED_COMMIT, str(db)], timeout=60)
+    assert killed.returncode == -9
+    assert "No wiki pages matched" in recall("Rosalind Ettinger")
+    if changed:
+        _page(root, "new.md", "Ingrid Solano")
+    done = session_end(store, cache_dir=cache)
+    assert done.full_rebuild_deferred is None and done.reindexed == changed
+    assert index_rebuild_marker.read_marker(cache) is None
+    assert "target.md" in recall("Rosalind Ettinger")
+    assert ("new.md" in recall("Ingrid Solano")) == changed
+
+
+def test_a_session_end_leaves_a_running_commit_alone(
+    root: Path, cache: Path, store: StorageFacade
+) -> None:
+    search.build_fts5_index(store, cache)
+    with search._fts5_build_lock(cache, 0):
+        journal = cache / "wiki-index.db-journal"
+        journal.write_bytes(b"in use")
+        search.undo_killed_commit(cache)
+        assert journal.read_bytes() == b"in use"
+
+
+@pytest.mark.parametrize("where", ["wiki", "raw/notes"])
+def test_a_note_refreshed_twice_has_one_row(
+    root: Path, cache: Path, store: StorageFacade, where: str
+) -> None:
+    (root / "athenaeum.yaml").write_text(
+        "search_backend: fts5\nrecall:\n  extra_intake_roots: [raw/notes]\n", encoding="utf-8"
+    )
+    (root / "raw" / "notes").mkdir(parents=True)
+    note = root / where / "note.md"
+    name = "note.md" if where == "wiki" else "notes/note.md"
+
+    def refresh(title: str, extra: str = "") -> dict[str, tuple[str, str]]:
+        note.write_text(f"---\nname: {title}\n{extra}---\n\nx\n", encoding="utf-8")
+        _refresh_extra_root_index(
+            "fts5", store=store, cache_dir=cache, config=load_config(root), written=note
+        )
+        return _rows(cache)  # refuses two rows for one page
+
+    reindex(store, cache_dir=cache)
+    assert refresh("First Title")[name][0] == "First Title"
+    assert refresh("Second Longer Title")[name][0] == "Second Longer Title"
+    reindex(store, cache_dir=cache)
+    assert _rows(cache)[name][0] == "Second Longer Title"
+    assert name not in refresh("Second Longer Title", "pii: true\n")
+    assert set(_hashes(cache, "fts5-manifest.json")) == {"target.md", "other.md"}
+
+
+def test_a_listing_keeps_the_globs_out_of_the_index_and_lists_the_same(
+    root: Path, cache: Path, store: StorageFacade
+) -> None:
+    notes = root / "notes"
+    notes.mkdir()
+    for folder, name in ((root / "wiki", "hidden-one.md"), (notes, "hidden-two.md")):
+        text = f"---\nuid: {name[:-3]}\nname: Leopold {name[7:-3]}\ntype: person\n---\n\nx\n"
+        (folder / name).write_text(text, encoding="utf-8")
+    ended = "valid_until: '2018-12-31'\n"
+    _page(root, "target.md", "Rosalind Ettinger", extra="uid: target\n")
+    _page(root, "other.md", "Quentin Abara", extra="uid: other\n")
+    _page(root, "hidden-ended.md", "Greta Lund", extra=f"uid: hidden-ended\n{ended}")
+    _page(root, "ended.md", "Oskar Lund", extra=f"uid: ended\n{ended}")
+
+    def names(config: dict[str, Any] | None) -> set[str]:
+        found = enumerate_entities(
+            store,
+            cache,
+            entity_type="person",
+            known_classes={"person"},
+            indexed_roots=[notes],
+            config=config,
+            limit=0,
+        )
+        return {hit["name"] for hit in found.hits}
+
+    listed = {"Rosalind Ettinger", "Quentin Abara", "Leopold one", "Leopold two", "Oskar Lund"}
+    assert names(None) == listed | {"Greta Lund"}
+    indexed = {"target.md", "other.md"}
+    # An ended page the globs leave out was not listed before either.
+    assert names({"recall": {"exclude_globs": ["*hidden-*"]}}) == listed
+    assert set(_rows(cache)) == indexed == set(_hashes(cache, "fts5-manifest.json"))
+    assert names({"recall": {"include_globs": ["target.md", "other.md"]}}) == listed - {
+        "Oskar Lund"
+    }
+    assert set(_rows(cache)) == indexed
 
 
 @pytest.mark.parametrize("backend", ["fts5", "vector"])

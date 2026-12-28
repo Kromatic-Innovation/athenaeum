@@ -16204,6 +16204,9 @@ def session_end(
     # explicit full-rebuild escape hatch and is left alone.
     full_rebuild_deferred: str | None = None
     if gate_open and incremental:
+        # First, or an index that only a killed commit made unreadable would count as
+        # one that needs a full rebuild (athenaeum#4447).
+        _search.undo_killed_commit(_resolve_cache_dir(cache_dir))
         full_rebuild_deferred = _defer_full_rebuild_if_required(
             cache_dir, config=config, backend=backend
         )
