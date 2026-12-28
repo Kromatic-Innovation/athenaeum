@@ -12,7 +12,8 @@ import signal
 import subprocess
 import sys
 import textwrap
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -410,13 +411,22 @@ def test_a_facade_sync_lease_is_refused_while_another_process_holds_the_repo_lea
 # -- renewal: the lease is held for as long as its holder lives ---------------------------------
 
 
+def _wait_for(condition: Callable[[], bool], what: str) -> None:
+    """Wait for *condition*; the bound only ends a hang, no assertion depends on it."""
+    deadline = time.monotonic() + 60
+    while not condition():
+        assert time.monotonic() < deadline, f"never happened: {what}"
+        time.sleep(0.02)
+
+
 def test_a_held_lease_is_renewed_past_its_ttl_and_lost_only_after_the_holder_stops(
     tmp_path: Path,
 ) -> None:
-    import time
-
+    """The renewal thread is real and the clock is the test's, so a slow machine cannot
+    let the lease run out between two renewals."""
     store = facade(tmp_path)
-    handle = store.lease("run", ttl=0.6)
+    clock = FakeClock()
+    handle = store.lease("run", ttl=0.6, clock=clock)
 
     def elsewhere() -> lease_mod.LeaseHandle:
         return lease_mod.acquire(
@@ -424,15 +434,22 @@ def test_a_held_lease_is_renewed_past_its_ttl_and_lost_only_after_the_holder_sto
             "run",
             scope="another-process",
             holder="lease:other-host:1:feedface",
+            clock=clock,
             renew=False,
         )
 
-    time.sleep(1.5)  # more than two TTLs
+    for _ in range(4):  # more than two TTLs
+        clock.t += 0.5
+        _wait_for(lambda: handle.lease.expires >= clock.t + 0.6, "the renewal thread's renewal")
     with pytest.raises(LeaseHeldError):
         elsewhere()  # still held: the holder renewed it
-    handle._hold.stop.set()  # the holder dies: nothing renews it any more
-    time.sleep(0.9)
-    assert elsewhere().fence > handle.fence  # lost only now, some TTL after
+    with lease_mod._TABLE_LOCK:  # no renewal is under way
+        handle._hold.stop.set()  # the holder dies: nothing renews it any more
+    clock.t += 0.5
+    with pytest.raises(LeaseHeldError):
+        elsewhere()  # not before the TTL is over
+    clock.t += 0.2
+    assert elsewhere().fence > handle.fence  # lost only now
 
 
 _JOIN_PROBE = textwrap.dedent(
@@ -458,16 +475,18 @@ def _other_process_runlock(root: Path) -> str:
 def test_a_runlock_joined_inside_a_lease_keeps_excluding_other_processes_past_the_ttl(
     tmp_path: Path,
 ) -> None:
-    import time
-
+    """The holder's clock starts far enough back that its first TTL is already over for the
+    other process, so only the renewal can exclude it, however slowly that one starts."""
     store = facade(tmp_path)
     root = tmp_path / "knowledge"
-    handle = store.lease("run", ttl=0.6)
+    clock = FakeClock(time.time() - 7200)
+    handle = store.lease("run", ttl=3600, clock=clock)
     lock = RunLock(root)
     lock.acquire()
     try:
-        assert _other_process_runlock(root) == "LOCKHELD"
-        time.sleep(1.5)
+        assert handle.lease.expires < time.time()
+        clock.t += 3500  # still inside the TTL by the holder's clock
+        handle.renew(ttl_seconds=7200)
         assert _other_process_runlock(root) == "LOCKHELD"
         assert lock.acquired
     finally:
@@ -579,8 +598,6 @@ def test_a_commit_succeeds_while_another_process_holds_the_runlock(tmp_path: Pat
 def test_a_commit_waits_for_another_process_mid_commit_holding_txn_and_then_succeeds(
     tmp_path: Path,
 ) -> None:
-    import time
-
     store = facade(tmp_path)
     root = tmp_path / "knowledge"
     with child_holding(_TXN_CHILD, str(root), str(tmp_path / "cache"), "1.5"):
@@ -597,12 +614,12 @@ def test_the_txn_lease_wait_is_bounded(tmp_path: Path) -> None:
         "txn",
         scope="another-process",
         holder="lease:other-host:1:feedface",
-        ttl=60,
+        ttl=600,
     )
     with pytest.raises(LeaseHeldError):
         store.lease("txn", wait=0.3)
     with pytest.raises(LeaseHeldError):
-        store.lease("run", ttl=0.5).release() or store.lease("txn", wait=0)  # no wait by default
+        store.lease("run").release() or store.lease("txn", wait=0)  # no wait by default
     holder.release()
 
 
@@ -618,25 +635,21 @@ def test_a_rapid_sequence_of_commits_does_not_leave_renewal_threads_behind(
 
 
 def test_a_hold_whose_record_was_taken_over_reports_lost(tmp_path: Path) -> None:
-    import time
-
     store = facade(tmp_path)
     root = tmp_path / "knowledge"
     handle = store.lease("run", ttl=0.3)
     lock = RunLock(root)
     lock.acquire()  # joins the lease
     backend = store._journal_backend()
-    meta = backend.stat(lease_mod.lease_key("run"))
-    assert meta is not None
-    backend.put(
-        lease_mod.lease_key("run"),
-        b._lease_body("lease:other-host:1:feedface", handle.fence + 1, time.time() + 600),
-        expect=meta.version,
-    )
-    deadline = time.monotonic() + 3
-    while not handle.lost and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert handle.lost
+    with lease_mod._TABLE_LOCK:  # the renewal thread cannot write between stat and put
+        meta = backend.stat(lease_mod.lease_key("run"))
+        assert meta is not None
+        backend.put(
+            lease_mod.lease_key("run"),
+            b._lease_body("lease:other-host:1:feedface", handle.fence + 1, time.time() + 600),
+            expect=meta.version,
+        )
+    _wait_for(lambda: handle.lost, "the renewal noticing the takeover")
     assert lock.lost  # the joined RunLock surfaces it
     lock.release()
     handle.release()

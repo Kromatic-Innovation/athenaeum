@@ -1611,6 +1611,21 @@ def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResul
 # ---------------------------------------------------------------------------
 
 
+def check_run_lock(knowledge_dir: Path, config: dict | None) -> CheckResult:
+    """WARN when a live process holds the run lock but its heartbeat is old.
+
+    Such a holder is never broken automatically, so every writing command is refused
+    until a person acts. The age is ``librarian.lock_warn_stale_after``.
+    """
+    from athenaeum.config import resolve_lock_warn_stale_after
+    from athenaeum.storage import stale_holder
+
+    stale = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
+    if stale is None:
+        return CheckResult("run_lock", "ok", "no stuck holder of the run lock")
+    return CheckResult("run_lock", "warn", stale.describe(), fix=stale.fix())
+
+
 def check_schedule_state(
     *,
     home: Path | None = None,
@@ -2991,6 +3006,7 @@ def _checks_without_store(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        check_run_lock(wiki_folder.parent, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
@@ -3244,6 +3260,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         check_batch_request_errors(store, config),
+        check_run_lock(knowledge_dir, config),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
