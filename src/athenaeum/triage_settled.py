@@ -115,18 +115,19 @@ def was_settled(store: StorageFacade, decision_id: str) -> bool:
     return any(str(row.get("id")) == decision_id for row in rows)
 
 
-def _confirmed(folder: Path) -> set[tuple[str, str]]:
-    """``(decision id, researcher version)`` of each sample a person has only confirmed."""
-    samples: dict[str, tuple[str, str]] = {}
+def _confirmed(folder: Path) -> set[tuple[str, ...]]:
+    """``(decision id, researcher version, confidence)`` of each sample that a person has
+    confirmed and nobody has overturned."""
+    samples: dict[str, tuple[str, ...]] = {}
     said: dict[str, bool] = {}
     for row in _rows(folder, CALIBRATION_LEDGER_FILENAME):
         if row.get("tier") != TRIAGE_TIER_NAME:
             continue
         audit_id = str(row.get("id"))
         if row.get("kind") == AUDIT_KIND:
-            samples[audit_id] = (
-                str(row.get("proposal_id")),
-                str(row.get("researcher_version") or ""),
+            samples[audit_id] = tuple(
+                str(row.get(name) or "")
+                for name in ("proposal_id", "researcher_version", "confidence")
             )
         elif row.get("kind") == REVIEW_KIND:
             right = row.get("human_verdict") == TRIAGE_REVIEW_CONFIRM and not row.get("overturned")
@@ -154,7 +155,7 @@ def held_by(paths: Iterable[Path | None]) -> str:
         except (*_UNREADABLE, KeyError, TypeError) as exc:
             return f"a ledger or a page cannot be read ({type(exc).__name__})"
         for answer in settled.values():
-            if (answer.id, answer.researcher_version) in confirmed:
+            if (answer.id, answer.researcher_version, answer.confidence) in confirmed:
                 continue
             if uids & answer.pages.keys():
                 return answer.id

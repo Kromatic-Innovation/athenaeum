@@ -65,6 +65,15 @@ and the next pass reads the item),
 item only) or, in a preview,
 :class:`~athenaeum.triage_recommendations.TriageWouldRead`.
 
+**Settling without a person (athenaeum#4361).** With a kind listed in
+``triage.auto_settle``, a recommendation of the page reader is submitted by
+:class:`_Settling` when every condition of :mod:`athenaeum.triage_gate` holds
+for that item at that moment; otherwise it is stored as usual. The list is empty
+by default. A :class:`TriageResolution` passes the same check, whoever returns
+it, except one that :func:`coordinate_request_researcher` gives for the item as
+well: that one only repeats values the pages already carry, and is asked again
+here, so that no other researcher can pass itself off as it.
+
 **What is never answered.** ``run_triage`` submits no answer for a ``merge``
 item, nor for a ``question`` whose ``conflict_type`` is ``duplicate`` (a fold);
 both may be recommended on. It says nothing about what an answer it does submit
@@ -250,18 +259,22 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from athenaeum import storage
-from athenaeum.calibration import sample_triage_decision
+from athenaeum import triage_gate as gate
+from athenaeum.calibration import record_audit_not_applicable, sample_triage_decision
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
+from athenaeum.coordinate_record import challenged_pairs
 from athenaeum.decision_answers import (
     DISMISS_VERDICT,
     AnswerRecordInvalid,
@@ -274,7 +287,10 @@ from athenaeum.decision_answers import (
     _load_decision_answer,
     _recorded_actor_refusal,
     check_pending_conflicts,
+    is_settled_answer,
+    persons_answer_on_disk,
     preflight_answer_record,
+    settled_refusal,
     surface_channel,
     validate_coordinate_answer,
     write_decision_answer,
@@ -306,11 +322,14 @@ from athenaeum.triage_kinds import (
     KIND_QUESTION_FOLD,
     KIND_QUESTION_SHORT_NAME,
     KIND_QUESTION_WIDEN,
+    REVERSIBLE_ANSWERS,
     answer_class,
     item_kind,
 )
+from athenaeum.triage_measure import live_comparison
 from athenaeum.triage_recommendations import (
     CONFIDENCE_BANDS,
+    CONFIDENCE_HIGH,
     MAX_EVIDENCE,
     MAX_QUOTE_CHARS,
     MAX_RATIONALE_CHARS,
@@ -331,6 +350,9 @@ from athenaeum.triage_recommendations import (
     read_recommendations,
     reason_code,
 )
+from athenaeum.triage_researcher import PageReader, configured_version
+from athenaeum.triage_settings import resolve_triage_auto_settle
+from athenaeum.triage_settled import SETTLED_ADAPTER, Settled, append_settled, was_settled
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex
@@ -345,6 +367,9 @@ _PASS_FATAL = (storage.AccessDenied, RunDeadlineExceeded, LeaseLostError)
 #: or overridable by, anything the research step reads (see module
 #: docstring, "Prompt-injection hardening").
 TRIAGE_DECIDED_BY_PREFIX = "agent:"
+
+#: Who :func:`coordinate_request_researcher` says it is.
+DETERMINISTIC_REF = "coordinate-resupply"
 
 #: ``answerer.id`` on every answer record triage writes (issue
 #: athenaeum#2530), with ``answerer.kind: agent``.
@@ -381,6 +406,17 @@ ACTION_FAILED = "failed"  # the researcher raised, or its result was unusable
 ACTION_SKIPPED = "skipped"  # an answer is waiting, or that could not be told
 ACTION_NOT_REACHED = "not-reached"  # a limit was met first; the next pass reads it
 ACTION_WOULD_READ = "would-read"  # dry run: a model would read it
+ACTION_SETTLED = "settled"  # a recommendation, submitted without a person
+ACTION_SETTLED_DRY_RUN = "settled-dry-run"  # as above, but dry_run=True
+
+# Why a recommendation is not settled, beside the reasons of the gate.
+NOT_SETTLED_TWICE = "settled_before"
+NOT_SETTLED_CHALLENGED = "challenged_before"
+NOT_SETTLED_INVALID = "answer_not_valid"
+NOT_SETTLED_CHANGED = "item_changed"
+NOT_SETTLED_ANSWERED = "answer_waiting"
+NOT_SETTLED_REFUSED = "submission_refused"
+NOT_SETTLED_ERROR = "check_failed"
 
 
 @dataclass(frozen=True)
@@ -511,7 +547,7 @@ def coordinate_request_researcher(
     verdict = json.dumps({"answers": answers}, sort_keys=True)
     return TriageResolution(
         verdict=verdict,
-        ref="coordinate-resupply",
+        ref=DETERMINISTIC_REF,
         rationale=(
             f"Resupplied {len(answers)} coordinate-request member(s) from "
             "both sides' current frontmatter (no LLM judgement; the "
@@ -585,6 +621,7 @@ def submit_answer(
     config: dict[str, Any] | None = None,
     shown_fingerprint: str = "",
     page_names: list[str] | None = None,
+    adapter: str = "athenaeum.triage",
 ) -> TriageSubmission:
     """Validate + write one decision answer — the SAME sequence
     ``athenaeum decisions answer`` runs (:func:`athenaeum._cmd_decisions._cmd_answer`),
@@ -624,7 +661,8 @@ def submit_answer(
     queue item triage read -- so an item that changes before the answer is
     applied refuses it as ``stale`` rather than taking a verdict reached on
     the old item. *page_names* is a shared wiki listing for the coordinate
-    check (athenaeum#4353).
+    check (athenaeum#4353). *adapter* marks an answer settled without a person,
+    which the applier checks again (athenaeum#4361).
     """
     applier_type = answerable_as(decision_type)
     if applier_type is None:
@@ -677,9 +715,7 @@ def submit_answer(
             name=str(answer.get("name", "")),
             shown_fingerprint=shown_fingerprint,
             answerer={"id": TRIAGE_ANSWERER_ID, "kind": "agent"},
-            channel=surface_channel(
-                None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
-            ),
+            channel=surface_channel(None, host="athenaeum", surface="triage", adapter=adapter),
             config=config,
             page_names=page_names,
         )
@@ -747,6 +783,11 @@ class TriageReport:
     cost_usd: float = 0.0
     #: Whether that cost is billed (not on ``claude-cli``); ``None`` with no model.
     cost_billed: bool | None = None
+    #: With ``triage.auto_settle``: whether each answer in it may be settled now, with
+    #: the counts and, in ``why_not``, the reason. Empty when the setting is.
+    settling: list[dict[str, Any]] = field(default_factory=list)
+    #: With ``triage.auto_settle``: how many recommendations were not settled, by reason.
+    not_settled: Counter[str] = field(default_factory=Counter)
 
     @property
     def prepared_by_routing(self) -> dict[str, int]:
@@ -816,6 +857,11 @@ class TriageReport:
         return sum(1 for o in self.outcomes if o.action == ACTION_WOULD_READ)
 
     @property
+    def competence_settled(self) -> int:
+        """Recommendations submitted without a person; never part of ``absorbed``."""
+        return sum(1 for o in self.outcomes if o.action in (ACTION_SETTLED, ACTION_SETTLED_DRY_RUN))
+
+    @property
     def quotes_dropped(self) -> int:
         return sum(o.quotes_dropped for o in self.outcomes)
 
@@ -844,6 +890,7 @@ class TriageReport:
             + self.competence_skipped
             + self.competence_not_reached
             + self.competence_would_read
+            + self.competence_settled
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -865,6 +912,15 @@ class TriageReport:
             "quotes_dropped": self.quotes_dropped,
             "answer_check_failed": self.answer_check_failed,
             "total": len(self.outcomes),
+            **(
+                {
+                    "competence_settled": self.competence_settled,
+                    "settling": self.settling,
+                    "not_settled": dict(sorted(self.not_settled.items())),
+                }
+                if self.settling
+                else {}
+            ),
             "outcomes": [
                 {
                     "decision_id": o.decision_id,
@@ -1018,13 +1074,15 @@ def _answer_is_refused(
     if answer.decision_type == "merge":
         return verdict.lower() not in MERGE_VERDICTS
     if answer.decision_type == "coordinate":
-        code, _, _ = validate_coordinate_answer(
+        code, _, plan = validate_coordinate_answer(
             store,
             decision_id=answer.decision_id,
             verdict=answer.verdict,
             config=config,
             names=views.pages.all_names,
         )
+        if code is None and is_settled_answer(answer):
+            return bool(settled_refusal(store, answer, plan, config))
         return code is not None
     item = live.item(answer.decision_type, answer.decision_id)
     if answer.decision_type != "question" or item is None:
@@ -1184,6 +1242,238 @@ def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) 
     return list(dict.fromkeys(found))
 
 
+class _Settling:
+    """Gives a recommended answer without a person, where that is allowed (athenaeum#4361).
+
+    :meth:`settle` is the only way a recommendation is ever submitted. It asks every
+    question again for every item, and any error is a no.
+    """
+
+    def __init__(
+        self,
+        store: StorageFacade,
+        config: dict[str, Any] | None,
+        researcher: TriageResearcher | None,
+        pages: PageMap,
+        report: TriageReport,
+        *,
+        dry_run: bool,
+    ) -> None:
+        self._store = store
+        self._config = config
+        self._pages = pages
+        self._report = report
+        self._dry_run = dry_run
+        self.kinds = resolve_triage_auto_settle(config)
+        #: The version that was measured, and whether it is the one that is asked now. The
+        #: type is checked, since any object can say that it is of some version.
+        self._version = configured_version(config) if self.kinds else ""
+        self._measured = (
+            type(researcher) is PageReader and researcher.version == self._version
+        )
+
+    def _unsaved(self) -> list[dict[str, Any]]:
+        return live_comparison(self._store, config=self._config)
+
+    def _check(
+        self,
+        item: dict[str, Any],
+        source: dict[str, Any],
+        value: str,
+        confidence: str,
+        judged: dict[str, str],
+        state_digest: str,
+    ) -> tuple[str, str, str]:
+        """``(why not, answer class, the fingerprint to submit with)``."""
+        store, config = self._store, self._config
+        kind = item_kind(source) or ""
+        if kind not in self.kinds:
+            return gate.NOT_LISTED, "", ""
+        if not self._measured or type(value) is not str or type(confidence) is not str:
+            return gate.NOT_THE_READER, "", ""
+        given = answer_class(source, value, config=config) or ""
+        if why := gate.not_eligible(kind, given, confidence, config):
+            return why, given, ""
+        decision_id = str(source.get("id"))
+        if was_settled(store, decision_id):
+            return NOT_SETTLED_TWICE, given, ""
+        code, _message, plan = validate_coordinate_answer(
+            store, decision_id=decision_id, verdict=value, config=config
+        )
+        if code is not None:
+            return NOT_SETTLED_INVALID, given, ""
+        if challenged_pairs(store, [step[0] for step in plan]):
+            return NOT_SETTLED_CHALLENGED, given, ""
+        why = gate.writes_refusal(
+            plan, gate.read_meta, resolve_dimensions(config)
+        ) or gate.pages_as_judged(plan, judged)
+        if why:
+            return why, given, ""
+        why, _figure = gate.standing(
+            store,
+            kind=kind,
+            answer_class=given,
+            confidence=confidence,
+            researcher_version=self._version,
+            config=config,
+            unsaved=self._unsaved,
+        )
+        if why:
+            return why, given, ""
+        # Last: reading the item may have taken the model a while.
+        decision_type = str(source.get("type") or "")
+        live = LiveQueue(store, config)
+        now = live.item(decision_type, decision_id)
+        if now is None or state_digest_for(now) != state_digest:
+            return NOT_SETTLED_CHANGED, given, ""
+        current = live.fingerprints(decision_type, decision_id)
+        shown = str(item.get("fingerprint") or "")
+        fingerprint = shown if shown in current else min(current)
+        if (
+            persons_answer_on_disk(store, decision_id)
+            or _answer_waiting(store, decision_id, decision_type, config)[0]
+        ):
+            return NOT_SETTLED_ANSWERED, given, ""
+        return "", given, fingerprint
+
+    def settle(
+        self,
+        item: dict[str, Any],
+        source: dict[str, Any],
+        *,
+        value: str,
+        confidence: str,
+        basis: list[dict[str, str]],
+        state_digest: str,
+        remember: Callable[[], None] = lambda: None,
+    ) -> tuple[str, TriageOutcome | None]:
+        """Submit *value* for *item* if nothing speaks against it.
+
+        Returns ``("", outcome)`` when it was submitted, or in a dry run would be, and
+        ``(why not, None)`` otherwise. *basis* are the pages it was judged on, and
+        *remember* stores the recommendation in its ledger, which comes first.
+        """
+        try:
+            judged = {b["uid"]: b["hash"] for b in basis if b.get("uid")}
+            why, given, fingerprint = self._check(
+                item, source, value, confidence, judged, state_digest
+            )
+            outcome = None if why else self._submit(
+                item, source, value, confidence, given, judged, fingerprint, remember
+            )
+        except _PASS_FATAL:
+            raise
+        except Exception as exc:  # noqa: BLE001 - what cannot be checked is not settled
+            log.warning(
+                "triage: %s is not settled, a check failed (%s)",
+                source.get("id"),
+                type(exc).__name__,
+            )
+            why, outcome = NOT_SETTLED_ERROR, None
+        if outcome is None:
+            why = why or NOT_SETTLED_REFUSED
+            self._report.not_settled[why] += 1
+        return why, outcome
+
+    def _submit(
+        self,
+        item: dict[str, Any],
+        source: dict[str, Any],
+        value: str,
+        confidence: str,
+        given: str,
+        judged: dict[str, str],
+        fingerprint: str,
+        remember: Callable[[], None],
+    ) -> TriageOutcome | None:
+        """Record the answer, offer it to the sampler, then submit it.
+
+        In this order, so that a run cut short leaves a record without an answer and never
+        an answer without a record.
+        """
+        store, version = self._store, self._version
+        outcome = TriageOutcome(
+            str(source.get("id")),
+            str(source.get("type") or ""),
+            ROUTING_COMPETENCE,
+            ACTION_SETTLED_DRY_RUN if self._dry_run else ACTION_SETTLED,
+            decided_by=f"{TRIAGE_DECIDED_BY_PREFIX}{version}",
+        )
+        if self._dry_run:
+            return outcome
+        kind = item_kind(source) or ""
+        remember()
+        append_settled(
+            store, Settled(outcome.decision_id, kind, given, confidence, version, judged)
+        )
+        sampled = sample_triage_decision(
+            store,
+            proposal_id=outcome.decision_id,
+            verdict=value,
+            reason=f"decided_by: {outcome.decided_by}; settled without a person",
+            item_kind=kind,
+            answer_class=given,
+            confidence=confidence,
+            researcher_version=version,
+            sources=_answered_pages(store, item, self._pages),
+            config=self._config,
+        )
+        submission = submit_answer(
+            store,
+            decision_id=outcome.decision_id,
+            decision_type=outcome.decision_type,
+            answer={"verdict": value},
+            config=self._config,
+            shown_fingerprint=fingerprint,
+            adapter=SETTLED_ADAPTER,
+        )
+        if sampled is not None:
+            outcome.sampled, outcome.audit_id = True, str(sampled["id"])
+        if submission.ok:
+            outcome.answer_path = submission.path
+            return outcome
+        log.warning(
+            "triage: %s was not settled (%s)", outcome.decision_id, submission.error_code
+        )
+        if outcome.audit_id is not None:
+            record_audit_not_applicable(
+                store, audit_id=outcome.audit_id, note="the answer was not submitted"
+            )
+        return None
+
+    def summary(self) -> list[dict[str, Any]]:
+        """Whether each listed answer may be settled now, with the counts. Once per run."""
+        found = []
+        for kind, given in REVERSIBLE_ANSWERS:
+            if kind not in self.kinds:
+                continue
+            try:
+                why, figure = gate.standing(
+                    self._store,
+                    kind=kind,
+                    answer_class=given,
+                    confidence=CONFIDENCE_HIGH,
+                    researcher_version=self._version,
+                    config=self._config,
+                    unsaved=self._unsaved,
+                )
+            except _PASS_FATAL:
+                raise
+            except Exception as exc:  # noqa: BLE001 - said, not hidden
+                log.warning("triage: cannot read the figures (%s)", type(exc).__name__)
+                why, figure = NOT_SETTLED_ERROR, None
+            found.append(
+                {
+                    "kind": kind,
+                    "answer_class": given,
+                    "counted": figure.counted if figure else 0,
+                    "agreed": figure.agreed if figure else 0,
+                    "why_not": why or ("" if self._measured else gate.NOT_THE_READER),
+                }
+            )
+        return found
+
+
 def run_triage(
     store: StorageFacade,
     *,
@@ -1203,7 +1493,10 @@ def run_triage(
     without submitting, sampling, storing or withdrawing anything.
 
     A :class:`TriageResolution` is submitted only for
-    :data:`RESEARCHABLE_DECISION_TYPES`; for any other type it is refused.
+    :data:`RESEARCHABLE_DECISION_TYPES`; for any other type it is refused. One
+    that the built-in deterministic researcher does not give as well has to pass
+    the same check as a recommendation (:class:`_Settling`), whatever object
+    returned it.
     One item's researcher failure never stops the pass.
 
     Routing is read from the item's own already-framed ``routing`` field
@@ -1237,9 +1530,12 @@ def _run_pass(
     """The walk of :func:`run_triage`."""
     pages = PageMap(store)
     views = _AnswerViews(store, config, pages)
+    report = TriageReport()
+    settling = _Settling(store, config, researcher, pages, report, dry_run=dry_run)
     active_researcher: TriageResearcher = researcher or coordinate_request_researcher
     version = bounded(str(getattr(active_researcher, "version", "") or ""), MAX_REF_CHARS)
-    if active_researcher is coordinate_request_researcher:
+    deterministic = active_researcher is coordinate_request_researcher
+    if deterministic:
         active_researcher = partial(coordinate_request_researcher, pages=pages)
     ledger: dict[tuple[str, str, str], dict[str, Any]] | None = None
 
@@ -1263,7 +1559,6 @@ def _run_pass(
     }
     if not dry_run and _withdraw_stale(store, unframed, config, pages, views):
         items = listing()  # fingerprints changed; answer against the new ones
-    report = TriageReport()
 
     for item in items:
         decision_id = str(item.get("id") or "")
@@ -1306,6 +1601,18 @@ def _run_pass(
                     record(ACTION_ESCALATED, declined=True)
                     continue
                 if basis_of(row):
+                    if settling.kinds:
+                        _why, settled = settling.settle(
+                            item,
+                            source,
+                            value=row["value"],
+                            confidence=row["confidence"],
+                            basis=basis_of(row),
+                            state_digest=state_digest,
+                        )
+                        if settled is not None:
+                            report.outcomes.append(settled)
+                            continue
                     if dry_run:
                         record(ACTION_RECOMMENDED_DRY_RUN)
                     elif _set_recommendation(store, source, _shown_part(row)):
@@ -1361,6 +1668,29 @@ def _run_pass(
             continue
 
         if isinstance(resolution, (TriageRecommendation, TriageDecline)):
+            result_row = {
+                "at": now_iso(),
+                "id": decision_id,
+                "type": decision_type,
+                "kind": item_kind(source) or "",
+                "researcher_version": version,
+                "state_digest": state_digest,
+                **stored_fields,
+            }
+            if recommendation is not None and settling.kinds:
+                _why, settled = settling.settle(
+                    item,
+                    source,
+                    value=recommendation["value"],
+                    confidence=recommendation["confidence"],
+                    basis=recommendation["basis"],
+                    state_digest=state_digest,
+                    remember=partial(append_recommendation, store, result_row),
+                )
+                if settled is not None:
+                    settled.quotes_dropped = dropped
+                    report.outcomes.append(settled)
+                    continue
             if dry_run:
                 if recommendation is None:
                     record(ACTION_ESCALATED, declined=True)
@@ -1369,18 +1699,7 @@ def _run_pass(
                 continue
             try:
                 # Ledger first: a refused write then leaves nothing displayed.
-                append_recommendation(
-                    store,
-                    {
-                        "at": now_iso(),
-                        "id": decision_id,
-                        "type": decision_type,
-                        "kind": item_kind(source) or "",
-                        "researcher_version": version,
-                        "state_digest": state_digest,
-                        **stored_fields,
-                    },
-                )
+                append_recommendation(store, result_row)
                 if recommendation is None:
                     _withdraw_shown(store, source)
                     written = True
@@ -1410,6 +1729,26 @@ def _run_pass(
             log.warning("triage: a %s item is never answered by triage", decision_type)
             record(ACTION_REFUSED, error_code="type_not_absorbable")
             continue
+
+        own: TriageResolution | None = resolution
+        if not deterministic:
+            own = coordinate_request_researcher(item, store, config=config, pages=pages)
+        if own is None or own.verdict != resolution.verdict:
+            # Not what the pages already say, so the exemption does not cover it.
+            why, settled = settling.settle(
+                item,
+                source,
+                value=resolution.verdict,
+                confidence=resolution.confidence,
+                basis=[],  # it names no page it was judged on
+                state_digest=state_digest,
+            )
+            if settled is not None:
+                report.outcomes.append(settled)
+            else:
+                record(ACTION_REFUSED, error_code=why)
+            continue
+        resolution = own
 
         decided_by = f"{TRIAGE_DECIDED_BY_PREFIX}{resolution.ref}"
         verdict_to_submit = _verdict_text_for_submission(item, resolution, decided_by)
@@ -1479,10 +1818,13 @@ def _run_pass(
             outcome.audit_id = str(sampled_record["id"])
         report.outcomes.append(outcome)
 
+    if settling.kinds:
+        report.settling = settling.summary()
     return report
 
 
 __all__ = [
+    "DETERMINISTIC_REF",
     "TRIAGE_DECIDED_BY_PREFIX",
     "RESEARCHABLE_DECISION_TYPES",
     "RECOMMENDABLE",
@@ -1497,6 +1839,8 @@ __all__ = [
     "ACTION_SKIPPED",
     "ACTION_NOT_REACHED",
     "ACTION_WOULD_READ",
+    "ACTION_SETTLED",
+    "ACTION_SETTLED_DRY_RUN",
     "TriageDecline",
     "TriageEvidence",
     "TriageRecommendation",

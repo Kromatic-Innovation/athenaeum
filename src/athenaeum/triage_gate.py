@@ -68,6 +68,17 @@ _WORDS = re.compile(r"[^\W_]+")
 Plan = list[tuple[str, Path, Path, str, str, dict[str, dict[str, Any]]]]
 
 
+def not_eligible(
+    kind: str, answer_class: str, confidence: str, config: Mapping[str, Any] | None
+) -> str:
+    """Why this sort of answer is never given without a person, whatever was measured."""
+    if kind not in resolve_triage_auto_settle(config):
+        return NOT_LISTED
+    if (kind, answer_class) not in REVERSIBLE_ANSWERS:
+        return NOT_REVERSIBLE
+    return "" if confidence == CONFIDENCE_HIGH else NOT_HIGH
+
+
 def standing(
     store: StorageFacade,
     *,
@@ -79,16 +90,10 @@ def standing(
     unsaved: Callable[[], Iterable[Mapping[str, Any]]] = tuple,
 ) -> tuple[str, Agreement | None]:
     """``(why not, the figure)``. *unsaved* gives agreement rows not in the ledger yet."""
-    if kind not in resolve_triage_auto_settle(config):
-        return NOT_LISTED, None
-    if (kind, answer_class) not in REVERSIBLE_ANSWERS:
-        return NOT_REVERSIBLE, None
-    if confidence != CONFIDENCE_HIGH:
-        return NOT_HIGH, None
+    if why := not_eligible(kind, answer_class, confidence, config):
+        return why, None
     # First, since it raises when a ledger cannot be read: the count below would read none.
     evidence = read_evidence(store, unsaved=unsaved())
-    if triage_confirmed_wrong_threshold_breached(store):
-        return WRONG_REVIEW, None
     found = agreement(
         evidence,
         researcher_version=researcher_version,
@@ -97,6 +102,8 @@ def standing(
         confidence=confidence,
         config=config,
     )
+    if triage_confirmed_wrong_threshold_breached(store):
+        return WRONG_REVIEW, found
     return ("" if found.met else BAR_NOT_MET), found
 
 
@@ -200,6 +207,7 @@ __all__ = [
     "SAME_VALUE",
     "WRONG_REVIEW",
     "has_begun",
+    "not_eligible",
     "pages_as_judged",
     "read_meta",
     "standing",
