@@ -12,6 +12,7 @@ import pytest
 
 from athenaeum import ordinary_night_table as ont
 from athenaeum.run_summary_log import parse_run_summary_text
+from tests.test_import_graph_acyclic import build_import_graph
 
 
 def _hex8(i: int) -> str:
@@ -354,3 +355,10 @@ class TestOperatorSuppliedOverrides:
         result = ont.build_ordinary_night_table(store, files_per_day=6.5)
         text = ont.render_snapshot_entry(result)
         assert "files_per_day: 6.500 [operator-supplied]" in text
+
+
+def test_the_table_reads_its_budgets_without_the_run_loop() -> None:
+    """athenaeum#3350: the getters are settings, so the table never imports ``librarian``."""
+    imports = build_import_graph()["ordinary_night_table"]
+    assert "run_settings" in imports
+    assert "librarian" not in imports

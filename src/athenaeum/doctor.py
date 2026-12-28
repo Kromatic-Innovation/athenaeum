@@ -1600,7 +1600,8 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
     from athenaeum.intake import discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
-    from athenaeum.librarian import _WRITE_CHECK_BYTES, librarian_stuck_file_threshold
+    from athenaeum.librarian import _WRITE_CHECK_BYTES
+    from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
 
     parts, fixes = [], []

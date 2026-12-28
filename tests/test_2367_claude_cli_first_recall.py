@@ -346,7 +346,8 @@ class TestSessionEndCapsUnderClaudeCli:
     def test_twenty_file_cap_trips_and_reports_what_was_left(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.librarian import SESSION_END_MAX_FILES, session_end
+        from athenaeum.librarian import session_end
+        from athenaeum.run_settings import SESSION_END_MAX_FILES
 
         _pin_claude_cli_no_key(monkeypatch)
         root = _seed_knowledge_root(tmp_path)
@@ -384,7 +385,8 @@ class TestSessionEndCapsUnderClaudeCli:
         """Mirrors ``test_budget_deferred.py``'s own cap-trip proof, pinned
         to the SessionEnd-specific 100-call cap instead of the nightly
         default (800), under claude-cli instead of api."""
-        from athenaeum.librarian import SESSION_END_MAX_API_CALLS, run
+        from athenaeum.librarian import run
+        from athenaeum.run_settings import SESSION_END_MAX_API_CALLS
 
         _pin_claude_cli_no_key(monkeypatch)
         root = tmp_path / "knowledge"

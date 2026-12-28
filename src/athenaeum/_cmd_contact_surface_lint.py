@@ -17,7 +17,7 @@ Three base reports, always produced (``pageless_records`` / ``shared_values``
   module's docstring for exactly what each writes.
 - ``--attribution --escalate``: additionally runs athenaeum#2212's shadow
   escalation sweep over the suspects already parked on the surface, capped
-  by :func:`athenaeum.librarian.librarian_max_api_calls` (override with
+  by :func:`athenaeum.run_settings.librarian_max_api_calls` (override with
   ``--max-escalations``).
 
 **Deliberately does NOT take the run lock (no `_acquire_or_exit` call).**
@@ -70,10 +70,10 @@ from athenaeum.contact_surface_lint import (
     ContactSurfaceLintResult,
     run_contact_surface_lint,
 )
-from athenaeum.librarian import librarian_max_api_calls
 from athenaeum.models import TokenUsage
 from athenaeum.provider import build_llm_client
 from athenaeum.provider_gate import store_allowed_providers
+from athenaeum.run_settings import librarian_max_api_calls
 from athenaeum.storage import facade_for, load_config, local
 
 #: Exit code when a finding is reported (the issue's own AC5: "1 means

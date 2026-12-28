@@ -233,6 +233,7 @@ wb09-retire-erasure,retire_tombstone
 wb07-decisions-verdicts,retraction_cascade
 wb18-relevance-rules,rule_proposals
 wb18-relevance-rules,rules
+wl1-wl3-librarian,run_bookkeeping
 wa1-config,run_settings
 wb23-spend-batch,run_summary_log
 wb25-ops-host,schedule

@@ -14,8 +14,12 @@ lease (``librarian.batch_lease_seconds``) and the run budgets and batch mode
 (``librarian.max_api_calls``, ``librarian.max_files``,
 ``librarian.batch_mode``), moved out of :mod:`athenaeum.config`
 (athenaeum#3337). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
+errors. :mod:`athenaeum.config` imports those names back, so
 ``from athenaeum.config import resolve_lock_timeout`` keeps working.
+
+The ``librarian_*`` and ``session_end_*`` getters, their defaults and the batchable
+knobs came from :mod:`athenaeum.librarian` (athenaeum#3350); import them from here,
+``config`` does not offer them.
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -856,3 +860,647 @@ def resolve_batch_mode(config: dict[str, object] | None = None) -> bool:
             if isinstance(raw, bool):
                 return raw
     return False
+
+
+# Run-level API call budget.
+# Raised 200 -> 800 (issue athenaeum#220): the 2026-06-11 nightly observed 404 calls
+# hit the 200 cap with intake remaining — now that the athenaeum#187 confirmation
+# pass runs at full coverage, a busy night legitimately needs more than 200
+# calls, and the budget-tripped run stopped early while reporting success.
+# The cap is a ceiling, not a target: quiet runs never approach it and pay
+# nothing extra. Operators can override via `librarian.max_api_calls`
+# (yaml), `ATHENAEUM_MAX_API_CALLS` (env), or `--max-api-calls` (CLI flag,
+# wins over both).
+# The budget is run-level: one TokenUsage is created at run start and
+# threaded through the cluster/merge/reresolve phases, so their API spend
+# counts against the cap. The entity-tier loop is the enforcement point —
+# it is the last phase, so it defers remaining intake when the budget is
+# spent. The merge-phase resolver additionally has its own per-run cap
+# (`contradiction.resolve_max_per_run`). The default is
+# `athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`, read through
+# `athenaeum.config.resolve_max_api_calls`.
+
+# Per-run intake batch size (issue athenaeum#232). Precedence: `--max-files` (CLI
+# flag, wins) > `ATHENAEUM_MAX_FILES` (env) > `librarian.max_files` (yaml)
+# > this default. Resolved by `librarian_max_files()` below.
+DEFAULT_MAX_FILES = DEFAULT_LIBRARIAN_MAX_FILES
+
+# Run-level wall-clock deadline in seconds (issue athenaeum#396). Budget caps
+# (`--max-files` / `--max-api-calls`) bound how MUCH a run does, but nothing
+# bounded how LONG it ran: a post-checkpoint phase that stopped making
+# progress (the athenaeum#396 incident: a hung `claude -p` merge subprocess) ran ~15h
+# holding the run-lock until externally killed. The nightly run's ~1h cap
+# came from an external `timeout` wrapper, not athenaeum itself, so any
+# un-wrapped run (a manual backlog drain) was unbounded. This default gives
+# every run an INTERNAL deadline of roughly the nightly external cap so a
+# manual/un-wrapped run is bounded by default. Precedence: `--max-runtime`
+# (CLI flag, wins) > `ATHENAEUM_MAX_RUNTIME` (env) > `librarian.max_runtime`
+# (yaml) > this default. Resolved by `librarian_max_runtime()` below. A
+# resolved value <= 0 disables the deadline (explicit opt-out escape hatch).
+DEFAULT_MAX_RUNTIME = 3600  # 1 hour
+
+# SessionEnd path outer kill timeout + inner-runtime derivation (issue
+# athenaeum#896). A SessionEnd wrapper that invokes ``athenaeum session-end``
+# (the deployment's own hook script, not shipped here) may kill the process
+# externally after ``KNOWLEDGE_REBUILD_TIMEOUT`` seconds
+# (``timeout --signal=TERM``). Before this issue, ``cmd_session_end`` passed
+# no ``max_runtime``, so the INNER deadline resolved to ``DEFAULT_MAX_RUNTIME``
+# (3600s) — four times the wrapper's 900s outer default — so the
+# graceful-stop path (partial-progress commit, issue athenaeum#337/athenaeum#396) could
+# never win the race: every budget-tripped SessionEnd run was externally
+# SIGTERM'd instead of exiting cleanly through ``_stop_on_deadline``.
+#
+# ``KNOWLEDGE_REBUILD_TIMEOUT`` is read by BOTH sides — such a wrapper
+# script and :func:`session_end_outer_timeout` below — so the env var IS the
+# single definition: set it once and both the external kill and this
+# derivation move together. Documented in ``docs/reference/environment.md``.
+DEFAULT_SESSION_END_OUTER_TIMEOUT = 900  # matches the wrapper's REBUILD_TIMEOUT default
+
+# Slack subtracted from the outer timeout to get the inner deadline: time
+# reserved for the graceful-stop commit itself (``git_snapshot``, deferred
+# manifest write) plus the CLI's own startup/lock-acquire overhead to
+# complete AFTER the inner deadline trips but BEFORE the outer kill would
+# land. 120s comfortably covers both on the small, session-scoped diffs this
+# path handles. Precedence: ``ATHENAEUM_SESSION_END_RUNTIME_MARGIN`` (env) >
+# ``librarian.session_end_runtime_margin`` (yaml) > this default. Resolved
+# by :func:`session_end_runtime_margin` below.
+DEFAULT_SESSION_END_RUNTIME_MARGIN = 120
+
+# Per-run caps ``cmd_session_end`` passes explicitly (issue athenaeum#896) instead of
+# falling through to the nightly-run defaults (``DEFAULT_MAX_FILES`` = 50,
+# ``DEFAULT_LIBRARIAN_MAX_API_CALLS`` = 800). SessionEnd is INCREMENTAL and
+# SESSION-scoped (``session=`` narrows ``ingest``'s new/changed detection to
+# one ``originSessionId``) — a single session's raw intake is a handful of
+# files, not a whole night's backlog, so the nightly-sized windows are far
+# more headroom than this path ever needs and would let a runaway run spend
+# most of the (now much shorter, athenaeum#896) inner deadline before either cap
+# bites. Kept conservative: generous enough for a genuinely busy session,
+# small enough that the caps — not just the deadline — bound a runaway run.
+SESSION_END_MAX_FILES = 20
+SESSION_END_MAX_API_CALLS = 100
+
+# Fraction of ``max_runtime`` the ENTITY phase may spend claiming new files
+# (issue athenaeum#440). ``run_deadline`` is a single run-level budget shared by every
+# phase, and the entity loop only stops when that WHOLE budget is gone — so a
+# slow entity phase starves everything downstream of it. Measured on the live
+# corpus: entity consumed 3690s of a 3944s window (93.6%), and the C4
+# contradiction detector — which runs after it — got 0 seconds on every one of
+# 10+ consecutive nights. Reserving a tail makes the downstream phases'
+# budget structural instead of "whatever entity happens to leave": the entity
+# loop stops CLAIMING new files once ``share * max_runtime`` is spent, defers
+# the rest (resumable, exactly like the athenaeum#220 budget trip), and lets the run
+# fall through to the auto-memory / C2-C4 block.
+#
+# NOTE the granularity: the check sits at the per-file boundary, so a file
+# already started may overrun the share by its own duration. This bounds when
+# the phase stops TAKING work, not when it stops working.
+#
+# Precedence: ``ATHENAEUM_ENTITY_RUNTIME_SHARE`` (env) >
+# ``librarian.entity_runtime_share`` (yaml) > this default. A resolved value
+# outside ``0 < share < 1`` disables the reserve entirely (entity may use the
+# whole window) — the explicit opt-out that restores pre-athenaeum#440 behaviour.
+DEFAULT_ENTITY_RUNTIME_SHARE = 0.6
+
+# Fraction of ``max_runtime`` the wiki-dedup pass may spend, measured from the
+# START of that phase (its own budget, not the run's). The pass is diagnostic
+# and its pair backlog can be far larger than one night, so without its own
+# limit it consumed the whole run deadline and starved the entity and
+# auto-memory phases. 0.25 keeps it well inside the entity phase's own share
+# (``DEFAULT_ENTITY_RUNTIME_SHARE``, 0.6 of ``max_runtime`` from run start), so
+# those phases still start. Precedence: ``ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE``
+# (env) > ``librarian.wiki_dedup_runtime_share`` (yaml) > this default. A
+# numeric value outside ``0 < share < 1`` means no phase limit (dedup is
+# bounded only by the run deadline, the behaviour before athenaeum#4135).
+DEFAULT_WIKI_DEDUP_RUNTIME_SHARE = 0.25
+
+# Consecutive-failure count at which a raw file is treated as stuck (skipped +
+# surfaced) rather than retried again. Resolved via
+# :func:`librarian_stuck_file_threshold` (env > yaml > this default).
+DEFAULT_STUCK_FILE_THRESHOLD = 3
+
+# Issue athenaeum#1185: base backoff window (seconds) BETWEEN a raw file's
+# consecutive failures, BEFORE it crosses DEFAULT_STUCK_FILE_THRESHOLD and
+# becomes permanently stuck. Resolved via
+# :func:`librarian_stuck_file_backoff_base_seconds` (env > yaml > this
+# default). The window for a file's Nth consecutive failure is
+# ``base_seconds * 2 ** (N - 1)`` (exponential, doubling each failure) --
+# see ``run_bookkeeping._stuck_backoff_seconds``. 3600 (1 hour) is deliberately LONGER than
+# the ~30-minute run cadence, so a file's 2nd attempt is not simply "the
+# very next scheduled run" (which would be no backoff at all in practice) --
+# it genuinely skips at least one run, spacing the (still-bounded, still
+# exactly DEFAULT_STUCK_FILE_THRESHOLD-many) attempts before quarantine
+# across a wider window instead of three consecutive cadence ticks.
+DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS = 3600
+
+# Consecutive-bound-violation count at which a raw file is quarantined.
+# Resolved via :func:`librarian_quarantine_threshold` (env > yaml > this
+# default). Deliberately lower than DEFAULT_STUCK_FILE_THRESHOLD (issue
+# athenaeum#898 AC 3 calls for a default of 2): a bound violation is a resource
+# fact the run already measured directly, not an inferred-from-an-exception
+# failure, so it warrants a shorter leash before the file is pulled from the
+# discovery set entirely.
+DEFAULT_QUARANTINE_THRESHOLD = 2
+
+# Issue athenaeum#1177 (AC2): consecutive-zero-yield count at which the ALERT
+# (distinct from the per-trip WARNING logged under librarian.ZERO_YIELD_PREFIX,
+# which fires every zero-yield run regardless of streak length) escalates.
+# Resolved via :func:`librarian_zero_yield_alert_threshold` (env > yaml >
+# this default), mirroring DEFAULT_STUCK_FILE_THRESHOLD /
+# DEFAULT_QUARANTINE_THRESHOLD's precedence exactly. At the observed ~40
+# librarian runs/day, a default of 3 alerts within roughly two hours of
+# zero-yield runs starting — the four-day silent incident this issue exists
+# to prevent a recurrence of is ~160 runs; 3 is nowhere near that.
+DEFAULT_ZERO_YIELD_ALERT_THRESHOLD = 3
+
+# Consecutive-same-reason push failures at which the ALERT fires. 3 mirrors
+# DEFAULT_STUCK_FILE_THRESHOLD / DEFAULT_ZERO_YIELD_ALERT_THRESHOLD's own
+# default exactly: `push_after_run` is opt-in and typically runs once per
+# nightly librarian invocation, so 3 consecutive same-reason failures means
+# an operator is alerted within ~3 nightly cycles of a persistent problem
+# (a real misconfiguration or a hard limit like GH001) rather than after the
+# four-day / ~120-run silence the motivating incident actually ran to.
+# Resolved via :func:`librarian_push_failure_alert_threshold` (env override
+# only -- see that function's docstring for why `config` is not threaded
+# through `librarian.git_push`).
+DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD = 3
+
+
+def librarian_max_api_calls(config: dict[str, object] | None = None) -> int:
+    """Resolve the run-level API call cap from env > config > default.
+
+    Issue athenaeum#220. Environment override wins over the YAML setting so an
+    operator can bump the cap on a single run without editing config.
+    Negative or non-numeric values fall back to
+    :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. Mirrors
+    :func:`athenaeum.resolutions.resolve_max_per_run`.
+    """
+    return resolve_max_api_calls(config)
+
+
+def librarian_max_files(config: dict[str, object] | None = None) -> int:
+    """Resolve the per-run intake batch size from env > config > default.
+
+    Issue athenaeum#232. Mirrors :func:`librarian_max_api_calls` (athenaeum#220): the
+    environment override wins over the YAML setting so a cron deployment
+    can tune the window on a single run without editing config or the
+    crontab command line. Negative or non-numeric values fall back to
+    :data:`DEFAULT_MAX_FILES`.
+    """
+    return resolve_max_files(config)
+
+
+def librarian_max_runtime(config: dict[str, object] | None = None) -> int:
+    """Resolve the run-level wall-clock deadline (seconds) from env > config > default.
+
+    Issue athenaeum#396. Mirrors :func:`librarian_max_files` (athenaeum#232): the
+    ``ATHENAEUM_MAX_RUNTIME`` env override wins over the YAML
+    ``librarian.max_runtime`` key so a cron deployment can tune the deadline
+    on a single run without editing config. The ``--max-runtime`` CLI flag
+    (resolved by the caller) wins over both. Non-numeric values fall back to
+    :data:`DEFAULT_MAX_RUNTIME`. Unlike the budget resolvers a non-positive
+    value is a VALID explicit choice — it disables the deadline entirely
+    (the escape hatch for an operator who wants an unbounded run) — so it is
+    returned verbatim rather than clamped to the default.
+    """
+    env = os.environ.get("ATHENAEUM_MAX_RUNTIME")
+    if env is not None:
+        try:
+            return int(env)
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("max_runtime")
+            # bool is an int subclass — `max_runtime: yes` in yaml must not
+            # silently become a 1-second deadline.
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return raw
+    return DEFAULT_MAX_RUNTIME
+
+
+def session_end_outer_timeout(config: dict[str, object] | None = None) -> int:
+    """Resolve the SessionEnd wrapper's OUTER kill timeout (issue athenaeum#896).
+
+    Reads ``KNOWLEDGE_REBUILD_TIMEOUT`` — the SAME env var, with the SAME
+    900s default, that a deployment's SessionEnd wrapper script (not shipped
+    in this repository) reads for its own
+    ``timeout --signal=TERM "$REBUILD_TIMEOUT"`` wrap. That shared env var —
+    not a constant duplicated in two places — is the "single definition both
+    the wrapper and the derivation read": set it once and both the external
+    kill and :func:`session_end_max_runtime` below move together.
+
+    ``config`` is accepted for signature parity with the other
+    ``librarian_*``/``session_end_*`` resolvers but is currently unused — the
+    outer timeout has no YAML key, only the env var the wrapper also reads.
+    A non-numeric env value falls back to
+    :data:`DEFAULT_SESSION_END_OUTER_TIMEOUT`.
+    """
+    del config  # unused — see docstring
+    env = os.environ.get("KNOWLEDGE_REBUILD_TIMEOUT")
+    if env is not None:
+        try:
+            return int(env)
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_SESSION_END_OUTER_TIMEOUT
+
+
+def session_end_runtime_margin(config: dict[str, object] | None = None) -> int:
+    """Resolve the margin subtracted from the outer timeout (issue athenaeum#896).
+
+    Precedence mirrors the other resolvers:
+    ``ATHENAEUM_SESSION_END_RUNTIME_MARGIN`` (env) >
+    ``librarian.session_end_runtime_margin`` (yaml) >
+    :data:`DEFAULT_SESSION_END_RUNTIME_MARGIN`. A negative or non-numeric
+    value is rejected (falls through to the next source) — unlike
+    ``max_runtime`` itself, a negative margin has no valid meaning here.
+    """
+    env = os.environ.get("ATHENAEUM_SESSION_END_RUNTIME_MARGIN")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("session_end_runtime_margin")
+            # bool is an int subclass — `session_end_runtime_margin: yes` in
+            # yaml must not silently become a 1-second margin.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                return raw
+    return DEFAULT_SESSION_END_RUNTIME_MARGIN
+
+
+def session_end_max_runtime(config: dict[str, object] | None = None) -> int:
+    """Derive SessionEnd's INNER ``max_runtime`` from the OUTER kill timeout.
+
+    Issue athenaeum#896: before this, ``cmd_session_end`` passed no ``max_runtime``,
+    so the inner deadline fell through to :data:`DEFAULT_MAX_RUNTIME` (3600s)
+    — four times the wrapper's 900s outer default — so the graceful-stop
+    path could never win the race against the wrapper's external
+    ``timeout``. This mirrors the nightly path's existing
+    outer-minus-margin shape applied to the SessionEnd
+    wrapper's own outer value.
+
+    ``inner = outer - margin``, clamped so the result is ALWAYS strictly
+    positive and ALWAYS strictly less than ``outer`` for every ``outer >=
+    2``: a flat subtraction alone could drive the candidate to zero or
+    negative when the configured outer is small (or the margin is
+    oversized), so the floor falls back to half of ``outer`` (rounded down,
+    minimum 1s) rather than going non-positive, and a final clamp caps the
+    result at ``outer - 1``.
+
+    A resolved ``outer < 2`` — including ``<= 0``, meaning the wrapper's own
+    ``timeout`` is DISABLED (coreutils ``timeout 0`` never kills) — has no
+    external race to protect against and no meaningful margin to derive
+    from (no strictly-positive integer is both ``> 0`` and ``< 1``): this
+    falls back to :data:`DEFAULT_MAX_RUNTIME` rather than deriving a
+    near-zero deadline from a pathological configuration. Callers that need
+    the invariant to hold should not configure an outer timeout below 2s —
+    a realistic wrapper deadline is always far larger.
+
+    Out of scope (issue athenaeum#896): the nightly path computes its own inner
+    runtime from ITS OWN outer scheduler value and margin — untouched here.
+    """
+    outer = session_end_outer_timeout(config)
+    if outer < 2:
+        return DEFAULT_MAX_RUNTIME
+    margin = session_end_runtime_margin(config)
+    candidate = outer - margin
+    floor = max(1, outer // 2)
+    inner = candidate if candidate >= floor else floor
+    return min(inner, outer - 1)
+
+
+def librarian_entity_runtime_share(config: dict[str, object] | None = None) -> float:
+    """Resolve the entity phase's share of ``max_runtime`` from env > config > default.
+
+    Issue athenaeum#440. Mirrors :func:`librarian_max_runtime` (athenaeum#396) in precedence, but
+    the value is a FRACTION of the run deadline rather than a duration, so the
+    reserve scales automatically when an operator retunes ``max_runtime``.
+
+    Only ``0 < share < 1`` reserves anything. Any other resolved value —
+    including a non-numeric string, a bool (``entity_runtime_share: yes``
+    parses as ``True``, an int subclass, and must not become a 100% share), or
+    an out-of-range number — disables the reserve and is returned as ``0.0``,
+    restoring the pre-athenaeum#440 behaviour where the entity phase may consume the
+    entire window. That is a valid explicit choice, not an error.
+
+    In batch mode the share stops the applying of batch results between files;
+    it does not bound how many files a batch claims, which are all submitted
+    together (athenaeum#4159).
+    """
+
+    def _coerce(value: object) -> float | None:
+        # bool is an int subclass — reject it before the numeric check.
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            share = float(value)
+        except (TypeError, ValueError):
+            return None
+        return share if 0.0 < share < 1.0 else 0.0
+
+    env = os.environ.get("ATHENAEUM_ENTITY_RUNTIME_SHARE")
+    if env is not None:
+        resolved = _coerce(env)
+        if resolved is not None:
+            return resolved
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict) and "entity_runtime_share" in cfg:
+            resolved = _coerce(cfg.get("entity_runtime_share"))
+            if resolved is not None:
+                return resolved
+    return DEFAULT_ENTITY_RUNTIME_SHARE
+
+
+def librarian_batch_mode(config: dict[str, object] | None = None) -> bool:
+    """Resolve the Batch API opt-in from env > config > default off.
+
+    Issue athenaeum#236. Mirrors :func:`librarian_max_files` (athenaeum#232): the
+    ``ATHENAEUM_BATCH_MODE`` env var wins over the yaml
+    ``librarian.batch_mode`` key so a cron deployment can flip the mode on
+    a single run; the CLI ``--batch-mode`` flag (resolved by the caller)
+    wins over both. Unrecognized env values log a warning and fall through to the yaml key;
+    non-bool yaml values fall through to the default (off).
+    """
+    return resolve_batch_mode(config)
+
+
+#: The knobs the Batch API transport actually batches (issue athenaeum#1175).
+#: Determined by reading ``batch.py``, not guessed: ``process_batch_run`` calls
+#: ``execute_batch(..., knob=...)`` exactly twice — ``classify`` for the tier-2
+#: batch and ``write`` for the tier-3 batch. Mirrors
+#: :data:`athenaeum.batch_state.KNOBS`, which names the same two for the same
+#: reason. Making a THIRD knob batchable is deliberately out of scope here;
+#: the point of this tuple is that a config naming any other knob is a
+#: mistake the operator gets told about rather than a silent no-op.
+BATCHABLE_KNOBS = ("classify", "write")
+
+
+def _librarian_batch_section(config: dict[str, object] | None) -> dict[str, object]:
+    """The raw ``librarian.batch`` mapping, or ``{}``.
+
+    Under the EXISTING ``librarian:`` parent — deliberately not a new
+    ``llm.batch``. Batch is a property of how the librarian run is executed,
+    not of the LLM routing layer, and putting it under ``llm.`` would separate
+    it from ``librarian.batch_mode``, which it must fall back to.
+    """
+    if not isinstance(config, dict):
+        return {}
+    cfg = config.get("librarian")
+    if not isinstance(cfg, dict):
+        return {}
+    section = cfg.get("batch")
+    return section if isinstance(section, dict) else {}
+
+
+def librarian_batch_knob(
+    config: dict[str, object] | None, knob: str, *, default: bool
+) -> bool:
+    """Whether *knob* is batched this run (issue athenaeum#1175).
+
+    Batch mode used to be GLOBAL — one flag for the whole run — but only two
+    knobs are ever batched, and they shared it. The consequence: an operator
+    could not batch the expensive ``write`` knob while keeping ``classify``
+    synchronous. ``write`` is the overwhelming majority of spend and exactly
+    where a 50% Batch API discount pays; ``classify`` is cheap and is the knob
+    whose latency an operator most wants to keep interactive. It was both or
+    neither.
+
+    Resolution: an explicit ``librarian.batch.<knob>`` boolean wins; absent
+    one, *default* — the run-level batch-mode value the caller already
+    resolved from ``--batch-mode`` / ``ATHENAEUM_BATCH_MODE`` /
+    ``librarian.batch_mode``. So a config that sets only ``batch_mode``
+    behaves exactly as it did before this key existed.
+    """
+    raw = _librarian_batch_section(config).get(knob)
+    return raw if isinstance(raw, bool) else default
+
+
+def unbatchable_knobs_enabled(config: dict[str, object] | None) -> list[str]:
+    """Knobs set ``librarian.batch.<knob>: true`` that CANNOT be batched.
+
+    Returned so the caller can refuse the run loudly. Enabling batching for a
+    knob no transport batches is a config ERROR, not a silent no-op: the
+    operator has stated an intent the system will not honour, and finding that
+    out from a spend report weeks later is the expensive way to learn it.
+
+    A knob set to ``false`` is not reported. It states an accurate fact —
+    that knob is not batched — and refusing it would break a config that
+    merely spells out the status quo.
+    """
+    return sorted(
+        knob
+        for knob, value in _librarian_batch_section(config).items()
+        if isinstance(knob, str) and knob not in BATCHABLE_KNOBS and value is True
+    )
+
+
+def librarian_stuck_file_threshold(config: dict[str, object] | None = None) -> int:
+    """Resolve the consecutive-failure threshold before a raw file is stuck (athenaeum#663).
+
+    Mirrors :func:`librarian_max_files` (athenaeum#232): the
+    ``ATHENAEUM_STUCK_FILE_THRESHOLD`` env override wins over the yaml
+    ``librarian.stuck_file_threshold`` key so a cron deployment can tune it on
+    a single run. A file that has failed this many CONSECUTIVE runs on the same
+    content is treated as stuck — skipped (so it stops burning the entity-phase
+    budget every night) and surfaced as run state — rather than retried again.
+    Must be ``>= 1`` (a threshold below 1 would quarantine a file on its very
+    first transient failure, defeating the "N nights running" contract);
+    non-numeric, non-positive, or bool values fall back to
+    :data:`DEFAULT_STUCK_FILE_THRESHOLD`.
+    """
+    env = os.environ.get("ATHENAEUM_STUCK_FILE_THRESHOLD")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 1:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("stuck_file_threshold")
+            # bool is an int subclass — `stuck_file_threshold: yes` in yaml must
+            # not silently become a threshold of 1.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+                return raw
+    return DEFAULT_STUCK_FILE_THRESHOLD
+
+
+def librarian_stuck_file_backoff_base_seconds(
+    config: dict[str, object] | None = None,
+) -> int:
+    """Resolve the base exponential-backoff window (seconds) between a raw
+    file's consecutive failures, before it reaches
+    :func:`librarian_stuck_file_threshold` (issue athenaeum#1185).
+
+    Mirrors :func:`librarian_stuck_file_threshold` exactly: the
+    ``ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS`` env override wins over the
+    yaml ``librarian.stuck_file_backoff_base_seconds`` key. See
+    :func:`athenaeum.run_bookkeeping._stuck_backoff_seconds` for how the base
+    combines with a file's current failure count. Must be ``>= 0`` (``0`` disables backoff
+    entirely -- every cadence tick is retry-eligible, the pre-athenaeum#1185
+    behavior); non-numeric or bool values fall back to
+    :data:`DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS`.
+    """
+    env = os.environ.get("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("stuck_file_backoff_base_seconds")
+            # bool is an int subclass — `stuck_file_backoff_base_seconds: yes`
+            # in yaml must not silently become a base of 1 second.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                return raw
+    return DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS
+
+
+def librarian_quarantine_threshold(config: dict[str, object] | None = None) -> int:
+    """Resolve the consecutive-bound-violation threshold before quarantine (athenaeum#898).
+
+    Mirrors :func:`librarian_stuck_file_threshold` (athenaeum#663) exactly: the
+    ``ATHENAEUM_QUARANTINE_THRESHOLD`` env override wins over the yaml
+    ``librarian.quarantine_threshold`` key so a cron deployment can tune it on
+    a single run. A file that has exceeded ANY of its per-file bounds (byte
+    size, LLM-call count, wall-clock — see :mod:`athenaeum.quarantine`) this
+    many CONSECUTIVE runs on the same content is quarantined — physically
+    moved out of the discovery set — rather than retried again. Must be
+    ``>= 1`` (a threshold below 1 would quarantine a file on its very first
+    over-bound run, defeating the "N runs running" contract, issue athenaeum#898 AC 3);
+    non-numeric, non-positive, or bool values fall back to
+    :data:`DEFAULT_QUARANTINE_THRESHOLD`.
+    """
+    env = os.environ.get("ATHENAEUM_QUARANTINE_THRESHOLD")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 1:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("quarantine_threshold")
+            # bool is an int subclass — `quarantine_threshold: yes` in yaml must
+            # not silently become a threshold of 1.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+                return raw
+    return DEFAULT_QUARANTINE_THRESHOLD
+
+
+def librarian_zero_yield_alert_threshold(
+    config: dict[str, object] | None = None
+) -> int:
+    """Resolve the consecutive-zero-yield count at which the ALERT fires (issue athenaeum#1177).
+
+    Mirrors :func:`librarian_stuck_file_threshold` (athenaeum#663) exactly: the
+    ``ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD`` env override wins over the yaml
+    ``librarian.zero_yield_alert_threshold`` key so a cron deployment can
+    tune it on a single run. Distinct from the existing per-trip WARNING
+    (``ZERO_YIELD_PREFIX``, logged every single zero-yield run) — this is
+    the escalation AC2 asks for: after N CONSECUTIVE zero-yield runs, a
+    louder, separately-greppable line fires. Must be ``>= 1`` (a threshold
+    below 1 could never distinguish "just tripped" from "escalated"),
+    non-numeric, non-positive, or bool values fall back to
+    :data:`DEFAULT_ZERO_YIELD_ALERT_THRESHOLD`.
+    """
+    env = os.environ.get("ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 1:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("zero_yield_alert_threshold")
+            # bool is an int subclass — `zero_yield_alert_threshold: yes` in
+            # yaml must not silently become a threshold of 1.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+                return raw
+    return DEFAULT_ZERO_YIELD_ALERT_THRESHOLD
+
+
+def librarian_push_failure_alert_threshold() -> int:
+    """Resolve the consecutive-same-reason push-failure count at which the
+    ALERT fires (issue athenaeum#1229 part 4).
+
+    Env-override only (``ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD`` >
+    :data:`DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD`) -- deliberately NOT
+    threaded through ``config`` like :func:`librarian_zero_yield_alert_threshold`
+    is. ``librarian.git_push`` (unlike the zero-yield predicate, which only ever runs
+    from inside ``_run_finalize_phase`` with a ``RunContext`` on hand) is a
+    small leaf helper called from several independent sites across a run
+    (the phase-boundary deadline trip, the finalize-phase push, a future
+    call site) and is also directly unit-tested with a bare bool-returning
+    fake standing in for it
+    (``tests/test_librarian_push.py::_patch_git_push``,
+    ``tests/test_librarian_deadline.py::_spy_git_push``) -- threading
+    ``config`` through it would widen its signature, and every one of those
+    test doubles, for a value an operator can already tune per-host via env
+    var without any of that churn. Non-numeric, non-positive, or bool
+    values fall back to :data:`DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD`,
+    mirroring :func:`librarian_zero_yield_alert_threshold`'s own validation.
+    """
+    env = os.environ.get("ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 1:
+                return value
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD
+
+
+def librarian_wiki_dedup_runtime_share(config: dict[str, object] | None = None) -> float:
+    """Resolve the wiki-dedup phase's share of ``max_runtime`` from env > config > default.
+
+    Issue athenaeum#4135. Mirrors :func:`librarian_entity_runtime_share` exactly:
+    only ``0 < share < 1`` sets a phase limit. A numeric value outside that
+    range (``0``, ``1``, negative, above 1) returns ``0.0``, meaning the pass
+    has no limit of its own and is bounded only by the run deadline. An
+    unusable value (non-numeric string, a bool such as ``yes``, ``None``) is
+    ignored and the next source applies, ending at the default.
+    """
+
+    def _coerce(value: object) -> float | None:
+        # bool is an int subclass — reject it before the numeric check.
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            share = float(value)
+        except (TypeError, ValueError):
+            return None
+        return share if 0.0 < share < 1.0 else 0.0
+
+    env = os.environ.get("ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE")
+    if env is not None:
+        resolved = _coerce(env)
+        if resolved is not None:
+            return resolved
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict) and "wiki_dedup_runtime_share" in cfg:
+            resolved = _coerce(cfg.get("wiki_dedup_runtime_share"))
+            if resolved is not None:
+                return resolved
+    return DEFAULT_WIKI_DEDUP_RUNTIME_SHARE

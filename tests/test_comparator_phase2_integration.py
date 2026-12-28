@@ -281,6 +281,7 @@ class TestPhase2StaysDark:
     PIPELINE_ENTRY_POINTS = (
         "src/athenaeum/librarian.py",
         "src/athenaeum/compile_file.py",
+        "src/athenaeum/run_bookkeeping.py",
         "src/athenaeum/merge.py",
         "src/athenaeum/contradictions.py",
     )

@@ -109,7 +109,7 @@ def resolve_drain_runtime(
 ) -> int:
     """Resolve the run deadline the drain would face: env > yaml > 0 (unbounded).
 
-    Unlike :func:`athenaeum.librarian.librarian_max_runtime` (default 3600s), the
+    Unlike :func:`athenaeum.run_settings.librarian_max_runtime` (default 3600s), the
     drain default is UNBOUNDED (0): the drain forces ``max_runtime=0``. A finite
     value here means the operator EXPLICITLY set one, which
     :func:`check_batch_deadline` then refuses.

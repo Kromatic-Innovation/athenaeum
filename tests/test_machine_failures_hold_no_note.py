@@ -17,12 +17,13 @@ from typing import Any
 
 import pytest
 
-from athenaeum import compile_file, librarian
+from athenaeum import compile_file, librarian, run_bookkeeping
 from athenaeum.doctor import check_held_notes
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_waiting import held_raw_refs
-from athenaeum.librarian import _stuck_backoff_window_open, run
+from athenaeum.librarian import run
 from athenaeum.reasoning_triggers import evaluate_triggers
+from athenaeum.run_bookkeeping import stuck_backoff_window_open
 from athenaeum.storage import AccessDenied, content_reader_for
 from athenaeum.stuck_ledger import (
     is_machine_failure,
@@ -162,7 +163,7 @@ def test_a_list_that_cannot_be_written_is_still_an_error_when_nothing_stopped_th
     def refuse(*args: Any, **kwargs: Any) -> None:
         raise _oserror(errno.EIO)
 
-    monkeypatch.setattr(librarian, "_write_stuck_ledger", refuse)
+    monkeypatch.setattr(librarian, "write_stuck_ledger", refuse)
     with pytest.raises(OSError, match="Input/output"):
         _run(root)
 
@@ -193,16 +194,16 @@ def test_the_wait_grows_to_one_day_and_counts_nothing(
 ) -> None:
     raw = discover_raw_files(_store_over(root), {}, reader=content_reader_for(root, {}))[0]
     ledger: dict[str, dict[str, Any]] = {}
-    librarian._record_stuck_failure(
+    run_bookkeeping.record_stuck_failure(
         ledger, raw, error="ValueError", action=None, threshold=3, now=T0
     )
     hours = []
     for _ in range(8):
-        crossed = librarian._record_machine_failure(
+        crossed = run_bookkeeping.record_machine_failure(
             ledger, raw, _oserror(errno.ENOSPC), threshold=3, now=T0
         )
         assert crossed is None
-        ends = librarian._stuck_backoff_ends(ledger[raw.ref], base_seconds=3600, now=T0)
+        ends = run_bookkeeping._stuck_backoff_ends(ledger[raw.ref], base_seconds=3600, now=T0)
         assert ends is not None
         hours.append((ends - T0).total_seconds() / 3600)
     assert hours == [1, 2, 4, 8, 16, 24, 24, 24]
@@ -382,7 +383,7 @@ def test_a_small_drift_of_the_clock_is_not_a_run_in_the_future() -> None:
 def test_a_failure_in_the_future_makes_no_note_wait() -> None:
     def waits(ahead: timedelta, **entry: Any) -> bool:
         when = (T0 + ahead).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return _stuck_backoff_window_open(
+        return stuck_backoff_window_open(
             {"failures": 1, "last_failed": when, **entry}, base_seconds=3600, now=T0
         )
 

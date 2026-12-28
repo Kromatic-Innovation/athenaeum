@@ -35,19 +35,17 @@ import anthropic as anthropic_mod
 import pytest
 
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.librarian import (
-    DEFAULT_QUARANTINE_THRESHOLD,
-    QUARANTINE_CANDIDATE_MANIFEST_NAME,
-    QUARANTINE_FILE_PREFIX,
-    _load_quarantine_candidates,
-    _record_bound_violation,
-    _write_quarantine_candidates,
-    discover_raw_files,
-    librarian_quarantine_threshold,
-    run,
-)
+from athenaeum.librarian import discover_raw_files, run
 from athenaeum.models import RawFile
 from athenaeum.quarantine import list_pending_quarantine, quarantine_file, release_quarantine
+from athenaeum.run_bookkeeping import (
+    QUARANTINE_CANDIDATE_MANIFEST_NAME,
+    QUARANTINE_FILE_PREFIX,
+    _record_bound_violation,
+    load_quarantine_candidates,
+    write_quarantine_candidates,
+)
+from athenaeum.run_settings import DEFAULT_QUARANTINE_THRESHOLD, librarian_quarantine_threshold
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -123,12 +121,12 @@ def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path, open_test_store
     entry = {"hash": "abc123", "violations": 2, "escalated": True, "last_bound": "bytes"}
     wiki = tmp_path / "wiki"
     res = open_test_store.for_directory(wiki)
-    _write_quarantine_candidates(res.store, {"sessions/x.md": entry}, location=res.location)
+    write_quarantine_candidates(res.store, {"sessions/x.md": entry}, location=res.location)
     assert (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
-    loaded = _load_quarantine_candidates(res.store, location=res.location)
+    loaded = load_quarantine_candidates(res.store, location=res.location)
     assert loaded == {"sessions/x.md": entry}
 
-    _write_quarantine_candidates(res.store, {}, location=res.location)
+    write_quarantine_candidates(res.store, {}, location=res.location)
     assert not (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
 
 
@@ -137,7 +135,7 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path, open_test_store: Any) -> 
     wiki.mkdir()
     (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).write_text("{ not valid json", encoding="utf-8")
     res = open_test_store.for_directory(wiki)
-    assert _load_quarantine_candidates(res.store, location=res.location) == {}
+    assert load_quarantine_candidates(res.store, location=res.location) == {}
 
 
 def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
@@ -261,7 +259,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     stats1 = _run()
     assert stats1["quarantined_files"] == []
     assert raw_file.exists()
-    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
+    candidates = load_quarantine_candidates(_kstore(root / "wiki"))
     assert candidates[next(iter(candidates))]["violations"] == 1
 
     # Run 2: second violation crosses the threshold — quarantined.
@@ -281,7 +279,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     assert moved.exists()
 
     # The candidate ledger no longer tracks it (terminal disposition).
-    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
+    assert load_quarantine_candidates(_kstore(root / "wiki")) == {}
 
     # Pending-decision listing surface (AC 5).
     pending = list_pending_quarantine(_kstore(root / "wiki"))
@@ -319,7 +317,7 @@ def test_dry_run_byte_bound_hit_records_nothing_and_moves_nothing(
 
     assert stats["quarantined_files"] == []
     assert raw_file.exists()
-    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
+    assert load_quarantine_candidates(_kstore(root / "wiki")) == {}
     assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
 
@@ -367,7 +365,7 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
     def _boom(*args, **kwargs):
         raise OSError("simulated disk-full during quarantine")
 
-    monkeypatch.setattr("athenaeum.librarian._quarantine_file", _boom)
+    monkeypatch.setattr("athenaeum.run_bookkeeping._quarantine_file", _boom)
 
     caplog.clear()
     stats2: dict = {}
@@ -381,7 +379,7 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
     # Not moved (the failure happened inside the quarantine attempt) and
     # the candidate ledger entry survives, retry-eligible.
     assert raw_file.exists()
-    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
+    candidates = load_quarantine_candidates(_kstore(root / "wiki"))
     assert len(candidates) == 1
     entry = candidates[next(iter(candidates))]
     assert entry["violations"] == 2
@@ -392,7 +390,7 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
     # action. The SAME violation streak (still >= threshold, now
     # un-escalated) retries and succeeds, rather than needing to
     # re-accumulate from zero.
-    monkeypatch.setattr("athenaeum.librarian._quarantine_file", quarantine_file)
+    monkeypatch.setattr("athenaeum.run_bookkeeping._quarantine_file", quarantine_file)
     stats3: dict = {}
     _run(stats3)
     assert len(stats3["quarantined_files"]) == 1
@@ -528,7 +526,7 @@ def test_budget_looping_file_lands_partial_progress_and_is_quarantined_after_n_r
     assert any(p.name.endswith("budget-blower-1.md") for p in pages1)
     assert not any(p.name.endswith("budget-blower-2.md") for p in pages1)
     assert not any(p.name.endswith("budget-blower-3.md") for p in pages1)
-    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
+    candidates = load_quarantine_candidates(_kstore(root / "wiki"))
     entry = candidates[next(iter(candidates))]
     assert entry["violations"] == 1
 
@@ -678,7 +676,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     # simply nothing further to land.
     stats1 = _run()
     assert stats1["quarantined_files"] == []
-    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
+    candidates = load_quarantine_candidates(_kstore(root / "wiki"))
     entry = candidates[next(iter(candidates))]
     assert entry["last_bound"] == "wall_clock"
     assert entry["violations"] == 0
@@ -691,7 +689,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     # Run 2: the repeat counts as attempt 1 of 2 — not yet quarantined.
     stats_mid = _run()
     assert stats_mid["quarantined_files"] == []
-    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
+    candidates = load_quarantine_candidates(_kstore(root / "wiki"))
     assert candidates[next(iter(candidates))]["violations"] == 1
 
     # Run 3: the raw file is re-derived from scratch and crosses the
@@ -708,7 +706,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     assert quarantined["violations"] == 2
     assert QUARANTINE_FILE_PREFIX in caplog.text
     assert not raw_file.exists()
-    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
+    assert load_quarantine_candidates(_kstore(root / "wiki")) == {}
 
     # Issue athenaeum#1170 pin: run 2 disambiguated, it did not duplicate.
     # Still exactly ONE entity page (no second "slow-entity" page minted),

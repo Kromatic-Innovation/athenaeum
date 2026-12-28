@@ -2,8 +2,8 @@
 """athenaeum#3859: the librarian retire, finalize and run-level file writers are bound.
 
 One test per entry point of group G12 (``_run_retire``, ``_run_finalize_phase``,
-``_run_audit_nightly_drain_phase``, ``_write_stuck_ledger``,
-``_write_quarantine_candidates``, ``_write_deferred_manifest`` and ``rebuild_index``),
+``_run_audit_nightly_drain_phase``, ``write_stuck_ledger``,
+``write_quarantine_candidates``, ``_write_deferred_manifest`` and ``rebuild_index``),
 each driving the REAL function inside ``record_unbound_writes``, asserting the write
 happened and that no write site of the group's modules took the unbound branch.
 ``test_negative_control_*`` hide every owning store from the views and show the
@@ -25,9 +25,8 @@ from athenaeum.librarian import (
     _run_finalize_phase,
     _run_retire,
     _write_deferred_manifest,
-    _write_quarantine_candidates,
-    _write_stuck_ledger,
 )
+from athenaeum.run_bookkeeping import write_quarantine_candidates, write_stuck_ledger
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
 from athenaeum.wiki_index import rebuild_index
@@ -45,6 +44,7 @@ _GROUP = (
     "compile_io.py",
     "librarian.py",
     "retire.py",
+    "run_bookkeeping.py",
     "stuck_ledger.py",
     "verdicts.py",
     "wiki_index.py",
@@ -130,16 +130,16 @@ def _stuck_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
 
     def run() -> None:
         with scratch_store(tmp_path / "knowledge") as store:
-            _write_stuck_ledger(store, ledger)  # put
+            write_stuck_ledger(store, ledger)  # put
             assert (wiki / "_stuck_files.json").is_file()
-            _write_stuck_ledger(store, {})  # delete
+            write_stuck_ledger(store, {})  # delete
         assert not (wiki / "_stuck_files.json").exists()
 
     return tmp_path / "knowledge", run
 
 
 def _quarantine_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
-    from athenaeum.librarian import QUARANTINE_CANDIDATE_MANIFEST_NAME
+    from athenaeum.run_bookkeeping import QUARANTINE_CANDIDATE_MANIFEST_NAME
 
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
@@ -147,9 +147,9 @@ def _quarantine_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
 
     def run() -> None:
         with scratch_store(wiki.parent) as store:
-            _write_quarantine_candidates(store, {"sessions/x.md": {"violations": 1}})  # _write_text
+            write_quarantine_candidates(store, {"sessions/x.md": {"violations": 1}})  # _write_text
             assert path.is_file()
-            _write_quarantine_candidates(store, {})  # _remove_path
+            write_quarantine_candidates(store, {})  # remove_path
         assert not path.exists()
 
     return tmp_path / "knowledge", run
@@ -186,8 +186,8 @@ _SCENARIOS = {
     "_run_retire": _retire_scenario,
     "_run_finalize_phase": _finalize_scenario,
     "_run_audit_nightly_drain_phase": _drain_scenario,
-    "_write_stuck_ledger": _stuck_scenario,
-    "_write_quarantine_candidates": _quarantine_scenario,
+    "write_stuck_ledger": _stuck_scenario,
+    "write_quarantine_candidates": _quarantine_scenario,
     "_write_deferred_manifest": _deferred_scenario,
     "rebuild_index": _rebuild_scenario,
 }

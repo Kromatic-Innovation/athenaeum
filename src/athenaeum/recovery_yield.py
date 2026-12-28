@@ -186,7 +186,7 @@ def resolve_threshold(config: dict[str, object] | None = None) -> float:
 
     Precedence: ``ATHENAEUM_RECOVERY_YIELD_THRESHOLD`` env > yaml
     ``librarian.recovery_yield_threshold`` > :data:`DEFAULT_RECOVERY_YIELD_THRESHOLD`
-    — mirrors :func:`athenaeum.librarian.librarian_zero_yield_alert_threshold`'s
+    — mirrors :func:`athenaeum.run_settings.librarian_zero_yield_alert_threshold`'s
     precedence and validation shape. ``bool`` is explicitly rejected (it is
     an ``int``/``float``-adjacent subclass in yaml's type model — a stray
     ``recovery_yield_threshold: yes`` must not silently become ``1.0``), as

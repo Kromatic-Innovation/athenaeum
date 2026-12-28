@@ -2554,7 +2554,7 @@ class ObservationStream:
         carrying every observation that session produced, so a real day's
         intake is a handful of multi-observation files, not hundreds of
         singletons. That difference is not cosmetic. The librarian's
-        ``max_files`` window (``athenaeum.librarian.DEFAULT_MAX_FILES``, 50)
+        ``max_files`` window (``athenaeum.run_settings.DEFAULT_MAX_FILES``, 50)
         is a per-RUN batch size counted in FILES: a 213-singleton stream
         overflows it on the first run and defers 163 files to later nights,
         which a one-shot eval compile then scores as loss (run 35292686290 --

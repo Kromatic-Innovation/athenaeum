@@ -13,7 +13,16 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_index, batch, batch_state, batch_transport, librarian, stuck_ledger
+from athenaeum import (
+    _cmd_index,
+    batch,
+    batch_state,
+    batch_transport,
+    librarian,
+    run_bookkeeping,
+    run_settings,
+    stuck_ledger,
+)
 from athenaeum.cli import main
 from athenaeum.doctor import check_batch_request_errors
 from athenaeum.storage import facade_for
@@ -189,7 +198,7 @@ def test_the_wait_grows_then_the_file_is_set_aside_with_the_error_type(
     for extra in _raws(root)[1:]:
         extra.unlink()  # a batch of one request counts toward setting aside
     _erroring(client, monkeypatch)
-    threshold = librarian.librarian_stuck_file_threshold({})
+    threshold = run_settings.librarian_stuck_file_threshold({})
 
     for attempt in range(1, threshold + 1):
         _run(root)
@@ -215,7 +224,7 @@ def test_the_second_wait_is_longer_than_the_first() -> None:
 
     def open_after(waits: int) -> bool:
         entry = {"failures": 0, "waits": waits, "last_failed": ninety_minutes_ago}
-        return librarian._stuck_backoff_window_open(entry, base_seconds=1, now=now)
+        return run_bookkeeping.stuck_backoff_window_open(entry, base_seconds=1, now=now)
 
     assert (open_after(1), open_after(2)) == (False, True)
 
@@ -326,7 +335,7 @@ def test_a_wrong_write_model_sets_nothing_aside(
 ) -> None:
     root, client = _setup_batch(tmp_path, monkeypatch)
     _erroring(client, monkeypatch, stage="t3-")
-    attempts = librarian.librarian_stuck_file_threshold({}) + 2
+    attempts = run_settings.librarian_stuck_file_threshold({}) + 2
 
     with caplog.at_level(logging.WARNING):
         _attempts(root, attempts)
@@ -410,7 +419,7 @@ def test_two_bad_files_that_come_back_alone_are_set_aside(
     root, client = _setup_batch(tmp_path, monkeypatch)
     _erroring(client, monkeypatch, only="WidgetC")
     _erroring(client, monkeypatch, only="WidgetD")
-    threshold = librarian.librarian_stuck_file_threshold({})
+    threshold = run_settings.librarian_stuck_file_threshold({})
 
     _attempts(root, threshold + 3)
 
@@ -522,7 +531,7 @@ def test_a_wait_left_by_a_clock_moved_back_is_due() -> None:
     ahead = (now + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry = {"failures": 0, "waits": 2, "last_failed": ahead}
 
-    assert librarian._stuck_backoff_window_open(entry, base_seconds=1, now=now) is False
+    assert run_bookkeeping.stuck_backoff_window_open(entry, base_seconds=1, now=now) is False
 
 
 @pytest.mark.parametrize("bad", ["2", [], None, -1, True])

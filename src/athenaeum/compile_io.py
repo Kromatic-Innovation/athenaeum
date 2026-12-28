@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One-path file helpers the compile and its routines share.
+"""One-path file helpers, and the run's locations, that the compile and its routines share.
 
 Code that holds only a path reaches it through the storage package: metadata through
 ``local.probe``, bytes through ``storage.read_file`` / ``write_file``, pages through a
 directory view. Every refusal a storage door can raise is an ``OSError`` here, so an
 ``except OSError`` around a call holds (athenaeum#3272 to athenaeum#3274). They sit below
 :mod:`athenaeum.librarian` so a routine it calls can use them too (athenaeum#3348).
+
+:func:`run_wiki` and :func:`run_raw` read a run context's wiki and raw directory as a store
+and a location in it (athenaeum#3919).
 
 Layering: tier 4 records.
 """
@@ -83,3 +86,51 @@ def write_page_text(path: Path, text: str) -> None:
 def resolved_path(path: Path) -> Path:
     """*path* with symlinks followed and made absolute (no filesystem read)."""
     return _storage_local.probe(path).resolved
+
+
+def run_wiki(ctx: Any) -> _storage.Resolved:
+    """The run's wiki as the store that holds it and the location in it (athenaeum#3919).
+
+    A callee that takes a store and a location reaches the run's wiki whatever it is: the
+    default wiki of the store or a surface of it. :func:`athenaeum.librarian.run`
+    always sets it; a context without it raises :class:`TypeError` rather than turning the
+    wiki folder into a store.
+    """
+    return run_resolved(ctx, "wiki_res")
+
+
+def run_resolved(ctx: Any, name: str) -> _storage.Resolved:
+    """*ctx*'s ``knowledge_res``, ``wiki_res`` or ``raw_res``; ``TypeError`` when unset."""
+    res = getattr(ctx, name, None)
+    if res is None:
+        raise TypeError(
+            f"the run context has no {name}: build it with the run's store and locations "
+            "(athenaeum#3919)"
+        )
+    return res
+
+
+def run_raw(ctx: Any) -> _storage.Resolved:
+    """The run's raw directory as a store and location; see :func:`run_wiki`."""
+    return run_resolved(ctx, "raw_res")
+
+
+def file_stamp(path: Path) -> Any:
+    """The ``size`` / ``mtime_ns`` stamp of the regular file at *path*; ``OSError`` if none."""
+    try:
+        found = _storage.dir_view(path.parent).files.stamp(path.name)
+    except STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+    if found is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return found
+
+
+def remove_path(path: Path) -> None:
+    """Remove the file at *path*; a missing file is an error as for ``unlink``."""
+    try:
+        removed = _storage.remove_file(path)
+    except STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+    if not removed:
+        raise FileNotFoundError(2, "No such file or directory", str(path))

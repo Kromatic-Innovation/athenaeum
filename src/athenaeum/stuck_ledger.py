@@ -404,7 +404,7 @@ def reap_orphaned_entries(
     moved, or (for a cyclical source like ``drive``) simply never
     re-materialized on a later import pass. Such an entry can never again be
     retried: :func:`athenaeum.intake.discover_raw_files` will never return it,
-    so it can never reach :func:`athenaeum.librarian._hold_out_unworkable_raw`'s
+    so it can never reach :func:`athenaeum.run_bookkeeping.hold_out_unworkable_raw`'s
     per-file loop, :func:`held_stuck_summary`'s ``held`` count, or a fresh
     attempt. Left in place it is pure ledger bloat that grows without bound as
     sources cycle documents through and abandon them, inflating the entry
@@ -460,7 +460,7 @@ def held_stuck_summary(
 
     A raw file counts as "held" when the ledger has a matching, ``escalated``
     entry keyed on the SAME content hash — the identical predicate
-    :func:`athenaeum.librarian._hold_out_unworkable_raw` uses to exclude a file
+    :func:`athenaeum.run_bookkeeping.hold_out_unworkable_raw` uses to exclude a file
     from the entity phase's intake window, duplicated here (not imported) so
     this stays a leaf ``status.py`` can read without pulling in ``librarian``.
     A file whose content changed since it was marked stuck (hash mismatch) is
@@ -585,7 +585,7 @@ def latest_failure(
 #
 # But that ledger was doing two jobs at once: failure accounting AND keeping
 # an unworkable file out of the ``max_files`` intake window (athenaeum#1322,
-# via athenaeum.librarian._hold_out_unworkable_raw). Opting a never-ingest
+# via athenaeum.run_bookkeeping.hold_out_unworkable_raw). Opting a never-ingest
 # raw out of the ledger correctly opted it out of the first job -- and
 # silently opted it out of the second too, so it was rediscovered and
 # consumed a window slot every run, forever: the exact athenaeum#1322
@@ -596,7 +596,7 @@ def latest_failure(
 #
 # This sidecar ledger is the window-scheduling half, decoupled from failure
 # accounting: a ref present here (with a matching content hash) is held out
-# of the intake window by ``_hold_out_unworkable_raw``, but it is never
+# of the intake window by ``hold_out_unworkable_raw``, but it is never
 # recorded as stuck, never surfaced in ``out_run_stats["stuck_files"]``, and
 # never subject to the exponential backoff schedule above. Same cost
 # discipline as the stuck ledger: only files already NAMED here are
@@ -685,7 +685,7 @@ def record_never_ingest_holdout(
     run (both the synchronous entity loop and the batch assembly loop reach
     this, since each runs its own never-ingest check), so the ledger always
     reflects the LATEST matching detail and content hash. There is no
-    failure count to accumulate here, unlike :func:`_record_stuck_failure`
+    failure count to accumulate here, unlike :func:`record_stuck_failure`
     (athenaeum.librarian) -- a never-ingest refusal is not a failure (issue
     athenaeum#2363); it is simply "still matches, still hold out."
     """

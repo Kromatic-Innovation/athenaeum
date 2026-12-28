@@ -260,7 +260,7 @@ class StatusInfo(TypedDict):
     # str, "dominant_error_count": int}``, or ``None`` when the backlog is
     # empty or the held fraction is below :data:`STUCK_BACKLOG_ALERT_RATIO`.
     # See :func:`athenaeum.stuck_ledger.held_stuck_summary` for the held
-    # predicate — the SAME one :func:`athenaeum.librarian._hold_out_unworkable_raw`
+    # predicate — the SAME one :func:`athenaeum.run_bookkeeping.hold_out_unworkable_raw`
     # uses to exclude a file from the entity phase's intake window, so this
     # WARNING and that hold-out never disagree about which files are stuck.
     stuck_backlog_warning: dict[str, object] | None

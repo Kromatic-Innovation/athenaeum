@@ -26,13 +26,10 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.config import DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS
-from athenaeum.librarian import (
-    EXIT_LIBRARIAN_REFUSAL,
-    librarian_max_api_calls,
-    run,
-)
+from athenaeum.librarian import EXIT_LIBRARIAN_REFUSAL, run
 from athenaeum.request_context import RequestContext
 from athenaeum.resolutions import resolve_max_per_run
+from athenaeum.run_settings import librarian_max_api_calls
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers

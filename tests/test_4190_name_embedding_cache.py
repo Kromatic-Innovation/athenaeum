@@ -23,7 +23,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import embedding, librarian, name_embeddings, storage, stuck_ledger
+from athenaeum import (
+    embedding,
+    librarian,
+    name_embeddings,
+    run_bookkeeping,
+    storage,
+    stuck_ledger,
+)
 from athenaeum.corrections import run_correction_phase
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
@@ -38,12 +45,7 @@ from athenaeum.entity_resolution import (
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
-    _clear_model_waits,
     _create_name_texts,
-    _model_waits,
-    _record_model_wait,
-    _record_stuck_failure,
-    _release_name_check_holds,
     _zero_yield_tripped,
     run,
 )
@@ -58,6 +60,13 @@ from athenaeum.name_embeddings import (
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.request_context import RequestContext
+from athenaeum.run_bookkeeping import (
+    _release_name_check_holds,
+    clear_model_waits,
+    model_waits,
+    record_model_wait,
+    record_stuck_failure,
+)
 from athenaeum.storage import local
 from athenaeum.tiers import (
     CreateNameAmbiguousError,
@@ -1215,7 +1224,7 @@ def test_a_release_restores_the_failure_the_cache_one_covered(tmp_path: Path) ->
     raw = SimpleNamespace(ref="a.md", path=tmp_path / "a.md", content="x")
     (tmp_path / "a.md").write_text("x")
     for error in ("ValueError", "ValueError", "NameCheckStopped"):
-        _record_stuck_failure(ledger, raw, error=error, action=None, threshold=3)
+        record_stuck_failure(ledger, raw, error=error, action=None, threshold=3)
     assert ledger["a.md"]["escalated"] is True
 
     _release_name_check_holds(SimpleNamespace(cache_dir=tmp_path / "cache", config=None), ledger)
@@ -1384,7 +1393,7 @@ def test_the_counter_clears_when_the_model_answers(
         "waited.md": {"hash": "h", "failures": 0, "escalated": False, "model_waits": 2},
         "failed.md": {"hash": "h", "failures": 1, "escalated": False, "model_waits": 2},
     }
-    _clear_model_waits(ledger)
+    clear_model_waits(ledger)
     assert ledger == {"failed.md": {"hash": "h", "failures": 1, "escalated": False}}
     slow.down = False
     _compile(root)
@@ -1426,13 +1435,15 @@ def test_a_file_waiting_for_the_model_does_not_use_up_a_place(
             raw.write_text("Met Delta Person.\n")
     calls = _counted_classify(monkeypatch)
     writes: list[int] = []
-    real_write = librarian._write_stuck_ledger
+    real_write = run_bookkeeping.write_stuck_ledger
 
     def write(*args: Any, **kwargs: Any) -> None:
         writes.append(1)
         real_write(*args, **kwargs)
 
-    monkeypatch.setattr(librarian, "_write_stuck_ledger", write)
+    # Both the run loop and the hold before it write the ledger.
+    monkeypatch.setattr(librarian, "write_stuck_ledger", write)
+    monkeypatch.setattr(run_bookkeeping, "write_stuck_ledger", write)
     stats: dict[str, Any] = {}
 
     _compile(root, max_files=1, out_run_stats=stats)
@@ -1480,7 +1491,7 @@ def test_a_skipped_write_keeps_the_page_to_compare(
 ) -> None:
     _wiki(tmp_path, ["Alpha Person"])
     store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
-    monkeypatch.setattr(librarian, "_wiki_res", lambda _ctx: SimpleNamespace(
+    monkeypatch.setattr(librarian, "run_wiki", lambda _ctx: SimpleNamespace(
         store=store, location=None
     ))
     ctx: Any = SimpleNamespace(uncompared_unsaved={"new00001": {"name": "x"}})
@@ -1508,9 +1519,9 @@ def test_a_wait_count_that_is_no_number_counts_as_none(tmp_path: Path, value: An
     raw = SimpleNamespace(ref="a.md", path=path, content="first")
     ledger: dict[str, dict[str, Any]] = {"a.md": {"model_waits": value}}
 
-    assert _model_waits(ledger, raw) == 0
-    _record_model_wait(ledger, raw)
-    assert _model_waits(ledger, raw) == 1
+    assert model_waits(ledger, raw) == 0
+    record_model_wait(ledger, raw)
+    assert model_waits(ledger, raw) == 1
 
 
 def test_doctor_does_not_pass_a_name_check_it_could_not_read(
@@ -1559,15 +1570,15 @@ def test_a_file_edited_between_runs_keeps_its_count_of_waits(tmp_path: Path) -> 
     raw = SimpleNamespace(ref="a.md", path=path, content="first")
     ledger: dict[str, dict[str, Any]] = {}
     for _run in range(3):
-        _record_model_wait(ledger, raw)
-    assert _model_waits(ledger, raw) == 3
+        record_model_wait(ledger, raw)
+    assert model_waits(ledger, raw) == 3
 
     path.write_text("second")
     changed = SimpleNamespace(ref="a.md", path=path, content="second")
 
-    assert _model_waits(ledger, changed) == 3
-    _record_model_wait(ledger, changed)
-    assert _model_waits(ledger, changed) == 4
+    assert model_waits(ledger, changed) == 3
+    record_model_wait(ledger, changed)
+    assert model_waits(ledger, changed) == 4
 
 
 @pytest.mark.parametrize("write_fails", [False, True], ids=["written", "write-fails-once"])
@@ -1609,7 +1620,7 @@ def test_a_model_that_dies_mid_run_leaves_the_page_to_compare(
 
 @pytest.mark.parametrize("value", ["2", None, [1]])
 def test_a_release_count_that_is_no_number_counts_as_none(value: Any) -> None:
-    assert librarian._releases({"releases": value}) == 0
+    assert run_bookkeeping._releases({"releases": value}) == 0
 
 
 def test_two_new_pages_close_to_each_other_are_queued_once(tmp_path: Path) -> None:
