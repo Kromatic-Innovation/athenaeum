@@ -36,7 +36,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.audit_log import (
+from athenaeum.access.audit_log import (
     append_audit_record,
     build_audit_record,
     canonical_argument_digest,
@@ -79,7 +79,7 @@ def issuer() -> _FakeIssuer:
     pytest.importorskip("httpx2")
     jwk = pytest.importorskip("joserfc.jwk")
 
-    from athenaeum.serve_auth import SIGNING_ALGORITHM
+    from athenaeum.access.serve_auth import SIGNING_ALGORITHM
 
     signer = jwk.RSAKey.generate_key(2048, private=True)
     other_signer = jwk.RSAKey.generate_key(2048, private=True)

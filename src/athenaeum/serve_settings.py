@@ -11,12 +11,12 @@ Behaviour is unchanged: same keys, same defaults, same errors.
 ``from athenaeum.config import resolve_serve_auth_issuer`` keeps working.
 
 The ``serve.auth.*`` resolvers validate against a few names that used to live
-in :mod:`athenaeum.serve_auth` and that ``config`` imported function-locally
+in :mod:`athenaeum.access.serve_auth` and that ``config`` imported function-locally
 from there: :class:`ServeAuthError`, :func:`normalize_identities`,
 :func:`parse_scope_pair` (with :data:`SCOPE_ROLES`), :func:`parse_seconds`,
 :data:`DEFAULT_CLOCK_LEEWAY` and :data:`DEFAULT_JWKS_REFETCH_INTERVAL`. A
 settings module may not import the access group, so they are defined here and
-:mod:`athenaeum.serve_auth` imports them from this module (and still offers
+:mod:`athenaeum.access.serve_auth` imports them from this module (and still offers
 them under its own name).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules
@@ -604,7 +604,7 @@ def resolve_serve_auth_issuer(
     Returns the issuer identifier whose signatures this resource server
     trusts -- the value a bearer token's ``iss`` claim must carry, and the
     base the JSON Web Key Set URI is derived from
-    (:data:`athenaeum.serve_auth.JWKS_PATH`). ``None`` means no auth is
+    (:data:`athenaeum.access.serve_auth.JWKS_PATH`). ``None`` means no auth is
     configured, which is the shipped default and keeps
     ``athenaeum serve --transport http`` refusing every non-loopback bind.
 
@@ -618,13 +618,13 @@ def resolve_serve_auth_issuer(
     - ``serve.auth.issuer`` -- yaml string.
     - ``None`` -- no auth.
 
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on a non-string yaml
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml
     value rather than falling through to ``None``. Falling through is the
     unsafe direction for this one knob specifically: ``None`` here is what
     LIFTS nothing and keeps the loopback-only refusal, but a half-read issuer
     next to a configured resource would make the whole block look unset. The
     URL itself is validated once, with the resource, by
-    :func:`athenaeum.serve_auth.build_serve_auth`. No seed in ``_DEFAULTS``.
+    :func:`athenaeum.access.serve_auth.build_serve_auth`. No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
         return cli_value.strip() or None
@@ -665,7 +665,7 @@ def resolve_serve_auth_resource(
     It is NEVER read back from a token claim or a request parameter. A token
     that carries an audience-like claim naming something broader is still
     served this process's pin -- see
-    :mod:`athenaeum.serve_auth`'s module docstring.
+    :mod:`athenaeum.access.serve_auth`'s module docstring.
 
     Precedence follows the repo convention CLI > env > yaml > default:
 
@@ -674,7 +674,7 @@ def resolve_serve_auth_resource(
     - ``serve.auth.resource`` -- yaml string.
     - ``None`` -- no auth.
 
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on a non-string yaml
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml
     value, for the same reason :func:`resolve_serve_auth_issuer` does. No seed
     in ``_DEFAULTS``.
     """
@@ -715,7 +715,7 @@ def resolve_serve_auth_allowed_identities(
 
     An EMPTY value resolves to ``None``, not to the empty set: the two would
     be indistinguishable here, and the distinction is drawn one level up --
-    :func:`athenaeum.serve_auth.build_serve_auth` refuses an empty allowlist
+    :func:`athenaeum.access.serve_auth.build_serve_auth` refuses an empty allowlist
     outright when any other ``serve.auth.*`` pin IS set, rather than reading
     it as "every identity the issuer vouches for". That is the one reading a
     typo produces, and on a public authorization server it means everyone who
@@ -729,7 +729,7 @@ def resolve_serve_auth_allowed_identities(
     - ``serve.auth.allowed_identities`` -- a yaml list (or comma string).
     - ``None`` -- no allowlist configured.
 
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on a yaml value that
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on a yaml value that
     is neither a list nor a string, and on a list entry that is not a string.
     No seed in ``_DEFAULTS``.
     """
@@ -783,8 +783,8 @@ def resolve_serve_auth_allowed_clients(
     neither has a shape for the per-client ``read_only`` cap.
 
     Entries are validated, and an empty list refused, by
-    :func:`athenaeum.serve_auth.build_serve_auth`. Raises
-    :class:`athenaeum.serve_auth.ServeAuthError` here on a value that is
+    :func:`athenaeum.access.serve_auth.build_serve_auth`. Raises
+    :class:`athenaeum.access.serve_auth.ServeAuthError` here on a value that is
     neither a list nor a string. No seed in ``_DEFAULTS``.
     """
     if isinstance(config, dict):
@@ -814,15 +814,15 @@ def resolve_serve_auth_scopes(
 
     Returns ``{"read": <name>, "write": <name>}`` -- the OAuth scope a caller
     must hold to invoke a read tool and a write tool respectively -- or
-    ``None`` to take :data:`athenaeum.serve_auth.DEFAULT_READ_SCOPE` /
-    :data:`athenaeum.serve_auth.DEFAULT_WRITE_SCOPE`. The read/write class of
+    ``None`` to take :data:`athenaeum.access.serve_auth.DEFAULT_READ_SCOPE` /
+    :data:`athenaeum.access.serve_auth.DEFAULT_WRITE_SCOPE`. The read/write class of
     each tool is NOT configurable: it is read off the tool's own MCP
     ``readOnlyHint`` annotation at registration, so it cannot drift from what
     the server actually serves.
 
     A mapping is the yaml spelling; a ``read=<name>,write=<name>`` string is
     the CLI/env spelling. Both roles are required in both spellings --
-    :func:`athenaeum.serve_auth.parse_scope_pair` refuses a single name rather
+    :func:`athenaeum.access.serve_auth.parse_scope_pair` refuses a single name rather
     than applying it to both roles, because that would make the read scope
     sufficient for every write tool.
 
@@ -833,7 +833,7 @@ def resolve_serve_auth_scopes(
     - ``serve.auth.scopes`` -- a yaml mapping (or the same string form).
     - ``None`` -- the default pair.
 
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on anything it cannot
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on anything it cannot
     read as a complete pair, rather than falling back to the defaults: a
     deployment that renamed its scopes and typo'd the rename would otherwise
     silently enforce ``athenaeum:read``/``athenaeum:write``, which its
@@ -871,7 +871,7 @@ def resolve_serve_auth_max_token_lifetime(
 
     Precedence CLI > env > yaml > default: ``cli_value``,
     ``ATHENAEUM_SERVE_AUTH_MAX_TOKEN_LIFETIME``, ``serve.auth.max_token_lifetime``.
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on a non-positive or
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on a non-positive or
     non-integer value rather than ignoring it. No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
@@ -900,12 +900,12 @@ def resolve_serve_auth_clock_leeway(
 
     A token whose ``nbf`` or ``iat`` is later than now plus this is refused.
     Non-negative; ``0`` means no tolerance. Default
-    :data:`athenaeum.serve_auth.DEFAULT_CLOCK_LEEWAY` (60). It does not widen
+    :data:`athenaeum.access.serve_auth.DEFAULT_CLOCK_LEEWAY` (60). It does not widen
     ``exp``: an expired token is refused regardless.
 
     Precedence CLI > env > yaml > default: ``cli_value``,
     ``ATHENAEUM_SERVE_AUTH_CLOCK_LEEWAY``, ``serve.auth.clock_leeway``.
-    Raises :class:`athenaeum.serve_auth.ServeAuthError` on a negative or
+    Raises :class:`athenaeum.access.serve_auth.ServeAuthError` on a negative or
     non-integer value. No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
@@ -934,13 +934,13 @@ def resolve_serve_auth_jwks_uri(
 
     When set it is used verbatim, with no discovery. ``None`` (the default)
     means: discover ``jwks_uri`` from the issuer's metadata, else derive
-    :data:`athenaeum.serve_auth.JWKS_PATH` under the issuer. The URL is
+    :data:`athenaeum.access.serve_auth.JWKS_PATH` under the issuer. The URL is
     validated as an absolute http(s) URL by
-    :func:`athenaeum.serve_auth.build_serve_auth`.
+    :func:`athenaeum.access.serve_auth.build_serve_auth`.
 
     Precedence CLI > env > yaml > default: ``cli_value``,
     ``ATHENAEUM_SERVE_AUTH_JWKS_URI``, ``serve.auth.jwks_uri``. Raises
-    :class:`athenaeum.serve_auth.ServeAuthError` on a non-string yaml value.
+    :class:`athenaeum.access.serve_auth.ServeAuthError` on a non-string yaml value.
     No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
@@ -976,12 +976,12 @@ def resolve_serve_auth_jwks_refetch_interval(
     most one such fetch happens per interval, and further unknown-``kid``
     tokens inside it are refused without one. Non-negative (``0`` disables the
     throttle); default
-    :data:`athenaeum.serve_auth.DEFAULT_JWKS_REFETCH_INTERVAL` (60).
+    :data:`athenaeum.access.serve_auth.DEFAULT_JWKS_REFETCH_INTERVAL` (60).
 
     Precedence CLI > env > yaml > default: ``cli_value``,
     ``ATHENAEUM_SERVE_AUTH_JWKS_REFETCH_INTERVAL``,
     ``serve.auth.jwks_refetch_interval``. Raises
-    :class:`athenaeum.serve_auth.ServeAuthError` on a negative or non-integer
+    :class:`athenaeum.access.serve_auth.ServeAuthError` on a negative or non-integer
     value. No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
@@ -1025,9 +1025,9 @@ def resolve_serve_audit_log(
 
     Returns the operator's override, or ``None`` to take the default --
     ``<cache_dir>/remote-audit.jsonl`` (see
-    :func:`athenaeum.audit_log.default_audit_log_path`). This resolver only
+    :func:`athenaeum.access.audit_log.default_audit_log_path`). This resolver only
     ever returns an explicit override or ``None``; folding ``None`` with the
-    resolved cache directory is :func:`athenaeum.audit_log.resolve_audit_log_file`'s
+    resolved cache directory is :func:`athenaeum.access.audit_log.resolve_audit_log_file`'s
     job, the same split :func:`resolve_spend_ledger_path` /
     :func:`athenaeum.spend.resolve_ledger_path` already use for the spend
     ledger, because the cache directory itself is not known inside this

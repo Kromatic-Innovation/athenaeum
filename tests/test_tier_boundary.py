@@ -43,6 +43,19 @@ violation. An edge that breaks a tier rule and has the storage group at either e
 ``[upward]`` or ``[seam-to-seam]``, so athenaeum#3353 can clear those lines on their
 own. Nothing is exempt: an unlisted violation fails, and so does a stale line.
 
+The seam contract (athenaeum#3355): a module outside a seam group may take from a
+module of that group only the names in that module's ``__all__``, and nothing at all
+from a group module whose own name starts with an underscore. A group module with no
+``__all__`` offers nothing. :func:`scan_name_uses` lists every name one module takes
+from another, whether imported (``from athenaeum.spend import read_ledger``) or read
+off the module (``from athenaeum import spend`` then ``spend.read_ledger``); the seam
+rule is a filter over that list. The uses that break the rule today are listed in
+``tests/fixtures/seam_contract_baseline.txt``, which only shrinks in the same way.
+
+Not seen by the name scan: a name reached through a computed ``getattr``, a module
+object passed to another function or stored on an object, and the strings in the
+package root's ``_LAZY_EXPORTS``.
+
 This replaces ``tests/test_layer_boundary.py`` and its hand-maintained
 ``tests/fixtures/layer_declarations.py``.
 """
@@ -50,14 +63,22 @@ This replaces ``tests/test_layer_boundary.py`` and its hand-maintained
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tests.test_import_graph_acyclic import SRC, ImportScan, build_import_graph, scan_imports
+from tests.test_import_graph_acyclic import (
+    SRC,
+    ImportScan,
+    build_import_graph,
+    discover_modules,
+    scan_imports,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TIER_MAP_PATH = FIXTURES / "tier_map.txt"
 TIER_EXCEPTIONS_PATH = FIXTURES / "tier_exceptions.txt"
+SEAM_BASELINE_PATH = FIXTURES / "seam_contract_baseline.txt"
 
 #: The group name a module of each tier carries in the map. Tier 3 carries
 #: one of :data:`SEAM_GROUPS` instead.
@@ -338,6 +359,349 @@ def test_tier_boundary_holds() -> None:
     )
 
 
+# --- The seam contract (athenaeum#3355) -----------------------------------
+
+#: The name recorded when a module is imported whole and no name of it is seen in use,
+#: and for ``from athenaeum.x import *``.
+WHOLE_MODULE = "*"
+
+_FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+
+
+@dataclass(frozen=True)
+class NameUse:
+    """One name that ``importer`` takes from the athenaeum module ``target``."""
+
+    importer: str
+    target: str
+    name: str
+    path: str
+    line: int
+
+
+def _module_of_call(node: ast.AST) -> str | None:
+    """``X`` for an ``import_module("athenaeum.X")`` call with a constant name."""
+    if not (isinstance(node, ast.Call) and node.args):
+        return None
+    func = node.func
+    called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    arg = node.args[0]
+    if (
+        called == "import_module"
+        and isinstance(arg, ast.Constant)
+        and isinstance(arg.value, str)
+        and arg.value.startswith("athenaeum.")
+    ):
+        return arg.value.removeprefix("athenaeum.")
+    return None
+
+
+class _NameUseScanner(ast.NodeVisitor):
+    """Collects the :class:`NameUse` list of one file.
+
+    ``scopes`` maps a local name to the module it is bound to (``""`` for the package
+    root), or to ``None`` where a parameter or an assignment hides an outer binding.
+    """
+
+    def __init__(self, importer: str, path: str, modules: Iterable[str]) -> None:
+        self.importer = importer
+        self.path = path
+        self.modules = frozenset(modules)
+        self.scopes: list[dict[str, str | None]] = []
+        self.uses: set[NameUse] = set()
+        self.whole: dict[str, int] = {}
+
+    def scan(self, tree: ast.Module) -> list[NameUse]:
+        self._enter(tree.body, {})
+        named = {use.target for use in self.uses}
+        for target, line in self.whole.items():
+            if target not in named:
+                self._use(target, WHOLE_MODULE, line)
+        return sorted(self.uses, key=lambda u: (u.line, u.target, u.name))
+
+    # Bindings: read a scope's own statements first, so a use may precede them.
+
+    def _enter(self, body: list[ast.stmt], params: dict[str, str | None]) -> None:
+        scope = dict(params)
+        assigned: set[str] = set()
+        stack: list[ast.AST] = list(body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                self._bind_import(node, scope)
+            elif isinstance(node, ast.Assign) and _module_of_call(node.value) in self.modules:
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        scope[target.id] = _module_of_call(node.value)
+                continue
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                assigned.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                assigned.add(node.name)
+                continue
+            elif isinstance(node, ast.Lambda):
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+        for name in assigned:
+            scope.setdefault(name, None)
+        self.scopes.append(scope)
+        for statement in body:
+            self.visit(statement)
+        self.scopes.pop()
+
+    def _bind_import(self, node: ast.Import | ast.ImportFrom, scope: dict[str, str | None]) -> None:
+        for alias in node.names:
+            bound = alias.asname or alias.name
+            if isinstance(node, ast.Import):
+                if alias.name == "athenaeum" or alias.name.startswith("athenaeum."):
+                    dotted = alias.name.removeprefix("athenaeum").lstrip(".")
+                    scope[alias.asname or "athenaeum"] = dotted if alias.asname else ""
+                else:
+                    scope.setdefault(bound.split(".")[0], None)
+                continue
+            module = self._child(node.module, alias.name) if node.level == 0 else None
+            scope[bound] = module
+
+    def _child(self, package: str | None, name: str) -> str | None:
+        """The module ``from <package> import <name>`` names, if it names one."""
+        if package != "athenaeum" and not (package or "").startswith("athenaeum."):
+            return None
+        dotted = f"{package}.{name}".removeprefix("athenaeum.")
+        return dotted if dotted in self.modules else None
+
+    def _function(self, node: _FunctionNode) -> None:
+        args = node.args
+        every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        params: dict[str, str | None] = {a.arg: None for a in every if a is not None}
+        # Defaults, annotations and decorators belong to the enclosing scope.
+        self.visit(args)
+        if isinstance(node, ast.Lambda):
+            self._enter([ast.copy_location(ast.Expr(node.body), node.body)], params)
+            return
+        for outer in (*node.decorator_list, node.returns):
+            if outer is not None:
+                self.visit(outer)
+        self._enter(node.body, params)
+
+    visit_FunctionDef = _function
+    visit_AsyncFunctionDef = _function
+    visit_Lambda = _function
+
+    # Uses.
+
+    def _use(self, target: str, name: str, line: int) -> None:
+        if target and target != self.importer and not (name[:2] == "__" == name[-2:]):
+            self.uses.add(NameUse(self.importer, target, name, self.path, line))
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            dotted = alias.name.removeprefix("athenaeum.")
+            if alias.name.startswith("athenaeum.") and dotted in self.modules:
+                self.whole.setdefault(dotted, node.lineno)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level != 0:
+            return
+        for alias in node.names:
+            module = self._child(node.module, alias.name)
+            if module is not None:
+                self.whole.setdefault(module, node.lineno)
+            elif (node.module or "").startswith("athenaeum."):
+                self._use(node.module.removeprefix("athenaeum."), alias.name, node.lineno)
+
+    def _module(self, node: ast.AST) -> str | None:
+        """The module an expression evaluates to, ``""`` for the package root."""
+        if isinstance(node, ast.Name):
+            for scope in reversed(self.scopes):
+                if node.id in scope:
+                    return scope[node.id]
+            return None
+        if isinstance(node, ast.Attribute):
+            parent = self._module(node.value)
+            if parent is None:
+                return None
+            dotted = f"{parent}.{node.attr}" if parent else node.attr
+            return dotted if dotted in self.modules else None
+        called = _module_of_call(node)
+        return called if called in self.modules else None
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        parent = self._module(node.value)
+        if parent is None:
+            self.generic_visit(node)
+        elif self._module(node) is None:
+            self._use(parent, node.attr, node.lineno)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        called = _module_of_call(node)
+        if called in self.modules:
+            self.whole.setdefault(called, node.lineno)
+        if isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) > 1:
+            module, name = self._module(node.args[0]), node.args[1]
+            if module and isinstance(name, ast.Constant) and isinstance(name.value, str):
+                self._use(module, name.value, node.lineno)
+        self.generic_visit(node)
+
+
+def scan_name_uses(src: Path = SRC) -> list[NameUse]:
+    """Every name one athenaeum module takes from another, under ``src``.
+
+    Counts module-scope, function-local and ``TYPE_CHECKING``-only imports and constant
+    ``import_module`` calls. The target is the module the code names: a name that a
+    package serves lazily is a use of the package. Dunder names are left out.
+    """
+    modules = discover_modules(src)
+    uses: list[NameUse] = []
+    for importer, path in modules.items():
+        rel = path.relative_to(src.parent.parent).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        uses += _NameUseScanner(importer, rel, modules).scan(tree)
+    return uses
+
+
+def _literal_names(node: ast.expr) -> set[str] | None:
+    try:
+        value = ast.literal_eval(node)
+    except ValueError:
+        return None
+    if isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):
+        return set(value)
+    return None
+
+
+def declared_names(tree: ast.Module) -> tuple[frozenset[str], str | None]:
+    """The names in a module's ``__all__``, and what is wrong with it, if anything.
+
+    No ``__all__`` declares nothing. It must be written as a literal list or tuple of
+    strings, optionally extended with ``+=``.
+    """
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+            continue
+        read = _literal_names(value)
+        if read is None:
+            return frozenset(names), f"__all__ at line {node.lineno} is not a literal list"
+        names = names | read if isinstance(node, ast.AugAssign) else read
+    return frozenset(names), None
+
+
+#: One line of the seam baseline: (importer, target module, name).
+SeamEntry = tuple[str, str, str]
+
+
+@dataclass
+class SeamBaseline:
+    entries: dict[str, set[SeamEntry]] = field(
+        default_factory=lambda: {g: set() for g in SEAM_GROUPS}
+    )
+    errors: list[str] = field(default_factory=list)
+
+
+def parse_seam_baseline(text: str) -> SeamBaseline:
+    """Parse ``seam_contract_baseline.txt``: ``importer -> target : name`` lines."""
+    result = SeamBaseline()
+    section: str | None = None
+    order: dict[str, list[SeamEntry]] = {g: [] for g in SEAM_GROUPS}
+    for number, line in _content_lines(text):
+        where = f"seam_contract_baseline.txt:{number}"
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            if section not in SEAM_GROUPS:
+                result.errors.append(f"{where}: unknown section {line}")
+                section = None
+            continue
+        importer, _, rest = (p.strip() for p in line.partition("->"))
+        target, _, name = (p.strip() for p in rest.partition(":"))
+        if section is None or not (importer and target and name):
+            result.errors.append(
+                f"{where}: expected `importer -> target : name` under one of "
+                f"{', '.join(f'[{g}]' for g in SEAM_GROUPS)}: {line!r}"
+            )
+            continue
+        entry = (importer, target, name)
+        if entry in result.entries[section]:
+            result.errors.append(f"{where}: listed twice: {line}")
+        result.entries[section].add(entry)
+        order[section].append(entry)
+    for group, entries in order.items():
+        if entries != sorted(entries):
+            result.errors.append(f"seam_contract_baseline.txt: [{group}] is not sorted")
+    return result
+
+
+def seam_violations(
+    uses: Iterable[NameUse],
+    placements: Mapping[str, Placement],
+    declared: Mapping[str, frozenset[str]],
+) -> dict[str, dict[SeamEntry, list[str]]]:
+    """Group -> entry -> where, for each use that a seam module does not offer."""
+    found: dict[str, dict[SeamEntry, list[str]]] = {g: {} for g in SEAM_GROUPS}
+    for use in uses:
+        importer, target = placements.get(use.importer), placements.get(use.target)
+        if importer is None or target is None or target.tier != SEAM_TIER:
+            continue
+        if importer.group == target.group:
+            continue
+        private = use.target.rsplit(".", 1)[-1].startswith("_")
+        offered = declared.get(use.target, frozenset())
+        if not private and (use.name in offered or (use.name == WHOLE_MODULE and offered)):
+            continue
+        entry = (use.importer, use.target, use.name)
+        found[target.group].setdefault(entry, []).append(f"{use.path}:{use.line}")
+    return found
+
+
+def evaluate_seam_contract(src: Path, tier_map: TierMap, baseline: SeamBaseline) -> list[str]:
+    """What breaks the seam contract under ``src`` beyond the baseline, and stale lines."""
+    failures = list(baseline.errors)
+    declared: dict[str, frozenset[str]] = {}
+    for module, path in discover_modules(src).items():
+        placement = tier_map.placements.get(module)
+        if placement is None or placement.tier != SEAM_TIER:
+            continue
+        declared[module], error = declared_names(ast.parse(path.read_text(encoding="utf-8")))
+        if error:
+            failures.append(f"{module}: {error}")
+    found = seam_violations(scan_name_uses(src), tier_map.placements, declared)
+    for group in SEAM_GROUPS:
+        listed = baseline.entries[group]
+        for entry in sorted(set(found[group]) - listed):
+            importer, target, name = entry
+            failures.append(
+                f"new [{group}] use: {importer} -> {target} : {name} "
+                f"at {', '.join(found[group][entry])}"
+            )
+        for importer, target, name in sorted(listed - set(found[group])):
+            failures.append(f"stale baseline line [{group}]: {importer} -> {target} : {name}")
+    return failures
+
+
+_HOW_TO_FIX_SEAM = (
+    "\nTake a name the seam module lists in __all__, or add the name there if the seam "
+    "should offer it. Delete a stale line from tests/fixtures/seam_contract_baseline.txt. "
+    "That file only shrinks: a pull request that adds a line needs the "
+    "`layering-exception` label."
+)
+
+
+def test_code_outside_a_seam_uses_only_its_declared_names() -> None:
+    """No module takes an undeclared name from a seam beyond the baseline, and no
+    baseline line is stale."""
+    failures = evaluate_seam_contract(
+        SRC,
+        parse_tier_map(TIER_MAP_PATH.read_text(encoding="utf-8")),
+        parse_seam_baseline(SEAM_BASELINE_PATH.read_text(encoding="utf-8")),
+    )
+    assert not failures, "Seam contract violations:\n  " + "\n  ".join(failures) + _HOW_TO_FIX_SEAM
+
+
 # --- The checker itself, on synthetic input -------------------------------
 
 
@@ -595,6 +959,157 @@ def test_the_live_map_is_well_formed() -> None:
     """The map and the exceptions file parse cleanly on their own."""
     assert parse_tier_map(TIER_MAP_PATH.read_text(encoding="utf-8")).errors == []
     assert parse_exceptions(TIER_EXCEPTIONS_PATH.read_text(encoding="utf-8")).errors == []
+
+
+# --- The seam contract, on synthetic input --------------------------------
+
+_SEAM_MAP = """\
+__init__ 8 surfaces
+_hidden 3 provider
+access 3 access
+access.inner 3 access
+bare 3 provider
+provider 3 provider
+routine 6 routines
+"""
+
+_SEAM_FILES = {
+    "provider.py": "__all__ = ['build']\n__all__ += ['Client']\n",
+    "bare.py": "def go(): ...\n",
+    "_hidden.py": "__all__ = ['retry']\n",
+    "access/__init__.py": "__all__ = ['can', 'inner']\n",
+    "access/inner.py": "__all__ = ['cli']\n",
+}
+
+
+def _seam_failures(tmp_path: Path, routine: str, baseline: str = "", **more: str) -> list[str]:
+    files = {**_SEAM_FILES, "routine.py": routine, **{f"{k}.py": v for k, v in more.items()}}
+    return evaluate_seam_contract(
+        _tree(tmp_path, files), parse_tier_map(_SEAM_MAP), parse_seam_baseline(baseline)
+    )
+
+
+def test_declared_names_pass_in_every_import_shape(tmp_path: Path) -> None:
+    routine = """\
+import importlib
+import athenaeum.provider
+from athenaeum import access, provider as p
+from athenaeum.access import can, inner
+from athenaeum.provider import build
+p.Client, access.can, access.inner.cli, inner.cli, athenaeum.provider.build
+importlib.import_module("athenaeum.provider").build
+p.__name__
+"""
+    assert _seam_failures(tmp_path, routine) == []
+
+
+def test_a_new_seam_violation_is_reported(tmp_path: Path) -> None:
+    routine = """\
+from athenaeum.provider import build, other
+
+
+def go():
+    from athenaeum import provider
+    from athenaeum._hidden import retry
+    from athenaeum.bare import go
+
+    return provider.private_thing, provider.build
+"""
+    at = "at src/athenaeum/routine.py"
+    assert _seam_failures(tmp_path, routine) == [
+        f"new [provider] use: routine -> _hidden : retry {at}:6",
+        f"new [provider] use: routine -> bare : go {at}:7",
+        f"new [provider] use: routine -> provider : other {at}:1",
+        f"new [provider] use: routine -> provider : private_thing {at}:9",
+    ]
+
+
+def test_a_listed_seam_violation_passes_and_a_stale_line_fails(tmp_path: Path) -> None:
+    baseline = "[provider]\nroutine -> bare : go\nroutine -> provider : gone\n"
+    assert _seam_failures(tmp_path, "from athenaeum.bare import go\n", baseline) == [
+        "stale baseline line [provider]: routine -> provider : gone"
+    ]
+
+
+def test_a_seam_module_that_offers_nothing_may_not_be_imported_whole(tmp_path: Path) -> None:
+    routine = "from athenaeum import _hidden, bare, provider\nfrom athenaeum.provider import *\n"
+    at = "at src/athenaeum/routine.py:1"
+    assert _seam_failures(tmp_path, routine) == [
+        f"new [provider] use: routine -> _hidden : * {at}",
+        f"new [provider] use: routine -> bare : * {at}",
+    ]
+
+
+def test_uses_through_every_whole_module_shape_are_seen(tmp_path: Path) -> None:
+    routine = """\
+import importlib
+from typing import TYPE_CHECKING
+import athenaeum.provider
+import athenaeum.provider as alias
+from athenaeum import access
+
+if TYPE_CHECKING:
+    from athenaeum.provider import Hint
+loaded = importlib.import_module("athenaeum.provider")
+athenaeum.provider.one, alias.two, loaded.three, access.inner.four
+getattr(alias, "five")
+importlib.import_module("athenaeum.provider").six
+"""
+    found = [f.split(" at ")[0].split(" : ")[1] for f in _seam_failures(tmp_path, routine)]
+    assert sorted(found) == sorted(["four", "Hint", "one", "two", "three", "five", "six"])
+
+
+def test_a_local_name_that_hides_the_module_is_not_a_use(tmp_path: Path) -> None:
+    routine = """\
+from athenaeum import provider
+
+
+def by_parameter(provider):
+    return provider.anything
+
+
+def by_assignment():
+    provider = object()
+    return provider.anything
+
+
+by_lambda = lambda provider: provider.anything
+nested = lambda: provider.caught
+"""
+    assert _seam_failures(tmp_path, routine) == [
+        "new [provider] use: routine -> provider : caught at src/athenaeum/routine.py:14"
+    ]
+
+
+def test_a_group_member_may_use_undeclared_names_and_another_seam_may_not(tmp_path: Path) -> None:
+    assert _seam_failures(tmp_path, "", bare="from athenaeum.provider import other\n") == []
+    other = tmp_path / "other"
+    other.mkdir()
+    failures = _seam_failures(other, "", provider="from athenaeum.access import secret\n")
+    assert failures == [
+        "new [access] use: provider -> access : secret at src/athenaeum/provider.py:1"
+    ]
+
+
+def test_an_unreadable_dunder_all_is_reported(tmp_path: Path) -> None:
+    failures = _seam_failures(tmp_path, "", provider="__all__ = sorted(['build'])\n")
+    assert failures == ["provider: __all__ at line 1 is not a literal list"]
+
+
+def test_seam_baseline_lines_are_checked() -> None:
+    baseline = parse_seam_baseline(
+        "early -> provider : x\n[nowhere]\n[provider]\nb -> provider : x\n"
+        "a -> provider : x\na -> provider : x\na -> provider\n"
+    )
+    name = "seam_contract_baseline.txt"
+    expected = "expected `importer -> target : name` under one of [storage], [access], [provider]"
+    assert baseline.errors == [
+        f"{name}:1: {expected}: 'early -> provider : x'",
+        f"{name}:2: unknown section [nowhere]",
+        f"{name}:6: listed twice: a -> provider : x",
+        f"{name}:7: {expected}: 'a -> provider'",
+        f"{name}: [provider] is not sorted",
+    ]
 
 
 # --- Specific edges, kept from tests/test_layer_boundary.py ---------------

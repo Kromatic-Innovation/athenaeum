@@ -28,9 +28,9 @@ from typing import Any
 
 import pytest
 
+from athenaeum.access.serve_auth import ServeAuthError, build_serve_auth
 from athenaeum.cli import main
 from athenaeum.config import resolve_serve_auth_allowed_clients
-from athenaeum.serve_auth import ServeAuthError, build_serve_auth
 from tests.test_mcp_oauth_resource_server import (
     DEFAULT_READ_SCOPE,
     DEFAULT_WRITE_SCOPE,
@@ -65,7 +65,7 @@ def issuer() -> _FakeIssuer:
     pytest.importorskip("httpx2")
     jwk = pytest.importorskip("joserfc.jwk")
 
-    from athenaeum.serve_auth import SIGNING_ALGORITHM
+    from athenaeum.access.serve_auth import SIGNING_ALGORITHM
 
     signer = jwk.RSAKey.generate_key(2048, private=True)
     other_signer = jwk.RSAKey.generate_key(2048, private=True)

@@ -18,9 +18,9 @@ import httpx
 import pytest
 
 from athenaeum._cmd_serve import http_host_origin_kwargs
+from athenaeum.access.serve_auth import build_serve_auth
 from athenaeum.cli import main
 from athenaeum.mcp_server import create_server
-from athenaeum.serve_auth import build_serve_auth
 from athenaeum.storage import facade_for
 
 MCP_PATH = "/mcp"
