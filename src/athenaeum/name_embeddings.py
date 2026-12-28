@@ -34,7 +34,7 @@ from array import array
 from contextlib import closing
 from typing import Any, Callable, Sequence
 
-from athenaeum import search
+from athenaeum import embedding, search
 
 log = logging.getLogger(__name__)
 
@@ -331,10 +331,10 @@ class NameVectorCache:
             return None
         if self._embedder_id is not None:
             return self._embedder_id
-        if embed is not search.embed_texts:
+        if embed is not embedding.embed_texts:
             return None
         model = search.DEFAULT_EMBEDDING_MODEL
-        return f"{search.default_embedder_id()}:{model}:{_DEFAULT_DIM}"
+        return f"{embedding.default_embedder_id()}:{model}:{_DEFAULT_DIM}"
 
     def _with_db(self, work: Callable[[sqlite3.Connection], None]) -> bool:
         """Run *work* in one transaction; a damaged file is replaced and retried once.

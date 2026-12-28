@@ -3,7 +3,7 @@
 
 :mod:`athenaeum.entity_resolution` has no knowledge of LLMs/clients; these
 tests exercise it directly with injected ``embedder``/``confirm`` stubs, per
-the module's own contract (and ``athenaeum.search.embed_texts``'s own
+the module's own contract (and ``athenaeum.embedding.embed_texts``'s own
 docstring: "Tests MUST inject a stub embedder — never rely on real chromadb
 in the test suite."). The full librarian-pipeline wiring test lives in
 ``test_1615_ac1_duplicate_person_page_similarity.py``.

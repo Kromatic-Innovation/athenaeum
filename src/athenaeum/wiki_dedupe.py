@@ -76,7 +76,7 @@ Design (see PR body for the full rationale):
   exactly the shape clustering needs: ``path``, ``origin_scope``,
   ``name``, ``description``, ``content``) so the existing clustering
   code path runs unmodified.
-- Embeddings are resolved directly via :func:`athenaeum.search.embed_texts`
+- Embeddings are resolved directly via :func:`athenaeum.embedding.embed_texts`
   (the same chromadb MiniLM embedder the recall vector index uses) rather
   than through the raw-intake extra-root id-matching scheme in
   ``clusters._resolve_embeddings`` — wiki pages are indexed under a
@@ -189,6 +189,7 @@ from athenaeum.config import (
     resolve_wiki_dedupe_min_confidence,
 )
 from athenaeum.content_hashing import content_hash
+from athenaeum.embedding import default_embedder_id, embed_texts
 from athenaeum.merge_type_gate import cross_class_precheck, read_memory_class
 from athenaeum.models import (
     AutoMemoryFile,
@@ -202,7 +203,6 @@ from athenaeum.models import (
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.search import default_embedder_id, embed_texts
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -706,7 +706,7 @@ def _resolve_wiki_embeddings(
     pass raises :class:`WikiDedupOutOfTime`. Each batch is written to the cache as
     it lands, so the next pass embeds only what is still missing.
 
-    ``embedding_provider`` defaults to :func:`athenaeum.search.embed_texts`
+    ``embedding_provider`` defaults to :func:`athenaeum.embedding.embed_texts`
     (real MiniLM embeddings via chromadb). Tests should inject a stub —
     same convention as :func:`athenaeum.recurring_claims.group_recurring_claims`
     — so the suite never depends on chromadb being installed. When the
@@ -729,7 +729,7 @@ def _resolve_wiki_embeddings(
     every candidate — and each candidate's final vector is the
     mean-pooled, re-normalized combination of its own chunks'
     vectors (:func:`athenaeum.vecmath.mean_pool`). This is scoped to the
-    wiki-dedupe path only: :func:`athenaeum.search.embed_texts` itself is
+    wiki-dedupe path only: :func:`athenaeum.embedding.embed_texts` itself is
     NOT modified, so every other caller of that shared function
     (:mod:`athenaeum.fingerprint`, :mod:`athenaeum.tiers`,
     :mod:`athenaeum.clusters`'s own raw-intake embedding resolution,

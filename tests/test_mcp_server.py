@@ -3012,7 +3012,7 @@ class TestRecallSearchHybridOffCorpusInteraction:
         import logging
 
         from athenaeum import off_corpus
-        from athenaeum.search import VectorBackend, build_fts5_index
+        from athenaeum.search import VectorBackend, build_fts5_index, build_vector_index
         from tests.conftest import init_git_repo
 
         pytest.importorskip("chromadb")
@@ -3061,7 +3061,13 @@ class TestRecallSearchHybridOffCorpusInteraction:
         try:
             build_fts5_index(kstore, cache_dir, config=config)
             VectorBackend().build_index(kstore, cache_dir)
-            counts = off_corpus.build_off_corpus_index(config, kstore, cache_dir)
+            counts = off_corpus.build_off_corpus_index(
+                config,
+                kstore,
+                cache_dir,
+                build_fts5_index=build_fts5_index,
+                build_vector_index=build_vector_index,
+            )
             assert counts is not None and counts["fts5"] == 1
 
             with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):

@@ -6,7 +6,8 @@
 # Each line is `importer -> target`. Under [libraries] the target is a
 # library: anthropic belongs to the provider group, fastmcp and mcp to the
 # surfaces tier (mcp also to cli_tool_bridge), urllib.request to the seams tier
-# (also to doctor), chromadb and onnxruntime to search only.
+# (also to doctor), chromadb to embedding and search only, onnxruntime to embedding
+# only.
 #
 # [storage] holds the edges that break a tier rule and have the storage group (tier 3,
 # group `storage`) at either end: into it from a lower tier, or out of it to a higher
@@ -22,7 +23,6 @@ answers -> corrections
 answers -> pii_attribution
 answers -> resolutions
 bounce_contract -> pii
-fingerprint -> search
 outbound_pii -> pii
 pending_merges -> audit_on_touch
 pending_merges -> comparator
@@ -42,7 +42,6 @@ compiled_exempt -> storage
 measurement_docs -> storage
 merge_type_gate -> storage.wiki_dir
 never_ingest -> storage
-off_corpus -> search
 person_registry -> storage.wiki_dir
 provenance -> storage.wiki_dir
 relevance_policy -> storage

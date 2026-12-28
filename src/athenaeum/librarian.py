@@ -18827,6 +18827,8 @@ def reindex(
             config,
             store,
             resolved_cache,
+            build_fts5_index=build_fts5_index,
+            build_vector_index=build_vector_index,
             incremental=build_incremental,
         )
 

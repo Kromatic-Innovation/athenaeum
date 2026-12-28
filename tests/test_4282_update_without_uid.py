@@ -12,7 +12,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import batch, search
+from athenaeum import batch, embedding
 from athenaeum.librarian import run
 from athenaeum.models import TokenUsage
 from tests.test_batch_deadline_4159 import _apply, _Clock, _collect
@@ -74,8 +74,8 @@ def _root(tmp_path: Path, pages: list[tuple[str, str, str, str]]) -> Path:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     _clean_env(monkeypatch)
     # A stub embedder: the run embeds page names, and the real model is a download.
-    monkeypatch.setattr(search, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])

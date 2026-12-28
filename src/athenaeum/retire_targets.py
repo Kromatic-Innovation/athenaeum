@@ -830,10 +830,19 @@ def _apply_off_corpus(
     if root is None:
         report.errors.append("off-corpus store is not enabled - nothing erased")
         return
+    from athenaeum.search import build_fts5_index, build_vector_index
+
     for target in targets:
         rel = str(local.probe(target.paths[0]).resolved.relative_to(local.probe(root).resolved))
         try:
-            erase_off_corpus_record(config, store, cache_dir, rel)
+            erase_off_corpus_record(
+                config,
+                store,
+                cache_dir,
+                rel,
+                build_fts5_index=build_fts5_index,
+                build_vector_index=build_vector_index,
+            )
         except (OSError, OffCorpusConfigError) as exc:
             report.errors.append(f"{target.uid} (off-corpus): erase failed ({type(exc).__name__})")
             return

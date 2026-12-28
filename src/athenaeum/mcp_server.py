@@ -2479,6 +2479,8 @@ def _recall_via_backend(
             store,
             effective_cache,
             query,
+            get_backend=get_backend,
+            degraded_error=DegradedIndexError,
             backend_name=backend_name,
             top_k=window,
             type_filter=type_filter,

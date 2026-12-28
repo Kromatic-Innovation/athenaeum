@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import librarian, search, storage, stuck_ledger
+from athenaeum import embedding, librarian, storage, stuck_ledger
 from athenaeum.corrections import run_correction_phase
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
@@ -297,9 +297,9 @@ class TestIdentity:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("importlib.metadata.version", lambda _name: "9.9")
-        monkeypatch.setattr(search, "_EF", Embedder())
-        monkeypatch.setattr(search, "_EF_LOADED", True)
-        _stored(tmp_path, embedder_id=None).embedder(search.embed_texts)(["a"])
+        monkeypatch.setattr(embedding, "_EF", Embedder())
+        monkeypatch.setattr(embedding, "_EF_LOADED", True)
+        _stored(tmp_path, embedder_id=None).embedder(embedding.embed_texts)(["a"])
         assert _query(tmp_path, "SELECT DISTINCT embedder FROM name_vec") == [
             ("chromadb-default:9.9:all-MiniLM-L6-v2:384",)
         ]
@@ -593,8 +593,8 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
     """
     existing = [f"Existing Person {i}" for i in range(200)]
     slow = SlowEmbedder(clock, 100, same={"delta person": "existing person 199"})
-    monkeypatch.setattr(search, "_EF", slow)
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", slow)
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(
@@ -679,8 +679,8 @@ def _cold_tick_setup(
     """A cold cache over *pages* names, 100 s a batch, one new name per raw file."""
     existing = [f"Existing Person {i}" for i in range(pages)]
     slow = SlowEmbedder(clock, 100, same={"delta person": f"existing person {pages - 1}"})
-    monkeypatch.setattr(search, "_EF", slow)
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", slow)
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(
@@ -1063,8 +1063,8 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
     """The run stores the default embedder's vectors in the cache dir it was given,
     replaces a damaged file there, and waits once for a file another process holds."""
     stub = Embedder()
-    monkeypatch.setattr(search, "_EF", stub)
-    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setattr(embedding, "_EF", stub)
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     cache_dir = tmp_path / "run-cache"
     cache_dir.mkdir()
@@ -1113,7 +1113,7 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
     holder.execute("BEGIN EXCLUSIVE")
     caplog.clear()
     try:
-        cached = caches[-1].embedder(search.embed_texts)
+        cached = caches[-1].embedder(embedding.embed_texts)
         started = time.monotonic()
         assert cached(["held one"]) is not None
         first = time.monotonic() - started
@@ -1241,7 +1241,7 @@ def _model_down(
         slow.down = False
         monkeypatch.setattr(slow, "seconds", 0)
         names = [f"existing person {i}" for i in range(100)]
-        _stored(tmp_path / "cache", embedder_id=None).prefill(search.embed_texts, names)
+        _stored(tmp_path / "cache", embedder_id=None).prefill(embedding.embed_texts, names)
         slow.down = True
     _full_path(monkeypatch, "match")
     return root, slow, raws

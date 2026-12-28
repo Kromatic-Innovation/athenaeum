@@ -17,7 +17,7 @@ complete-linkage formation the wiki-dedupe pass uses
 reimplemented, per the athenaeum#803 discipline :mod:`athenaeum.wiki_dedupe` already
 documents) over the live wiki-page population, but never writes a proposal,
 never touches ``wiki/_pending_merges.md``, and makes **zero LLM calls** —
-only chromadb/MiniLM embeddings (:func:`athenaeum.search.embed_texts`) or the
+only chromadb/MiniLM embeddings (:func:`athenaeum.embedding.embed_texts`) or the
 same no-deps hashing-trick fallback :mod:`athenaeum.clusters` already ships.
 
 **Zero LLM calls, structurally.** Every function in this module's call graph
@@ -187,7 +187,7 @@ def run_shadow_linkage(
         config: Optional resolved config dict; loaded lazily otherwise.
         embedding_provider: Optional embedder override (test seam) — see
             :func:`athenaeum.wiki_dedupe._resolve_wiki_embeddings`. ``None``
-            uses the real :func:`athenaeum.search.embed_texts`.
+            uses the real :func:`athenaeum.embedding.embed_texts`.
         repo_root: Optional override for the git-SHA lookup (test seam).
     """
     root = store.directory()
