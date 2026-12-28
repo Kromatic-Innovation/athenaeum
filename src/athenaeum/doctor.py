@@ -1592,15 +1592,12 @@ def check_held_notes(store: StorageFacade, config: dict) -> CheckResult:
     from athenaeum.intake import discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import librarian_stuck_file_threshold
-    from athenaeum.storage import content_reader_for
     from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
 
     ledger = load_stuck_ledger(store)
     if not ledger:
         return CheckResult("held_notes", "ok", "no note is held")
-    raws = discover_raw_files(
-        store, config, reader=content_reader_for(store.directory(), config)
-    )
+    raws = discover_raw_files(store, config, reader=store.content_reader())
     reasons = held_raw_refs(
         store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
     )
