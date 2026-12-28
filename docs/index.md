@@ -33,8 +33,8 @@ Task-shaped. *"I want to ___."* Each guide names the module page that backs it.
 - [Daily operation](guides/daily-operation.md) — `run`, `ingest`, `reindex`, `session-end`,
   `status`, and which one to reach for.
 - [Nightly cost and page recompile](guides/nightly-cost.md) — what the unattended nightly run spends, and how to bound or turn it off.
-- [Answering decisions](guides/decisions.md) — working the pending-questions and
-  pending-merges queue.
+- [Answering decisions](guides/decisions.md) — working the decision queue, and
+  letting the triage lane recommend answers or settle narrow kinds of item.
 - [Moving to an access policy](guides/access-migration.md) — `athenaeum access migrate`: write the
   first `access:` block from today's audience, allow-lists and store declarations, with a proof that
   no read widens.
@@ -82,7 +82,7 @@ integrating anything.
 - [Retention](modules/retention.md) — decay, the `preserve` disposition, preserved logs.
 - [Recall](modules/recall.md) — the query path, FTS5 and vector backends, enumerate vs recall.
 - [Sensitivity](modules/sensitivity.md) — access levels, sensitivity classes, PII exclusion.
-- [MCP surface](modules/mcp.md) — the 16 tools.
+- [MCP surface](modules/mcp.md) — the 18 tools.
 - [Provider](modules/provider.md) — the `api` and `claude-cli` backends.
 
 ## Reference
@@ -355,17 +355,19 @@ Stated plainly, and in one place.
   `access:` policy in `athenaeum.yaml`; with no policy, the install has one owner. Page
   `access:` and `audience:` frontmatter no longer filters reads, and there is no per-user
   memory isolation. → [Moving to an access policy](guides/access-migration.md)
-- **The librarian is a batch job.** Compilation is nightly by default; `session-end` closes
+- **The librarian is a batch job.** Compilation is nightly once scheduling is installed; `session-end` closes
   the same-day gap. There is no streaming write path to the wiki.
   → [librarian](modules/librarian.md)
 - **Storage is markdown on disk.** The storage-adapter seam exists and resolves each entity
   class to a backing store and corpus policy, but only two adapters ship — the default
-  markdown surface and an `excluded` surface for PII. No database-backed wiki exists in-tree,
-  and only one corpus-policy bit has a real call site.
+  markdown surface and an `excluded` surface for PII. No database-backed wiki exists in-tree.
   → [storage adapter contract](extending/storage-adapter-contract.md)
 - **Reasoning-tier screening is off by default.** The T1 and T2 screens sit behind separate
   opt-ins, both off. T2 can auto-apply a safe-class merge with no human review, which is why
   it stays opt-in. → [conflicts](modules/conflicts.md)
-- **The observation filter does not tune itself.** It is a prompt fragment you edit. The
-  shipped default's "Pattern Detection" and "Decay Rules" sections describe behavior that is
-  not implemented. → [intake](modules/intake.md)
+- **Triage recommends nothing and settles nothing with a model by default.** The page reader
+  is an opt-in. Letting it settle an item without you is a second one, limited to two narrow
+  kinds and to a measured agreement with your own answers.
+  → [Answering decisions](guides/decisions.md#letting-the-triage-lane-work-through-the-queue)
+- **The observation filter does not tune itself.** It is a prompt fragment you edit;
+  the librarian never changes it. → [intake](modules/intake.md)
