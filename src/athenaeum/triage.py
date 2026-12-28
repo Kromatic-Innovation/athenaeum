@@ -351,8 +351,14 @@ from athenaeum.triage_recommendations import (
     reason_code,
 )
 from athenaeum.triage_researcher import PageReader, configured_version
-from athenaeum.triage_settings import resolve_triage_auto_settle
-from athenaeum.triage_settled import SETTLED_ADAPTER, Settled, append_settled, was_settled
+from athenaeum.triage_settings import resolve_triage_auto_settle, resolve_triage_confirm_first
+from athenaeum.triage_settled import (
+    SETTLED_ADAPTER,
+    Settled,
+    append_settled,
+    confirmed_count,
+    was_settled,
+)
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex
@@ -1430,6 +1436,8 @@ class _Settling:
             confidence=confidence,
             researcher_version=version,
             sources=_answered_pages(store, item, self._pages),
+            every=confirmed_count(store, kind, version)
+            < resolve_triage_confirm_first(self._config),
             config=self._config,
         )
         submission = submit_answer(

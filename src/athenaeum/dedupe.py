@@ -81,6 +81,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_boundary import assert_same_surface, locator_for, same_surface
 from athenaeum.store_links import admit_page_write, link_index_for
+from athenaeum.triage_settled import follow_fold
 
 #: How many times a read-modify-write re-plans against a fresh read when a concurrent
 #: writer changes the page between the read and the write.
@@ -2386,6 +2387,8 @@ def merge_duplicate_persons(
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
+                if apply and store is not None:
+                    follow_fold(store, [apath], cpath)  # athenaeum#4361
                 outcome = _perform_merge(
                     cpath,
                     apath,

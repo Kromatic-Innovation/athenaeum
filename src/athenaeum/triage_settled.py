@@ -19,8 +19,8 @@ Layering: tier 4 (records).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -66,10 +66,24 @@ class Settled:
     confidence: str
     researcher_version: str
     pages: Mapping[str, str]
+    #: The uids of pages that a person has since folded one of ``pages`` into.
+    followed: frozenset[str] = frozenset()
+    #: A person has confirmed it at a terminal, without a sample.
+    confirmed: bool = False
+    at: str = ""
+
+
+_TEXTS = ("id", "kind", "answer_class", "confidence", "researcher_version")
 
 
 def append_settled(store: StorageFacade, answer: Settled) -> None:
-    _append(store, {"at": now_iso(), **answer.__dict__, "pages": dict(answer.pages)})
+    texts = {name: getattr(answer, name) for name in _TEXTS}
+    _append(store, {"at": now_iso(), **texts, "pages": dict(answer.pages)})
+
+
+def append_confirmed(store: StorageFacade, decision_id: str) -> None:
+    """Record that a person finds the answer *decision_id* right."""
+    _append(store, {"at": now_iso(), "id": decision_id, "confirmed": True})
 
 
 def append_reversed(store: StorageFacade, decision_id: str) -> None:
@@ -108,10 +122,12 @@ def _parsed(raw: bytes | None) -> list[dict[str, Any]]:
     return rows
 
 
-def _stored(store: StorageFacade, location: str | None = None) -> list[dict[str, Any]]:
-    if store.ledgers.meta(SETTLED_FILENAME, location=location) is None:
+def _stored(
+    store: StorageFacade, location: str | None = None, name: str = SETTLED_FILENAME
+) -> list[dict[str, Any]]:
+    if store.ledgers.meta(name, location=location) is None:
         return []
-    return _parsed(store.ledgers.read(SETTLED_FILENAME, location=location))
+    return _parsed(store.ledgers.read(name, location=location))
 
 
 def read_settled(store: StorageFacade, *, location: str | None = None) -> dict[str, Settled]:
@@ -129,11 +145,18 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
             found.pop(str(row["id"]), None)
         if row.get("reversed") is True or "wrote" in row:
             continue
-        texts = {
-            name: str(row[name])
-            for name in ("id", "kind", "answer_class", "confidence", "researcher_version")
-        }
-        found[texts["id"]] = Settled(**texts, pages=dict(row["pages"]))
+        if "followed" in row or "confirmed" in row:
+            if (given := found.get(str(row["id"]))) is not None:
+                found[given.id] = replace(
+                    given,
+                    followed=given.followed | {str(row["followed"])}
+                    if "followed" in row
+                    else given.followed,
+                    confirmed=given.confirmed or row.get("confirmed") is True,
+                )
+            continue
+        texts: dict[str, Any] = {name: str(row[name]) for name in _TEXTS}
+        found[texts["id"]] = Settled(**texts, pages=dict(row["pages"]), at=str(row.get("at")))
     return found
 
 
@@ -155,12 +178,17 @@ def was_settled(store: StorageFacade, decision_id: str) -> bool:
         return True
 
 
-def _confirmed(folder: Path) -> set[tuple[str, ...]]:
-    """``(decision id, researcher version, confidence)`` of each sample that a person has
-    confirmed and nobody has overturned."""
+CONFIRMED, OVERTURNED, NAMES_NOBODY = "confirmed", "overturned", "names-nobody"
+
+
+def _reviews(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
+    """``{(decision id, researcher version, confidence): what its sample was found to be}``.
+
+    An overturn outweighs any confirmation, and a confirmation that names nobody lifts
+    nothing."""
     samples: dict[str, tuple[str, ...]] = {}
-    said: dict[str, bool] = {}
-    for row in _parsed(storage.read_file(folder / CALIBRATION_LEDGER_FILENAME)):
+    said: dict[str, str] = {}
+    for row in rows:
         if row.get("tier") != TRIAGE_TIER_NAME:
             continue
         audit_id = str(row.get("id"))
@@ -169,12 +197,51 @@ def _confirmed(folder: Path) -> set[tuple[str, ...]]:
                 str(row.get(name) or "")
                 for name in ("proposal_id", "researcher_version", "confidence")
             )
-        elif row.get("kind") == REVIEW_KIND:
-            right = row.get("human_verdict") == TRIAGE_REVIEW_CONFIRM and not (
-                row.get("overturned") or row.get("names_nobody")
-            )
-            said[audit_id] = said.get(audit_id, True) and right
-    return {samples[i] for i, right in said.items() if right and i in samples}
+        elif row.get("kind") == REVIEW_KIND and not row.get("not_applicable"):
+            right = row.get("human_verdict") == TRIAGE_REVIEW_CONFIRM and not row.get("overturned")
+            if said.get(audit_id) != OVERTURNED:
+                named = NAMES_NOBODY if row.get("names_nobody") else CONFIRMED
+                said[audit_id] = named if right else OVERTURNED
+    return {samples[i]: found for i, found in said.items() if i in samples}
+
+
+def _key(answer: Settled) -> tuple[str, ...]:
+    return (answer.id, answer.researcher_version, answer.confidence)
+
+
+def _held(rows_of: Callable[[str], list[dict[str, Any]]]) -> list[tuple[Settled, str]]:
+    """The settled answers nobody has confirmed, each with what its sample was found to be.
+
+    *rows_of* reads a ledger by name."""
+    settled = _standing(rows_of(SETTLED_FILENAME))
+    if not settled:
+        return []
+    reviews = _reviews(rows_of(CALIBRATION_LEDGER_FILENAME))
+    found = ((answer, reviews.get(_key(answer), "")) for answer in settled.values())
+    return [
+        (answer, said)
+        for answer, said in found
+        if said != CONFIRMED and not (answer.confirmed and said != OVERTURNED)
+    ]
+
+
+def held_answers(store: StorageFacade) -> list[tuple[Settled, str]]:
+    """The answers that hold pages now, oldest first; raises when that cannot be read."""
+    return _held(lambda name: _stored(store, name=name))
+
+
+def _in(folder: Path) -> Callable[[str], list[dict[str, Any]]]:
+    return lambda name: _parsed(storage.read_file(folder / name))
+
+
+def confirmed_count(store: StorageFacade, kind: str, researcher_version: str) -> int:
+    """How many settled answers of *kind* by *researcher_version* a person has confirmed."""
+    held = {answer.id for answer, _said in held_answers(store)}
+    return sum(
+        answer.kind == kind and answer.researcher_version == researcher_version
+        for answer in read_settled(store).values()
+        if answer.id not in held
+    )
 
 
 def held_by(paths: Iterable[Path | None]) -> str:
@@ -187,21 +254,33 @@ def held_by(paths: Iterable[Path | None]) -> str:
     pages = [Path(path) for path in paths if path is not None]
     for folder in dict.fromkeys(path.parent for path in pages):
         try:
-            settled = _standing(_parsed(storage.read_file(folder / SETTLED_FILENAME)))
-            if not settled:
-                continue
-            confirmed = _confirmed(folder)
-            uids = {_uid(path) for path in pages if path.parent == folder}
+            held = _held(_in(folder))
+            uids = {_uid(path) for path in pages if path.parent == folder} if held else set()
         except storage.AccessDenied:
             raise
         except (*_UNREADABLE, KeyError, TypeError) as exc:
             return f"a ledger or a page cannot be read ({type(exc).__name__})"
-        for answer in settled.values():
-            if (answer.id, answer.researcher_version, answer.confidence) in confirmed:
-                continue
-            if uids & answer.pages.keys():
+        for answer, _said in held:
+            if uids & (answer.pages.keys() | answer.followed):
                 return answer.id
     return ""
+
+
+def follow_fold(store: StorageFacade, sources: Iterable[Path | None], target: Path) -> None:
+    """A person folds *sources* into *target*: what is held on one is held there from now on.
+
+    Before the fold writes, so that no value gets ahead of its hold. Never stops the fold.
+    """
+    pages = [Path(path) for path in sources if path is not None and Path(path) != target]
+    try:
+        held = _held(_in(target.parent))
+        into = _uid(target) if held else ""
+        uids = {_uid(path) for path in pages} if held else set()
+        for answer, _said in held:
+            if into and uids & (answer.pages.keys() | answer.followed):
+                _append(store, {"at": now_iso(), "id": answer.id, "followed": into})
+    except (*_UNREADABLE, KeyError, TypeError):
+        return  # a ledger that cannot be read holds every page
 
 
 def _uid(path: Path) -> str:
@@ -215,9 +294,13 @@ __all__ = [
     "SETTLED_ADAPTER",
     "SETTLED_FILENAME",
     "Settled",
+    "append_confirmed",
     "append_reversed",
     "append_settled",
     "append_written",
+    "confirmed_count",
+    "follow_fold",
+    "held_answers",
     "held_by",
     "read_settled",
     "states_of",

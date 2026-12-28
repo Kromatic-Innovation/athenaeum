@@ -55,6 +55,8 @@ from athenaeum.calibration import (
     triage_summary_by_kind,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
+from athenaeum.coordinate_record import page_meta
+from athenaeum.decision_answers import settled_verdicts
 from athenaeum.storage import facade_for, load_config, local
 from athenaeum.triage import (
     DETERMINISTIC_REF,
@@ -79,6 +81,7 @@ from athenaeum.triage_settings import (
     resolve_triage_max_usd_per_run,
     resolve_triage_researcher,
 )
+from athenaeum.triage_settled import OVERTURNED, append_confirmed, held_answers
 
 
 def _build_reader(
@@ -390,6 +393,54 @@ def _cmd_accept_version(args: argparse.Namespace) -> int:
     return 0
 
 
+def _held_pages(store: Any) -> list[dict[str, Any]]:
+    """The answers settled without a person that hold pages, with the names of those."""
+    held = held_answers(store)
+    names: dict[str, str] = {}
+    if held:
+        pages = PageMap(store)
+        for name in pages.names():
+            meta = page_meta(store.pages.read(name).decode("utf-8", errors="replace"))
+            names.setdefault(str(meta.get("uid") or ""), name)
+    return [
+        {
+            "id": answer.id,
+            "kind": answer.kind,
+            "since": answer.at,
+            "review": said or "not reviewed",
+            "pages": [names.get(uid, f"uid {uid}") for uid in (*answer.pages, *answer.followed)],
+        }
+        for answer, said in held
+    ]
+
+
+def _cmd_confirm_settled(args: argparse.Namespace) -> int:
+    """Take a person's word that an answer triage settled is right."""
+    if not sys.stdin.isatty():
+        return _needs_a_terminal()
+    knowledge_root = _resolve_knowledge_root(args)
+    store = facade_for(knowledge_root, load_config(knowledge_root))
+    try:
+        entry = next((e for e in _held_pages(store) if e["id"] == args.answer_id), None)
+    except ValueError as exc:
+        return _fail(f"the ledger of settled answers cannot be read: {exc}")
+    if entry is None:
+        return _fail(f"{args.answer_id!r} is no settled answer that waits to be confirmed")
+    if entry["review"] == OVERTURNED:
+        return _fail(
+            "you found this answer wrong; take it back with "
+            f"`athenaeum decisions challenge-coordinate {args.answer_id}`"
+        )
+    print(f"answer {entry['id']}, settled {entry['since'][:10]}, about {', '.join(entry['pages'])}")
+    for said in settled_verdicts(store, args.answer_id):
+        print(f"  it says: {said}")
+    if _typed("Type yes if it is right: ") != "yes":
+        return _fail("nothing was recorded")
+    append_confirmed(store, args.answer_id)
+    print("confirmed; its pages may be folded automatically again")
+    return 0
+
+
 def _cmd_place_audit(args: argparse.Namespace) -> int:
     """Record what an overturned audit was about, when its sample does not say."""
     if not sys.stdin.isatty():
@@ -437,6 +488,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     by_kind = triage_summary_by_kind(store)
     try:
         figures = _agreement(store, config)
+        held = _held_pages(store)
         settling = settling_now(
             store, config, measured=resolve_triage_researcher(config) == RESEARCHER_PAGE_READER
         )
@@ -455,6 +507,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     "confirmed_wrong_threshold_breached": breached,
                     "agreement": figures,
                     "settling": settling,
+                    "held": held,
                 }
             )
             + "\n"
@@ -479,6 +532,13 @@ def _cmd_report(args: argparse.Namespace) -> int:
     _print_agreement(figures)
     print(f"without a person: {'' if settling else 'nothing, triage.auto_settle is empty'}")
     _print_settling(settling)
+    if held:
+        print("held from automatic folds until you confirm or take back the answer:")
+    for entry in held:
+        print(
+            f"  answer {entry['id']}, since {entry['since'][:10]}, {entry['review']}: "
+            + ", ".join(entry["pages"])
+        )
     return 0
 
 
@@ -496,8 +556,11 @@ def _cmd_triage_dispatch(args: argparse.Namespace) -> int:
         return _cmd_accept_version(args)
     if target == "place-audit":
         return _cmd_place_audit(args)
+    if target == "confirm-settled":
+        return _cmd_confirm_settled(args)
     print(
-        "usage: athenaeum triage {run,report,labels,measure,accept-version,place-audit} [...]",
+        "usage: athenaeum triage "
+        "{run,report,labels,measure,accept-version,place-audit,confirm-settled} [...]",
         file=sys.stderr,
     )
     return 2
@@ -519,7 +582,7 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
             "Agent triage lane over the unified decision queue: prepares authority items for the "
             "human, absorbs research-resolvable competence items through the same `decisions "
             "answer` interface. Modes: run, report, labels, measure, accept-version, "
-            "place-audit."
+            "place-audit, confirm-settled."
         ),
     )
     t_parser.set_defaults(func=_cmd_triage_dispatch)
@@ -684,7 +747,17 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Who gave the answer, when the sample does not say.",
     )
     place_p.set_defaults(func=_cmd_place_audit)
-    for parser in (accept_p, place_p):
+    confirm_p = t_sub.add_parser(
+        "confirm-settled",
+        help=(
+            "Confirm an answer that triage settled without a person and that was not sampled. "
+            "Its pages may then be folded automatically again. `triage report` lists such "
+            "answers. Shows the answer first, and needs a terminal."
+        ),
+    )
+    confirm_p.add_argument("answer_id", help="The answer, as `triage report` names it.")
+    confirm_p.set_defaults(func=_cmd_confirm_settled)
+    for parser in (accept_p, place_p, confirm_p):
         parser.add_argument(
             "--path",
             type=Path,

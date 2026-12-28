@@ -394,8 +394,19 @@ You change no setting for that.
 [audit sampler](#reviewing-a-sampled-triage-answer). Until you have confirmed the
 sample of an answer, none of its pages is folded or superseded without a person,
 not by an automatic merge and not by an agent's answer. You can always do it
-yourself. An answer that was never sampled is never confirmed, so raise
-`librarian.audit_sample_rate_agent_triage` if you rely on automatic merges.
+yourself, and the page you keep is then held as well, because it takes on the
+values. `triage report` lists the held pages, with the answer and since when.
+
+Until you have confirmed 20 answers of a kind, every settled answer comes back to
+you as an audit item; after that, a share does
+(`librarian.audit_sample_rate_agent_triage`). `triage.confirm_first` raises the 20
+and cannot lower it. Confirm an answer that was not sampled with:
+
+```bash
+athenaeum triage confirm-settled <answer id>
+```
+
+It shows what the answer says and needs a terminal. It does not lift an overturn.
 Settled answers never count as your own answers in the agreement figures.
 
 **Taking an answer back.**

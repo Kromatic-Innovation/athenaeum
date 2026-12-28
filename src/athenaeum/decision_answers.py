@@ -625,6 +625,16 @@ def is_settled_answer(answer: DecisionAnswer) -> bool:
     return answer.channel.get("adapter") == SETTLED_ADAPTER
 
 
+def settled_verdicts(store: StorageFacade, decision_id: str) -> list[str]:
+    """What the answer files say that triage settled *decision_id* with."""
+    said = []
+    for name in answer_file_names(store, decision_id):
+        answer = _load_decision_answer(_answers_dir_of(store) / name)
+        if answer is not None and is_settled_answer(answer):
+            said.append(answer.verdict)
+    return said
+
+
 def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
     """Whether anybody has answered *decision_id*, apart from triage settling it.
 
@@ -5452,6 +5462,7 @@ __all__ = [
     "validate_coordinate_answer",
     "is_settled_answer",
     "other_answer_on_disk",
+    "settled_verdicts",
     "settled_refusal",
     "preflight_question",
     "preflight_merge",

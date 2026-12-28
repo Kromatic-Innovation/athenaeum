@@ -6731,6 +6731,22 @@ reader's measured agreement with you meets the bar. Only ``coordinate`` can
 be listed: every other answer lacks a tested way back. Any other entry, or a
 value that is not a list, raises ``ValueError``.
 
+### `resolve_triage_confirm_first`
+
+- **YAML path:** `triage.confirm_first`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `20`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.confirm_first``: how many settled answers you review before sampling.
+
+Default 20. Until you have confirmed that many answers of a kind that triage
+settled with the present version, every one comes back to you as an audit item,
+whatever ``librarian.audit_sample_rate_agent_triage`` says. A lower value is
+raised to the default, with a warning. Anything that is not a whole number
+raises ``ValueError``.
+
 ### `resolve_triage_max_items_per_run`
 
 - **YAML path:** `triage.max_items_per_run`

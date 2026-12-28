@@ -2512,6 +2512,7 @@ def resolve_merge(
                     "resolved_block": None,
                 }
             from athenaeum.merge_drop_guard import drop_refusal
+            from athenaeum.triage_settled import follow_fold
 
             _fold_sources = [
                 str(resolve_source_path(s, store=store, location=location) or s)
@@ -2543,6 +2544,8 @@ def resolve_merge(
                 (canonical_meta or {}).get("uid", "") or ""
             ).strip()
             with storage.undo_operation():  # one undo copy per page the fold replaces
+                # athenaeum#4361: the kept page takes on values that nobody has confirmed.
+                follow_fold(store, [Path(s) for s in _fold_sources], target_path)
                 fold_result = _apply_fold_into_existing(
                     target_pm,
                     target_path=target_path,
