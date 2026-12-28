@@ -837,6 +837,8 @@ def test_a_passage_of_a_page_that_is_private_now_does_not_come_back(
     assert unfold(tmp_path) == 0
     assert meta_of(b)["superseded_by"] == "page-a"
     assert "on Jan 1" not in meta_of(b).get("superseded_claim", [])
+    # Of a page marked `pii` not even the rest of the mark is taken from the ledger.
+    assert ("superseded_claim" in meta_of(b)) == ("pii" not in change)
 
 
 def test_an_earlier_winner_that_is_gone_is_said(
