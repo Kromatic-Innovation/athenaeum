@@ -186,6 +186,18 @@ def pages_as_judged(plan: Plan, judged: Mapping[str, Collection[str]]) -> str:
     return ""
 
 
+def has_written(
+    plan: Plan, judged: Mapping[str, str], states: Mapping[str, Collection[str]]
+) -> bool:
+    """Whether a page of *plan* reads as the answer left it, and not as it was *judged*."""
+    for path in {p for step in plan for p in step[1:3]}:
+        raw = storage.read_file(path) or b""
+        uid, seen = str(page_meta(raw.decode("utf-8")).get("uid") or ""), content_hash(raw)
+        if seen != judged.get(uid) and seen in states.get(uid, ()):
+            return True
+    return False
+
+
 __all__ = [
     "BAR_NOT_MET",
     "NOT_HIGH",
@@ -201,6 +213,7 @@ __all__ = [
     "REPLACES",
     "SAME_VALUE",
     "WRONG_REVIEW",
+    "has_written",
     "not_eligible",
     "pages_as_judged",
     "read_meta",
