@@ -566,6 +566,7 @@ _CALLER_CACHE = (
     "storage layer files its copy under the owning store's cache directory"
 )
 EXPLICIT_UNDO_CALLERS: dict[str, str] = {
+    "coordinate_record.py": "the id is recorded in the claims ledger before the page is replaced",
     "corrections.py": "batch retire: " + _CALLER_CACHE + ", and a git-history store removes "
     "the batch with git rm, which no storage write path sees",
     "decay_sweep.py": "copies every swept page before the first removal, so one failed copy "
@@ -625,7 +626,10 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
 
     off_dir = tmp_path / "off-corpus-store"
     off_dir.mkdir()
-    secret = b"---\nname: Claim\ntype: erasure-claim\n---\na fact that must be erasable\n"
+    secret = (
+        b"---\nname: Claim\nuid: 1234abcd1234abcd\ntype: erasure-claim\n---\n"
+        b"a fact that must be erasable\n"
+    )
     (off_dir / "claim.md").write_bytes(secret)
     config: dict[str, Any] = {
         "off_corpus": {"enabled": True, "adapter": "off-corpus-test"},
@@ -650,7 +654,12 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
     store = open_store(config, root, create=True, cache_dir=cache)
     ref = Ref("pages", "claim.md", None, "off-corpus-test")
     store.put(ref, secret + b"v2\n")  # an earlier replace filed a copy of the record
-    assert _entries(cache)
+    # So did one from before the record was renamed; only its uid says so (athenaeum#4359).
+    old_ref = Ref("pages", "earlier-name.md", None, "off-corpus-test")
+    store.put(old_ref, secret)
+    store.put(old_ref, secret + b"v2\n")
+    (off_dir / "earlier-name.md").unlink()
+    assert len(_entries(cache)) == 2
     assert off_corpus.erase_off_corpus_record(
         config, store, cache, "claim.md", store=store if through_store else None
     )

@@ -50,7 +50,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions`](#athenaeum-decisions) (group) — One unified 'human decisions needed' list — pending questions AND merges, each tagged by type, every item framed with its reversibility class, proposed default and response schema. Modes: list, next, count, scan-retractions, raise-confirmation, answer, budget, digest, review, challenge-coordinate, migrate, revalidate, recompare, scrub-pii, propose-fold, provenance, unfold.
 - [`athenaeum decisions answer`](#athenaeum-decisions-answer) (command) — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - [`athenaeum decisions budget`](#athenaeum-decisions-budget) (command) — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
-- [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
+- [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Take back a previously answered coordinate decision: puts back the values the answer replaced, removes the ones it added, reopens every verdict that read them, and takes back what those verdicts wrote. What somebody changed since is left alone and named. Exits with 1 when something is left to undo; run it again then.
 - [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - [`athenaeum decisions digest`](#athenaeum-decisions-digest) (command) — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List pending decisions, oldest first; held ones last.
@@ -651,7 +651,7 @@ Subcommands:
 
 - `athenaeum decisions answer` — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
 - `athenaeum decisions budget` — Report the five effort-budget figures (items/day, per-item context size distribution, decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach prominently.
-- `athenaeum decisions challenge-coordinate` — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
+- `athenaeum decisions challenge-coordinate` — Take back a previously answered coordinate decision: puts back the values the answer replaced, removes the ones it added, reopens every verdict that read them, and takes back what those verdicts wrote. What somebody changed since is left alone and named. Exits with 1 when something is left to undo; run it again then.
 - `athenaeum decisions count` — Print the decisions a person can answer (`N decisions pending (Q questions, M merges; oldest Xd)`), then any not offered, held or unanswerable.
 - `athenaeum decisions digest` — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
 - `athenaeum decisions list` — List pending decisions, oldest first; held ones last.
@@ -702,7 +702,7 @@ Report the five effort-budget figures (items/day, per-item context size distribu
 
 ## `athenaeum decisions challenge-coordinate`
 
-Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
+Take back a previously answered coordinate decision: puts back the values the answer replaced, removes the ones it added, reopens every verdict that read them, and takes back what those verdicts wrote. What somebody changed since is left alone and named. Exits with 1 when something is left to undo; run it again then.
 
 **Positional arguments:**
 

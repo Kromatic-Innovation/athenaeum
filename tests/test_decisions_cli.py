@@ -534,13 +534,22 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(store: Any, tmp_path:
     rc, out = _run(
         ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path), "--json"]
     )
-    assert rc == 0
+    assert rc == 1
     payload = json.loads(out)
     assert payload == {
-        "ok": True,
+        "ok": False,
         "answer_id": "answer-1",
         "marked_stale": 1,
         "pairs": ["page-a+page-b"],
+        "values": {
+            "status": "not-recorded",
+            "left": 0,
+            "restored": [],
+            "removed": [],
+            "unchanged": [],
+            "withdrawn": [],
+            "kept": [],
+        },
     }
 
     entries = {e.pair: e for _, e in iter_live_entries(store)}
@@ -582,7 +591,7 @@ def test_challenge_coordinate_already_stale_is_distinct_from_no_match(
     rc, out = _run(
         ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path)]
     )
-    assert rc == 0
+    assert rc == 1
     assert "already stale" in out
     assert "page-a+page-b" in out
     assert "no live verdict names" not in out
