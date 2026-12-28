@@ -21,7 +21,7 @@ knowledge root (``docs/reference/configuration.md`` "Off-corpus store").
 What counts as erasure-class stays the classifiers' decision
 (:mod:`athenaeum.erasure`); this module decides only the location.
 
-Layering: the storage seam. It imports :mod:`athenaeum.config` and the storage
+Layering: the storage seam. It imports the settings modules and the storage
 modules below it, never :mod:`athenaeum.off_corpus` (which delegates here) or
 :mod:`athenaeum.search`; the index rebuild that follows an erasure stays with the
 caller.
@@ -34,10 +34,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import StorageConfigError, resolve_off_corpus_enabled
+from athenaeum.config_core import StorageConfigError
 from athenaeum.storage import local
 from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
 from athenaeum.storage.routing import StorageAdapter, available_adapters, placement_for
+from athenaeum.storage_settings import resolve_off_corpus_enabled
 
 __all__ = [
     "LEDGER_DIRNAME",

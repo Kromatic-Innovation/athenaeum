@@ -40,13 +40,13 @@ Ranking is not the fault, and a missing page explains 1.8%.
   rows by rank (`context.py:865`), they are merged and cut to a count with
   `_apply_cap` (`:890`, `:903`). **Nothing between them asks whether a
   candidate is good enough.** Whatever matched the extracted terms is pushed,
-  up to the ceiling of 7 (`config.RECALL_CAP_CEILING_DEFAULT`).
+  up to the ceiling of 7 (`recall_settings.RECALL_CAP_CEILING_DEFAULT`).
 - **A relevance score exists at push time.** `Candidate.relevance`
   (`context.py:297`) holds the FTS5 BM25 rank (`:459`). Vector candidates carry
   `None` (`:530`) and the distance is discarded (`:516`, `_score`).
 - **A floor already exists, and the push path never consults it.**
-  `config.resolve_recall_relevance_floor(config, backend, unprompted=True)`
-  (`config.py:3806`) resolves a per-backend, absolute floor from
+  `recall_settings.resolve_recall_relevance_floor(config, backend, unprompted=True)`
+  resolves a per-backend, absolute floor from
   `recall.relevance_floor.push.<backend>` or `ATHENAEUM_RECALL_PUSH_MIN_SCORE_*`.
   `search.meets_relevance_floor` (`search.py:3161`) compares it in each
   backend's own direction. Only the MCP `recall_search` path applies it

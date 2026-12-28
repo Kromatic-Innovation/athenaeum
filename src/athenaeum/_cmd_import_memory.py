@@ -100,7 +100,7 @@ Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser``.
 
 Layering: L5. Imports :mod:`athenaeum._cli_shared` (run-lock),
-:mod:`athenaeum.storage` (``local``, ``dir_view``), :mod:`athenaeum.config` (L2),
+:mod:`athenaeum.storage` (``local``, ``dir_view``), :mod:`athenaeum.config_core` (L2),
 :mod:`athenaeum.memory_discovery` (L1); :func:`_default_compile_batch` takes
 a function-local import of :mod:`athenaeum.librarian` (L4) and
 :func:`_cmd_import_memory` one of :mod:`athenaeum.provider` (L3), so neither
@@ -128,7 +128,7 @@ from athenaeum._cli_shared import (
     _positive_int,
     _resolve_knowledge_root,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.memory_discovery import (
     CALLS_PER_FILE,
     CostEstimate,

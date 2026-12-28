@@ -26,7 +26,7 @@ default). This eval exercises the SAME corpus against EVERY entry in
 into :func:`athenaeum.tiers.tier3_create` / :func:`athenaeum.tiers.tier3_merge`
 per run — see :func:`_assert_write_model_not_env_pinned` for the one sharp
 edge that introduces (``ATHENAEUM_WRITE_MODEL`` outranks ``config`` in
-:func:`athenaeum.config.resolve_model`'s precedence, so a set env var would
+:func:`athenaeum.spend_settings.resolve_model`'s precedence, so a set env var would
 silently make every "different" candidate resolve to the same model).
 
 Two consumers:
@@ -141,7 +141,7 @@ def assert_corpus_covers_required_kinds(cases: list[dict[str, Any]]) -> None:
 def _assert_write_model_not_env_pinned() -> None:
     """Refuse to run if ``ATHENAEUM_WRITE_MODEL`` is set in the environment.
 
-    :func:`athenaeum.config.resolve_model`'s precedence is env > yaml/config >
+    :func:`athenaeum.spend_settings.resolve_model`'s precedence is env > yaml/config >
     default. This eval selects each candidate's model via
     ``config={"models": {"write": <model>}}`` — the "yaml/config" layer — so
     a set env var would outrank it and make every candidate silently resolve
@@ -153,7 +153,7 @@ def _assert_write_model_not_env_pinned() -> None:
         raise RuntimeError(
             f"ATHENAEUM_WRITE_MODEL={pinned!r} is set — this eval selects "
             "the model per candidate via config, which env overrides "
-            "(athenaeum.config.resolve_model precedence). Unset it before "
+            "(athenaeum.spend_settings.resolve_model precedence). Unset it before "
             "running the write-tier-compare eval."
         )
 

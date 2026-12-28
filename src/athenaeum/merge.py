@@ -91,19 +91,20 @@ from athenaeum._lint import (
     _strip_self_reference,
     _strip_self_reference_merge_rejected_with,
 )
+from athenaeum.audit_settings import resolve_decay_horizon_days
 from athenaeum.clusters import resolve_cluster_output_path
-from athenaeum.config import (
-    resolve_decay_horizon_days,
-    resolve_ephemeral_scopes,
-    resolve_extra_intake_roots,
-    resolve_heartbeat_interval,
-    resolve_min_cluster_cohesion,
-    resolve_min_cluster_cohesion_scopes,
-    resolve_operational_markers,
-)
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.ephemeral import classify_ephemeral
 from athenaeum.footnote_markers import attach_markers, marker_label
 from athenaeum.intake import RAW_FILE_RE, discover_auto_memory_files
+from athenaeum.intake_settings import (
+    resolve_ephemeral_scopes,
+    resolve_operational_markers,
+)
+from athenaeum.merge_settings import (
+    resolve_min_cluster_cohesion,
+    resolve_min_cluster_cohesion_scopes,
+)
 from athenaeum.models import (
     DEFAULT_SOURCE_TYPE,
     AutoMemoryFile,
@@ -122,6 +123,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.progress import PhaseHeartbeat
+from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -828,7 +830,7 @@ def _derive_page_valid_until(
 
     - there is no bucketed member (*am* is ``None``), or
     - the winning bucket is ``durable``. A durable page must never acquire a
-      derived expiry, and :func:`athenaeum.config.resolve_decay_horizon_days`
+      derived expiry, and :func:`athenaeum.audit_settings.resolve_decay_horizon_days`
       has no knob that could give it one (it returns ``0`` for every bucket
       but ``daily``/``weekly``), so this is enforced in two places rather
       than one.
@@ -884,7 +886,7 @@ def merge_cluster_row(
 
     ``config`` (issue athenaeum#1840) is read for ONE thing only: the
     operator-adjustable decay horizons behind the derived page-level
-    ``valid_until`` (:func:`athenaeum.config.resolve_decay_horizon_days`).
+    ``valid_until`` (:func:`athenaeum.audit_settings.resolve_decay_horizon_days`).
     Left ``None`` the code defaults apply, so every existing caller's output
     is unchanged.
 

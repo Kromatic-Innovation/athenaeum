@@ -72,13 +72,14 @@ from athenaeum.access.principals import (
 )
 from athenaeum.access.serve_auth import ServeAuthError, normalize_clients, normalize_identities
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
-from athenaeum.config import resolve_principals_path, resolve_serve_profile
+from athenaeum.config import resolve_principals_path
 from athenaeum.models import (
     ACCESS_LEVELS,
     effective_audience,
     parse_access,
     parse_frontmatter,
 )
+from athenaeum.serve_settings import resolve_serve_profile
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     BackendKeyError,

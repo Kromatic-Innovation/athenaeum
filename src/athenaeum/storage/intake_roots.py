@@ -43,7 +43,7 @@ through the root's own directory at its real path (:func:`intake_root_containing
 the name below it), never through the symlink under ``raw/``.
 
 Layering: imports :mod:`athenaeum.storage.paths`, ``local`` and ``routing``;
-:mod:`athenaeum.config` and
+the settings modules and
 :mod:`athenaeum.config_core` only inside functions.
 """
 
@@ -130,7 +130,7 @@ class Recorded:
 
 
 def _declared(config: dict[str, Any] | None) -> list[IntakeRoot] | None:
-    from athenaeum.config import resolve_storage_intake_roots
+    from athenaeum.storage_settings import resolve_storage_intake_roots
 
     pairs = resolve_storage_intake_roots(config)
     return None if pairs is None else [IntakeRoot(link, target) for link, target in pairs]
@@ -501,7 +501,7 @@ def record_intake_roots(
     at. An empty list is written when there is none, so that this never runs a second
     time. A folder left out is logged with the reason. When ``athenaeum.yaml`` cannot
     be edited without rewriting other lines,
-    :class:`~athenaeum.config.StorageConfigError` is raised and nothing is trusted.
+    :class:`~athenaeum.config_core.StorageConfigError` is raised and nothing is trusted.
     """
     from athenaeum.storage.loading import load_config
 

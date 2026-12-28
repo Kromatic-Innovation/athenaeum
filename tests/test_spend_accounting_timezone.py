@@ -12,7 +12,7 @@ every observed night (2026-08-22 through 2026-08-25).
 
 Covers:
 
-- :func:`athenaeum.config.resolve_spend_accounting_timezone` — the AC1
+- :func:`athenaeum.spend_settings.resolve_spend_accounting_timezone` — the AC1
   config resolver: env > yaml > system-local default, and the
   invalid-zone-name-falls-back-to-UTC-with-a-warning contract.
 - :func:`athenaeum.spend.start_of_accounting_day` — the renamed
@@ -35,8 +35,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from athenaeum import spend
-from athenaeum.config import resolve_spend_accounting_timezone
 from athenaeum.models import TokenUsage
+from athenaeum.spend_settings import resolve_spend_accounting_timezone
 
 # US Eastern time in August is EDT (UTC-4) — the zone the issue's real
 # operator runs in.
@@ -111,7 +111,7 @@ class TestResolveSpendAccountingTimezone:
         contributor's real local machine — exactly the athenaeum#2255 cause-4
         failure). The independent ground truth below reads ``/etc/localtime``
         directly — the same PRIMARY signal
-        :func:`athenaeum.config._system_local_timezone` reads — rather than
+        :func:`athenaeum.spend_settings._system_local_timezone` reads — rather than
         ``datetime.astimezone()`` with no argument, which also consults
         ``$TZ`` and would disagree with the resolver on a host where ``$TZ``
         names a zone other than the system one: the resolver deliberately

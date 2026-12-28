@@ -1,8 +1,8 @@
 """Unit tests for the ephemeral/operational classifier (issue athenaeum#278).
 
 Covers :func:`athenaeum.ephemeral.classify_ephemeral` (raw intake) and the config resolvers
-:func:`athenaeum.config.resolve_ephemeral_scopes` /
-:func:`athenaeum.config.resolve_operational_markers`.
+:func:`athenaeum.intake_settings.resolve_ephemeral_scopes` /
+:func:`athenaeum.intake_settings.resolve_operational_markers`.
 
 These pin the precision order (flag > scope-glob > multi-signal markers) and
 the conservative defaults (markers default-empty; legit notes never dropped).
@@ -10,12 +10,12 @@ the conservative defaults (markers default-empty; legit notes never dropped).
 
 from __future__ import annotations
 
-from athenaeum.config import (
+from athenaeum.ephemeral import classify_ephemeral
+from athenaeum.intake_settings import (
     _DEFAULT_EPHEMERAL_SCOPES,
     resolve_ephemeral_scopes,
     resolve_operational_markers,
 )
-from athenaeum.ephemeral import classify_ephemeral
 
 LEGIT_SCOPE = "-Users-alice-Code-projectx"
 EPHEMERAL_SCOPE = "-private-tmp-claude-cctest-abc123"

@@ -337,7 +337,7 @@ class TestPerItemContextCap:
     def test_a_non_positive_cap_disables_the_cap_rather_than_emptying_items(self) -> None:
         """A misconfigured 0 must not silently strip every item's context.
 
-        `config._resolve_positive_int_knob` already coerces a bad value to the
+        `config_core._resolve_positive_int_knob` already coerces a bad value to the
         default, so this is defence in depth for a direct caller.
         """
         framed = frame_decision(
@@ -500,7 +500,9 @@ class TestShapeVersusValueDivisionOfLabour:
 class TestConfigParity:
     def test_the_literal_default_matches_the_config_resolver(self) -> None:
         """`decisions.py` holds a literal to avoid an import cycle; keep them equal."""
-        from athenaeum.config import resolve_decisions_max_item_context_tokens
+        from athenaeum.decision_settings import (
+            resolve_decisions_max_item_context_tokens,
+        )
         from athenaeum.decisions import _DECISIONS_MAX_ITEM_CONTEXT_TOKENS_DEFAULT
 
         assert (
@@ -509,12 +511,16 @@ class TestConfigParity:
         )
 
     def test_the_documented_one_screen_default_is_1500(self) -> None:
-        from athenaeum.config import resolve_decisions_max_item_context_tokens
+        from athenaeum.decision_settings import (
+            resolve_decisions_max_item_context_tokens,
+        )
 
         assert resolve_decisions_max_item_context_tokens(None) == 1500
 
     def test_yaml_and_env_override_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_decisions_max_item_context_tokens
+        from athenaeum.decision_settings import (
+            resolve_decisions_max_item_context_tokens,
+        )
 
         config = {"librarian": {"decisions_max_item_context_tokens": 900}}
         assert resolve_decisions_max_item_context_tokens(config) == 900

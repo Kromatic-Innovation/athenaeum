@@ -23,7 +23,7 @@ from athenaeum._cli_shared import (
     _iso_date,
     rebuild_recall_index,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def add_decay_subparser(subparsers: argparse._SubParsersAction) -> None:

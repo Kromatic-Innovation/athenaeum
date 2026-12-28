@@ -24,7 +24,7 @@ gap with deterministic code and NO model call:
    owner's before tier 3, so no other person's or project's page is created or
    edited from an assistant note.
 
-Layering: L3 (service). Imports :mod:`athenaeum.config`, :mod:`athenaeum.models`,
+Layering: L3 (service). Imports :mod:`athenaeum.owner_settings`, :mod:`athenaeum.models`,
 :mod:`athenaeum.storage` and :mod:`athenaeum.person_hints`.
 """
 
@@ -35,8 +35,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.owner_settings import resolve_owner_bridge_memory_types
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
 from athenaeum.storage import (
     BackendKeyError,

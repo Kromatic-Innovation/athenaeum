@@ -1278,7 +1278,7 @@ class TestCacheDirCarriedIntoUnit:
         knowledge_store: Any,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from athenaeum.config import DEFAULT_CACHE_DIR
+        from athenaeum.config_core import DEFAULT_CACHE_DIR
 
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(DEFAULT_CACHE_DIR.expanduser()))
         loader = FakeLoader()

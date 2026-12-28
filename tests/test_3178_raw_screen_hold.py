@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from athenaeum import raw_screening, run_bookkeeping, sensitivity, storage
-from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
+from athenaeum.config_core import StorageConfigError
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
@@ -26,6 +26,7 @@ from athenaeum.storage import (
     open_store,
     raw_hold,
 )
+from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from tests.conftest import copy_git_tree, disable_git_background_work
 from tests.store_support import unopened_store
 from tests.test_batch_mode import (

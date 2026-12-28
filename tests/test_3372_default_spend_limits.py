@@ -16,7 +16,9 @@ import pytest
 import yaml
 
 from athenaeum import doctor, spend
-from athenaeum.config import (
+from athenaeum.init import write_default_config
+from athenaeum.models import TokenUsage
+from athenaeum.spend_settings import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
     DEFAULT_SPEND_MAX_USD_PER_RUN,
     resolve_spend_max_usd_per_day,
@@ -24,8 +26,6 @@ from athenaeum.config import (
     spend_usd_per_day_limit,
     spend_usd_per_run_limit,
 )
-from athenaeum.init import write_default_config
-from athenaeum.models import TokenUsage
 from athenaeum.status import format_status, status
 from athenaeum.storage import load_config
 

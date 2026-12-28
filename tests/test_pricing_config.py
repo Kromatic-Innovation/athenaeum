@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Config-owned per-MTok pricing + startup preflight (issue athenaeum#783).
 
-Covers the full slice: ``config.resolve_model_rates`` (yaml ``pricing:``
+Covers the full slice: ``spend_settings.resolve_model_rates`` (yaml ``pricing:``
 parsing, malformed-entry handling mirroring
 ``provider.resolve_max_tokens``'s convention), ``models.configure_model_rates``
 / ``model_has_price`` / ``default_model_rates`` (REPLACE, not overlay,
-semantics — see the issue's "Design decision"), ``config.preflight_model_rates``
+semantics — see the issue's "Design decision"), ``spend_settings.preflight_model_rates``
 (the loud startup check), the ``athenaeum run`` wiring in
 ``librarian._run_preconditions`` / ``librarian._resolve_run_models``, and
 ``athenaeum init``'s default config shipping the current rate table.
@@ -22,7 +22,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import preflight_model_rates, resolve_model_rates
 from athenaeum.init import write_default_config
 from athenaeum.models import (
     TokenUsage,
@@ -30,6 +29,7 @@ from athenaeum.models import (
     default_model_rates,
     model_has_price,
 )
+from athenaeum.spend_settings import preflight_model_rates, resolve_model_rates
 from athenaeum.storage import load_config
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -207,7 +207,7 @@ class TestModelHasPrice:
 
 
 # ---------------------------------------------------------------------------
-# config.preflight_model_rates -- the loud startup check
+# spend_settings.preflight_model_rates -- the loud startup check
 # ---------------------------------------------------------------------------
 
 

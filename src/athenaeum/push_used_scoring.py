@@ -40,7 +40,7 @@ read from a path the CALLER passes explicitly
 (:func:`load_labels`/``--labels``, no default) — they live OUTSIDE this
 repo, never inside the wiki corpus. Every default OUTPUT path
 (:func:`default_sample_output_path`, :func:`default_score_output_path`) is
-rooted under :func:`athenaeum.config.resolve_cache_dir` (``~/.cache/athenaeum``
+rooted under :func:`athenaeum.config_core.resolve_cache_dir` (``~/.cache/athenaeum``
 by default) — never inside the repo working tree.
 
 **Confidence interval: Wilson score interval, not Wald/normal-approximation.**
@@ -68,7 +68,7 @@ convention.
 Layering: L4 domain/pipeline module. Imports :mod:`athenaeum.push_metrics`
 (L3, for :func:`~athenaeum.push_metrics.read_push_records` and
 :func:`~athenaeum.push_metrics.determine_references`),
-:mod:`athenaeum.config` (L2, cache-dir resolution), and
+:mod:`athenaeum.config_core` (L2, cache-dir resolution), and
 :mod:`athenaeum.storage.filestore` (L1, ``now_iso``). Never imported back by
 ``push_metrics`` — this module is a CONSUMER of the ledger and the rule, not
 a dependency of either.
@@ -85,7 +85,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -377,7 +377,7 @@ def stratified_sample_pushed_pages(
 
 def default_sample_output_path(cache_dir: Path | None = None) -> Path:
     """Default sample-worksheet path — always under
-    :func:`athenaeum.config.resolve_cache_dir`, never inside the repo
+    :func:`athenaeum.config_core.resolve_cache_dir`, never inside the repo
     working tree (athenaeum#2302 acceptance criterion).
     """
     return resolve_cache_dir(cache_dir) / _OUTPUT_SUBDIR / "sample-for-labelling.jsonl"
@@ -762,7 +762,7 @@ def score_against_heuristic(
 
 def default_score_output_path(cache_dir: Path | None = None) -> Path:
     """Default score-report path — always under
-    :func:`athenaeum.config.resolve_cache_dir`, never inside the repo
+    :func:`athenaeum.config_core.resolve_cache_dir`, never inside the repo
     working tree (athenaeum#2302 acceptance criterion, same rule as
     :func:`default_sample_output_path`).
     """

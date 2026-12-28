@@ -13,7 +13,7 @@ uses to claim a batch), the filename check from :data:`athenaeum.intake.RAW_FILE
 the batch header from :func:`athenaeum.corrections_envelope.parse_batch_envelope`, the
 record rules from :data:`athenaeum.corrections.ALLOWED_RECORD_KEYS` and
 :data:`athenaeum.corrections.CORRECTION_OPS`, and the vocabulary from
-:func:`athenaeum.config.resolve_corrections_fields` and the deployment's
+:func:`athenaeum.corrections_settings.resolve_corrections_fields` and the deployment's
 ``types.md``. Whether a file declares a version this build does not accept comes from
 :func:`athenaeum.intake.unsupported_format_key`, the rule discovery applies.
 
@@ -37,7 +37,6 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import resolve_corrections_fields
 from athenaeum.corrections import (
     ALLOWED_RECORD_KEYS,
     _read_text,
@@ -47,6 +46,7 @@ from athenaeum.corrections import (
     record_shape_problems,
 )
 from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
+from athenaeum.corrections_settings import resolve_corrections_fields
 from athenaeum.intake import (
     PROSE_FORMAT_VERSIONS,
     RAW_FILE_RE,

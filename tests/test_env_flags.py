@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import claude_code_adapter, config
+from athenaeum import claude_code_adapter, env_flags, recall_settings, receipt_settings
 from athenaeum.env_flags import env_bool
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
@@ -66,7 +66,7 @@ class TestEnvBool:
         assert env_bool(_VAR, False, strict=True) is True
 
     def test_config_reexports_the_same_function(self) -> None:
-        assert config.env_bool is env_bool
+        assert env_flags.env_bool is env_bool
 
 
 class TestHookEntryPoints:
@@ -94,18 +94,18 @@ class TestHookEntryPoints:
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", value)
         assert claude_code_adapter._witness_ledger_enabled() is True
-        assert config.resolve_witness_ledger_enabled(None) is True
+        assert receipt_settings.resolve_witness_ledger_enabled(None) is True
 
     def test_witness_ledger_unset_is_off_for_both(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", raising=False)
         assert claude_code_adapter._witness_ledger_enabled() is False
-        assert config.resolve_witness_ledger_enabled(None) is False
+        assert receipt_settings.resolve_witness_ledger_enabled(None) is False
 
     def test_push_metrics_garbage_is_no_longer_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_PUSH_METRICS_ENABLED", "maybe")
-        assert config.resolve_push_metrics_enabled(None) is True  # the default, not "maybe"
+        assert recall_settings.resolve_push_metrics_enabled(None) is True  # default, not "maybe"
         monkeypatch.setenv("ATHENAEUM_PUSH_METRICS_ENABLED", "off")
-        assert config.resolve_push_metrics_enabled(None) is False
+        assert recall_settings.resolve_push_metrics_enabled(None) is False
 
 
 # --- the scan: no environment value is compared against truthy strings outside env_bool ---

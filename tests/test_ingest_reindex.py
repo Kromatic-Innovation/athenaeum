@@ -1241,7 +1241,7 @@ class TestIngestEvaluateOnlyCLI:
         expressible through the public CLI mode alone, with no private
         import at the call site.
         """
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.librarian import (
             REASONING_TRIGGER_STAMP_NAME,
             _load_timestamp_stamp,

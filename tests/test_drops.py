@@ -15,7 +15,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.compile_file import process_one
-from athenaeum.config import VALID_DROP_ACTIONS, resolve_drop_action, resolve_drop_log
 from athenaeum.drops import (
     DROP_EXCERPT_MAX_CHARS,
     DROP_LEDGER_FILENAME,
@@ -30,6 +29,11 @@ from athenaeum.drops import (
     record_drop,
     restore_drop,
     safe_excerpt,
+)
+from athenaeum.intake_settings import (
+    VALID_DROP_ACTIONS,
+    resolve_drop_action,
+    resolve_drop_log,
 )
 from athenaeum.models import RawFile
 from athenaeum.storage import facade_for, purge_undo, read_undo
@@ -747,7 +751,7 @@ class TestEntityLoopIntegration:
     ) -> None:
         import anthropic as anthropic_mod
 
-        from athenaeum.config import resolve_drop_action
+        from athenaeum.intake_settings import resolve_drop_action
         from athenaeum.librarian import run
 
         cache_dir = tmp_path / "cache"

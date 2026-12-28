@@ -76,7 +76,7 @@ from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
-from athenaeum.config import RECALL_HYBRID_K_DEFAULT, resolve_index_globs
+from athenaeum.config import resolve_index_globs
 from athenaeum.contact_patterns import (
     is_pii_flagged,
 )
@@ -101,6 +101,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.recall_overflow import name_key
+from athenaeum.recall_settings import RECALL_HYBRID_K_DEFAULT
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
@@ -4403,7 +4404,7 @@ def get_backend(name: str, **kwargs: Any) -> SearchBackend:
 
 # Issue athenaeum#1492 (direction mechanism) / athenaeum#1571 (vector gate opened):
 # the relevance-floor MECHANISM (not the tuning -- see
-# ``athenaeum.config.resolve_recall_relevance_floor``, which resolves the
+# ``athenaeum.recall_settings.resolve_recall_relevance_floor``, which resolves the
 # ``floor`` value this compares against and documents which of the issue's
 # open design questions this shape settles at the mechanism level, and which
 # stay genuinely open). Kept tiny and separate from each backend's ``query``
@@ -4425,7 +4426,7 @@ def meets_relevance_floor(backend_name: str, score: float, floor: float | None) 
     backend added here -- athenaeum#1571 is that failure, caught before it
     reached a live floor: ``"vector"`` fell through the old
     higher-is-better ``else`` and would have inverted every comparison the
-    moment gate 1 (:func:`athenaeum.config.resolve_recall_relevance_floor`)
+    moment gate 1 (:func:`athenaeum.recall_settings.resolve_recall_relevance_floor`)
     let a vector floor through.
 
     * ``"fts5"`` -- :meth:`FTS5Backend.query` returns SQLite FTS5's ``rank``
@@ -4461,7 +4462,7 @@ def meets_relevance_floor(backend_name: str, score: float, floor: float | None) 
 
 
 # Issue athenaeum#1783: the ONE cap rule, shared by the UserPromptSubmit hook
-# and the MCP ``recall`` tool -- see ``athenaeum.config.resolve_recall_cap_ceiling``
+# and the MCP ``recall`` tool -- see ``athenaeum.recall_settings.resolve_recall_cap_ceiling``
 # for the push path's derived ceiling and ``docs/design/recall-architecture.md``
 # for the wider design. Issue athenaeum#2458 made that sentence true of every
 # surface rather than just these two: ``resolve_recall_cap_ceiling``
@@ -4470,7 +4471,7 @@ def meets_relevance_floor(backend_name: str, score: float, floor: float | None) 
 # is derived -- the Codex Tier-2 adapter and the Claude Code adapter delegate
 # to it instead of reading the bare constant and the env respectively, and
 # ``examples/claude-code/session-start-recall.sh`` caches ITS yaml value.
-# ``athenaeum.config.resolve_search_backend`` (yaml ``search_backend`` > the
+# ``athenaeum.recall_settings.resolve_search_backend`` (yaml ``search_backend`` > the
 # shipped default) is the matching single rule for WHICH backend answers.
 #
 # Kept tiny and score-agnostic, matching
@@ -4569,9 +4570,9 @@ def fts5_index_available(cache_dir: Path) -> bool:
 #: correctly-gated fixture): this knob stays at ``1.0`` because no value in
 #: the issue's swept grid (``{0.5, 0.75, 1.0, 1.5, 2.0, 3.0}``) changed the
 #: real-model failure count once
-#: :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT` was at its own
+#: :data:`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT` was at its own
 #: winning value -- see that sweep table for the full grid. The VALUE lives
-#: in :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (the config
+#: in :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (the config
 #: resolver, a lower layer, never imports this module).
 
 #: Default own-list-rank threshold (1-indexed, inclusive) below which a
@@ -4581,7 +4582,7 @@ def fts5_index_available(cache_dir: Path) -> bool:
 #: for the mechanism.
 #:
 #: ``1`` (issue athenaeum#1800) -- see
-#: :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment for
+#: :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment for
 #: why the PRE-athenaeum#1800 measurement notes this constant used to carry
 #: are superseded. Re-swept directly on the real embedder:
 #: ``guard_rank=1`` strictly reduces the real-model failure count (6 -> 5,
@@ -4608,14 +4609,14 @@ def fts5_index_available(cache_dir: Path) -> bool:
 #: the athenaeum#1789 stand-in sweep found, now reproduced on the real
 #: model. See ``docs/measurements/recall-hybrid-fusion-sweep.md`` for the
 #: full table. Value lives in
-#: :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT` (layering).
+#: :data:`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT` (layering).
 
 #: RRF ``k`` the vector-backend hybrid dispatch actually uses (issue
 #: athenaeum#1800 / athenaeum#1789), distinct from :data:`_DEFAULT_RRF_K`
 #: (``60``, kept as :func:`reciprocal_rank_fusion`'s own default so any
 #: OTHER direct caller/test stays byte-identical).
 #:
-#: See :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment
+#: See :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment
 #: for why the PRE-athenaeum#1800 measurement notes this constant used to
 #: carry are superseded. Re-swept directly on the real embedder, at the now-shipped
 #: ``guard_rank=1``: every ``k`` in the issue's grid
@@ -4624,7 +4625,7 @@ def fts5_index_available(cache_dir: Path) -> bool:
 #: prefers larger ``k`` among ties, and ``60`` is both the largest swept
 #: value and :func:`reciprocal_rank_fusion`'s own default) rather than
 #: moved. See ``docs/measurements/recall-hybrid-fusion-sweep.md`` for the
-#: full table. Value lives in :data:`athenaeum.config.RECALL_HYBRID_K_DEFAULT`
+#: full table. Value lives in :data:`athenaeum.recall_settings.RECALL_HYBRID_K_DEFAULT`
 #: (layering); it is asserted equal to :data:`_DEFAULT_RRF_K` so the two
 #: never drift apart silently.
 _DEFAULT_HYBRID_K = RECALL_HYBRID_K_DEFAULT
@@ -4662,13 +4663,13 @@ def reciprocal_rank_fusion(
     ``secondary_weight`` (default ``1.0``, a no-op) down-weights the
     ``secondary`` list's contribution relative to ``primary``'s full
     ``1.0`` weight -- an independent lever, off by default; see
-    :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment for
+    :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s comment for
     why a uniform down-weight is NOT this function's fix for the crowding
     problem below (it breaks far more than it fixes).
 
     ``guard_rank`` (issue athenaeum#1800 / athenaeum#1789's cross-lane
     regression; default ``0``, meaning OFF -- pass
-    :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT` to enable,
+    :data:`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT` to enable,
     which the vector-backend hybrid dispatch does) is RANK-GUARDED FUSION: a
     hit present in ONLY ONE input list, ranked at or better than
     ``guard_rank`` (1-indexed) WITHIN THAT LIST, is placed ahead of every
@@ -4983,11 +4984,9 @@ def index_reuse_state(
     deadline, issue athenaeum#3320) and :func:`~athenaeum.librarian.reindex` (which tracks the
     full rebuild it owns), so all three agree about what "not reusable" means.
     """
-    from athenaeum.config import (
-        resolve_cache_dir,
-        resolve_embedding_model,
-        resolve_search_backend,
-    )
+    from athenaeum.config import resolve_embedding_model
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.recall_settings import resolve_search_backend
 
     resolved_cache = resolve_cache_dir(cache_dir)
     # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`
@@ -5375,7 +5374,8 @@ def refresh_search_indexes(
     :mod:`athenaeum.index_refresh_owed` has recorded.
     """
     from athenaeum import index_refresh_owed
-    from athenaeum.config import resolve_embedding_model, resolve_search_backend
+    from athenaeum.config import resolve_embedding_model
+    from athenaeum.recall_settings import resolve_search_backend
 
     cache_dir = Path(cache_dir)
     wiki_at, _wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)

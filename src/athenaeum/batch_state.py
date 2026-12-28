@@ -49,7 +49,7 @@ entity-class -> storage-surface adapter (``resolve_adapter_for_class``,
 ``corpus_policy_for_class``). A pending batch handle is run state with no
 entity class; routing it there would be a category error.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.config` and
+**Layering:** L3 service. Module scope imports the settings modules and
 :mod:`athenaeum.storage.filestore` (both L2) and nothing else from the package.
 Consumed by the L4 :mod:`athenaeum.librarian` claim pass and clean-exit sweep —
 never imports ``librarian`` back.
@@ -66,7 +66,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import config
+from athenaeum import config_core, run_settings
 from athenaeum.storage import ANY, BackendError, local, read_file
 
 if TYPE_CHECKING:
@@ -258,7 +258,7 @@ def resolve_cache_dir() -> Path:
     (submit, via :func:`record_handle`) and the READ side (the next run's claim
     pass, via :func:`leased_refs`) always agree on the same file across runs.
     """
-    return config.resolve_cache_dir()
+    return config_core.resolve_cache_dir()
 
 
 def store_path(cache_dir: Path) -> Path:
@@ -478,7 +478,7 @@ def record_handle(
     re-read them.
 
     The lease length comes from
-    :func:`athenaeum.config.resolve_batch_lease_seconds`; a resolved ``None``
+    :func:`athenaeum.run_settings.resolve_batch_lease_seconds`; a resolved ``None``
     (the operator set the knob ``<= 0``) records the handle with NO lease —
     the explicit opt-out, not a silent default. Returns the stored handle, or
     ``None`` when *batch_id* is empty (nothing to key on).
@@ -699,13 +699,13 @@ def release_expired_leases(cache_dir: Path, *, now: datetime | None = None) -> l
 
 
 def resolve_lease_seconds(config_data: dict[str, Any] | None) -> float | None:
-    """Thin passthrough to :func:`athenaeum.config.resolve_batch_lease_seconds`.
+    """Thin passthrough to :func:`athenaeum.run_settings.resolve_batch_lease_seconds`.
 
     Kept so callers inside this module (and its tests) name the knob once,
     without shadowing the ``config`` parameter name used by the public
     functions above.
     """
-    return config.resolve_batch_lease_seconds(config_data)
+    return run_settings.resolve_batch_lease_seconds(config_data)
 
 
 def extend_lease(

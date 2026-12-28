@@ -35,7 +35,8 @@ _DRIVER = textwrap.dedent(
     from pathlib import Path
 
     sys.modules["chromadb"] = None
-    from athenaeum.config import resolve_cache_dir, resolve_search_backend
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.storage import facade_for, load_config
     from athenaeum.mcp_server import create_server
     from athenaeum.request_context import RequestContext, acting_as

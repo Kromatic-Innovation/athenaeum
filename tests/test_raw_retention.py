@@ -26,11 +26,11 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import (
+from athenaeum.intake import check_raw_retention
+from athenaeum.intake_settings import (
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
 )
-from athenaeum.intake import check_raw_retention
 from tests.store_support import root_store
 
 # ---------------------------------------------------------------------------

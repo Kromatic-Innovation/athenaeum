@@ -19,7 +19,8 @@ Usage:
 
 Environment:
   ANTHROPIC_API_KEY          Required for Tier 2/3 LLM calls.
-  ATHENAEUM_CLASSIFY_MODEL   Override the Tier 2 model (default: config.DEFAULT_CLASSIFY_MODEL)
+  ATHENAEUM_CLASSIFY_MODEL   Override the Tier 2 model
+                             (default: spend_settings.DEFAULT_CLASSIFY_MODEL)
   ATHENAEUM_WRITE_MODEL      Override the Tier 3 model (default: tiers.DEFAULT_WRITE_MODEL)
   ATHENAEUM_MAX_FILES        Override the per-run intake batch size (default: 50)
   ATHENAEUM_BATCH_MODE       Opt into Batch API mode for tier-2/3 calls (default: off)
@@ -112,7 +113,12 @@ from athenaeum import (
 from athenaeum import drops as drops_mod
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
+from athenaeum.attribution_settings import (
+    resolve_attribution_escalate,
+    resolve_attribution_max_escalations_per_run,
+)
 from athenaeum.audit_on_touch import AuditOnTouchCounters
+from athenaeum.audit_settings import resolve_audit_on_touch_freshness_hours
 from athenaeum.authority import load_authority_manifest
 from athenaeum.clock import log_step_done, now_iso, phase_clock, stamp_is_ahead
 from athenaeum.clusters import (
@@ -137,53 +143,11 @@ from athenaeum.compile_io import (
     write_text,
 )
 from athenaeum.compiled_exempt import load_exempt
-from athenaeum.config import (
+from athenaeum.config import resolve_authority_manifest_path, resolve_extra_intake_roots
+from athenaeum.config_core import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
-from athenaeum.config import (
-    effective_raw_file_llm_call_limit,
-    effective_raw_file_runtime_limit,
-    preflight_model_rates,
-    resolve_attribution_escalate,
-    resolve_attribution_max_escalations_per_run,
-    resolve_audit_on_touch_freshness_hours,
-    resolve_authority_manifest_path,
-    resolve_auto_apply_proposals_enabled,
-    resolve_batch_failure_report_after,
-    resolve_corrections_max_escalations_per_run,
-    resolve_corrections_runtime_share,
-    resolve_dimension_proposals_dry_run,
-    resolve_dimension_proposals_enabled,
-    resolve_drop_action,
-    resolve_drop_log,
-    resolve_ephemeral_scopes,
-    resolve_extra_intake_roots,
-    resolve_full_compile_every_days,
-    resolve_heartbeat_interval,
-    resolve_hold_unscreened_raw,
-    resolve_intake_runtime_floor,
-    resolve_maintenance_scan_interval_hours,
-    resolve_model_rates,
-    resolve_operational_markers,
-    resolve_page_recompile_mode,
-    resolve_person_registry_root,
-    resolve_pre_entity_runtime_share,
-    resolve_pull_before_run,
-    resolve_push_after_run,
-    resolve_push_branch,
-    resolve_push_remote,
-    resolve_quarantine_max_attempts,
-    resolve_quarantine_retry_delays_days,
-    resolve_retire,
-    resolve_rule_proposals_enabled,
-    resolve_rule_proposals_max_usd,
-    resolve_search_backend,
-    resolve_shape_rules_runtime_share,
-    resolve_signal_mining_dry_run,
-    resolve_signal_mining_enabled,
-)
-from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
-from athenaeum.config import resolve_non_intake_sources as _resolve_non_intake_sources
+from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.corrections import (
     discard_pending_value,
     find_open_pending_ref,
@@ -193,6 +157,18 @@ from athenaeum.corrections import (
     render_correction_id_marker,
     run_correction_phase,
     store_pending_value,
+)
+from athenaeum.corrections_settings import (
+    resolve_auto_apply_proposals_enabled,
+    resolve_corrections_max_escalations_per_run,
+    resolve_corrections_runtime_share,
+    resolve_dimension_proposals_dry_run,
+    resolve_dimension_proposals_enabled,
+    resolve_rule_proposals_enabled,
+    resolve_rule_proposals_max_usd,
+    resolve_shape_rules_runtime_share,
+    resolve_signal_mining_dry_run,
+    resolve_signal_mining_enabled,
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.entity_resolution import normalize_name
@@ -207,6 +183,20 @@ from athenaeum.intake import (
 from athenaeum.intake_audit import (
     discover_unclaimed_shape_rule_candidates,
     run_intake_audit,
+)
+from athenaeum.intake_settings import (
+    effective_raw_file_llm_call_limit,
+    effective_raw_file_runtime_limit,
+    resolve_drop_action,
+    resolve_drop_log,
+    resolve_ephemeral_scopes,
+    resolve_intake_runtime_floor,
+    resolve_operational_markers,
+    resolve_quarantine_max_attempts,
+    resolve_quarantine_retry_delays_days,
+)
+from athenaeum.intake_settings import (
+    resolve_non_intake_sources as _resolve_non_intake_sources,
 )
 from athenaeum.intake_waiting import (
     NOT_AUTO_MEMORY,
@@ -255,6 +245,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
     PII_ENTITY_CLASS,
@@ -275,6 +266,10 @@ from athenaeum.provider import (
     resolve_provider,
 )
 from athenaeum.provider_gate import store_allowed_providers
+from athenaeum.recall_settings import (
+    resolve_person_registry_root,
+    resolve_search_backend,
+)
 from athenaeum.relevance_classify import (
     gate_auto_memory_classes,
 )
@@ -328,6 +323,16 @@ from athenaeum.run_settings import (
     librarian_stuck_file_threshold,
     librarian_wiki_dedup_runtime_share,
     librarian_zero_yield_alert_threshold,
+    resolve_batch_failure_report_after,
+    resolve_full_compile_every_days,
+    resolve_heartbeat_interval,
+    resolve_maintenance_scan_interval_hours,
+    resolve_pre_entity_runtime_share,
+    resolve_pull_before_run,
+    resolve_push_after_run,
+    resolve_push_branch,
+    resolve_push_remote,
+    resolve_retire,
     unbatchable_knobs_enabled,
 )
 from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home now
@@ -369,6 +374,7 @@ from athenaeum.sensitivity_routing import (
     SensitivityRoutingError,
     refuse_unrouted_value_classes,
 )
+from athenaeum.spend_settings import preflight_model_rates, resolve_model_rates
 from athenaeum.storage import (
     MISSING,
     STORE_RAW_DIRNAME,
@@ -392,6 +398,7 @@ from athenaeum.storage import (
     vault_page_counts,
 )
 from athenaeum.storage import local as _storage_local
+from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
@@ -1032,7 +1039,7 @@ def _settings_with_held_filing(
     try:
         from dataclasses import replace
 
-        from athenaeum.config import resolve_owner_asserter
+        from athenaeum.owner_settings import resolve_owner_asserter
         from athenaeum.store_access import StoreDeclaration, load_store_declaration
         from athenaeum.store_decisions import open_store_scope, resolve_mounts
 
@@ -1082,7 +1089,7 @@ def _filing_checks_after_push(
         return
     try:
         from athenaeum import sync_filing_checks
-        from athenaeum.config import resolve_owner_asserter
+        from athenaeum.owner_settings import resolve_owner_asserter
         from athenaeum.store_access import StoreDeclaration, load_store_declaration
         from athenaeum.store_decisions import open_store_scope, resolve_mounts
 
@@ -1727,15 +1734,15 @@ def _clear_stale_deferred_manifest(
 
 def _spend_ceiling_keys() -> list[str]:
     """Config keys that raise the spend ceilings, from the resolvers' own constants."""
-    from athenaeum import config as _cfg
+    from athenaeum import spend_settings
 
     return [
         f"spend.{k}"
         for k in (
-            _cfg.SPEND_KEY_MAX_USD_PER_RUN,
-            _cfg.SPEND_KEY_MAX_USD_PER_DAY,
-            _cfg.SPEND_KEY_MAX_TOKENS_PER_RUN,
-            _cfg.SPEND_KEY_MAX_TOKENS_PER_DAY,
+            spend_settings.SPEND_KEY_MAX_USD_PER_RUN,
+            spend_settings.SPEND_KEY_MAX_USD_PER_DAY,
+            spend_settings.SPEND_KEY_MAX_TOKENS_PER_RUN,
+            spend_settings.SPEND_KEY_MAX_TOKENS_PER_DAY,
         )
     ]
 
@@ -2259,7 +2266,7 @@ class RunContext:
     # Issue athenaeum#1630: run-summary counts from
     # ``_run_audit_nightly_drain_phase`` (``None`` until that phase runs,
     # including when its config gate -- ``audit.nightly_max_pages`` unset,
-    # see ``athenaeum.config.resolve_audit_nightly_max_pages`` -- is off,
+    # see ``athenaeum.audit_settings.resolve_audit_nightly_max_pages`` -- is off,
     # mirroring ``rule_proposals_summary``'s "disabled phase never touches
     # this field" contract immediately above).
     audit_nightly_drain_summary: dict[str, Any] | None = None
@@ -2277,7 +2284,7 @@ class RunContext:
     # Issue athenaeum#2020: run-summary counts from
     # ``_run_signal_mining_phase`` (``None`` until that phase runs,
     # including when its config gate --
-    # ``athenaeum.config.resolve_signal_mining_enabled`` -- is off, same
+    # ``athenaeum.corrections_settings.resolve_signal_mining_enabled`` -- is off, same
     # "disabled phase never touches this field" contract as
     # ``rule_proposals_summary``/``audit_nightly_drain_summary`` above).
     signal_mining_summary: dict[str, Any] | None = None
@@ -2367,11 +2374,11 @@ class RunContext:
     #: the run summary to keep reporting, never silently omitted.
     total_drops: int = 0
     #: Issue athenaeum#2609: resolved once per run from
-    #: ``athenaeum.config.resolve_drop_log`` (env > ``librarian.drop_log``
+    #: ``athenaeum.intake_settings.resolve_drop_log`` (env > ``librarian.drop_log``
     #: yaml > True). ``None`` until the entity phase resolves it.
     drop_log_enabled: bool | None = None
     #: Issue athenaeum#2609: resolved once per run from
-    #: ``athenaeum.config.resolve_drop_action`` -- ``"delete"`` (default) or
+    #: ``athenaeum.intake_settings.resolve_drop_action`` -- ``"delete"`` (default) or
     #: ``"quarantine"``. ``None`` until the entity phase resolves it.
     drop_action: str | None = None
     #: Issue athenaeum#1196: NEW entity writes refused this run by the
@@ -2780,8 +2787,8 @@ class RunContext:
             self.audit_on_touch_client = None
             return None
         try:
-            from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
             from athenaeum.provider import build_llm_client
+            from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 
             self.audit_on_touch_model = resolve_model(
                 "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, self.config
@@ -2830,7 +2837,7 @@ class RunContext:
         :meth:`resolve_audit_on_touch_client`) — cheap to call once per
         phase.
         """
-        from athenaeum.config import resolve_audit_on_touch_freshness_hours
+        from athenaeum.audit_settings import resolve_audit_on_touch_freshness_hours
 
         client = self.resolve_audit_on_touch_client()
         model = self.audit_on_touch_model
@@ -3515,7 +3522,7 @@ def _resolve_run_models(config: dict[str, Any] | None) -> list[tuple[str, str]]:
     the single source of truth for the routed-knob set — rather than a
     hand-maintained list of pairs, so a knob added to ``_META_ROWS`` (e.g.
     ``rule_proposals``) automatically appears here, and therefore
-    automatically passes through :func:`athenaeum.config.preflight_model_rates`
+    automatically passes through :func:`athenaeum.spend_settings.preflight_model_rates`
     (the ``_run_preconditions`` call site below), with no second list to
     remember to update.
 
@@ -3548,7 +3555,7 @@ def _resolve_run_models(config: dict[str, Any] | None) -> list[tuple[str, str]]:
 #: * ``topic`` — :mod:`athenaeum.query_topics` resolves it independently
 #:   (issue athenaeum#786), outside this pipeline.
 #: * ``rule_proposals`` — a default-OFF phase
-#:   (:func:`~athenaeum.config.resolve_rule_proposals_enabled`);
+#:   (:func:`~athenaeum.corrections_settings.resolve_rule_proposals_enabled`);
 #:   ``_run_rule_proposal_phase`` builds its own client lazily, only when
 #:   the phase is enabled, rather than unconditionally at
 #:   ``_arm_run_deadline`` time for a phase most runs never use.
@@ -3707,7 +3714,10 @@ def _run_preconditions(ctx: RunContext) -> int | None:
     # loop. Resolution here is otherwise thrown away (cheap: no I/O, no
     # client) -- every real caller re-resolves it from ``ctx.config`` when it
     # actually needs the value, exactly like the provider checks above.
-    from athenaeum.config import AttributionModeConfigError, resolve_attribution_mode
+    from athenaeum.attribution_settings import (
+        AttributionModeConfigError,
+        resolve_attribution_mode,
+    )
 
     try:
         resolve_attribution_mode(ctx.config)
@@ -4336,7 +4346,7 @@ def _arm_run_deadline(ctx: RunContext) -> None:
     # ``run_deadline`` exactly like the share (same "upstream phase time eats
     # the reserve, never the other way round" property). ``None`` whenever
     # the run deadline is disabled or the floor is unset/disabled
-    # (:func:`~athenaeum.config.resolve_intake_runtime_floor`'s default).
+    # (:func:`~athenaeum.intake_settings.resolve_intake_runtime_floor`'s default).
     _intake_floor = resolve_intake_runtime_floor(ctx.config)
     _entity_deadline_from_floor = (
         ctx.run_deadline - _intake_floor * ctx.max_runtime
@@ -4390,7 +4400,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
     neither phase waits on the (LLM-bearing) entity tiers.
 
     Carries its OWN runtime share
-    (:func:`~athenaeum.config.resolve_shape_rules_runtime_share`, default
+    (:func:`~athenaeum.corrections_settings.resolve_shape_rules_runtime_share`, default
     5%) derived from ``ctx.run_deadline``, mirroring
     :func:`_run_correction_phase`'s own share exactly — a distinct budget
     so an overrun in one deterministic phase cannot starve the other.
@@ -4612,7 +4622,7 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
     `athenaeum.rule_proposals`'s module docstring, "Wiring note".
 
     **Config-gated OFF by default**
-    (:func:`~athenaeum.config.resolve_rule_proposals_enabled`,
+    (:func:`~athenaeum.corrections_settings.resolve_rule_proposals_enabled`,
     ``librarian.rule_proposals.enabled``, mirroring
     :func:`_run_shape_rule_phase`'s config-gate pattern). Unlike that
     deterministic, LLM-free phase, this one makes a REAL unattended
@@ -4754,7 +4764,7 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
     before finalize).
 
     **Config-gated OFF by default**
-    (:func:`~athenaeum.config.resolve_audit_nightly_max_pages`,
+    (:func:`~athenaeum.audit_settings.resolve_audit_nightly_max_pages`,
     ``audit.nightly_max_pages`` absent -> ``None``): with the key unset,
     ``run_nightly_drain`` returns ``None`` immediately -- no wiki scan, no
     client touched -- and this phase records ``{"reason": "disabled"}`` and
@@ -4862,7 +4872,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
     in the nightly run acted on an oversized page, so a pass that is off by
     default would have left the page-size invariant permanently unenforced.
     The gate is therefore ``librarian.page_recompile.mode: off``
-    (:func:`~athenaeum.config.resolve_page_recompile_mode`) -- and on that
+    (:func:`~athenaeum.page_settings.resolve_page_recompile_mode`) -- and on that
     value this function returns BEFORE building a client, so ``off`` really
     does cost nothing, not merely nothing visible (athenaeum#2547 AC2).
     The default mode is ``auto`` (athenaeum#2549): a structure-only plan
@@ -4995,7 +5005,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     master gate.
 
     **Config-gated OFF by default**
-    (:func:`~athenaeum.config.resolve_signal_mining_enabled`,
+    (:func:`~athenaeum.corrections_settings.resolve_signal_mining_enabled`,
     ``librarian.signal_mining.enabled``), mirroring
     `_run_rule_proposal_phase`'s own gate pattern exactly, per issue
     athenaeum#2020 AC4's own text. Off (the default), this function returns
@@ -5009,7 +5019,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     client to build, no knob-provider/model to record, and no spend-ledger
     entry.
 
-    **Dry-run** (:func:`~athenaeum.config.resolve_signal_mining_dry_run`,
+    **Dry-run** (:func:`~athenaeum.corrections_settings.resolve_signal_mining_dry_run`,
     default True, OR'd with the run's own ``ctx.dry_run``): drafted
     proposals are computed and reported in the summary but never appended
     to ``_dimension_proposals.jsonl`` -- the exact mechanism
@@ -5201,7 +5211,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
     master gate -- mirrors `_run_signal_mining_phase` immediately above.
 
     **Config-gated OFF by default**
-    (:func:`~athenaeum.config.resolve_signal_mining_enabled`, the SAME
+    (:func:`~athenaeum.corrections_settings.resolve_signal_mining_enabled`, the SAME
     master key `_run_signal_mining_phase` checks -- not a key of this
     phase's own). Off (the default), this function returns immediately --
     no usage-report read, no ledger touch,
@@ -5209,14 +5219,14 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
 
     :func:`athenaeum.tier_movement_proposals.run_tier_movement_proposal_drafting`
     carries its OWN second, independent gate
-    (:func:`~athenaeum.config.resolve_tier_movement_proposals_enabled`,
+    (:func:`~athenaeum.corrections_settings.resolve_tier_movement_proposals_enabled`,
     default OFF), which it checks internally and returns an empty summary
     when off -- this phase deliberately does NOT duplicate that check: the
     drafter owns its own gate, this phase only owns whether the drafter is
     invoked at all this run (the master key).
 
     **Dry-run** (``ctx.dry_run`` OR'd with
-    :func:`~athenaeum.config.resolve_signal_mining_dry_run`, identical
+    :func:`~athenaeum.corrections_settings.resolve_signal_mining_dry_run`, identical
     precedence to `_run_signal_mining_phase`): drafted proposals are
     computed and reported in the summary but never appended to
     ``_tier_movement_proposals.jsonl``.
@@ -5314,9 +5324,9 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     above.
 
     **Config-gated OFF by default**
-    (:func:`~athenaeum.config.resolve_signal_mining_enabled`, the master
+    (:func:`~athenaeum.corrections_settings.resolve_signal_mining_enabled`, the master
     key) AND by its own switch
-    (:func:`~athenaeum.config.resolve_auto_apply_proposals_enabled`,
+    (:func:`~athenaeum.corrections_settings.resolve_auto_apply_proposals_enabled`,
     ``librarian.auto_apply_proposals.enabled``, athenaeum#3647). The drafters
     (:func:`athenaeum.auto_apply_proposals.run_auto_apply_proposal_detection`)
     check nothing before drafting, so this phase applies both gates directly
@@ -5343,7 +5353,7 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     nightly drain's own audit sampling may have just written this same run.
 
     **Dry-run**: identical precedence to the two phases above (``ctx.dry_run``
-    OR'd with :func:`~athenaeum.config.resolve_signal_mining_dry_run`).
+    OR'd with :func:`~athenaeum.corrections_settings.resolve_signal_mining_dry_run`).
 
     Deterministic -- no LLM, no client -- same as the two phases above.
 
@@ -5522,7 +5532,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
       the wiki/knowledge roots, so the phase needs no new plumbing.
 
     **Two guards, both needed.** The config gate
-    (:func:`~athenaeum.config.resolve_attribution_escalate`) is DEFAULT OFF,
+    (:func:`~athenaeum.attribution_settings.resolve_attribution_escalate`) is DEFAULT OFF,
     for the reason :func:`_run_rule_proposal_phase`'s is: this adds a new
     unattended model call to the nightly run. And even enabled,
     ``escalate_shadow_suspects`` is a no-op without a client — a clientless
@@ -5895,8 +5905,9 @@ def _run_correction_phase(ctx: RunContext) -> None:
     fixed share means an overrun degrades the (already-degrading) expensive
     path, never the cheap one.
 
-    Carries its OWN runtime share (:func:`~athenaeum.config.resolve_corrections_runtime_share`,
-    default 5%) derived from ``ctx.run_deadline`` exactly like
+    Carries its OWN runtime share
+    (:func:`~athenaeum.corrections_settings.resolve_corrections_runtime_share`, default 5%)
+    derived from ``ctx.run_deadline`` exactly like
     :func:`librarian_entity_runtime_share` does for the entity phase, and is
     checked at BATCH boundaries only (never mid-batch,
     `athenaeum.corrections.run_correction_phase`'s ``deadline_check``).
@@ -6401,7 +6412,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     which always runs (athenaeum#2461 removed the scan's off switch — the
     scan itself is free, so there was no cost reason to keep one), gated
     only, for the auto-merge subset, by
-    :func:`athenaeum.config.resolve_name_collision_automerge_enabled`
+    :func:`athenaeum.merge_settings.resolve_name_collision_automerge_enabled`
     (default OFF — see that resolver's docstring for why).
 
     ``ctx.dry_run`` is threaded straight through to
@@ -6428,7 +6439,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     _stop = ctx.deadline_watch("name-collisions")
     _inputs = _scan_inputs(ctx)
     try:
-        from athenaeum.config import resolve_name_collision_automerge_enabled
+        from athenaeum.merge_settings import resolve_name_collision_automerge_enabled
         from athenaeum.name_collisions import resolve_name_collisions
 
         auto_merge = resolve_name_collision_automerge_enabled(ctx.config)
@@ -6490,7 +6501,7 @@ def _run_name_collision_automerge_phase(ctx: RunContext) -> None:
     limit, and leaves every ambiguous collision to the full scan that runs
     after the compile. Off (the default), this phase does nothing.
     """
-    from athenaeum.config import resolve_name_collision_automerge_enabled
+    from athenaeum.merge_settings import resolve_name_collision_automerge_enabled
 
     if (
         ctx.dry_run
@@ -10137,7 +10148,7 @@ def _format_budget_window_spend(ctx: "RunContext") -> str | None:
     ``spend.ceiling_tripped``'s own headroom-warning try/except).
     """
     try:
-        from athenaeum.config import (
+        from athenaeum.spend_settings import (
             resolve_spend_max_tokens_per_day,
             resolve_spend_max_usd_per_day,
         )
@@ -10195,7 +10206,7 @@ def _maybe_run_nightly_anchor(ctx: "RunContext") -> None:
       page-size guardrail and the athenaeum#470 drain advisor below it: an
       anchoring hiccup must never change a run's exit code.
     """
-    from athenaeum.config import resolve_witness_ledger_enabled
+    from athenaeum.receipt_settings import resolve_witness_ledger_enabled
 
     if ctx.dry_run or not resolve_witness_ledger_enabled(ctx.config):
         return
@@ -10271,7 +10282,7 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
     - any exception — best-effort, like the anchoring pass above: a readout
       must never change a run's exit code.
     """
-    from athenaeum.config import resolve_witness_attestation_enabled
+    from athenaeum.receipt_settings import resolve_witness_attestation_enabled
 
     if ctx.dry_run or not resolve_witness_attestation_enabled(ctx.config):
         return
@@ -10471,7 +10482,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         if not _ledger_written and (
             ctx.usage.api_calls > 0 or ctx.usage.total_tokens > 0
         ):
-            from athenaeum.config import resolve_spend_ledger_enabled
+            from athenaeum.spend_settings import resolve_spend_ledger_enabled
 
             if resolve_spend_ledger_enabled(ctx.config):
                 log.warning(
@@ -10657,7 +10668,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # byte-based WARNING below and the backlog entry — `scan_page_backlog`
     # exists precisely so neither surface pays for a second traversal.
     try:
-        from athenaeum.config import (
+        from athenaeum.page_settings import (
             resolve_oversize_hard_ceiling_chars,
             resolve_page_flag_bytes,
             resolve_page_size_threshold_chars,
@@ -10756,7 +10767,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # never acquires a second one. Best-effort: never breaks a run.
     if not ctx.dry_run and ctx.lock is not None:
         try:
-            from athenaeum.config import resolve_verdict_ledger_enabled
+            from athenaeum.merge_settings import resolve_verdict_ledger_enabled
             from athenaeum.store_decisions import open_store_scope
             from athenaeum.verdicts import ensure_ledger_initialized, note_run_night
 
@@ -10799,8 +10810,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # case the DEGRADED summary never surfaced. Best-effort: never breaks a run.
     if not ctx.dry_run and not ctx.cluster_only:
         try:
-            from athenaeum.config import resolve_drain_warn_days
             from athenaeum.drain_advisor import build_advisory
+            from athenaeum.run_settings import resolve_drain_warn_days
 
             _advisory_raw = run_raw(ctx)
             _advisory = build_advisory(
@@ -11174,7 +11185,8 @@ def run(
 
     ``max_api_calls`` is the run-level API call budget (issue athenaeum#220). When
     ``None`` (the default) it resolves via env ``ATHENAEUM_MAX_API_CALLS`` >
-    yaml ``librarian.max_api_calls`` > :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. An
+    yaml ``librarian.max_api_calls`` >
+    :data:`~athenaeum.run_settings.DEFAULT_LIBRARIAN_MAX_API_CALLS`. An
     explicit value (e.g. from the CLI flag) wins over all three.
 
     ``max_runtime`` is the run-level wall-clock deadline in seconds (issue
@@ -11277,7 +11289,7 @@ def run(
     non-dry-run) compile; see the ``full_compile_due`` computation ahead of
     the auto-memory block for the full cadence contract (also driven by the
     ``FULL_COMPILE_STAMP_NAME`` cache-dir stamp and
-    :func:`athenaeum.config.resolve_full_compile_every_days`, default 7 days).
+    :func:`athenaeum.run_settings.resolve_full_compile_every_days`, default 7 days).
 
     ``now`` (issue athenaeum#463) is an optional injected "run start" timestamp for
     the full-compile cadence check, mirroring
@@ -11586,7 +11598,7 @@ def _run_pipeline(
     # and held for the write guard (access S3); any failure is swallowed so a
     # broken declaration cannot stop a run (the guard holds it as reader only).
     try:
-        from athenaeum.config import resolve_owner_asserter
+        from athenaeum.owner_settings import resolve_owner_asserter
         from athenaeum.storage import available_adapters, gathered_surface_mounts
         from athenaeum.store_rights import record_run_start_rights
 
@@ -12207,7 +12219,7 @@ def _ingest_raw_targets(
 def _resolve_cache_dir(cache_dir: Path | None) -> Path:
     """Resolve the athenaeum cache dir (arg > env > ``~/.cache/athenaeum``).
 
-    Thin wrapper over :func:`athenaeum.config.resolve_cache_dir` (issue athenaeum#521):
+    Thin wrapper over :func:`athenaeum.config_core.resolve_cache_dir` (issue athenaeum#521):
     the canonical resolver lives in ``config`` so every site agrees.
     """
     return _resolve_cache_dir_config(cache_dir)
@@ -13796,7 +13808,7 @@ def session_end(
     # `session`, skipped on a dry-run (no durable writes on a preview), and
     # never allowed to break session_end.
     if session and not dry_run:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.live_session_guard import record_session_end
         from athenaeum.transcript_verify import default_projects_root
 

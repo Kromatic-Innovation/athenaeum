@@ -162,7 +162,7 @@ def current_layout_version() -> int:
 
 def open_context(store: StorageFacade, cache_dir: Path | None = None) -> MigrateContext:
     """The store (a live one, or one opened and kept) and its settings."""
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     root = store.directory()
     config = storage.load_config(root)
@@ -208,7 +208,7 @@ def cache_dir_inside_store_message(knowledge_dir: Path) -> str | None:
     The check runs before a store is opened (opening one is what would fail), so it
     takes the knowledge folder, not a store (athenaeum#3919).
     """
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.storage import local
 
     root = Path(knowledge_dir)

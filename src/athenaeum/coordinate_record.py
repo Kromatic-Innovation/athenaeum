@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.comparator import _json_safe_dates
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.dimensions import coordinate_value
 from athenaeum.erasure import ErasureKeyError, erasure_content_hash, key_source_from_config
 from athenaeum.merge_resolution import write_coordinate

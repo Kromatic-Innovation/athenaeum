@@ -23,7 +23,7 @@ What it is and is not:
   high one, whatever their priority scores (athenaeum#4155).
 * **Caps limit what is offered, never what may be answered.** Per-type caps
   come from ``decisions.surface_caps`` (see
-  :func:`athenaeum.config.resolve_decisions_surface_caps`). Nothing in this
+  :func:`athenaeum.decision_settings.resolve_decisions_surface_caps`). Nothing in this
   module touches the answer path.
 * **``surfaced_today`` is the type's answered-today count.** There is no
   surfacing ledger: the budget ledger records answers only, and a digest
@@ -45,7 +45,7 @@ What it is and is not:
 
 Layering: L4 domain module. Imports :mod:`athenaeum.decisions`,
 :mod:`athenaeum.decision_framing`, :mod:`athenaeum.decision_budget` and
-:mod:`athenaeum.decision_presentations` (all L4) plus :mod:`athenaeum.config`.
+:mod:`athenaeum.decision_presentations` (all L4) plus :mod:`athenaeum.decision_settings`.
 """
 
 from __future__ import annotations
@@ -60,11 +60,6 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.answers_closed import recent
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_decisions_digest_batch_size,
-    resolve_decisions_max_sources_per_merge,
-    resolve_decisions_surface_caps,
-)
 from athenaeum.decision_budget import read_decision_budget_events
 from athenaeum.decision_framing import (
     ROUTING_CLASSES,
@@ -79,6 +74,11 @@ from athenaeum.decision_framing import (
     state_digest_for,
 )
 from athenaeum.decision_presentations import load_presentations, stored_presentation
+from athenaeum.decision_settings import (
+    resolve_decisions_digest_batch_size,
+    resolve_decisions_max_sources_per_merge,
+    resolve_decisions_surface_caps,
+)
 from athenaeum.decisions import QueueView, age_days, collect_unframed_decisions
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 

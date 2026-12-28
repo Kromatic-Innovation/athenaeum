@@ -9,9 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import config as athenaeum_config
-from athenaeum import pii
-from athenaeum.config import CONTACT_DETAILS_PROTECT_RULE
+from athenaeum import pii, storage_settings
 from athenaeum.storage import (
     PlacementConflictError,
     StorageConfigError,
@@ -26,6 +24,7 @@ from athenaeum.storage import (
     surface_root_for_class,
     target_root,
 )
+from athenaeum.storage_settings import CONTACT_DETAILS_PROTECT_RULE
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 CONTACT_FIELDS = ("emails", "phones", "former_emails", "alt_emails")
@@ -584,8 +583,8 @@ def test_the_scan_sees_a_contact_name(tmp_path: Path) -> None:
 
 
 def test_the_default_field_list_is_the_one_the_writers_use() -> None:
-    assert athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS == pii.BUILTIN_CONTACT_FIELDS
-    assert set(pii.RECORDABLE_CONTACT_FIELDS) <= set(athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS)
+    assert storage_settings.DEFAULT_CONTACT_RULE_FIELDS == pii.BUILTIN_CONTACT_FIELDS
+    assert set(pii.RECORDABLE_CONTACT_FIELDS) <= set(storage_settings.DEFAULT_CONTACT_RULE_FIELDS)
 
 
 # --- every page type's contact values land where they do today --------------

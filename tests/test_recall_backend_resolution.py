@@ -4,11 +4,11 @@
 
 Two config resolvers already existed and had no ``src`` callers at all:
 
-* :func:`athenaeum.config.resolve_search_backend` -- yaml ``search_backend``
+* :func:`athenaeum.recall_settings.resolve_search_backend` -- yaml ``search_backend``
   over the shipped default (``vector``).
-* :func:`athenaeum.config.resolve_recall_cap_ceiling` --
+* :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` --
   ``ATHENAEUM_RECALL_CAP_CEILING`` env over ``recall.cap.ceiling`` yaml over
-  :data:`athenaeum.config.RECALL_CAP_CEILING_DEFAULT`.
+  :data:`athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT`.
 
 Meanwhile ``athenaeum context``, ``athenaeum codex-context``,
 :func:`athenaeum.context.build_context` and the Codex adapter pinned
@@ -53,7 +53,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_search_backend
+from athenaeum.recall_settings import RECALL_CAP_CEILING_DEFAULT, resolve_search_backend
 from athenaeum.storage import facade_for
 
 #: The resolver's own answer for "no yaml at all". Never typed as a literal
@@ -457,7 +457,7 @@ def test_context_default_backend_constant_matches_the_resolver() -> None:
     off from every other recall surface.
     """
     from athenaeum import context as context_mod
-    from athenaeum.config import _DEFAULTS
+    from athenaeum.config_core import _DEFAULTS
 
     assert context_mod._DEFAULT_SEARCH_BACKEND == _DEFAULTS["search_backend"]
     assert context_mod._DEFAULT_SEARCH_BACKEND == resolve_search_backend(None)
@@ -468,8 +468,9 @@ def test_build_context_does_not_import_config_when_given_no_config() -> None:
 
     The constant being correct is not enough -- `build_context` must also
     actually take the no-import arm. Checked in a clean subprocess (an
-    in-process check is void: `athenaeum.config` is already in `sys.modules`
-    by the time any test runs) with an explicit positive control, so a probe
+    in-process check is void: `athenaeum.config_core`, which `config` and every
+    settings module import, is already in `sys.modules` by the time any test
+    runs) with an explicit positive control, so a probe
     that simply cannot observe the import can never pass as a clean result.
     """
     import subprocess
@@ -479,12 +480,12 @@ def test_build_context_does_not_import_config_when_given_no_config() -> None:
         "import sys\n"
         "from pathlib import Path\n"
         "from athenaeum.context import build_context\n"
-        "assert 'athenaeum.config' not in sys.modules, 'config imported at import time'\n"
+        "assert 'athenaeum.config_core' not in sys.modules, 'config imported at import time'\n"
         "build_context('a prompt', 's', cache_dir=Path(sys.argv[1]), use_llm=False)\n"
-        "print('NO_CONFIG', 'athenaeum.config' in sys.modules)\n"
+        "print('NO_CONFIG', 'athenaeum.config_core' in sys.modules)\n"
         "build_context('a prompt', 's', cache_dir=Path(sys.argv[1]), use_llm=False,\n"
         "              config={'auto_recall': True})\n"
-        "print('WITH_CONFIG', 'athenaeum.config' in sys.modules)\n"
+        "print('WITH_CONFIG', 'athenaeum.config_core' in sys.modules)\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe, "/nonexistent-cache-dir-for-this-probe"],
@@ -495,12 +496,12 @@ def test_build_context_does_not_import_config_when_given_no_config() -> None:
 
     assert result.returncode == 0, result.stderr
     lines = result.stdout.split()
-    # The no-config call must NOT have pulled athenaeum.config in...
+    # The no-config call must NOT have pulled a settings module in...
     assert "NO_CONFIG False" in result.stdout, result.stdout
     # ...and the positive control proves the probe can see it when it does.
     assert "WITH_CONFIG True" in result.stdout, (
         "positive control failed: passing a config dict must reach the "
-        f"resolver, so athenaeum.config must be importable-and-imported ({lines})"
+        f"resolver, so athenaeum.config_core must be importable-and-imported ({lines})"
     )
 
 
@@ -610,12 +611,12 @@ def test_claude_code_adapter_ceiling_delegates_to_the_resolver(
     """``_resolve_recall_cap_ceiling`` keeps its documented
     ``ATHENAEUM_RECALL_CAP_CEILING`` > ``RECALL_CAP_CEILING`` >
     default precedence, but the value is now produced by
-    :func:`athenaeum.config.resolve_recall_cap_ceiling` -- the hook-local
+    :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` -- the hook-local
     cached name is handed to it in the YAML position. Asserted against the
     resolver rather than against literals, so this can never drift from it.
     """
     from athenaeum.claude_code_adapter import _resolve_recall_cap_ceiling
-    from athenaeum.config import resolve_recall_cap_ceiling
+    from athenaeum.recall_settings import resolve_recall_cap_ceiling
 
     monkeypatch.delenv("ATHENAEUM_RECALL_CAP_CEILING", raising=False)
     monkeypatch.setenv("RECALL_CAP_CEILING", "5")

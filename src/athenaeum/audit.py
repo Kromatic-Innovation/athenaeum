@@ -80,7 +80,7 @@ When the page's own body states its own end date, the EXISTING
 model-driven ``valid_until`` fill (the same one every other page gets
 asked about — :func:`audit_page` / :func:`parse_audit_response`) is used
 as-is; otherwise a configurable default horizon
-(:func:`athenaeum.config.resolve_audit_transitory_horizon_days`,
+(:func:`athenaeum.audit_settings.resolve_audit_transitory_horizon_days`,
 recommended 90 days) measured from the page's own ``last_audited`` stamp
 is used instead. **This is not a second decay mechanism** — it is one
 write into fields athenaeum#904 already built the read and sweep sides
@@ -1125,7 +1125,7 @@ def _apply_transitory_class(
         changed = True
 
     if not _is_populated(meta.get("valid_until")) and not fills.get("valid_until"):
-        from athenaeum.config import resolve_audit_transitory_horizon_days
+        from athenaeum.audit_settings import resolve_audit_transitory_horizon_days
 
         horizon_days = resolve_audit_transitory_horizon_days(config)
         fills["valid_until"] = _default_transitory_valid_until(verdict.audited_at, horizon_days)
@@ -1302,7 +1302,7 @@ def build_audit_report(
     run is exactly "call this function and print the report" — no code
     path unique to dry-run exists to drift from what apply sees.
     """
-    from athenaeum.config import resolve_audit_date_fill
+    from athenaeum.audit_settings import resolve_audit_date_fill
 
     date_fill = resolve_audit_date_fill(config)
 

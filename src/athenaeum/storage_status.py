@@ -15,7 +15,7 @@ that already answers the question:
 * who may read a vault: the store declaration
   (:func:`athenaeum.store_access.load_store_declaration`) confirmed through the
   access predicate :func:`athenaeum.access.can`;
-* the history setting: :func:`athenaeum.config.resolve_storage_history`;
+* the history setting: :func:`athenaeum.storage_settings.resolve_storage_history`;
 * raw intake: :mod:`athenaeum.raw_screening`, the same function the run's
   notice is printed from.
 
@@ -24,7 +24,7 @@ state directory. The fixed sentences below are the report's only prose.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.access` (L3),
 :mod:`athenaeum.raw_screening` (L4), :mod:`athenaeum.storage` and
-:mod:`athenaeum.config`.
+:mod:`athenaeum.storage_settings`.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import pii
 from athenaeum.access import can
-from athenaeum.config import resolve_storage_history
 from athenaeum.raw_screening import (
     REACH_TEXT,
     hold_messages,
@@ -49,6 +48,7 @@ from athenaeum.storage import (
     inside_git_repository,
     route_for,
 )
+from athenaeum.storage_settings import resolve_storage_history
 from athenaeum.store_access import StoreDeclaration, StoreDeclarationInvalid, load_store_declaration
 from athenaeum.vault_declaration import undeclared_report
 

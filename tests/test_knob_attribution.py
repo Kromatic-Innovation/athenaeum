@@ -95,7 +95,7 @@ class TestWriteKnob:
 # ---------------------------------------------------------------------------
 # classify -- contradictions.detect_contradictions and
 # claim_kind.classify_claim_kind ALSO share the classify knob (both resolve
-# via the same "classify" string passed to config.resolve_model).
+# via the same "classify" string passed to spend_settings.resolve_model).
 # ---------------------------------------------------------------------------
 
 

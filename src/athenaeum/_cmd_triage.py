@@ -55,9 +55,10 @@ from athenaeum.calibration import (
     triage_confirmed_wrong_threshold_breached,
     triage_summary_by_kind,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.coordinate_record import page_meta
 from athenaeum.decision_answers import settled_verdicts
+from athenaeum.spend_settings import resolve_model_rates
 from athenaeum.storage import facade_for, load_config, local
 from athenaeum.triage import (
     DETERMINISTIC_REF,

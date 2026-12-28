@@ -15,7 +15,7 @@ the advisor lived in ``drain``, ``librarian`` and ``status`` reached back UP
 into ``drain`` for it — the ``librarian`` <-> ``drain`` / ``status`` -> ``drain``
 back-edges that pinned the ``{drain, librarian, status}`` residual import SCC
 (athenaeum#545 audit M8). Hoisting the advisor DOWN to this leaf — it imports only the
-:mod:`athenaeum.config`, :mod:`athenaeum.models` and :mod:`athenaeum.tiers`
+:mod:`athenaeum.spend_settings`, :mod:`athenaeum.models` and :mod:`athenaeum.tiers`
 services, none of which import ``drain``/``librarian``/``status`` back —
 dissolves that cycle: ``librarian``/``status``/``drain`` all now depend on this
 module one-directionally.
@@ -36,9 +36,9 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from athenaeum.config import resolve_model
 from athenaeum.models import _rates_for_model
 from athenaeum.spend import is_librarian_run_type
+from athenaeum.spend_settings import resolve_model
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 
 #: Stable, machine-greppable prefix for the end-of-run backlog-drain advisor

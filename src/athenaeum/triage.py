@@ -251,7 +251,7 @@ Layering: L4 domain/pipeline module, a peer of :mod:`athenaeum.decisions` /
 :mod:`athenaeum.decision_framing` / :mod:`athenaeum.decision_answers` /
 :mod:`athenaeum.comparator` / :mod:`athenaeum.verdict_effects` (all L4) — may
 import any of them plus L0-L3 (:mod:`athenaeum.calibration`,
-:mod:`athenaeum.config`, :mod:`athenaeum.models`, :mod:`athenaeum.
+the settings modules, :mod:`athenaeum.models`, :mod:`athenaeum.
 dimensions`) freely. Never imports :mod:`athenaeum.cli` or any ``_cmd_*``
 module (L5) — the CLI wiring (``athenaeum triage``) lives in the sibling
 :mod:`athenaeum._cmd_triage`, which imports THIS module, not the other way
@@ -273,10 +273,6 @@ from athenaeum import storage
 from athenaeum import triage_gate as gate
 from athenaeum.calibration import record_audit_not_applicable, sample_triage_decision
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_decisions_max_item_context_tokens,
-    resolve_decisions_max_sources_per_merge,
-)
 from athenaeum.coordinate_record import challenged_pairs
 from athenaeum.decision_answers import (
     DISMISS_VERDICT,
@@ -315,6 +311,10 @@ from athenaeum.decision_framing import (
     validate_coordinate_payload,
 )
 from athenaeum.decision_presentations import load_presentations, save_presentations
+from athenaeum.decision_settings import (
+    resolve_decisions_max_item_context_tokens,
+    resolve_decisions_max_sources_per_merge,
+)
 from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
 from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.entity_rename import resolve_rename_target

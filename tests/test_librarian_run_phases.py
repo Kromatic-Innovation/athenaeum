@@ -31,7 +31,6 @@ from unittest.mock import patch
 
 import pytest
 
-from athenaeum.config import DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.intake_audit import raise_unclaimed_files
 from athenaeum.librarian import (
@@ -60,6 +59,9 @@ from athenaeum.run_settings import (
     DEFAULT_MAX_RUNTIME,
     librarian_batch_knob,
     unbatchable_knobs_enabled,
+)
+from athenaeum.run_settings import (
+    DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS,
 )
 from athenaeum.run_summary_log import SCAN_INPUTS_FIELD
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage

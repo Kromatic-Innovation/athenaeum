@@ -322,24 +322,24 @@ class TestMaybePullBeforeRunGating:
 
 class TestResolvePullBeforeRun:
     def test_default_false(self) -> None:
-        from athenaeum.config import resolve_pull_before_run
+        from athenaeum.run_settings import resolve_pull_before_run
 
         assert resolve_pull_before_run(None) is False
         assert resolve_pull_before_run({}) is False
         assert resolve_pull_before_run({"librarian": {}}) is False
 
     def test_yaml_true(self) -> None:
-        from athenaeum.config import resolve_pull_before_run
+        from athenaeum.run_settings import resolve_pull_before_run
 
         assert resolve_pull_before_run({"librarian": {"pull_before_run": True}}) is True
 
     def test_yaml_false(self) -> None:
-        from athenaeum.config import resolve_pull_before_run
+        from athenaeum.run_settings import resolve_pull_before_run
 
         assert resolve_pull_before_run({"librarian": {"pull_before_run": False}}) is False
 
     def test_non_bool_falls_through_to_default(self) -> None:
-        from athenaeum.config import resolve_pull_before_run
+        from athenaeum.run_settings import resolve_pull_before_run
 
         assert resolve_pull_before_run({"librarian": {"pull_before_run": "true"}}) is False
         assert resolve_pull_before_run({"librarian": {"pull_before_run": 1}}) is False

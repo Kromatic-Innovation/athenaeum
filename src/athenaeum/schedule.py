@@ -703,7 +703,7 @@ def install(
     does not fire a stale catch-up run. The deleted path is reported as
     :attr:`InstallResult.cleared_stamp`."""
     knowledge_dir = store.directory()
-    from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
+    from athenaeum.config_core import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or _default_loader
     resolved_home = local.probe((home or Path.home()).expanduser()).resolved

@@ -30,7 +30,7 @@ file unstamped costs nothing and is retried on the next run.
 
 Layering note: despite living alongside the L0 primitives, this module is NOT a
 leaf — exactly like :mod:`athenaeum.claim_kind`, which it mirrors. It calls the
-live LLM client and imports L2 config (:mod:`athenaeum.config`) plus
+live LLM client and imports L2 config (:mod:`athenaeum.spend_settings`) plus
 service-level helpers (:mod:`athenaeum.provider`, :mod:`athenaeum.prompt_safety`)
 for model resolution and prompt hygiene, on top of the L0/L1 primitives
 (:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.json_utils`,
@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum.claim_kind import _snippet
-from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     MEMORY_BUCKETS,
@@ -65,6 +64,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.spend_settings import get_classify_model as _get_classify_model
 from athenaeum.storage import BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:

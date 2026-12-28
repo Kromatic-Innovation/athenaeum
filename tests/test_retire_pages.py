@@ -529,7 +529,7 @@ class TestApplyRemovesAPageHistoryDoesNotHold:
     """A page the git snapshot cannot hold is still removed: its undo copy holds it."""
 
     def test_a_held_page_is_removed_with_an_undo_copy(self, wiki_repo: Path) -> None:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.request_context import Caller, acting_as
         from athenaeum.storage import facade_for, find_undo, restore_undo, set_raw_hold
 

@@ -1252,8 +1252,10 @@ class LiveQueue:
     def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
         """The queue as built; callers that need it current clear it first."""
         if with_proposal not in self._views:
-            from athenaeum.config import resolve_decisions_max_sources_per_merge
             from athenaeum.decision_framing import STATE_HELD, answerable_as
+            from athenaeum.decision_settings import (
+                resolve_decisions_max_sources_per_merge,
+            )
             from athenaeum.decisions import collect_unframed_decisions
 
             items = collect_unframed_decisions(
@@ -2211,13 +2213,11 @@ def _apply_merge_answer(
     config: dict | None,
     lock: "RunLock | None" = None,
 ) -> DecisionAnswerOutcome:
-    from athenaeum.config import (
-        resolve_cache_dir,
-        resolve_search_backend,
-        resolve_verdict_ledger_enabled,
-    )
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.merge_settings import resolve_verdict_ledger_enabled
     from athenaeum.pending_merges import parse_pending_merges
+    from athenaeum.recall_settings import resolve_search_backend
 
     decision, accept_loss = read_merge_verdict(answer.verdict)
     if decision not in MERGE_VERDICTS:
@@ -2562,7 +2562,8 @@ def _resolve_auto_apply_effort_budget_breach(
     unreadable signal as "no breach".
     """
     wiki_dir = store.directory("wiki", location=location)
-    from athenaeum.config import (
+    from athenaeum.decision_budget import budget_report
+    from athenaeum.decision_settings import (
         resolve_decisions_budget_decision_minutes_p50_max,
         resolve_decisions_budget_decision_minutes_p95_max,
         resolve_decisions_budget_item_age_p95_days_max,
@@ -2571,7 +2572,6 @@ def _resolve_auto_apply_effort_budget_breach(
         resolve_decisions_max_item_context_tokens,
         resolve_decisions_max_sources_per_merge,
     )
-    from athenaeum.decision_budget import budget_report
     from athenaeum.decisions import list_pending_decisions
     from athenaeum.storage import load_config
 
@@ -3586,7 +3586,6 @@ def _judge_scope_sameness(
     if client is None:
         return ScopeSamenessResult(relation=ScopeSameness.UNAVAILABLE, rationale="llm-unavailable")
 
-    from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.models import cache_usage_counts
     from athenaeum.provider import (
         TransientAPIError,
@@ -3595,6 +3594,7 @@ def _judge_scope_sameness(
         response_text,
         with_retry,
     )
+    from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 
     model = resolve_model(
         _SCOPE_SAMENESS_MODEL_KNOB, _SCOPE_SAMENESS_ENV_VAR, DEFAULT_CLASSIFY_MODEL, config
@@ -4899,7 +4899,7 @@ def answer_needs_run_lock(answer: DecisionAnswer, config: dict | None) -> bool:
         # treating it as lock-needing only costs it a lock acquisition.
         return answer.verdict.strip().lower() != "reject"
     if answer.decision_type == "merge":
-        from athenaeum.config import resolve_verdict_ledger_enabled
+        from athenaeum.merge_settings import resolve_verdict_ledger_enabled
 
         return bool(resolve_verdict_ledger_enabled(config))
     return False
@@ -4950,7 +4950,7 @@ def _acquire_answer_run_lock(
     fast); a number overrides it. Returns ``None`` when the lock is held
     past the wait. Never breaks a held lock (no ``--force`` here).
     """
-    from athenaeum.config import (
+    from athenaeum.run_settings import (
         resolve_lock_break_stale_after,
         resolve_lock_heartbeat_interval,
         resolve_lock_timeout,

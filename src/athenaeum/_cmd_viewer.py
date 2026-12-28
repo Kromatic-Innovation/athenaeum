@@ -110,7 +110,7 @@ from typing import TYPE_CHECKING, Any
 
 import athenaeum
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.request_context import acting_as, current_caller
 from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
 

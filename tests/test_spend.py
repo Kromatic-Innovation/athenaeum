@@ -20,7 +20,9 @@ import pytest
 
 from athenaeum import _cmd_lifecycle, spend, storage
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.models import TokenUsage
+from athenaeum.request_context import RequestContext
+from athenaeum.spend_settings import (
     resolve_spend_ledger_enabled,
     resolve_spend_ledger_path,
     resolve_spend_max_pct_per_day,
@@ -31,8 +33,6 @@ from athenaeum.config import (
     resolve_spend_warning_threshold_pct,
     resolve_spend_weekly_token_limit,
 )
-from athenaeum.models import TokenUsage
-from athenaeum.request_context import RequestContext
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 
@@ -89,7 +89,7 @@ def _isolate_default_knowledge_root(
 ) -> None:
     """Issue athenaeum#2452: most ``main(["spend", ...])`` calls in this file
     omit ``--path``, so ``cmd_spend`` falls through to argparse's
-    ``default=DEFAULT_KNOWLEDGE_ROOT`` (``athenaeum.config.DEFAULT_KNOWLEDGE_ROOT``,
+    ``default=DEFAULT_KNOWLEDGE_ROOT`` (``athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT``,
     ``~/knowledge``) and then does ``load_config(target) if target.exists()
     else None``. On a machine with a real, populated ``~/knowledge`` (a real
     ``athenaeum.yaml`` included), that default resolves to a real directory

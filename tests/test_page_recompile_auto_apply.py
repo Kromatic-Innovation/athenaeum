@@ -35,13 +35,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import (
-    DEFAULT_PAGE_RECOMPILE_MAX_AUTO_APPLIES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_NEVER_AUTO_TYPES,
-    resolve_page_recompile_max_auto_applies_per_run,
-    resolve_page_recompile_never_auto_types,
-)
 from athenaeum.page_recompile import find_recompile_candidates
 from athenaeum.page_recompile_apply import APPLY_KIND, ApplyOutcome
 from athenaeum.page_recompile_nightly import PageRecompileRunSummary, run_nightly_page_recompile
@@ -52,6 +45,13 @@ from athenaeum.page_recompile_plan import (
 )
 from athenaeum.page_recompile_queue import applied_last_7_days, list_pending_page_recompile_plans
 from athenaeum.page_recompile_undo import UNDO_DIRECT, write_undo
+from athenaeum.page_settings import (
+    DEFAULT_PAGE_RECOMPILE_MAX_AUTO_APPLIES_PER_RUN,
+    DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN,
+    DEFAULT_PAGE_RECOMPILE_NEVER_AUTO_TYPES,
+    resolve_page_recompile_max_auto_applies_per_run,
+    resolve_page_recompile_never_auto_types,
+)
 from athenaeum.status import build_page_recompile_backlog
 from tests.test_page_recompile_apply import _BODY, _SUMMARY, _unit_ids, _write_page
 from tests.test_page_recompile_nightly import _client_for, _labels_payload, _StubClient

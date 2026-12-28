@@ -577,7 +577,7 @@ def build_follow_through_report(
     is scoped to ids opened in a session that DID push at least one other
     id. This is a stated limitation, not a silent gap.
 
-    *cache_dir* defaults to :func:`athenaeum.config.resolve_cache_dir`'s
+    *cache_dir* defaults to :func:`athenaeum.config_core.resolve_cache_dir`'s
     default (via :func:`athenaeum.push_metrics.read_push_records`).
     *projects_root* defaults to
     :func:`athenaeum.transcript_verify.default_projects_root`.

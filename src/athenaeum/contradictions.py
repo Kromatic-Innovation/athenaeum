@@ -35,11 +35,11 @@ Out of scope (deliberate):
 - Re-scoring cluster centroids (C2/C3's territory).
 - Multi-cluster or cross-cluster reasoning -- one call per cluster.
 
-**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum.config`,
+**Layering:** L3 service. Imports L0-L2 (:mod:`athenaeum.spend_settings`,
 :mod:`athenaeum.json_utils`, :mod:`athenaeum.models`,
 :mod:`athenaeum.prompt_safety`) plus a sibling L3 module
 (:mod:`athenaeum.provider`) normally. The shared classify-model default is read
-from the :mod:`athenaeum.config` leaf (``DEFAULT_CLASSIFY_MODEL``), single-
+from the :mod:`athenaeum.spend_settings` leaf (``DEFAULT_CLASSIFY_MODEL``), single-
 sourcing the default so this detector's knob never drifts from tier2's. Issue
 athenaeum#640 moved that constant down to ``config`` from ``tiers``; before that this
 module reached UP into the L4 ``tiers`` hub for it, forming the
@@ -53,7 +53,6 @@ import logging
 from typing import TYPE_CHECKING, cast
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     DEFAULT_SOURCE_TYPE,
@@ -75,6 +74,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -84,7 +84,7 @@ log = logging.getLogger(__name__)
 
 # Model override uses the SAME env var as tier2_classify. Keeping a single
 # knob avoids a C4-only dial that sessions would have to learn separately.
-# The default is single-sourced from config.DEFAULT_CLASSIFY_MODEL (issue athenaeum#571,
+# The default is single-sourced from spend_settings.DEFAULT_CLASSIFY_MODEL (issue athenaeum#571,
 # M19; relocated from tiers to the config leaf in athenaeum#640): the detector shares the
 # classify knob, so a divergent literal here only ever surfaced as an
 # inconsistent default on a model bump. This collapses the DEFAULT; the env knob

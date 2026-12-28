@@ -651,7 +651,7 @@ ls -la ~/knowledge/wiki/_reasoning_tier_decisions.jsonl ~/.cache/athenaeum/
 git -C ~/local-deploys/athenaeum reflog -3 --date=iso
 
 # runtime flag resolution
-"$PY" -c 'from pathlib import Path; from athenaeum.storage import load_config; from athenaeum.config import resolve_reasoning_tier_auditing_enabled as t1, resolve_reasoning_tier_t2_auto_apply_enabled as t2; c=load_config(Path.home()/"knowledge"); print(t1(c), t2(c))'
+"$PY" -c 'from pathlib import Path; from athenaeum.storage import load_config; from athenaeum.audit_settings import resolve_reasoning_tier_auditing_enabled as t1, resolve_reasoning_tier_t2_auto_apply_enabled as t2; c=load_config(Path.home()/"knowledge"); print(t1(c), t2(c))'
 
 # T1 census per run (PR athenaeum#1633)
 "$PY" -c 'import json,os; [print(r["ts"], r["phases"]["t1-screen"]) for r in map(json.loads, open(os.path.expanduser("~/.cache/athenaeum/run_summary.jsonl"))) if "t1-screen" in r.get("phases", {})]'

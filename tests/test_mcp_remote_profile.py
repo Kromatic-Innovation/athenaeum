@@ -37,17 +37,17 @@ import pytest
 
 from athenaeum import pii
 from athenaeum.cli import main
-from athenaeum.config import (
-    resolve_serve_profile,
-    resolve_serve_sensitive_reads,
-    resolve_serve_tools,
-)
 from athenaeum.remote_policy import (
     REMOTE_PROFILE,
     REMOTE_PROFILE_DISABLED_TOOLS,
     REMOTE_PROFILE_ENABLED_MUTATORS,
     RemotePolicyError,
     build_remote_policy,
+)
+from athenaeum.serve_settings import (
+    resolve_serve_profile,
+    resolve_serve_sensitive_reads,
+    resolve_serve_tools,
 )
 from athenaeum.storage import facade_for
 from tests.store_support import unopened_store

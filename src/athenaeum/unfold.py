@@ -88,7 +88,7 @@ hand.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.models` (L1),
 :mod:`athenaeum.verdicts` (L2), :mod:`athenaeum.provenance` (L1),
-:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.config` (L2), and
+:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.config_core` (L2), and
 :mod:`athenaeum.storage.filestore` (L0/L1) at module scope; :mod:`athenaeum.answers`'s
 :func:`~athenaeum.answers.raise_pending_question` (L4) is imported
 function-locally in :func:`_queue_unfold_proposal`, mirroring
@@ -111,7 +111,7 @@ from typing import Any, TypedDict
 
 from athenaeum import merge_provenance, storage
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.fold_bodies import (
     FOLD_BODY_MIGRATED_FIELD,
     FOLD_BODY_UNDO_FIELD,

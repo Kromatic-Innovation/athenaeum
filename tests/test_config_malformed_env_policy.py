@@ -16,17 +16,17 @@ import logging
 
 import pytest
 
-from athenaeum.config import (
-    resolve_audit_sample_rate_t2_approvals,
-    resolve_heartbeat_interval,
-    resolve_lock_break_stale_after,
-    resolve_lock_timeout,
-    resolve_lock_warn_stale_after,
-)
+from athenaeum.audit_settings import resolve_audit_sample_rate_t2_approvals
 from athenaeum.resolutions import (
     resolve_auto_apply_threshold,
     resolve_full_body_token_cap,
     resolve_max_per_run,
+)
+from athenaeum.run_settings import (
+    resolve_heartbeat_interval,
+    resolve_lock_break_stale_after,
+    resolve_lock_timeout,
+    resolve_lock_warn_stale_after,
 )
 
 # (label, resolver, env_var, config-with-a-yaml-value-so-fallback-is-observable)

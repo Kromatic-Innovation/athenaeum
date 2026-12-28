@@ -72,7 +72,7 @@ capability — each call site (compile pass, recall hook, MCP tool) calls
 :func:`is_disabled` with its own ``aspect`` and decides what to skip.
 
 **Layering:** L3 service. Module scope imports only :mod:`athenaeum.storage.filestore`
-and :mod:`athenaeum.config` (L2). Consumed by the L4 CLI/librarian entry
+and :mod:`athenaeum.config_core` (L2). Consumed by the L4 CLI/librarian entry
 points and by the recall hooks — never imports either.
 """
 
@@ -85,7 +85,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 
 SCOPE_ALL = "all"

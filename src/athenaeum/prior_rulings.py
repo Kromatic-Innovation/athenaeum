@@ -339,14 +339,14 @@ def rejection_still_binds(
     *cooldown_days* overrides *config* when given (the cheap path for a
     caller/test that already has the resolved int); otherwise resolved
     from *config* via
-    :func:`athenaeum.config.resolve_rejected_merge_cooldown_days` (``None``
+    :func:`athenaeum.merge_settings.resolve_rejected_merge_cooldown_days` (``None``
     resolves to the documented default, ``0`` — never expires).
 
     *rulings* is an already loaded :func:`load_prior_rulings` list. A caller
     that asks about many pairs passes it, because loading parses the whole
     archive (athenaeum#4399); ``None`` loads the list for this one question.
     """
-    from athenaeum.config import resolve_rejected_merge_cooldown_days
+    from athenaeum.merge_settings import resolve_rejected_merge_cooldown_days
 
     resolved_cooldown_days = (
         cooldown_days

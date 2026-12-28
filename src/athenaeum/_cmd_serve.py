@@ -20,8 +20,9 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, SERVE_TRANSPORTS
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.logconf import configure_logging
+from athenaeum.serve_settings import SERVE_TRANSPORTS
 from athenaeum.storage import local
 
 #: Default URL path the streamable-HTTP endpoint is mounted at (issue
@@ -423,10 +424,12 @@ def _serve(args: argparse.Namespace) -> int:
         fetch_discovery_document,
         resolve_audit_log_file,
     )
-    from athenaeum.config import (
-        resolve_cache_dir,
-        resolve_screening,
-        resolve_search_backend,
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.mcp_server import create_server
+    from athenaeum.recall_settings import resolve_search_backend
+    from athenaeum.remote_policy import RemotePolicyError, build_remote_policy
+    from athenaeum.serve_settings import (
+        ServeAuthError,
         resolve_serve_audit_log,
         resolve_serve_auth_allowed_clients,
         resolve_serve_auth_allowed_identities,
@@ -444,10 +447,8 @@ def _serve(args: argparse.Namespace) -> int:
         resolve_serve_tools,
         resolve_serve_transport,
     )
-    from athenaeum.mcp_server import create_server
-    from athenaeum.remote_policy import RemotePolicyError, build_remote_policy
-    from athenaeum.serve_settings import ServeAuthError
     from athenaeum.storage import load_config
+    from athenaeum.storage_settings import resolve_screening
 
     # Issue athenaeum#540 (M25): the MCP server process previously configured NO logging
     # at all — every mcp_server log line was dropped. Configure the shared
@@ -558,7 +559,7 @@ def _serve(args: argparse.Namespace) -> int:
     # ATHENAEUM_CACHE_DIR (and --cache-dir) are honoured — previously hardcoded,
     # so recall served a stale/empty index when the compiler wrote elsewhere.
     cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
-    from athenaeum.config import StorageConfigError
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.storage import resolve_indexed_surfaces
 
     try:
@@ -617,7 +618,10 @@ def _serve(args: argparse.Namespace) -> int:
     # Issue athenaeum#3305: a removed access setting still set (the audience pin, the
     # writer-identity flag, the authority-grant map) refuses to start -- ignoring it
     # would silently change who can read what. Before binding.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
 
     removed_access = removed_access_settings(cfg)
     if removed_access:

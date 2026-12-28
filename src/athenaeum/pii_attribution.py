@@ -72,7 +72,7 @@ only reaches this module through a function-local import at its own writer
 call site), :mod:`athenaeum.calibration` (L3 sibling, issue athenaeum#2219 —
 the audit sampler + the threshold ledger-override reader's action-id
 helper; no cycle either, ``calibration.py`` never imports this module),
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models` (L1), and
+the settings modules (L2), :mod:`athenaeum.models` (L1), and
 :mod:`athenaeum.storage.filestore` / :mod:`athenaeum.storage.filestore` (L0) at module scope.
 Never imported by :mod:`athenaeum.pii` at module scope, which is the whole
 reason this is a separate module rather than growing inside ``pii.py``: the
@@ -103,8 +103,14 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
-from athenaeum import config as config_module
-from athenaeum import contact_patterns, pii, storage
+from athenaeum import (
+    attribution_settings,
+    contact_patterns,
+    owner_settings,
+    pii,
+    spend_settings,
+    storage,
+)
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
@@ -230,7 +236,7 @@ CHECK_C3_SOURCE_CONTEXT = "C3"
 
 #: Built-in relay/notification local-part prefixes (the "noreply family"),
 #: extendable through ``librarian.attribution.relay_local_prefixes``
-#: (:func:`athenaeum.config.resolve_relay_local_prefixes`). Matched as a
+#: (:func:`athenaeum.attribution_settings.resolve_relay_local_prefixes`). Matched as a
 #: local-part PREFIX, case-insensitively, against the normalized local part
 #: (design §5.1, D1-narrow).
 BUILTIN_RELAY_LOCAL_PREFIXES: frozenset[str] = frozenset(
@@ -256,7 +262,7 @@ ROLE_LOCAL_PARTS: frozenset[str] = frozenset({"info", "hello", "hi", "team", "co
 
 #: Built-in C3 attribution-label phrases (design §5.1's C3 row), extendable
 #: through ``librarian.attribution.context_labels``
-#: (:func:`athenaeum.config.resolve_attribution_context_labels`). Matched as
+#: (:func:`athenaeum.attribution_settings.resolve_attribution_context_labels`). Matched as
 #: a case-insensitive substring of the window of source text around a value
 #: occurrence. ``"from:"`` is deliberately NOT here — see
 #: :data:`QUOTED_BLOCK_LABEL`.
@@ -450,7 +456,7 @@ class AttributionContext:
     #: C3's "beside an attribution label" signal.
     context_labels: frozenset[str] = frozenset()
     #: C3's proximity window, in characters each side of a value occurrence
-    #: (:func:`athenaeum.config.resolve_attribution_context_window_chars`).
+    #: (:func:`athenaeum.attribution_settings.resolve_attribution_context_window_chars`).
     context_window_chars: int = 200
     #: C1's inverted index: HMAC ``value_key`` (:func:`value_key_for`) to the
     #: uids whose wiki page BODY carries that value as a raw inline token.
@@ -667,7 +673,7 @@ def build_attribution_context(
     merge_duplicate_persons` takes a pre-resolved ``owner`` dict and a
     pre-resolved ``contacts_root`` (a path, or a destination the store issued) and
     carries no ``config`` dict to re-derive either from — pass them straight
-    through, bypassing :func:`athenaeum.config.resolve_owner` and the store's
+    through, bypassing :func:`athenaeum.owner_settings.resolve_owner` and the store's
     destination for the contacts surface. *config* still supplies the three
     ``librarian.attribution.*`` extras (``None`` there yields the built-ins
     only, same as every other caller).
@@ -700,9 +706,9 @@ def build_attribution_context(
             ent_idx = load_entity_index(
                 store, reader=store.content_reader()
             )
-    resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
+    resolved_owner = owner if owner is not None else owner_settings.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
-    owner_addrs = frozenset(config_module.owner_addresses(resolved_owner))
+    owner_addrs = frozenset(owner_settings.owner_addresses(resolved_owner))
     owner_name_aliases: set[str] = set()
     if resolved_owner:
         for alias in resolved_owner.get("aliases") or []:
@@ -719,13 +725,13 @@ def build_attribution_context(
         owner_name_aliases=frozenset(owner_name_aliases),
         owner_addresses=owner_addrs,
         relay_local_prefixes=BUILTIN_RELAY_LOCAL_PREFIXES
-        | config_module.resolve_relay_local_prefixes(config),
-        operator_mailer_domains=config_module.resolve_operator_mailer_domains(config),
-        relay_domains=config_module.resolve_relay_domains(config),
+        | attribution_settings.resolve_relay_local_prefixes(config),
+        operator_mailer_domains=attribution_settings.resolve_operator_mailer_domains(config),
+        relay_domains=attribution_settings.resolve_relay_domains(config),
         value_key_secret=value_key_secret,
         context_labels=BUILTIN_CONTEXT_LABELS
-        | config_module.resolve_attribution_context_labels(config),
-        context_window_chars=config_module.resolve_attribution_context_window_chars(config),
+        | attribution_settings.resolve_attribution_context_labels(config),
+        context_window_chars=attribution_settings.resolve_attribution_context_window_chars(config),
         inline_elsewhere_index=inline_elsewhere_index,
         person_name_index=person_name_index,
         store=store,
@@ -2185,7 +2191,7 @@ def _get_attribution_model(
     Precedence: env ``ATHENAEUM_ATTRIBUTION_MODEL`` > yaml
     ``models.attribution_<question_class>`` > yaml ``models.attribution`` >
     *calibration_model* (:func:`recommended_model_for_class`'s result for
-    this class) > :data:`athenaeum.config.DEFAULT_CLASSIFY_MODEL`. No path
+    this class) > :data:`athenaeum.spend_settings.DEFAULT_CLASSIFY_MODEL`. No path
     here ever escalates to a MORE expensive model on its own initiative —
     if the class's measured tier is not confident enough, the item goes to
     a human (design §8), never to a bigger model.
@@ -2204,7 +2210,7 @@ def _get_attribution_model(
                 return raw.strip()
     if calibration_model:
         return calibration_model
-    return config_module.DEFAULT_CLASSIFY_MODEL
+    return spend_settings.DEFAULT_CLASSIFY_MODEL
 
 
 def _get_attribution_model_for_preflight(config: dict[str, Any] | None) -> str:
@@ -2722,7 +2728,7 @@ def threshold_for_class(
     """The calibrated-probability threshold for *question_class* (design §8.2).
 
     Precedence: the operator's ``librarian.attribution.thresholds.<class>``
-    override (:func:`athenaeum.config.resolve_attribution_thresholds`) >
+    override (:func:`athenaeum.attribution_settings.resolve_attribution_thresholds`) >
     an APPROVED attribution-threshold proposal's ledger override (issue
     athenaeum#2219, design §8.3 — :func:`athenaeum.calibration.
     auto_apply_threshold_ledger_override_for`, keyed by
@@ -2764,7 +2770,7 @@ def threshold_for_class(
     ``0.0`` threshold would auto-file EVERYTHING), so a non-passing entry
     must not yield an auto-filing threshold under any reading.
     """
-    overrides = config_module.resolve_attribution_thresholds(config)
+    overrides = attribution_settings.resolve_attribution_thresholds(config)
     override = overrides.get(question_class)
     if override is not None:
         return float(override)
@@ -4500,7 +4506,7 @@ def escalate_shadow_suspects(
     human queue on every run -- the one failure mode a default-on observe
     hook could cause. This is the second of the two guards; the first is
     ``librarian.attribution.escalate``, which is DEFAULT OFF
-    (:func:`athenaeum.config.resolve_attribution_escalate`).
+    (:func:`athenaeum.attribution_settings.resolve_attribution_escalate`).
 
     *limit* caps how many suspects one sweep escalates
     (``librarian.attribution.max_escalations_per_run``, default 25, when the
@@ -5247,7 +5253,7 @@ def attribution_enforced_classes(
     documented limit -- never worse than before this fix, only sometimes
     not better.
     """
-    mode = config_module.resolve_attribution_mode(config)
+    mode = attribution_settings.resolve_attribution_mode(config)
     if mode == "observe":
         return frozenset()
     if mode == "enforce":

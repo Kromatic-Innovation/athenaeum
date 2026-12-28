@@ -22,7 +22,7 @@ conversation. A previous user message that lies before that window is
 simply not found; the assistant reply that follows it still is.
 
 **Layering:** L2 service on the recall hot path. Module scope imports only
-the standard library and :mod:`athenaeum.config` (for the switch); the
+the standard library and :mod:`athenaeum.recall_settings` (for the switch); the
 transcript record predicates come from :mod:`athenaeum.transcript_verify`
 (L1), imported inside :func:`read_previous_turn` so a plain import of this
 module stays light.
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_push_context_carryover
+from athenaeum.recall_settings import resolve_push_context_carryover
 from athenaeum.storage import local
 
 #: Characters kept from each piece of the previous turn (the athenaeum#3104
@@ -177,7 +177,7 @@ def previous_turn_for_hook(
     config: dict[str, Any] | None = None,
 ) -> PreviousTurn | None:
     """:func:`read_previous_turn`, behind the
-    :func:`athenaeum.config.resolve_push_context_carryover` switch: ``None``
+    :func:`athenaeum.recall_settings.resolve_push_context_carryover` switch: ``None``
     when the switch is off. Never raises."""
     try:
         if not resolve_push_context_carryover(config):

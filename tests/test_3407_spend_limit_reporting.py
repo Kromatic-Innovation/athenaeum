@@ -14,8 +14,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import config as cfg
-from athenaeum import doctor, librarian, spend
+from athenaeum import doctor, librarian, spend, spend_settings
 from athenaeum.status import status
 
 
@@ -72,28 +71,28 @@ class TestManifestHeaderKeys:
         text = path.read_text(encoding="utf-8")
         flat = " ".join(text.split())
         for key in (
-            cfg.SPEND_KEY_MAX_USD_PER_RUN,
-            cfg.SPEND_KEY_MAX_USD_PER_DAY,
-            cfg.SPEND_KEY_MAX_TOKENS_PER_RUN,
-            cfg.SPEND_KEY_MAX_TOKENS_PER_DAY,
+            spend_settings.SPEND_KEY_MAX_USD_PER_RUN,
+            spend_settings.SPEND_KEY_MAX_USD_PER_DAY,
+            spend_settings.SPEND_KEY_MAX_TOKENS_PER_RUN,
+            spend_settings.SPEND_KEY_MAX_TOKENS_PER_DAY,
         ):
             assert f"spend.{key}" in flat
         assert "librarian.spend_max" not in text
-        assert cfg.SPEND_KEY_MAX_USD_PER_RUN == "max_usd_per_run"
-        assert cfg.SPEND_KEY_MAX_USD_PER_DAY == "max_usd_per_day"
+        assert spend_settings.SPEND_KEY_MAX_USD_PER_RUN == "max_usd_per_run"
+        assert spend_settings.SPEND_KEY_MAX_USD_PER_DAY == "max_usd_per_day"
         # The resolvers keep the literal key (a generic parity test reads it
         # from their source), so pin the constants to the keys they read.
-        assert cfg.resolve_spend_max_usd_per_run(
-            {"spend": {cfg.SPEND_KEY_MAX_USD_PER_RUN: 7}}
+        assert spend_settings.resolve_spend_max_usd_per_run(
+            {"spend": {spend_settings.SPEND_KEY_MAX_USD_PER_RUN: 7}}
         ) == 7
-        assert cfg.resolve_spend_max_usd_per_day(
-            {"spend": {cfg.SPEND_KEY_MAX_USD_PER_DAY: 7}}
+        assert spend_settings.resolve_spend_max_usd_per_day(
+            {"spend": {spend_settings.SPEND_KEY_MAX_USD_PER_DAY: 7}}
         ) == 7
-        assert cfg.resolve_spend_max_tokens_per_run(
-            {"spend": {cfg.SPEND_KEY_MAX_TOKENS_PER_RUN: 7}}
+        assert spend_settings.resolve_spend_max_tokens_per_run(
+            {"spend": {spend_settings.SPEND_KEY_MAX_TOKENS_PER_RUN: 7}}
         ) == 7
-        assert cfg.resolve_spend_max_tokens_per_day(
-            {"spend": {cfg.SPEND_KEY_MAX_TOKENS_PER_DAY: 7}}
+        assert spend_settings.resolve_spend_max_tokens_per_day(
+            {"spend": {spend_settings.SPEND_KEY_MAX_TOKENS_PER_DAY: 7}}
         ) == 7
 
 

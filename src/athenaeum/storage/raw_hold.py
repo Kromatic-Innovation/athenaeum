@@ -18,7 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_cache_dir, resolve_non_intake_sources
+from athenaeum.config_core import resolve_cache_dir
+from athenaeum.intake_settings import resolve_non_intake_sources
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import RawHold

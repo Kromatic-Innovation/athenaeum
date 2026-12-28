@@ -76,7 +76,7 @@ Schema v5 (issue athenaeum#3146) adds, additively — pre-v5 readers keep workin
 
 * ``account`` — an OPTIONAL opaque label naming who paid for the run
   (``ATHENAEUM_SPEND_ACCOUNT`` env > ``spend.account`` yaml; see
-  :func:`athenaeum.config.resolve_spend_account`). Present only when
+  :func:`athenaeum.spend_settings.resolve_spend_account`). Present only when
   configured — an unconfigured installation writes no ``account`` key at all.
   It lets an external reader split athenaeum's spend from other tools that
   share the same API key or subscription. It is never derived from the
@@ -101,7 +101,7 @@ repricing reports a corrected number and never rewrites history. Rows with no
 per-model attribution stay *unpriceable* — counted and reported, never dropped
 and never priced at zero.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.config` (L2)
+**Layering:** L3 service. Module scope imports the settings modules (L2)
 and :mod:`athenaeum.storage.local`, the per-machine file interface the ledgers
 are written through. It does not import the storage group (athenaeum#3353): the
 one step that touches a knowledge root is a method of the store its caller
@@ -111,7 +111,7 @@ passes (:class:`LedgerStore`). ``athenaeum.models.TokenUsage`` is a
 so this module carries no MODULE-SCOPE runtime dependency on
 :mod:`athenaeum.models`. The athenaeum#788 reprice path takes a FUNCTION-level
 import of :func:`athenaeum.models.cost_for_token_bucket` — the same
-convention this module already uses for the :mod:`athenaeum.config` resolvers
+convention this module already uses for the settings resolvers
 — so that a reprice reuses the writer's own pricing arithmetic instead of
 reimplementing (and drifting from) it. :mod:`athenaeum.models` imports nothing
 from athenaeum, so no cycle is possible.
@@ -132,13 +132,13 @@ from typing import TYPE_CHECKING, Any, Iterator, Protocol
 from athenaeum import run_overrides
 from athenaeum.clock import now_iso
 from athenaeum.clock import parse_ts_utc as _parse_ts
-from athenaeum.config import (
+from athenaeum.config_core import resolve_cache_dir
+from athenaeum.spend_settings import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
     SPEND_SOURCE_ENV,
     SPEND_SOURCE_RUN,
     SPEND_SOURCE_SKIPPED,
     SpendLimit,
-    resolve_cache_dir,
 )
 from athenaeum.storage import local
 
@@ -176,7 +176,7 @@ class LedgerStore(Protocol):
 #: Pre-v4 rows stay readable and are counted as *surface-unattributed*, never
 #: dropped. v5 (issue athenaeum#3146) adds an optional ``account`` label — an
 #: opaque operator-chosen name for who paid (see
-#: :func:`athenaeum.config.resolve_spend_account`). ADDITIVE and OPTIONAL: the
+#: :func:`athenaeum.spend_settings.resolve_spend_account`). ADDITIVE and OPTIONAL: the
 #: key is written only when a label is configured and is otherwise ABSENT
 #: (never ``null``), so "not configured" stays distinct from every real value.
 #: Pre-v5 rows read exactly as before. See the module docstring and
@@ -391,7 +391,7 @@ def resolve_ledger_path(
     answer for a given ``cache_dir`` — there is no longer a wiki-root branch
     to diverge on.
     """
-    from athenaeum.config import resolve_spend_ledger_path
+    from athenaeum.spend_settings import resolve_spend_ledger_path
 
     override = resolve_spend_ledger_path(config)
     if override is not None:
@@ -456,7 +456,7 @@ def tokens_by_knob(usage: "TokenUsage") -> dict[str, dict[str, int]]:
     hestia ``cost-ledger.ts`` reader is unaffected; a knob has no hestia
     counterpart). Sourced from :attr:`TokenUsage.per_knob`, which each call
     site populates with the same ``knob=`` string it already passes to
-    :func:`athenaeum.config.resolve_model`. Empty when the run tagged no
+    :func:`athenaeum.spend_settings.resolve_model`. Empty when the run tagged no
     knob — such a row carries no per-knob attribution and is therefore
     *knob-unattributed* (see :func:`summarize`), mirroring how an
     untagged-model row is *unpriceable*.
@@ -543,7 +543,7 @@ def build_record(
 
     *account* (issue athenaeum#3146, schema v5) is the optional operator label
     for who paid — already validated by
-    :func:`athenaeum.config.resolve_spend_account`. Added only when given:
+    :func:`athenaeum.spend_settings.resolve_spend_account`. Added only when given:
     ``None`` leaves the key out entirely rather than writing ``null``.
     """
     prov = ledger_provider(provider)
@@ -627,7 +627,7 @@ def _once_per_batch(
     usage: "TokenUsage", target: Path, config: dict[str, Any] | None
 ) -> Iterator["TokenUsage"]:
     """Yield *usage* without the batches *target* already names, holding its lock."""
-    from athenaeum.config import resolve_spend_ledger_enabled
+    from athenaeum.spend_settings import resolve_spend_ledger_enabled
 
     if not usage.batch_ids or not resolve_spend_ledger_enabled(config):
         yield usage  # nothing to dedupe, or the append writes nothing
@@ -728,7 +728,10 @@ def _append_spend(
 ) -> bool:
     """The unlocked append behind :func:`record_spend`."""
     try:
-        from athenaeum.config import resolve_spend_account, resolve_spend_ledger_enabled
+        from athenaeum.spend_settings import (
+            resolve_spend_account,
+            resolve_spend_ledger_enabled,
+        )
 
         if not resolve_spend_ledger_enabled(config):
             return False
@@ -1095,8 +1098,8 @@ def recorded_knob_spend_usd(
     Raises when the figure cannot be trusted: the ledger is off, unreadable or
     not writable (later spend would be lost), or a row cannot be priced.
     """
-    from athenaeum.config import resolve_spend_ledger_enabled
     from athenaeum.models import cost_for_token_bucket, model_has_price
+    from athenaeum.spend_settings import resolve_spend_ledger_enabled
 
     if not resolve_spend_ledger_enabled(config):
         raise ValueError("the spend ledger is turned off")
@@ -1487,7 +1490,7 @@ def reprice_record(record: dict[str, Any]) -> float | None:
     :func:`athenaeum.models.cost_for_token_bucket` — the same code path that
     priced the row when it was written, so a reprice can never drift from the
     writer's formula. That import is function-level to keep this module's
-    MODULE-scope runtime dependency set at :mod:`athenaeum.config` alone (see
+    MODULE-scope runtime dependency set at the settings modules alone (see
     the module docstring's layering note); :mod:`athenaeum.models` imports
     nothing from athenaeum, so there is no cycle to create.
     """
@@ -1644,7 +1647,7 @@ def start_of_accounting_day(
 
     Renamed from ``_start_of_utc_day`` — that name stopped being accurate the
     moment the day boundary became configurable. Resolves the accounting
-    timezone via :func:`athenaeum.config.resolve_spend_accounting_timezone`
+    timezone via :func:`athenaeum.spend_settings.resolve_spend_accounting_timezone`
     (default: the operator's own system-local timezone, NOT UTC — see that
     function's docstring for the starvation bug this fixes), converts *now*
     into it, truncates to that zone's midnight, and converts the result BACK
@@ -1653,7 +1656,7 @@ def start_of_accounting_day(
     :func:`build_record`), so the boundary itself must be UTC even though it
     was computed in local wall-clock time.
     """
-    from athenaeum.config import resolve_spend_accounting_timezone
+    from athenaeum.spend_settings import resolve_spend_accounting_timezone
 
     tz = resolve_spend_accounting_timezone(config)
     local_now = now.astimezone(tz)
@@ -1669,7 +1672,7 @@ def spend_today(
 ) -> dict[str, float]:
     """Subscription tokens and API dollars recorded SO FAR in the current
     ACCOUNTING day (issue athenaeum#1136 — see
-    :func:`athenaeum.config.resolve_spend_accounting_timezone`; the window
+    :func:`athenaeum.spend_settings.resolve_spend_accounting_timezone`; the window
     is UTC-midnight-aligned only when that resolves to UTC, no longer
     unconditionally).
 
@@ -1784,7 +1787,7 @@ def budget_window_status(
     run; this one is a standalone report a human or ``librarian-run-degraded``
     marker line can consult at any time).
     """
-    from athenaeum.config import (
+    from athenaeum.spend_settings import (
         resolve_spend_max_tokens_per_day,
         resolve_spend_max_usd_per_day,
     )
@@ -1822,7 +1825,7 @@ def spend_headroom(
 
     Returns ``{"per_run": <slot>, "per_day": <slot>}``, each slot built by
     :func:`_headroom_slot`. Scoped to the metered ``anthropic``/API dollar
-    ceilings (:func:`athenaeum.config.resolve_spend_max_usd_per_run` /
+    ceilings (:func:`athenaeum.spend_settings.resolve_spend_max_usd_per_run` /
     :func:`resolve_spend_max_usd_per_day`) — the pair the issue's motivation
     and gap sections are entirely about; the subscription TOKEN ceilings
     already have no such gap (:func:`ceiling_tripped`'s token branch is
@@ -1836,7 +1839,10 @@ def spend_headroom(
     per-day figure, so "prior spend today" is computed identically in both
     places.
     """
-    from athenaeum.config import resolve_spend_max_usd_per_day, resolve_spend_max_usd_per_run
+    from athenaeum.spend_settings import (
+        resolve_spend_max_usd_per_day,
+        resolve_spend_max_usd_per_run,
+    )
 
     run_cap_usd = resolve_spend_max_usd_per_run(config)
     day_cap_usd = resolve_spend_max_usd_per_day(config)
@@ -1863,7 +1869,7 @@ def spend_headroom_warning(
     """Human-readable warning when a run ends close to an API dollar cap (athenaeum#926).
 
     "Close" means at or above
-    :func:`athenaeum.config.resolve_spend_warning_threshold_pct` (default 75%)
+    :func:`athenaeum.spend_settings.resolve_spend_warning_threshold_pct` (default 75%)
     of fraction consumed, computed via :func:`spend_headroom`. Checked for
     BOTH caps independently and named separately in the message — a per-run
     warning and a per-day warning call for different operator actions (the
@@ -1881,7 +1887,7 @@ def spend_headroom_warning(
     warns — see :func:`_headroom_slot`) or both configured caps are below the
     threshold.
     """
-    from athenaeum.config import resolve_spend_warning_threshold_pct
+    from athenaeum.spend_settings import resolve_spend_warning_threshold_pct
 
     threshold_fraction = resolve_spend_warning_threshold_pct(config) / 100.0
     headroom = spend_headroom(
@@ -1957,7 +1963,7 @@ def ceiling_tripped(
     pre-athenaeum#1147 caller, and every non-batch call site) resolves
     byte-identically to before.
     """
-    from athenaeum.config import (
+    from athenaeum.spend_settings import (
         resolve_spend_max_pct_per_day,
         resolve_spend_max_tokens_per_day,
         resolve_spend_max_tokens_per_run,
@@ -2113,7 +2119,7 @@ def per_day_limit_reached(
     been reached; ``tests/test_3406_triggered_ingest_spend_limit.py`` holds
     them to it.
     """
-    from athenaeum.config import (
+    from athenaeum.spend_settings import (
         resolve_spend_max_pct_per_day,
         resolve_spend_max_tokens_per_day,
         resolve_spend_weekly_token_limit,
@@ -2307,7 +2313,7 @@ def notice_default_spend_limits(
 # evaporates and this ledger shrinks to bookkeeping -- or align the accounting
 # window to the operator's LOCAL day. It landed the SECOND
 # (``spend.accounting_timezone``, defaulting to the system's local timezone;
-# see ``athenaeum.config.resolve_spend_accounting_timezone``). The per-day
+# see ``athenaeum.spend_settings.resolve_spend_accounting_timezone``). The per-day
 # ceiling therefore still applies to every run, and a batch submitted on
 # accounting day N can settle on day N+1. So a reservation MUST keep counting
 # against the day it was reserved on until it settles: otherwise a submit
@@ -2528,7 +2534,7 @@ def _accounting_day_key(
     stamp: datetime, *, config: dict[str, Any] | None = None
 ) -> str:
     """``YYYY-MM-DD`` in the configured ACCOUNTING timezone (athenaeum#1136)."""
-    from athenaeum.config import resolve_spend_accounting_timezone
+    from athenaeum.spend_settings import resolve_spend_accounting_timezone
 
     tz = resolve_spend_accounting_timezone(config)
     return stamp.astimezone(tz).date().isoformat()

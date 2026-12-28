@@ -306,7 +306,7 @@ def default_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     default = _person_store(home / "knowledge")
     monkeypatch.setenv("HOME", str(home))
-    for module in ("config", "librarian", "_cli_shared", "_cmd_repair"):
+    for module in ("config_core", "librarian", "_cli_shared", "_cmd_repair"):
         monkeypatch.setattr(f"athenaeum.{module}.DEFAULT_KNOWLEDGE_ROOT", default)
     return default
 

@@ -7,8 +7,7 @@ The resolvers for the serve-time profile and tool pins (``serve.profile``,
 resource-server pins (``serve.auth.*``) and the remote audit log
 (``serve.audit_log``), moved out of :mod:`athenaeum.config` (athenaeum#3341).
 Behaviour is unchanged: same keys, same defaults, same errors.
-:mod:`athenaeum.config` imports every resolver and constant here back, so
-``from athenaeum.config import resolve_serve_auth_issuer`` keeps working.
+Import these names from here (athenaeum#3344).
 
 The ``serve.auth.*`` resolvers validate against a few names that used to live
 in :mod:`athenaeum.access.serve_auth` and that ``config`` imported function-locally
@@ -31,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import _REMOVED_CONFIG_KEYS, _env_number, logger
+from athenaeum.config_core import _REMOVED_CONFIG_KEYS, env_number, logger
 
 #: The two keys ``serve.auth.scopes`` accepts, and the only two. Spelled as a
 #: mapping rather than an ordered pair so a swapped pair is impossible to
@@ -468,7 +467,7 @@ def resolve_serve_transport(
     :data:`SERVE_TRANSPORTS` (case-insensitive, whitespace-trimmed). An
     out-of-vocabulary value at any tier WARNs and falls through to the next
     tier, per this module's malformed-value policy (see
-    :func:`_env_number`). The fallback direction is the safe one here:
+    :func:`env_number`). The fallback direction is the safe one here:
     every rejected value eventually lands on ``stdio``, which binds no
     socket, so a typo cannot start a listener.
     """
@@ -564,7 +563,7 @@ def resolve_serve_port(
             yaml_value = serve_cfg.get("port")
     for tier, raw in (
         ("--port", cli_value),
-        ("ATHENAEUM_SERVE_PORT", _env_number("ATHENAEUM_SERVE_PORT", int)),
+        ("ATHENAEUM_SERVE_PORT", env_number("ATHENAEUM_SERVE_PORT", int)),
         ("serve.port", yaml_value),
     ):
         if raw is None:

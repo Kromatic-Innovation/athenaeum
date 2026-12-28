@@ -10,8 +10,7 @@ preserved-log area (``librarian.preserved_log_dir``,
 (``librarian.raw_file_*``), quarantine (``librarian.quarantine_*``) and drops
 (``librarian.drop_log``, ``librarian.drop_action``), moved out of
 :mod:`athenaeum.config` (athenaeum#3339). Behaviour is unchanged: same keys,
-same defaults, same errors. :mod:`athenaeum.config` imports every name here
-back, so ``from athenaeum.config import resolve_drop_action`` keeps working.
+same defaults, same errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -24,7 +23,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.config_core import _env_number, _resolve_positive_int_knob, logger
+from athenaeum.config_core import _resolve_positive_int_knob, env_number, logger
 from athenaeum.env_flags import env_bool
 
 # Default glob patterns for inherently-throwaway auto-memory scope dirs
@@ -271,7 +270,7 @@ def resolve_intake_runtime_floor(config: dict[str, Any] | None) -> float:
     Only ``0 < floor < 1`` reserves anything (AC6: a non-positive or malformed
     value falls through to disabled, matching :func:`resolve_max_merge_sources`'s
     own "0 disables" convention — env authoritative including a parsed zero or
-    negative value, via :func:`_env_number`, which WARNs on a genuinely
+    negative value, via :func:`env_number`, which WARNs on a genuinely
     malformed value rather than swallowing it silently). AC7: a floor ``>= 1.0``
     (reserving the WHOLE window or more) is REFUSED, not clamped — it falls
     through to disabled exactly like any other out-of-range value, mirroring
@@ -290,7 +289,7 @@ def resolve_intake_runtime_floor(config: dict[str, Any] | None) -> float:
     def _in_range(value: float) -> float:
         return value if 0.0 < value < 1.0 else default
 
-    env_value = _env_number("ATHENAEUM_INTAKE_RUNTIME_FLOOR", float)
+    env_value = env_number("ATHENAEUM_INTAKE_RUNTIME_FLOOR", float)
     if env_value is not None:
         return _in_range(env_value)
     if isinstance(config, dict):
@@ -335,11 +334,11 @@ def resolve_raw_retention_max_file_bytes(config: dict[str, Any] | None) -> int |
 
     Precedence: ``ATHENAEUM_RAW_RETENTION_MAX_FILE_BYTES`` env >
     ``librarian.raw_retention.max_file_bytes`` yaml > disabled. A malformed
-    env value WARNs and falls through (see :func:`_env_number`); ``bool``
+    env value WARNs and falls through (see :func:`env_number`); ``bool``
     (an ``int`` subclass) and non-int / non-positive values — env OR yaml —
     fall through to disabled, same as an unset key.
     """
-    value = _env_number("ATHENAEUM_RAW_RETENTION_MAX_FILE_BYTES", int)
+    value = env_number("ATHENAEUM_RAW_RETENTION_MAX_FILE_BYTES", int)
     if value is not None:
         return value if value > 0 else None
     if isinstance(config, dict):
@@ -374,7 +373,7 @@ def resolve_raw_retention_max_source_bytes(config: dict[str, Any] | None) -> int
     malformed-env / bool-rejection / non-positive-falls-through-to-disabled
     contract as :func:`resolve_raw_retention_max_file_bytes`.
     """
-    value = _env_number("ATHENAEUM_RAW_RETENTION_MAX_SOURCE_BYTES", int)
+    value = env_number("ATHENAEUM_RAW_RETENTION_MAX_SOURCE_BYTES", int)
     if value is not None:
         return value if value > 0 else None
     if isinstance(config, dict):
@@ -598,7 +597,7 @@ def resolve_quarantine_bound_relax_factor(config: dict[str, Any] | None) -> floa
     ``factor ** n`` times its normal LLM-call and wall-clock bound. Must be
     ``>= 1.0``; anything lower, non-numeric or ``bool`` falls through.
     """
-    value = _env_number("ATHENAEUM_QUARANTINE_BOUND_RELAX_FACTOR", float)
+    value = env_number("ATHENAEUM_QUARANTINE_BOUND_RELAX_FACTOR", float)
     if value is not None and value >= 1.0:
         return value
     if isinstance(config, dict):

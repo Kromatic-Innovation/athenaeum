@@ -137,7 +137,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.entity_schema import declared_entity_classes
 from athenaeum.mcp_server import (
     READ_ENTITY_TOOL_INPUT_SCHEMA,
@@ -152,6 +151,7 @@ from athenaeum.push_metrics import estimate_tokens
 from athenaeum.recall_service import entity_read, recall_search
 from athenaeum.search import _DB_NAME as _HOOK_FTS5_DB_NAME
 from athenaeum.search import fts5_index_available, get_backend
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import StorageFacade, load_config
 
 # Issue athenaeum#2310: the markdown-heading section splitter PUSH_SECTIONS_PULL
@@ -2164,7 +2164,7 @@ def run_push_breadcrumb_pull(
 
 #: Byte budget for this arm's injected section content (issue athenaeum#2310
 #: AC: "a stated byte budget"). Derived from the REAL production
-#: unprompted-push dial -- ``athenaeum.config.resolve_push_token_budget``'s
+#: unprompted-push dial -- ``athenaeum.recall_settings.resolve_push_token_budget``'s
 #: default of 1200 tokens-per-turn -- converted to bytes via the SAME
 #: 4-bytes-per-token estimate this module already uses everywhere
 #: (:func:`estimate_tokens`: ``len(text) // 4``), rather than inventing a new

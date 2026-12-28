@@ -43,7 +43,7 @@ import httpx
 import pytest
 
 from athenaeum import zero_yield
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.librarian import (
     DEGRADED_NO_API_KEY_PREFIX,
     EXIT_GRACEFUL_PARTIAL,

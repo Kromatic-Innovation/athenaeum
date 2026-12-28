@@ -45,12 +45,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.config import _DEFAULT_EPHEMERAL_SCOPES
 from athenaeum.decay_bucket import (
     DECAY_BUCKET_SYSTEM,
     classify_decay_bucket,
     stamp_decay_bucket,
 )
+from athenaeum.intake_settings import _DEFAULT_EPHEMERAL_SCOPES
 from athenaeum.librarian import discover_auto_memory_files
 from athenaeum.memory_passes import stamp_unbucketed_auto_memory
 from athenaeum.models import MEMORY_BUCKETS, TokenUsage, parse_bucket, parse_frontmatter

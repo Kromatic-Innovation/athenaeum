@@ -856,7 +856,7 @@ def _pin_spend_accounting_timezone_utc(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the per-day spend-ceiling accounting timezone to UTC by default
     for the whole suite (issue athenaeum#1136).
 
-    :func:`athenaeum.config.resolve_spend_accounting_timezone` defaults to
+    :func:`athenaeum.spend_settings.resolve_spend_accounting_timezone` defaults to
     the HOST's local timezone when neither ``ATHENAEUM_SPEND_ACCOUNTING_TIMEZONE``
     nor a yaml ``spend.accounting_timezone`` key is set — the athenaeum#1136 fix
     for a real production starvation bug (an operator's evening session was

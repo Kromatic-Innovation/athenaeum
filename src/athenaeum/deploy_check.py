@@ -166,7 +166,7 @@ def _check_config_file(knowledge_dir: Path) -> ConfigCheckResult:
     """
     import yaml
 
-    from athenaeum.config import (
+    from athenaeum.config_core import (
         find_refusing_removed_config_keys,
         find_removed_config_keys,
         find_unknown_config_keys,
@@ -194,7 +194,7 @@ def _check_config_file(knowledge_dir: Path) -> ConfigCheckResult:
 
 def _run_config_check(knowledge_dir: Path, store: StorageFacade | None) -> int:
     """``--config-check`` over *store*, or over the file in *knowledge_dir* when none opened."""
-    from athenaeum.config import _REMOVED_CONFIG_KEYS, format_removed_key_notice
+    from athenaeum.config_core import format_removed_key_notice, removed_config_key_reason
 
     try:
         if store is not None:
@@ -218,7 +218,7 @@ def _run_config_check(knowledge_dir: Path, store: StorageFacade | None) -> int:
             where = knowledge_dir / "athenaeum.yaml"
             print(
                 f"config-check: REFUSING key `{key}` is set in {where}: {stops}. "
-                f"{format_removed_key_notice(key, _REMOVED_CONFIG_KEYS[key])}"
+                f"{format_removed_key_notice(key, removed_config_key_reason(key))}"
                 + (
                     " `athenaeum corrections-trust-dryrun` prints the replacement block."
                     if key == "librarian.corrections.sensitive_fields"
@@ -276,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.config_check:
-        from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+        from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
         root = Path(args.knowledge_root) if args.knowledge_root else DEFAULT_KNOWLEDGE_ROOT
         # athenaeum#3919: the check takes a store, opened with an empty configuration because

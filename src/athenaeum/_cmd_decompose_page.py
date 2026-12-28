@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def add_decompose_page_subparser(subparsers: argparse._SubParsersAction) -> None:

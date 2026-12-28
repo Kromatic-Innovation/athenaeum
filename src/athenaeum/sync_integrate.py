@@ -72,11 +72,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum import access, storage
-from athenaeum.config import resolve_push_branch, resolve_push_remote, resolve_structured_upsert
 from athenaeum.erasure import erasure_commit_line, erasure_marks
+from athenaeum.merge_settings import resolve_structured_upsert
 from athenaeum.models import StructuredUpsertSpec, generate_uid, parse_frontmatter
 from athenaeum.page_merge import merge_page
 from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_records
+from athenaeum.run_settings import resolve_push_branch, resolve_push_remote
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     LEASE_HELD,

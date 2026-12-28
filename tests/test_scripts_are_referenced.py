@@ -17,7 +17,11 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "scripts"
 
 #: script path (relative to ``scripts/``) -> why it stays without a reference.
-ALLOW_LIST: dict[str, str] = {}
+ALLOW_LIST: dict[str, str] = {
+    "rewrite_config_imports.py": (
+        "one-off rewrite for athenaeum#3344, kept so its diff can be reproduced"
+    ),
+}
 
 _SEARCH_DIRS = (".github", "tests", "docs", "scripts", "measurements", "skills", "tools")
 _SEARCH_FILES = ("README.md", "CONTRIBUTING.md", "AGENTS.md", "pyproject.toml")

@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from athenaeum import cli
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 RENAME = ["rename", "--uid", "aaaa0001", "--name", "New"]
 

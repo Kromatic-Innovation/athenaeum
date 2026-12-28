@@ -10,9 +10,9 @@ module surfaces a random audit share of exactly those two verdicts for human
 calibration review:
 
 - a config-resolvable share of **T1 rejects**
-  (:func:`athenaeum.config.resolve_audit_sample_rate_t1_rejects`), and
+  (:func:`athenaeum.audit_settings.resolve_audit_sample_rate_t1_rejects`), and
 - a config-resolvable share of **T2 approvals**
-  (:func:`athenaeum.config.resolve_audit_sample_rate_t2_approvals`).
+  (:func:`athenaeum.audit_settings.resolve_audit_sample_rate_t2_approvals`).
 
 A third watched population joined this module on the SAME ledger/primitives
 (issue athenaeum#2219, design ``docs/design/attribution-verification.md``
@@ -22,7 +22,7 @@ escalation seam hands to :func:`athenaeum.pii.place_contact_value`. Unlike
 T1/T2 (one watched verdict each), :data:`ATTRIBUTION_TIER_NAME` watches all
 three of those verdicts at once -- see :data:`_WATCHED_VERDICT`'s shape
 below. Its share is config-resolvable via
-:func:`athenaeum.config.resolve_audit_sample_rate_attribution`, and its
+:func:`athenaeum.audit_settings.resolve_audit_sample_rate_attribution`, and its
 audit records additionally carry a ``question_class`` (design §6.6), which
 :func:`calibration_summary` breaks out per class.
 
@@ -46,7 +46,7 @@ carries two record kinds: ``audit`` (a sampled decision) and ``review`` (a
 human's confirm/overturn of an audit item).
 
 **Layering:** L3 service. Module scope imports only stdlib — ``config``
-(:func:`athenaeum.config.resolve_audit_sample_rate_t1_rejects` etc.) and
+(:func:`athenaeum.audit_settings.resolve_audit_sample_rate_t1_rejects` etc.) and
 ``reasoning_tiers`` (:data:`T1_TIER_NAME` / :data:`T2_TIER_NAME`) are both
 deferred inside their one call site so this ledger stays importable without
 either. Consumed by the L4 tier pipeline (:mod:`athenaeum.reasoning_tiers`)
@@ -363,7 +363,7 @@ def sample_tier_decision(
     near-duplicate burst shares a single ``cluster_id``) fill the audit
     sample purely by volume — live evidence: 140+ of 158 human-reviewed T1
     samples came from one such burst. Once ``cluster_id`` has already
-    contributed :func:`athenaeum.config.resolve_audit_max_per_cluster`
+    contributed :func:`athenaeum.audit_settings.resolve_audit_max_per_cluster`
     audit records, further draws from it are skipped (``None`` returned)
     even when ``should_sample`` says yes — the per-item draw stays exactly
     as deterministic/reproducible as before, this only adds a ceiling on
@@ -380,7 +380,7 @@ def sample_tier_decision(
     mapping per source, as it was when screened. ``tombstone`` is ``None`` for a
     source that could not be read. Omitted when empty.
     """
-    from athenaeum.config import (
+    from athenaeum.audit_settings import (
         resolve_audit_max_per_cluster,
         resolve_audit_sample_rate_attribution,
         resolve_audit_sample_rate_t1_rejects,
@@ -499,11 +499,11 @@ def sample_default_acceptance(
     Returns the audit record when sampled and newly recorded, ``None`` when
     the source is a human answer, when not selected by :func:`should_sample`
     at the configured rate
-    (:func:`athenaeum.config.resolve_default_acceptance_audit_sample_rate`),
+    (:func:`athenaeum.audit_settings.resolve_default_acceptance_audit_sample_rate`),
     or when this exact *decision_id* was already sampled on a prior run
     (idempotent, same discipline as :func:`sample_tier_decision`).
     """
-    from athenaeum.config import resolve_default_acceptance_audit_sample_rate
+    from athenaeum.audit_settings import resolve_default_acceptance_audit_sample_rate
 
     source = (answer_source or "").strip()
     if not source or source in HUMAN_ANSWER_SOURCES:
@@ -988,7 +988,7 @@ def sample_triage_decision(
     (:data:`_WATCHED_VERDICT`) because a triage resolution has only one
     direction to audit: "the agent decided this", not a tier's
     reject-vs-approve split. The sample rate is
-    :func:`athenaeum.config.resolve_audit_sample_rate_agent_triage`.
+    :func:`athenaeum.audit_settings.resolve_audit_sample_rate_agent_triage`.
 
     Called by :mod:`athenaeum.triage` right after one of its research-based
     answers has been submitted through ``athenaeum decisions answer`` and
@@ -1011,7 +1011,7 @@ def sample_triage_decision(
     appended, else ``None`` (not selected by the deterministic sampler, or
     already sampled on a prior run).
     """
-    from athenaeum.config import resolve_audit_sample_rate_agent_triage
+    from athenaeum.audit_settings import resolve_audit_sample_rate_agent_triage
 
     # *every*: selected whatever the rate is (athenaeum#4361).
     rate = 1.0 if every else resolve_audit_sample_rate_agent_triage(config)

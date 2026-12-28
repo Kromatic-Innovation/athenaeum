@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from athenaeum import run_bookkeeping
-from athenaeum.config import resolve_quarantine_max_attempts
+from athenaeum.intake_settings import resolve_quarantine_max_attempts
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.quarantine import (
     QUARANTINE_DIR_NAME,

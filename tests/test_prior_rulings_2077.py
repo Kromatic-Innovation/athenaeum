@@ -227,7 +227,7 @@ class TestCooldown:
 
     @pytest.mark.parametrize("bad", [-1, True, "7", 1.5, None])
     def test_invalid_knob_means_forever(self, bad: object) -> None:
-        from athenaeum.config import resolve_rejected_merge_cooldown_days
+        from athenaeum.merge_settings import resolve_rejected_merge_cooldown_days
 
         assert (
             resolve_rejected_merge_cooldown_days(

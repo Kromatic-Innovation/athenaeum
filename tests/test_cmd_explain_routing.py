@@ -153,7 +153,7 @@ models:
         rows = {row["knob"]: row for row in resolve_routing_table(config)}
 
         try:
-            from athenaeum.config import resolve_model_rates
+            from athenaeum.spend_settings import resolve_model_rates
 
             configure_model_rates(resolve_model_rates(config))
             expected_rate = _rates_for_model("claude-opus-5")

@@ -28,7 +28,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
     wiki_root_location,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import DEFAULT_ADAPTER_NAME
 from athenaeum.storage import local as _local_storage
 
@@ -280,11 +280,11 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         if not _local_storage.probe(wiki_root).is_dir:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
-        from athenaeum.config import (
+        from athenaeum.merge_settings import (
             resolve_google_contact_keys,
-            resolve_owner,
             resolve_strong_identifier_keys,
         )
+        from athenaeum.owner_settings import resolve_owner
         from athenaeum.storage import facade_for, load_config
 
         cfg = load_config(wiki_root.parent)
@@ -345,11 +345,11 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     else:
         text = sys.stdin.read()
     pairs = pairs_from_yaml(text)
-    from athenaeum.config import (
+    from athenaeum.merge_settings import (
         resolve_google_contact_keys,
-        resolve_owner,
         resolve_strong_identifier_keys,
     )
+    from athenaeum.owner_settings import resolve_owner
     from athenaeum.storage import facade_for, load_config
 
     cfg = load_config(wiki_root.parent)

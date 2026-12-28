@@ -88,7 +88,7 @@ integrating anything.
 ## Reference
 
 - [Configuration](reference/configuration.md) — every configurable key, generated from
-  `config.py`'s `resolve_*` functions.
+  the `resolve_*` functions in `config.py` and the settings modules.
 - [CLI](reference/cli.md) — every subcommand and flag, generated from the real argparse tree.
 - [Environment variables](reference/environment.md) — the common knobs and the precedence chain.
 - [Data formats](reference/data-formats.md) — raw intake, wiki frontmatter, degraded-run artifacts.

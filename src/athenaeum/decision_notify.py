@@ -32,7 +32,7 @@ Rules this module holds to:
   :data:`FAILURE_BACKOFF_MINUTES` has passed. Nothing here raises into the tick.
 
 Layering: L4 domain module. Imports :mod:`athenaeum.decision_digest` (L4),
-:mod:`athenaeum.storage.filestore` and :mod:`athenaeum.config`.
+:mod:`athenaeum.storage.filestore` and the settings modules.
 """
 
 from __future__ import annotations
@@ -50,9 +50,10 @@ import yaml
 
 from athenaeum import storage
 from athenaeum.clock import parse_ts_utc as _parse_ts
-from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.content_hashing import content_hash
 from athenaeum.decision_digest import queue_digest
+from athenaeum.decision_settings import resolve_decisions_notify
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)

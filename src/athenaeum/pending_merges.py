@@ -1739,7 +1739,7 @@ def list_pending_merges(
     out the payload of every ``list_pending_merges`` call because
     ``draft_merged_body`` was returned in full, unbounded. By default this
     truncates ``draft_merged_body`` to
-    :func:`athenaeum.config.resolve_merge_body_preview_chars` (env > yaml
+    :func:`athenaeum.merge_settings.resolve_merge_body_preview_chars` (env > yaml
     ``librarian.merge_body_preview_chars`` > 2000) characters and adds
     ``draft_merged_body_truncated: True`` plus the untruncated
     ``draft_merged_body_full_length`` so a caller can tell a preview from the
@@ -1759,7 +1759,7 @@ def list_pending_merges(
     pre-athenaeum#431 behavior (no truncation marker fields added beyond the two
     always-present booleans/lengths), so normal-sized merges are unaffected.
     """
-    from athenaeum.config import resolve_merge_body_preview_chars
+    from athenaeum.merge_settings import resolve_merge_body_preview_chars
 
     preview_chars = resolve_merge_body_preview_chars(config)
     out = []

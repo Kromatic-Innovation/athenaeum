@@ -10,7 +10,7 @@ a configuration in which two settings place the same thing in different places.
 
 Placement is the user's: whole records (by page type), single fields, and classes of
 value are all keys of the same kind. Nothing here treats one kind of information as
-special. The fields the default rule names come from :mod:`athenaeum.config`, which
+special. The fields the default rule names come from :mod:`athenaeum.storage_settings`, which
 owns that list; this module holds none.
 
 **Resolution order** for a value in field ``F`` of page type ``T`` (most specific
@@ -20,7 +20,7 @@ therefore wins over its page type's rule for that field. A class-of-value rule p
 text that no field rule placed, and is asked for by class.
 
 The module is pure: it reads parsed rules and the configuration, touches no file, and
-imports only :mod:`athenaeum.config`. :func:`athenaeum.storage.routing.compile_placement`
+imports only the settings modules. :func:`athenaeum.storage.routing.compile_placement`
 and :func:`athenaeum.storage.routing.placement_for` are the entry points that parse the
 rules first.
 """
@@ -31,11 +31,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from athenaeum.config import (
+from athenaeum.config_core import StorageConfigError
+from athenaeum.storage_settings import (
     ALL_PAGE_TYPES,
     SCOPE_ANY,
     SCOPE_WRITTEN,
-    StorageConfigError,
     class_shorthand_rules,
     default_field_rules,
     resolve_off_corpus_adapter_name,
@@ -171,7 +171,7 @@ class PlacementTable:
         """Where the thing named goes. At most one question per call.
 
         With *on_page*, the question is about a value already in a page's frontmatter:
-        a field rule whose scope is :data:`~athenaeum.config.SCOPE_WRITTEN` (the default
+        a field rule whose scope is :data:`~athenaeum.storage_settings.SCOPE_WRITTEN` (the default
         rule for engine-written values) is skipped, so the value stays on its page.
 
         * ``erasure=True``: where erasure-class records go.

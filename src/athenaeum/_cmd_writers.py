@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, facade_for, load_config
 
 

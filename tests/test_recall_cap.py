@@ -7,7 +7,7 @@ Two tests bind the ceiling value (never a typed literal in either):
 * :func:`test_ceiling_equals_max_aggregation_expected_uids` parses
   ``tests/evals/data/corpus/probes/probes.yaml`` DIRECTLY (never through
   ``tests.evals.corpus``, which is an in-flight sibling lane's module) and
-  asserts :data:`athenaeum.config.RECALL_CAP_CEILING_DEFAULT` equals
+  asserts :data:`athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT` equals
   ``max(len(expected_uids))`` over the probes whose ``probe_class`` is
   ``aggregation``.
 * :func:`test_sidecar_ceiling_matches_derived_ceiling` asserts the
@@ -16,11 +16,11 @@ Two tests bind the ceiling value (never a typed literal in either):
   this parsed a ``${RECALL_CAP_CEILING:-7}`` literal out of
   ``examples/claude-code/user-prompt-recall.sh``; that hook is now a thin
   launcher for :mod:`athenaeum.claude_code_adapter`, which reads
-  :data:`athenaeum.config.RECALL_CAP_CEILING_DEFAULT` directly, so there is
+  :data:`athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT` directly, so there is
   no second copy of the number left to compare.
 
 The rest of this module unit-tests :func:`athenaeum.search.apply_relevance_cap`
-and :func:`athenaeum.config.resolve_recall_cap_ceiling` directly, then proves
+and :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` directly, then proves
 the three case shapes (floor-only, ceiling-hit, empty) end to end through
 :func:`athenaeum.recall_service.recall_search` -- the hook-surface equivalents
 live in ``tests/test_shell_hooks.py`` (``TestUserPromptRecall``'s
@@ -35,8 +35,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_recall_cap_ceiling
 from athenaeum.recall_service import recall_search
+from athenaeum.recall_settings import (
+    RECALL_CAP_CEILING_DEFAULT,
+    resolve_recall_cap_ceiling,
+)
 from athenaeum.search import FTS5Backend, apply_relevance_cap
 from tests.store_support import wiki_store
 
@@ -176,7 +179,7 @@ def test_apply_relevance_cap_groups_multiple_types() -> None:
 
 
 # ---------------------------------------------------------------------------
-# athenaeum.config.resolve_recall_cap_ceiling
+# athenaeum.recall_settings.resolve_recall_cap_ceiling
 # ---------------------------------------------------------------------------
 
 

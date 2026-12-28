@@ -548,7 +548,7 @@ class TestSessionStartRecall:
         """Issue athenaeum#1825: ``vector`` is the shipped default -- a
         knowledge root whose ``athenaeum.yaml`` names no ``search_backend``
         key at all must resolve to it, matching
-        ``athenaeum.config._DEFAULTS``. Overrides the ``hook_env`` fixture's
+        ``athenaeum.config_core._DEFAULTS``. Overrides the ``hook_env`` fixture's
         own explicit ``search_backend: fts5`` pin (see
         ``test_builds_fts5_index`` above) so this test exercises the real
         no-key default, not that fixture's opt-out."""
@@ -574,7 +574,7 @@ class TestSessionStartRecall:
         self, hook_env: dict[str, str], tmp_path: Path
     ) -> None:
         """Issue athenaeum#2458: the embedded Python now takes the ceiling
-        from ``athenaeum.config.resolve_recall_cap_ceiling``, whose precedence
+        from ``athenaeum.recall_settings.resolve_recall_cap_ceiling``, whose precedence
         is env > yaml > default -- but ``config.env`` is a SESSION-START cache
         of the YAML value only. Baking a runtime override into it would
         silently pin that override for the rest of the session (and, because
@@ -3493,7 +3493,7 @@ conn.close()
     def test_push_metrics_enabled_gate_honoured(self, hook_env: dict[str, str]) -> None:
         """AC: honours `ATHENAEUM_PUSH_METRICS_ENABLED` with the SAME
         precedence and falsey-token set as
-        `config.resolve_push_metrics_enabled`. Three cases, all required:
+        `recall_settings.resolve_push_metrics_enabled`. Three cases, all required:
         an explicit falsey token is off; unset is on (default); and a
         SET-but-EMPTY value is ALSO off (D10's asymmetry) -- a naive
         `${VAR:-default}` shell expansion would get this case wrong by
@@ -4215,7 +4215,7 @@ exec "$REAL_AWK" "$@"
         # hardcoded to `${HOME}/.cache/athenaeum` and ignores
         # `ATHENAEUM_CACHE_DIR` entirely. `_cmd_viewer.py`'s
         # `_load_topics_for_query_hash` resolves this SAME file via
-        # `athenaeum.config.resolve_cache_dir` (`arg > ATHENAEUM_CACHE_DIR env
+        # `athenaeum.config_core.resolve_cache_dir` (`arg > ATHENAEUM_CACHE_DIR env
         # > default`), i.e. `PM_CACHE_DIR`'s exact shape -- so this helper
         # must match `PM_CACHE_DIR`, not `CACHE_DIR`, or these tests would
         # pass by the two paths coincidentally being equal (as they are
@@ -4431,7 +4431,7 @@ class TestRetiredShellParityGaps:
 
     def test_push_token_budget_still_resolves(self) -> None:
         """Control for the xfail below: the knob itself is intact."""
-        from athenaeum.config import resolve_push_token_budget
+        from athenaeum.recall_settings import resolve_push_token_budget
 
         assert resolve_push_token_budget({"push_budget": {"tokens_per_turn": 1}}) == 1
 
@@ -4481,7 +4481,7 @@ class TestRetiredShellParityGaps:
 
     def test_relevance_floor_still_resolves(self) -> None:
         """Control for the xfail below."""
-        from athenaeum.config import resolve_recall_relevance_floor
+        from athenaeum.recall_settings import resolve_recall_relevance_floor
 
         assert (
             resolve_recall_relevance_floor(
@@ -5526,13 +5526,13 @@ class TestSearchBackendDefaultIsStatedPerEntryPoint2232:
 
     Issue athenaeum#2458 removed the divergence this class was named after
     rather than re-documenting it: the two CLI flags now default to `None`
-    and resolve through `athenaeum.config.resolve_search_backend`, so there
+    and resolve through `athenaeum.recall_settings.resolve_search_backend`, so there
     IS one default and `vector` is it. The assertions below moved with the
     code; the doc-drift guard stays, now pinning the one-rule wording.
     """
 
     def test_the_hooks_and_the_yaml_resolver_default_to_vector(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert _DEFAULTS["search_backend"] == "vector"
         for hook in (SESSION_START, REBUILD_INDEX):

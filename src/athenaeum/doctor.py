@@ -1120,7 +1120,7 @@ def check_search_index(
     built (issue athenaeum#2298 AC1), reading the SAME ``search_backend``
     config key :func:`athenaeum._cmd_query.cmd_recall` resolves through.
     """
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
 
     # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`.
     backend = resolve_search_backend(config if isinstance(config, dict) else None)
@@ -1506,7 +1506,7 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
 def check_exact_name_index(cache_dir: Path, config: dict[str, object] | None) -> CheckResult:
     """WARN when the vector index is there but the FTS5 index beside it is missing or
     behind: ``recall`` then does not put a new name or alias first (athenaeum#4418)."""
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.search import fts5_behind_vector
 
     name = "exact_name_index"
@@ -1643,7 +1643,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
 
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
     """WARN about files whose batch requests keep failing (athenaeum#4222)."""
-    from athenaeum.config import resolve_batch_failure_report_after
+    from athenaeum.run_settings import resolve_batch_failure_report_after
     from athenaeum.stuck_ledger import load_stuck_ledger, request_errors_needing_a_person
 
     ledger = load_stuck_ledger(store)
@@ -1673,7 +1673,7 @@ def check_run_lock(knowledge_dir: Path, config: dict | None) -> CheckResult:
     Such a holder is never broken automatically, so every writing command is refused
     until a person acts. The age is ``librarian.lock_warn_stale_after``.
     """
-    from athenaeum.config import resolve_lock_warn_stale_after
+    from athenaeum.run_settings import resolve_lock_warn_stale_after
     from athenaeum.storage import stale_holder
 
     stale = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))
@@ -2185,9 +2185,9 @@ def check_removed_config_keys(config: dict) -> CheckResult:
     "this setting does nothing"). Same source of truth as the ``load_config``
     log warning, the ``athenaeum run`` stderr notice and
     ``python -m athenaeum.deploy_check --config-check``:
-    :func:`athenaeum.config.find_removed_config_keys` and friends.
+    :func:`athenaeum.config_core.find_removed_config_keys` and friends.
     """
-    from athenaeum.config import (
+    from athenaeum.config_core import (
         find_refusing_removed_config_keys,
         find_removed_config_keys,
         find_removed_env_vars,
@@ -2260,7 +2260,8 @@ def check_spend_limits(config: dict) -> CheckResult:
     limit (a typo such as ``1O``) is a warning naming the key and the value,
     because it reads as "no limit" (athenaeum#3407).
     """
-    from athenaeum.config import (
+    from athenaeum.provider import global_provider_is_metered
+    from athenaeum.spend_settings import (
         format_spend_limit,
         invalid_spend_usd_limit_values,
         spend_per_day_ledger_message,
@@ -2268,7 +2269,6 @@ def check_spend_limits(config: dict) -> CheckResult:
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
-    from athenaeum.provider import global_provider_is_metered
 
     metered = global_provider_is_metered(config)
     detail = " | ".join(
@@ -2454,7 +2454,8 @@ def check_storage_history(
     will be refused there (the restore point they rely on is missing). Read-only.
     """
     knowledge_dir = store.directory()
-    from athenaeum.config import StorageConfigError, resolve_storage_history
+    from athenaeum.config_core import StorageConfigError
+    from athenaeum.storage_settings import resolve_storage_history
 
     try:
         history = resolve_storage_history(config)
@@ -2465,7 +2466,7 @@ def check_storage_history(
             str(exc),
             fix="set storage.history to 'git' or 'none' in athenaeum.yaml",
         )
-    from athenaeum.config import HISTORY_VALUES, resolve_storage_adapters
+    from athenaeum.storage_settings import HISTORY_VALUES, resolve_storage_adapters
 
     overrides = [
         f"{name}={raw['history']}"
@@ -2508,7 +2509,7 @@ def check_intake_roots(
     a file.
     """
     knowledge_dir = store.directory()
-    from athenaeum.config import StorageConfigError
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.storage import intake_roots_status
 
     name = "intake_roots"
@@ -2836,7 +2837,7 @@ def check_storage_layout(
     command = layout_migrate.MIGRATE_COMMAND
     if not layout_migrate.registered_steps():
         return CheckResult(name, "ok", "no storage migrate step in this release")
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     resolved_cache = resolve_cache_dir(cache_dir)
     try:
@@ -3046,7 +3047,7 @@ def _checks_without_store(
     The first row is the failure itself. The rest read the install, and *config* when
     the settings themselves could be read (``None`` otherwise).
     """
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     resolved_cache_dir = local.probe(resolve_cache_dir(cache_dir)).resolved
     resolved_claude_dir = local.probe(
@@ -3281,7 +3282,7 @@ def run_checks(
 
     Read-only on the store (AC5): every argument is resolved exactly the way the
     hooks/MCP server already resolve it (:func:`athenaeum.storage.load_config`,
-    :func:`athenaeum.config.resolve_cache_dir`, :func:`default_claude_config_dir`),
+    :func:`athenaeum.config_core.resolve_cache_dir`, :func:`default_claude_config_dir`),
     and no check below writes anything. ``home`` (issue athenaeum#2304) is the
     same injection :func:`athenaeum.schedule.status` takes, defaulting to the
     real home directory; the MCP check (issue athenaeum#2594) reuses it to
@@ -3291,7 +3292,7 @@ def run_checks(
     ``CLAUDE_PROJECT_DIR``, else the current directory).
     """
     knowledge_dir = store.directory()
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.storage import load_config
 
     resolved_cache_dir = local.probe(resolve_cache_dir(cache_dir)).resolved

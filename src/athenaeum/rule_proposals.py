@@ -46,9 +46,9 @@ invented.
 
 **Lifecycle.** :func:`run_rule_proposal_detection` is the phase entry
 point: it groups deferred disposition rows by shape, and for every shape
-crossing :func:`athenaeum.config.resolve_rule_proposals_threshold` within
-:func:`athenaeum.config.resolve_rule_proposals_window_days`, selects up to
-:func:`athenaeum.config.resolve_rule_proposals_exemplar_count` readable
+crossing :func:`athenaeum.corrections_settings.resolve_rule_proposals_threshold` within
+:func:`athenaeum.corrections_settings.resolve_rule_proposals_window_days`, selects up to
+:func:`athenaeum.corrections_settings.resolve_rule_proposals_exemplar_count` readable
 exemplars and makes ONE drafting call
 (:func:`build_rule_proposal_request_params`), producing candidate rule YAML
 valid against :class:`athenaeum.rules.ShapeRule` plus a projected-impact
@@ -113,8 +113,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_model,
+from athenaeum.corrections_settings import (
     resolve_rule_proposals_exemplar_count,
     resolve_rule_proposals_max_usd,
     resolve_rule_proposals_max_usd_since,
@@ -140,6 +139,7 @@ from athenaeum.provider import (
 )
 from athenaeum.rules import SHAPE_RULE_DISPOSITIONS_FILENAME, ShapeRule
 from athenaeum.spend import recorded_knob_spend_usd, tokens_by_knob
+from athenaeum.spend_settings import resolve_model
 from athenaeum.storage import local
 from athenaeum.tiers import _record_usage
 
@@ -339,7 +339,7 @@ def _distinct_record_count(rows: list[dict[str, Any]]) -> int:
     DISTINCT ``source_ref``s among *rows*, never ``len(rows)``.
 
     Before this fix the detector counted ROWS -- one row per (record x
-    evaluation) -- while :func:`athenaeum.config.resolve_rule_proposals_threshold`'s
+    evaluation) -- while :func:`athenaeum.corrections_settings.resolve_rule_proposals_threshold`'s
     own docstring says "the record count ... that must be crossed". Those
     two readings differ by exactly the ledger's re-evaluation duplication
     factor: on the deployment that motivated this issue, 148x (measured: 57
@@ -369,7 +369,7 @@ def detect_shape_frequency(
 ) -> Counter[tuple[str, str]]:
     """AC1's detector: counts of DISTINCT deferred records (never rows -- see
     :func:`_distinct_record_count`) by ``(source, key_fingerprint)``, over
-    :func:`athenaeum.config.resolve_rule_proposals_window_days`.
+    :func:`athenaeum.corrections_settings.resolve_rule_proposals_window_days`.
 
     Pure and side-effect-free -- reads the disposition ledger, writes
     nothing.

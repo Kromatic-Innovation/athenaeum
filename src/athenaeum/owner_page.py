@@ -14,7 +14,7 @@ Deliberately NOT written: email addresses or phone numbers. Contact data
 stays on the excluded surface; this module neither asks for nor stores it.
 The page defaults to the ``personal`` access level.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (L2),
+Layering: L3 service. Imports the settings modules (L2),
 :mod:`athenaeum.config_core` (L1),
 :mod:`athenaeum.models` (L1) and :mod:`athenaeum.storage.filestore` (L0).
 """
@@ -29,7 +29,6 @@ from typing import Any
 import yaml
 
 from athenaeum import storage
-from athenaeum.config import resolve_owner
 from athenaeum.config_core import _find_top_level_block
 from athenaeum.models import (
     WikiEntity,
@@ -37,6 +36,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.owner_settings import resolve_owner
 from athenaeum.storage import ConflictError, dir_view, load_config, local, read_file
 
 OWNER_PAGE_ACCESS = "personal"

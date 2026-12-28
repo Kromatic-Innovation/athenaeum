@@ -29,8 +29,8 @@ import pytest
 
 from athenaeum import _cmd_lifecycle, drain_advisor, spend
 from athenaeum.cli import main
-from athenaeum.config import resolve_spend_account
 from athenaeum.models import TokenUsage
+from athenaeum.spend_settings import resolve_spend_account
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DATA_FORMATS_DOC = _REPO_ROOT / "docs" / "reference" / "data-formats.md"

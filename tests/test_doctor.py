@@ -1133,10 +1133,10 @@ def test_default_claude_config_dir_falls_back_to_home(
 
 def _stand_in_removed_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Register an ignored-only removed key: none is left in the table since 0.36.0."""
-    from athenaeum import config as config_mod
+    from athenaeum import config_core
 
     monkeypatch.setitem(
-        config_mod._REMOVED_CONFIG_KEYS,
+        config_core._REMOVED_CONFIG_KEYS,
         "librarian.example_removed_key",
         "removed for this test; no longer read",
     )

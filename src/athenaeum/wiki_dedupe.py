@@ -103,7 +103,7 @@ Design (see PR body for the full rationale):
 - Issue athenaeum#1252 (residual over-clustering after athenaeum#1140):
   :func:`discover_wiki_dedupe_candidates` also honors an optional
   operator-configured body-length floor
-  (:func:`athenaeum.config.resolve_wiki_dedupe_min_body_chars`, DEFAULT 0 =
+  (:func:`athenaeum.merge_settings.resolve_wiki_dedupe_min_body_chars`, DEFAULT 0 =
   off). Rationale: athenaeum#1140's chunk-and-mean-pool fix only dilutes a
   structurally uniform lede's weight in a page's pooled vector when there
   is a SECOND chunk to average against it — a page short enough to fit in
@@ -152,6 +152,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import access, spend, storage
+from athenaeum.audit_settings import resolve_reasoning_tier_auditing_enabled
 from athenaeum.authority import is_pointer_stub
 from athenaeum.auto_apply import enact_verdict_effect
 from athenaeum.cluster_comparator import (
@@ -182,17 +183,15 @@ from athenaeum.comparator import (
     pending_comparison,
     record_comparison,
 )
-from athenaeum.config import (
-    resolve_heartbeat_interval,
-    resolve_reasoning_tier_auditing_enabled,
-    resolve_wiki_dedupe_min_body_chars,
-    resolve_wiki_dedupe_min_confidence,
-)
 from athenaeum.contact_patterns import (
     is_pii_flagged,
 )
 from athenaeum.content_hashing import content_hash
 from athenaeum.embedding import default_embedder_id, embed_texts
+from athenaeum.merge_settings import (
+    resolve_wiki_dedupe_min_body_chars,
+    resolve_wiki_dedupe_min_confidence,
+)
 from athenaeum.merge_type_gate import cross_class_precheck
 from athenaeum.models import (
     AutoMemoryFile,
@@ -205,6 +204,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.progress import PhaseHeartbeat
+from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -487,7 +487,7 @@ def discover_wiki_dedupe_candidates(
     routed to the excluded storage surface.
 
     Issue athenaeum#1252: also excludes a page whose stripped body is shorter
-    than :func:`athenaeum.config.resolve_wiki_dedupe_min_body_chars`
+    than :func:`athenaeum.merge_settings.resolve_wiki_dedupe_min_body_chars`
     characters, when that floor is configured (DEFAULT 0 = off, so this is
     an inert no-op for every caller that does not opt in — see that
     resolver's docstring for the corpus-level rationale). This check runs
@@ -1700,7 +1700,8 @@ def propose_wiki_page_merges(
     effort_budget_breach = False
     if writes_attribution:
         try:
-            from athenaeum.config import (
+            from athenaeum.decision_budget import budget_report
+            from athenaeum.decision_settings import (
                 resolve_decisions_budget_decision_minutes_p50_max,
                 resolve_decisions_budget_decision_minutes_p95_max,
                 resolve_decisions_budget_item_age_p95_days_max,
@@ -1709,7 +1710,6 @@ def propose_wiki_page_merges(
                 resolve_decisions_max_item_context_tokens,
                 resolve_decisions_max_sources_per_merge,
             )
-            from athenaeum.decision_budget import budget_report
 
             pending_items = list_pending(
                 wiki,
@@ -1761,7 +1761,7 @@ def propose_wiki_page_merges(
     # Issue athenaeum#2077: applied per pair below, before any comparison (and so
     # before any LLM call, ledger write or queue item) is spent on a pair
     # already answered.
-    from athenaeum.config import resolve_rejected_merge_cooldown_days
+    from athenaeum.merge_settings import resolve_rejected_merge_cooldown_days
 
     prior_rulings = _load_rulings()
     rejected_cooldown_days = resolve_rejected_merge_cooldown_days(resolved_config)

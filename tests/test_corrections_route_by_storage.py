@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from athenaeum import pii
-from athenaeum.config import _REMOVED_CONFIG_KEYS, find_removed_config_keys
+from athenaeum.config_core import _REMOVED_CONFIG_KEYS, find_removed_config_keys
 from athenaeum.corrections import (
     RemovedCorrectionsConfigError,
     process_correction_record,
@@ -308,7 +308,10 @@ def test_run_with_replacement_config_applies(
 def test_non_correction_command_shows_notice_and_keeps_running(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from athenaeum.config import format_removed_key_notice, removed_config_keys_in_file
+    from athenaeum.config_core import (
+        format_removed_key_notice,
+        removed_config_keys_in_file,
+    )
 
     (tmp_path / "athenaeum.yaml").write_text(yaml.safe_dump(_old_config()), encoding="utf-8")
     found = removed_config_keys_in_file(tmp_path)

@@ -31,23 +31,6 @@ from unittest.mock import patch
 
 import pytest
 
-from athenaeum.config import (
-    DEFAULT_PAGE_RECOMPILE_MAX_API_CALLS_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_INPUT_CHARS_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_OPEN_ITEMS,
-    DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MODE,
-    DEFAULT_PAGE_RECOMPILE_OPENING_MAX_PAGES_PER_RUN,
-    PAGE_RECOMPILE_AUTO_APPLY_CLASSES,
-    PAGE_RECOMPILE_MODES,
-    resolve_page_recompile_auto_apply_class,
-    resolve_page_recompile_max_api_calls_per_run,
-    resolve_page_recompile_max_input_chars_per_run,
-    resolve_page_recompile_max_open_items,
-    resolve_page_recompile_max_pages_per_run,
-    resolve_page_recompile_mode,
-    resolve_page_recompile_opening_max_pages_per_run,
-)
 from athenaeum.decision_answers import (
     VALID_DECISION_TYPES,
     apply_decision_answers,
@@ -98,6 +81,23 @@ from athenaeum.page_recompile_queue import (
     nights_since_progress,
     plans_awaiting_approval,
     rejected_page_skip_reason,
+)
+from athenaeum.page_settings import (
+    DEFAULT_PAGE_RECOMPILE_MAX_API_CALLS_PER_RUN,
+    DEFAULT_PAGE_RECOMPILE_MAX_INPUT_CHARS_PER_RUN,
+    DEFAULT_PAGE_RECOMPILE_MAX_OPEN_ITEMS,
+    DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN,
+    DEFAULT_PAGE_RECOMPILE_MODE,
+    DEFAULT_PAGE_RECOMPILE_OPENING_MAX_PAGES_PER_RUN,
+    PAGE_RECOMPILE_AUTO_APPLY_CLASSES,
+    PAGE_RECOMPILE_MODES,
+    resolve_page_recompile_auto_apply_class,
+    resolve_page_recompile_max_api_calls_per_run,
+    resolve_page_recompile_max_input_chars_per_run,
+    resolve_page_recompile_max_open_items,
+    resolve_page_recompile_max_pages_per_run,
+    resolve_page_recompile_mode,
+    resolve_page_recompile_opening_max_pages_per_run,
 )
 from athenaeum.storage import facade_for
 from tests.store_support import run_roots

@@ -75,17 +75,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from athenaeum import storage
 from athenaeum.calibration import auto_apply_threshold_ledger_override_for
-from athenaeum.config import (
-    _env_number,
-    resolve_source_trust_edges,
-    resolve_source_trust_enabled,
-    resolve_transcript_receipts_enabled,
-)
-from athenaeum.config import resolve_model as _resolve_model_knob
+from athenaeum.config_core import env_number
 from athenaeum.decision_provider import DecisionBackend as _DecisionBackend
 from athenaeum.env_flags import env_bool
 from athenaeum.footnote_markers import merge_drops_most_of_page
 from athenaeum.json_utils import extract_json_object
+from athenaeum.merge_settings import (
+    resolve_source_trust_edges,
+    resolve_source_trust_enabled,
+)
 from athenaeum.models import (
     OPINION_CLAIM_KIND,
     SURFACE_C4_CONTRADICTION,
@@ -110,8 +108,10 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.receipt_settings import resolve_transcript_receipts_enabled
 from athenaeum.scoped_claims import ScopeTree, ScopeVerdict, scope_comparison
 from athenaeum.sidecar_blocks import escape_block_text, one_line
+from athenaeum.spend_settings import resolve_model as _resolve_model_knob
 from athenaeum.transcript_receipts import (
     classify_for_correct_gate,
     member_claim_and_origin,
@@ -711,7 +711,7 @@ _JSON_REPAIR_NUDGE = (
 def _get_model(config: dict[str, Any] | None = None) -> str:
     """Resolve the resolver model from env > yaml > default.
 
-    Routed through the shared :func:`athenaeum.config.resolve_model` helper
+    Routed through the shared :func:`athenaeum.spend_settings.resolve_model` helper
     (issue athenaeum#232) so the resolver reads ``models.resolve`` from the same
     ``models:`` block as the classifier, writer, and topic knobs instead of
     hand-rolling a second copy of the precedence chain. athenaeum#232 originally left
@@ -742,7 +742,7 @@ def resolve_auto_apply(config: dict[str, Any] | None = None) -> bool:
     """Resolve the auto-apply toggle from env > config > default.
 
     Env values accepted (case-insensitive): ``1``/``true``/``yes``/``on`` and
-    ``0``/``false``/``no``/``off`` (the one rule, :func:`athenaeum.config.env_bool`).
+    ``0``/``false``/``no``/``off`` (the one rule, :func:`athenaeum.env_flags.env_bool`).
     Invalid env values log a warning and fall through to the
     yaml/default layers rather than raising — auto-apply is a behavior
     knob, not a hard validation surface.
@@ -931,7 +931,7 @@ def resolve_max_per_run(config: dict[str, Any] | None = None) -> int:
     """
     # Issue athenaeum#528: malformed env now WARNs + falls back (was silent fall-through);
     # the `>= 0` guard is a per-knob range check kept on top of the shared parse.
-    value = _env_number("ATHENAEUM_RESOLVE_MAX_PER_RUN", int)
+    value = env_number("ATHENAEUM_RESOLVE_MAX_PER_RUN", int)
     if value is not None and value >= 0:
         return value
     if config is not None:
@@ -963,7 +963,7 @@ def resolve_full_body_token_cap(config: dict[str, Any] | None = None) -> int:
     # Issue athenaeum#528: a malformed env now WARNs + falls back (was silent). The
     # `<= 0` case still raises — that is an out-of-RANGE rejection (a deliberate
     # per-knob range check), not a malformed-parse fall-back.
-    value = _env_number("ATHENAEUM_RESOLVE_FULL_BODY_TOKEN_CAP", int)
+    value = env_number("ATHENAEUM_RESOLVE_FULL_BODY_TOKEN_CAP", int)
     if value is not None:
         if value <= 0:
             raise ValueError(msg)

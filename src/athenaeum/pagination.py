@@ -52,7 +52,7 @@ def paginate(items: list[dict], *, offset: int = 0, limit: int | None = None) ->
     / ``list_pending_decisions`` in :mod:`athenaeum.mcp_server`) are the
     transport-safety boundary this issue exists to protect, so THEY
     deliberately resolve ``limit`` to a strictly positive default (via
-    :func:`athenaeum.config.resolve_decisions_page_limit`) BEFORE calling
+    :func:`athenaeum.decision_settings.resolve_decisions_page_limit`) BEFORE calling
     this helper — a caller passing ``limit=0`` at the MCP boundary must never
     get the unbounded list back, which is the exact transport failure
     (11,355,998 bytes / 8,632 items, ``Connection closed``) this issue fixes.

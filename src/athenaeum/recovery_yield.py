@@ -27,7 +27,7 @@ CLI output either; :mod:`athenaeum._cmd_recovery_yield` calls
 :mod:`athenaeum.zero_yield` and :mod:`athenaeum.detection_state`: this is
 cross-run bookkeeping written from a point in the intake pass that has
 nothing to do with the knowledge repo's own git history, so it lives under
-:func:`athenaeum.config.resolve_cache_dir` rather than under ``wiki_root``
+:func:`athenaeum.config_core.resolve_cache_dir` rather than under ``wiki_root``
 (writing under ``wiki_root`` would leave an uncommitted straggler file on
 every pass that has anything to recover).
 
@@ -77,7 +77,7 @@ from athenaeum.storage import ANY, local
 log = logging.getLogger(__name__)
 
 #: Sidecar filename, written directly under the resolved cache dir
-#: (:func:`athenaeum.config.resolve_cache_dir`) — mirrors
+#: (:func:`athenaeum.config_core.resolve_cache_dir`) — mirrors
 #: :data:`athenaeum.zero_yield.STATE_NAME`'s naming convention.
 STATE_NAME = "recovery_yield_state.json"
 

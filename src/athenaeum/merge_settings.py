@@ -15,8 +15,7 @@ pass (``librarian.min_cluster_cohesion``, ``librarian.min_cluster_cohesion_scope
 (``librarian.source_trust_*``) and structured upsert
 (``librarian.structured_upsert``), moved out of :mod:`athenaeum.config`
 (athenaeum#3340). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
-``from athenaeum.config import resolve_structured_upsert`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -28,9 +27,9 @@ import os
 from typing import Any
 
 from athenaeum.config_core import (
-    _env_number,
     _resolve_positive_int_knob,
     _structured_upsert_str_list,
+    env_number,
     logger,
 )
 from athenaeum.env_flags import env_bool
@@ -211,7 +210,7 @@ def resolve_max_merge_sources(config: dict[str, Any] | None) -> int:
     # Issue athenaeum#524 (M2): a parsed env value is authoritative (0/negative disables
     # the cap); a malformed value now logs a WARNING instead of silently
     # falling back to the default.
-    value = _env_number("ATHENAEUM_MAX_MERGE_SOURCES", int)
+    value = env_number("ATHENAEUM_MAX_MERGE_SOURCES", int)
     if value is not None:
         return value
     if isinstance(config, dict):
@@ -240,11 +239,11 @@ def resolve_min_merge_confidence(config: dict[str, Any] | None) -> float:
     ``_DEFAULTS`` (athenaeum#231). Issue athenaeum#524 (M1): a parsed env value is authoritative
     over yaml — ``ATHENAEUM_MIN_MERGE_CONFIDENCE=0`` (or negative) disables the
     floor even when yaml sets one, instead of silently falling through. A
-    malformed env value logs a WARNING (M2, via :func:`_env_number`) and falls
+    malformed env value logs a WARNING (M2, via :func:`env_number`) and falls
     back to yaml. A ``bool`` / non-numeric / ``<= 0`` yaml value falls through
     to 0.0 (off).
     """
-    value = _env_number("ATHENAEUM_MIN_MERGE_CONFIDENCE", float)
+    value = env_number("ATHENAEUM_MIN_MERGE_CONFIDENCE", float)
     if value is not None:
         # Issue athenaeum#524 (M1): the parsed env value is authoritative over yaml.
         # ATHENAEUM_MIN_MERGE_CONFIDENCE=0 disables the floor even when yaml
@@ -295,7 +294,7 @@ def resolve_wiki_dedupe_min_confidence(config: dict[str, Any] | None) -> float:
     non-numeric yaml value falls back to the default; ``0`` or negative yaml
     disables the floor.
     """
-    value = _env_number("ATHENAEUM_WIKI_DEDUPE_MIN_CONFIDENCE", float)
+    value = env_number("ATHENAEUM_WIKI_DEDUPE_MIN_CONFIDENCE", float)
     if value is not None:
         return max(0.0, value)
     if isinstance(config, dict):
@@ -387,12 +386,12 @@ def resolve_name_similarity_threshold(config: dict[str, Any] | None) -> float:
     ``_DEFAULTS`` (athenaeum#231) so the code default stays reachable. Env
     ``ATHENAEUM_NAME_SIMILARITY_THRESHOLD`` > yaml
     ``entity_resolution.name_similarity_threshold`` > this default. A
-    malformed env value logs a WARNING (via :func:`_env_number`) and falls
+    malformed env value logs a WARNING (via :func:`env_number`) and falls
     back to yaml/default; a ``bool``/non-numeric yaml value falls back to
     the default.
     """
     default = 0.90
-    value = _env_number("ATHENAEUM_NAME_SIMILARITY_THRESHOLD", float)
+    value = env_number("ATHENAEUM_NAME_SIMILARITY_THRESHOLD", float)
     if value is not None:
         return value
     if isinstance(config, dict):

@@ -28,7 +28,6 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from athenaeum import storage
-from athenaeum.config import resolve_sensitivity_routing
 from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity import (
     SensitivityConfigError,
@@ -45,6 +44,7 @@ from athenaeum.storage import (
     pointer_pattern,
     route_for,
 )
+from athenaeum.storage_settings import resolve_sensitivity_routing
 
 __all__ = [
     "POINTER_PREFIX",

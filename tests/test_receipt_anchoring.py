@@ -949,14 +949,14 @@ class TestSelectAnchorers:
         assert local.calendars == ()
 
     def test_rfc3161_is_no_longer_an_adapter(self) -> None:
-        from athenaeum.config import ReceiptAnchorConfigError
+        from athenaeum.receipt_settings import ReceiptAnchorConfigError
 
         config = {"librarian": {"receipt_anchor": {"adapters": ["rfc3161", "local-clock"]}}}
         with pytest.raises(ReceiptAnchorConfigError):
             select_anchorers(config)
 
     def test_an_unknown_adapter_raises(self) -> None:
-        from athenaeum.config import ReceiptAnchorConfigError
+        from athenaeum.receipt_settings import ReceiptAnchorConfigError
 
         config = {"librarian": {"receipt_anchor": {"adapters": ["carrier-pigeon"]}}}
         with pytest.raises(ReceiptAnchorConfigError):
@@ -1250,7 +1250,7 @@ class TestWholePartitionOnly:
         anything else raises in the resolver, so no configuration makes
         ``AnchoringSealer`` the sealer ``append_receipt`` is handed.
         """
-        from athenaeum.config import ReceiptSealerConfigError
+        from athenaeum.receipt_settings import ReceiptSealerConfigError
 
         with pytest.raises(ReceiptSealerConfigError):
             receipt_sealers.select_sealer({"librarian": {"receipt_sealer": "anchor"}})

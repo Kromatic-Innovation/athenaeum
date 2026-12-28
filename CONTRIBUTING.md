@@ -496,7 +496,7 @@ decide whether the release is MINOR (see [What makes a release MINOR](#what-make
 ### Removed-key notices expire
 
 When a release removes a configuration key, `_REMOVED_CONFIG_KEYS` in
-`src/athenaeum/config.py` gets a notice for it, and
+`src/athenaeum/config_core.py` gets a notice for it, and
 `_REMOVED_CONFIG_KEY_RELEASES` records the release that removed the key.
 Compatibility code has an end date: **delete the entry two MINOR releases
 after the one that removed its key** (a key removed in `0.31.x` goes in the

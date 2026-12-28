@@ -74,12 +74,6 @@ from athenaeum.comparator import (
     page_from_path,
     record_comparison,
 )
-from athenaeum.config import (
-    resolve_pii_hazard_classifier_interpreter,
-    resolve_pii_hazard_classifier_mode,
-    resolve_pii_hazard_classifier_timeout_secs,
-    resolve_pii_hazard_classifier_weights_path,
-)
 from athenaeum.contact_patterns import (
     find_inline_emails,
     is_pii_flagged,
@@ -108,6 +102,12 @@ from athenaeum.pii_hazard_classifier import (
 )
 from athenaeum.pii_verdicts import load_is_pii_values, load_not_pii_allowlist
 from athenaeum.storage import BackendKeyError, local
+from athenaeum.storage_settings import (
+    resolve_pii_hazard_classifier_interpreter,
+    resolve_pii_hazard_classifier_mode,
+    resolve_pii_hazard_classifier_timeout_secs,
+    resolve_pii_hazard_classifier_weights_path,
+)
 from athenaeum.verdicts import LedgerIndex
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

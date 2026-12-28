@@ -17,7 +17,7 @@ import argparse
 import re
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_CACHE_DIR, resolve_cache_dir
 
 
 class TestResolveCacheDirPrecedence:

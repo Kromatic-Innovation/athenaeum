@@ -67,13 +67,13 @@ from athenaeum._cmd_merges import (
     _cmd_unfold,
 )
 from athenaeum.answers import raise_pending_question
-from athenaeum.config import (
-    DEFAULT_KNOWLEDGE_ROOT,
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.decision_digest import held_notice
+from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
+from athenaeum.decision_settings import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
-from athenaeum.decision_digest import held_notice
-from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -310,14 +310,14 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     answer-event ledger via :func:`athenaeum.decision_budget.budget_report`.
     """
     from athenaeum.calibration import default_acceptance_rubber_stamp_rate
-    from athenaeum.config import (
+    from athenaeum.decision_budget import budget_report, format_budget_report
+    from athenaeum.decision_settings import (
         resolve_decisions_budget_decision_minutes_p50_max,
         resolve_decisions_budget_decision_minutes_p95_max,
         resolve_decisions_budget_item_age_p95_days_max,
         resolve_decisions_budget_items_per_day_max,
         resolve_decisions_budget_window_days,
     )
-    from athenaeum.decision_budget import budget_report, format_budget_report
 
     wiki_root = _resolve_wiki_root(args)
     store = facade_for(wiki_root.parent)

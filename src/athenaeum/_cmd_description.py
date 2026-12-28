@@ -23,7 +23,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     exit_when_compile_disabled,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
     from athenaeum.storage import RunLock, StorageFacade

@@ -68,7 +68,7 @@ def resolve_tick_key(cache_dir: Path | None, key_command: str | None) -> str:
     not consulted; otherwise the key cached in ``<cache_dir>/config.env``.
     """
     if key_command is None:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
 
         directory = resolve_cache_dir(cache_dir)
         key = schedule._read_cached_config_env(directory).get("ANTHROPIC_API_KEY")
@@ -325,7 +325,7 @@ def install(
     Raises before writing anything on a bad interval or name, or when no key
     source resolves.
     """
-    from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
+    from athenaeum.config_core import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or schedule._default_loader
     resolved_home = _resolved_home(home)

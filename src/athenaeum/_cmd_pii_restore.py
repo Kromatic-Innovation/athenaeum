@@ -230,7 +230,7 @@ def _post_apply_index_step(
     try:
         backend_name, pages = _reindex(store, config=config)
     except ImportError as exc:
-        from athenaeum.config import resolve_search_backend
+        from athenaeum.recall_settings import resolve_search_backend
 
         # Issue athenaeum#2458: name the backend `reindex` actually tried to
         # load, through the resolver it itself uses.

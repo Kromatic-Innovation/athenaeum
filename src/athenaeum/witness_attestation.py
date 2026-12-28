@@ -84,7 +84,7 @@ is ever reported witnessed or chain-intact, and one WARNING is logged per
 process (:func:`witness_available`), not one per claim.
 
 Layering: L2. Imports the :mod:`athenaeum_witness` public API (only names in
-its ``__all__``, lazily; issue athenaeum#3307) and :mod:`athenaeum.config`,
+its ``__all__``, lazily; issue athenaeum#3307) and :mod:`athenaeum.receipt_settings`,
 nothing heavier — no
 ``athenaeum.transcript_verify``, no ``athenaeum.models``. Callers hand this
 module plain strings/primitives already extracted from a transcript record
@@ -130,7 +130,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import config as config_mod
+from athenaeum import receipt_settings
 
 if TYPE_CHECKING:
     import athenaeum_witness
@@ -436,7 +436,7 @@ class AttestationIndex:
 
         **Signature verification (issue athenaeum#2333, additive).**
         *config* resolves the operator-declared key registry
-        (:func:`athenaeum.config.resolve_witness_keys`, ``librarian.
+        (:func:`athenaeum.receipt_settings.resolve_witness_keys`, ``librarian.
         witness.keys``) into the enrolled device keys ``Ledger.verify``
         checks each line against. With *config* omitted or the registry
         empty (the default), no signature is checked and every line's
@@ -451,7 +451,7 @@ class AttestationIndex:
         import athenaeum_witness
 
         ledger = athenaeum_witness.open_ledger(witness_dir)
-        registered = config_mod.resolve_witness_keys(config)
+        registered = receipt_settings.resolve_witness_keys(config)
         report = ledger.verify(_trusted_keys(registered))
         turn_index = _TurnIndex()
         anchored_through: dict[str, int] = {}
@@ -548,7 +548,7 @@ class AttestationIndex:
         (no key registered), is treated as unverifiable.
         """
         claimed = claimed_strength(line)
-        strengths = config_mod.WITNESS_KEY_STRENGTHS
+        strengths = receipt_settings.WITNESS_KEY_STRENGTHS
         if claimed == "none" or claimed not in strengths:
             return "none"
         if line.sig is None:

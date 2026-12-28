@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
@@ -943,7 +943,10 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     cfg = load_config(target)
 
     # athenaeum#3305: a removed access setting still set refuses the command.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
 
     removed_access = removed_access_settings(cfg)
     if removed_access:

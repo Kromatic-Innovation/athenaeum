@@ -47,7 +47,7 @@ relocated the function here, to its only remaining caller.
 
 Layering: L4 domain/pipeline, same layer as :mod:`athenaeum.page_decompose`
 (its nearest sibling in shape: a read-mostly, dry-run-shaped maintenance
-pass over the wiki tree). Imports :mod:`athenaeum.config` (L2),
+pass over the wiki tree). Imports :mod:`athenaeum.page_settings` (L2),
 :mod:`athenaeum.footnote_markers` and :mod:`athenaeum.models` (both L1),
 and :mod:`athenaeum.page_relations` (L3) at module scope -- all at or below
 this module's own L4, so none of these edges needs an
@@ -69,10 +69,6 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from athenaeum.config import (
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_size_threshold_chars,
-)
 from athenaeum.footnote_markers import (
     FOOTNOTE_DEF_RE,
     INLINE_MARKER_RE,
@@ -85,6 +81,10 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.page_relations import is_inactive_relation_target
+from athenaeum.page_settings import (
+    resolve_oversize_hard_ceiling_chars,
+    resolve_page_size_threshold_chars,
+)
 from athenaeum.storage import AccessDenied, dir_view
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

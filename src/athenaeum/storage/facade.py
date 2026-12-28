@@ -580,7 +580,10 @@ def open_store(
     namespace's own mode (``0600``). A sensitive location stays ``0600`` whatever is
     asked. All three default to today's behaviour.
     """
-    from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
+    from athenaeum.storage_settings import (
+        resolve_storage_git_hooks_and_signing,
+        resolve_storage_history,
+    )
 
     root = Path(knowledge_root)
     # Fixed here, so that everything this store writes, and a reopened one too, follows

@@ -27,7 +27,7 @@ phase logic, ordering, or exit code):
 * **Durable ledger** (athenaeum#1102, new): :func:`write_run_summary_record` appends
   ONE JSONL record per run to a durable, machine-readable ledger under the
   athenaeum cache dir — mirroring :mod:`athenaeum.spend`'s
-  ``local.ledger`` + :func:`athenaeum.config.resolve_cache_dir`
+  ``local.ledger`` + :func:`athenaeum.config_core.resolve_cache_dir`
   convention exactly (see :func:`default_run_summary_ledger_path`'s docstring
   for why the CACHE dir, not ``wiki_root`` — the same reasoning
   :mod:`athenaeum.zero_yield` documents for its own state file).
@@ -36,7 +36,7 @@ phase logic, ordering, or exit code):
   AC2 asks for — a record, not a log line an operator has to have piped
   somewhere durable themselves.
 
-Layering: L2 utility/leaf. Imports :mod:`athenaeum.config` (L2) and
+Layering: L2 utility/leaf. Imports :mod:`athenaeum.config_core` (L2) and
 :mod:`athenaeum.storage.filestore` (L0/L1) for the ledger half — the same two modules
 :mod:`athenaeum.spend` imports, for the same reason. Imports NOTHING from
 :mod:`athenaeum.librarian` (issue athenaeum#1102: ``RUN_SUMMARY_PREFIX`` moved HERE,
@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
@@ -294,7 +294,7 @@ RUN_SUMMARY_LEDGER_FILENAME = "run_summary.jsonl"
 def default_run_summary_ledger_path(cache_dir: Path | None = None) -> Path:
     """Resolve the durable run-summary ledger path: ``<cache_dir>/run_summary.jsonl``.
 
-    Under the CACHE dir (:func:`athenaeum.config.resolve_cache_dir`), not
+    Under the CACHE dir (:func:`athenaeum.config_core.resolve_cache_dir`), not
     ``wiki_root``. :meth:`athenaeum.librarian.RunContext.emit_run_summary` is
     called at the END of a run on every exit path — including after the
     entity phase's own ``git_snapshot`` commit, the LAST commit point in the

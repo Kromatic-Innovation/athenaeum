@@ -809,7 +809,7 @@ class CorpusPiiFinding:
 #: Filenames of machine-generated audit logs excluded from the PII scan by
 #: default (issue athenaeum#1273). ``_shape_rule_dispositions.jsonl`` is the
 #: confirmed offender: a 341+ MB, ~1.49M-record log the shape-rule engine
-#: regenerates every nightly run (:mod:`athenaeum.config`'s
+#: regenerates every nightly run (:mod:`athenaeum.storage_settings`'s
 #: ``resolve_rule_proposals_threshold`` docstring already names it as this
 #: engine's own bookkeeping). Measured live: 0 email-axis matches, 100,533
 #: phone-axis matches / 2,583 distinct values, every one an epoch-millisecond
@@ -825,7 +825,7 @@ class CorpusPiiFinding:
 #: both are small run-summary logs (~104KB/23 lines and ~16KB/89 lines on the
 #: live corpus, not per-record like the file above) with no observed email
 #: matches; an operator who later finds them noisy can add them via
-#: ``storage.pii_scan_exclude`` (:func:`athenaeum.config.resolve_pii_scan_exclude`)
+#: ``storage.pii_scan_exclude`` (:func:`athenaeum.storage_settings.resolve_pii_scan_exclude`)
 #: without a code change.
 DEFAULT_PII_SCAN_EXCLUDE_FILENAMES: frozenset[str] = frozenset(
     {"_shape_rule_dispositions.jsonl"}
@@ -838,14 +838,14 @@ def resolve_pii_scan_exclude_filenames(config: dict[str, Any] | None) -> frozens
     Union of :data:`DEFAULT_PII_SCAN_EXCLUDE_FILENAMES` (the known
     machine-generated audit logs, shipped so every install is protected with
     no config) and the operator's ``storage.pii_scan_exclude`` additions
-    (:func:`athenaeum.config.resolve_pii_scan_exclude`) — additive, mirroring
-    :func:`athenaeum.config.resolve_google_contact_keys`'s shape: the code
+    (:func:`athenaeum.storage_settings.resolve_pii_scan_exclude`) — additive, mirroring
+    :func:`athenaeum.merge_settings.resolve_google_contact_keys`'s shape: the code
     default is never something an operator config can silently drop, only add
     to. Matched by filename only (:func:`iter_corpus_files`'s ``exclude_names``),
     not full path, so the same exclusion applies wherever a file by that name
     turns up under the scanned root.
     """
-    from athenaeum.config import resolve_pii_scan_exclude
+    from athenaeum.storage_settings import resolve_pii_scan_exclude
 
     extra = resolve_pii_scan_exclude(config)
     return DEFAULT_PII_SCAN_EXCLUDE_FILENAMES | {

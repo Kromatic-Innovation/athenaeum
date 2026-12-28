@@ -63,7 +63,6 @@ import yaml
 from athenaeum import pii
 from athenaeum.answer_ingest import ingest_answers
 from athenaeum.compile_file import _apply_tier3_results, process_one
-from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.models import (
     ClassifiedEntity,
     EntityAction,
@@ -73,6 +72,7 @@ from athenaeum.models import (
     TokenUsage,
     parse_frontmatter,
 )
+from athenaeum.page_settings import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.tiers import (
     DEFAULT_OVERSIZE_PAGE_ACTION,
     OVERSIZE_ESCALATION_CONFLICT_TYPES,

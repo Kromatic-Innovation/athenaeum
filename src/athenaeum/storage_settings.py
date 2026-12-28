@@ -8,9 +8,7 @@ and routing (``sensitivity.*``), the PII hazard classifier
 retention packs, redaction ledger and erasure key source (``erasure.*``), and
 intake screening (``screening.*`` and ``librarian.hold_unscreened_raw``),
 moved out of :mod:`athenaeum.config` (athenaeum#3342). Behaviour is unchanged:
-same keys, same defaults, same errors. :mod:`athenaeum.config` imports every
-name here back, so ``from athenaeum.config import resolve_storage_routes``
-keeps working.
+same keys, same defaults, same errors. Import these names from here (athenaeum#3344).
 
 :data:`_ACCESS_RANK`, :data:`VALID_MEDICAL_ACTIONS` and
 :class:`ScreeningConfigError` moved here from :mod:`athenaeum.screening`, which
@@ -414,7 +412,7 @@ def resolve_storage_routes(config: dict[str, Any] | None) -> Any:
     at that location for every page type, and for a uid with no page, by a default
     rule, as they have been; a value already on a page stays there unless a rule names
     it, so a company page's own ``emails`` are not moved. The field list is in
-    ``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
+    ``athenaeum.storage_settings.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
     conflict. Readers follow the table: a rule for a field on every page type moves
     that field's value on every page, and ``athenaeum.storage.field_destination``,
     ``record_destination`` and ``value_class_destination`` answer where a write goes.
@@ -1000,7 +998,7 @@ def resolve_pii_hazard_classifier_timeout_secs(config: dict[str, Any] | None) ->
     score. No env override is offered for this knob (the interpreter and
     weights paths are the operator-facing knobs that matter at startup; this
     is a tuning value). A non-numeric yaml value falls back to the default
-    with a WARNING, mirroring :func:`_env_number`'s malformed-value policy
+    with a WARNING, mirroring :func:`env_number`'s malformed-value policy
     for every other numeric knob in this module.
     """
     default = 300.0

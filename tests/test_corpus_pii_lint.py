@@ -1002,7 +1002,7 @@ class TestLintPiiShadowMode:
         assert rc_none == rc_shadow == EXIT_PII_FOUND
 
     def test_unknown_mode_raises_config_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import (
+        from athenaeum.storage_settings import (
             PiiHazardClassifierConfigError,
             resolve_pii_hazard_classifier_mode,
         )
@@ -1266,7 +1266,7 @@ class TestLintPiiPrefilterAllowlistWins:
 
 class TestPiiHazardModeVocabulary:
     def test_prefilter_is_now_an_accepted_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_pii_hazard_classifier_mode
+        from athenaeum.storage_settings import resolve_pii_hazard_classifier_mode
 
         monkeypatch.setenv("ATHENAEUM_PII_HAZARD_CLASSIFIER_MODE", "prefilter")
         assert resolve_pii_hazard_classifier_mode(None) == "prefilter"

@@ -146,7 +146,7 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 :mod:`athenaeum.page_recompile` and :mod:`athenaeum.page_recompile_plan`
 (same-layer imports are permitted by ``tests/test_layer_boundary.py``).
 Imports :mod:`athenaeum.page_relations` (L3) for the relation primitives
-this module reuses rather than duplicates, :mod:`athenaeum.config` (L2),
+this module reuses rather than duplicates, :mod:`athenaeum.page_settings` (L2),
 :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.footnote_markers` and
 :mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.storage.filestore` (L0/L1) for
 :class:`~athenaeum.storage.filestore.FilesystemStore`. Issue athenaeum#2550 AC6 added a
@@ -172,11 +172,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_page_recompile_min_parent_chars,
-    resolve_page_size_threshold_chars,
-    resolve_shared_content_page_type,
-)
 from athenaeum.declared_relationships import (
     DECLARED_MERGE_REJECTION,
     DeclaredRelationshipFacts,
@@ -245,6 +240,11 @@ from athenaeum.page_relations import (
     read_relations,
     resolve_page_meta_by_uid,
     set_relation,
+)
+from athenaeum.page_settings import (
+    resolve_page_recompile_min_parent_chars,
+    resolve_page_size_threshold_chars,
+    resolve_shared_content_page_type,
 )
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (

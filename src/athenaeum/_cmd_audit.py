@@ -25,7 +25,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     exit_when_compile_disabled,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ def _load_cache_config_env() -> None:
     shell, or set earlier this same process) is never overwritten. A
     missing file is a silent no-op. Values are NEVER printed or logged.
     """
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     try:
         raw = local.secret("config_env", cache_dir=resolve_cache_dir()).read()
@@ -97,7 +97,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             return 1
         uids = _read_uids_file(uids_path)
 
-    from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+    from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.storage import load_config
 
     # athenaeum#4046: config.env is loaded first, so a model or key set only there counts.
@@ -194,7 +194,7 @@ def _cmd_audit_stale(
     never touches ``--apply``/``--batch``/``--sample``/``--seed``/``--uids``.
     """
     from athenaeum.audit_queue import compute_stale_pages, render_stale_table
-    from athenaeum.config import resolve_audit_stale_after_days
+    from athenaeum.audit_settings import resolve_audit_stale_after_days
     from athenaeum.storage import load_config
 
     config = load_config(_resolve_knowledge_root(args))

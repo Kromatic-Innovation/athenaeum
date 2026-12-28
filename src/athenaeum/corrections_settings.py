@@ -9,8 +9,7 @@ shape-rule engine (``librarian.shape_rules.*``), rule proposals
 (``librarian.auto_apply_proposals.*``) and the tier-movement proposals
 (``librarian.tier_movement_*``), moved out of :mod:`athenaeum.config`
 (athenaeum#3338). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
-``from athenaeum.config import resolve_corrections_fields`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -24,7 +23,7 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from athenaeum.config_core import _env_number, _resolve_positive_int_knob
+from athenaeum.config_core import _resolve_positive_int_knob, env_number
 from athenaeum.env_flags import env_bool
 
 log = logging.getLogger(__name__)
@@ -142,7 +141,7 @@ def _resolve_corrections_int(
     parent-to-leaf order — a three-level nesting the generic sentinel
     battery cannot otherwise synthesize from a delegated helper's own body.
     """
-    value = _env_number(env_var, int)
+    value = env_number(env_var, int)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):
@@ -814,7 +813,7 @@ def _resolve_nested_rate(
     def _clamp(value: float) -> float:
         return max(0.0, min(1.0, value))
 
-    value = _env_number(env_var, float)
+    value = env_number(env_var, float)
     if value is not None:
         return _clamp(value)
     if isinstance(config, dict):
@@ -993,7 +992,7 @@ def resolve_tier_movement_referenced_max(config: dict[str, Any] | None) -> int:
     any non-negative int rather than rejecting ``<= 0``; a negative or
     non-int value (env or yaml) falls through to the default.
     """
-    env = _env_number("ATHENAEUM_TIER_MOVEMENT_REFERENCED_MAX", int)
+    env = env_number("ATHENAEUM_TIER_MOVEMENT_REFERENCED_MAX", int)
     if env is not None and env >= 0:
         return env
     if isinstance(config, dict):

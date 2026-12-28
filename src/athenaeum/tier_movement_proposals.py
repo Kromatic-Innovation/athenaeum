@@ -50,7 +50,7 @@ here ever mutates a claim's storage state.
 Layering: L4 domain/pipeline module, a peer of
 :mod:`athenaeum.dimension_proposals`. Imports :mod:`athenaeum.usage_report`
 (L3) and :mod:`athenaeum.storage.filestore` (L3, for the shared durable-append/now_iso
-primitives); :mod:`athenaeum.config` is imported function-locally in
+primitives); :mod:`athenaeum.corrections_settings` is imported function-locally in
 :func:`run_tier_movement_proposal_drafting` only, mirroring
 :mod:`athenaeum.dimension_proposals`'s module-level import of the same
 config resolver (no cycle risk either way, but keeping the import local here
@@ -350,7 +350,7 @@ def run_tier_movement_proposal_drafting(
     """Detect + draft: usage records crossing the configured threshold ->
     the report of this pass (athenaeum#4238).
 
-    Gated by :func:`athenaeum.config.resolve_tier_movement_proposals_enabled`
+    Gated by :func:`athenaeum.corrections_settings.resolve_tier_movement_proposals_enabled`
     (default OFF, per athenaeum#719's DoD: a self-tuning trigger lands dark
     behind a documented config key until the operator opts in). Returns an
     empty summary, doing no I/O at all, when the key is off.
@@ -373,7 +373,7 @@ def run_tier_movement_proposal_drafting(
     default wiki). A surface keeps its ledger and report at its own root.
     """
     wiki_dir = store.directory("wiki", location=location)
-    from athenaeum.config import (
+    from athenaeum.corrections_settings import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
         resolve_tier_movement_referenced_max,

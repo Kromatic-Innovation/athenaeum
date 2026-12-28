@@ -101,8 +101,8 @@ before the woken holder's next heartbeat broke its lock, and both wrote.
   warning. Neither changes the raised :class:`LockHeld`. ``break_stale_after``
   keeps its name so existing settings stay valid. Both are
   ``None``/``<=0``-disabled by default on the class; the CLI wires in concrete
-  defaults (see :func:`athenaeum.config.resolve_lock_break_stale_after` and
-  :func:`athenaeum.config.resolve_lock_warn_stale_after`).
+  defaults (see :func:`athenaeum.run_settings.resolve_lock_break_stale_after` and
+  :func:`athenaeum.run_settings.resolve_lock_warn_stale_after`).
 
 **Staleness contract for a waiter reading the lockfile directly (issue
 athenaeum#1271).** A human or agent that hits ``LockHeld`` (fail-fast or a
@@ -255,7 +255,7 @@ _POLL_INTERVAL = 0.25
 #: advisory threshold and the module docstring's "Staleness contract" section
 #: for the full reasoning. Overridable per-instance via ``RunLock(...,
 #: heartbeat_interval=...)`` and resolved from config/env by the CLI via
-#: :func:`athenaeum.config.resolve_lock_heartbeat_interval`.
+#: :func:`athenaeum.run_settings.resolve_lock_heartbeat_interval`.
 HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 #: Advisory-only threshold (seconds) past which a waiter reading

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.uid_collision_lint import UnknownSurface, scan_uid_collisions
 
 EXIT_COLLISIONS_FOUND = 2

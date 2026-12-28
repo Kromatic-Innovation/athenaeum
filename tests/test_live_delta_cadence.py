@@ -394,13 +394,13 @@ def test_first_run_no_manifest_is_whole_corpus_and_writes_baseline(
 
 class TestResolveFullCompileEveryDays:
     def test_default_seven(self) -> None:
-        from athenaeum.config import resolve_full_compile_every_days
+        from athenaeum.run_settings import resolve_full_compile_every_days
 
         assert resolve_full_compile_every_days(None) == 7
         assert resolve_full_compile_every_days({}) == 7
 
     def test_explicit_override(self) -> None:
-        from athenaeum.config import resolve_full_compile_every_days
+        from athenaeum.run_settings import resolve_full_compile_every_days
 
         assert (
             resolve_full_compile_every_days({"librarian": {"full_compile_every_days": 3}})
@@ -408,13 +408,13 @@ class TestResolveFullCompileEveryDays:
         )
 
     def test_bool_rejected(self) -> None:
-        from athenaeum.config import resolve_full_compile_every_days
+        from athenaeum.run_settings import resolve_full_compile_every_days
 
         cfg = {"librarian": {"full_compile_every_days": True}}
         assert resolve_full_compile_every_days(cfg) == 7
 
     def test_non_positive_rejected(self) -> None:
-        from athenaeum.config import resolve_full_compile_every_days
+        from athenaeum.run_settings import resolve_full_compile_every_days
 
         assert (
             resolve_full_compile_every_days({"librarian": {"full_compile_every_days": 0}})
@@ -429,7 +429,7 @@ class TestResolveFullCompileEveryDays:
 
     def test_wrong_key_location_ignored(self) -> None:
         # This key lives directly under `librarian`, NOT under `librarian.delta`.
-        from athenaeum.config import resolve_full_compile_every_days
+        from athenaeum.run_settings import resolve_full_compile_every_days
 
         cfg = {"librarian": {"delta": {"full_compile_every_days": 3}}}
         assert resolve_full_compile_every_days(cfg) == 7

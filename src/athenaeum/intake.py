@@ -62,21 +62,20 @@ from athenaeum._lint import (
     _strip_self_reference_merge_rejected_with,
 )
 from athenaeum.compiled_exempt import load_exempt
-from athenaeum.config import (
-    extra_intake_entries,
-    resolve_cache_dir,
+from athenaeum.config import extra_intake_entries, resolve_extra_intake_roots
+from athenaeum.config_core import resolve_cache_dir
+from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
+from athenaeum.dimensions import stamp_recorded_time, validate_intake_temporal
+from athenaeum.ephemeral import classify_ephemeral
+from athenaeum.frontmatter_stamp import stamp_in_place
+from athenaeum.intake_settings import (
     resolve_ephemeral_scopes,
-    resolve_extra_intake_roots,
     resolve_non_intake_sources,
     resolve_operational_markers,
     resolve_raw_file_max_bytes,
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
 )
-from athenaeum.corrections_envelope import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
-from athenaeum.dimensions import stamp_recorded_time, validate_intake_temporal
-from athenaeum.ephemeral import classify_ephemeral
-from athenaeum.frontmatter_stamp import stamp_in_place
 from athenaeum.models import (
     _FM_RE,
     AI_ATTRIBUTED_SOURCE_TYPES,
@@ -1325,7 +1324,7 @@ def discover_raw_files(
 
     Issue athenaeum#898: every returned :class:`RawFile` carries
     ``max_content_bytes`` resolved from ``config`` via
-    :func:`athenaeum.config.resolve_raw_file_max_bytes` (env > yaml >
+    :func:`athenaeum.intake_settings.resolve_raw_file_max_bytes` (env > yaml >
     default), so a first read of ``.content`` anywhere downstream enforces
     the per-file byte bound uniformly — this is the ONE place that resolves
     it, not a per-call-site knob.
@@ -1685,7 +1684,7 @@ def discover_raw_backlog_bytes(
     :func:`discover_raw_files`'s existing file-COUNT backlog usage (``len(...)``,
     e.g. ``drain.py``/``_cmd_drain.py``/``status.py``) — this is the "M bytes"
     half of the athenaeum#909 backlog-depth trigger
-    (:func:`athenaeum.config.resolve_reasoning_trigger_backlog_bytes`).
+    (:func:`athenaeum.run_settings.resolve_reasoning_trigger_backlog_bytes`).
 
     Tolerant of a file vanishing between discovery and stat (races with a
     concurrent compile/retire pass): a per-file ``OSError`` is skipped rather
@@ -1715,7 +1714,7 @@ def check_raw_retention(
     (issue athenaeum#1269) — detect and report ONLY, never act.
 
     Two independent, DEFAULT-NONE dimensions, both resolved from *config*
-    via :func:`athenaeum.config.resolve_raw_retention_max_file_bytes` /
+    via :func:`athenaeum.intake_settings.resolve_raw_retention_max_file_bytes` /
     :func:`resolve_raw_retention_max_source_bytes`:
 
     - **Per file**: any single file anywhere under a `raw/<source>/` tree
@@ -1839,7 +1838,7 @@ def tier0_passthrough(
     targets :class:`~athenaeum.person_registry.PersonRegistry` instead of
     the general wiki/*index* — the new person page is written under
     ``person_registry.root`` (which defaults to the wiki itself, see
-    :func:`athenaeum.config.resolve_person_registry_root`, so an unmigrated
+    :func:`athenaeum.recall_settings.resolve_person_registry_root`, so an unmigrated
     corpus sees byte-identical placement) and registered into *that*
     registry rather than *index*, so it never gains a NAME-keyed entry in
     *index* (:meth:`~athenaeum.models.EntityIndex.register` also guards this

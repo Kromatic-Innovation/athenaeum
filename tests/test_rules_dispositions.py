@@ -1521,7 +1521,9 @@ class TestDispositionsRetentionDays:
         return store
 
     def test_default_is_thirty_days(self) -> None:
-        from athenaeum.config import resolve_shape_rules_dispositions_retention_days
+        from athenaeum.corrections_settings import (
+            resolve_shape_rules_dispositions_retention_days,
+        )
 
         # Matches athenaeum#1229's effective behaviour
         # (`rule_proposals.window_days` also defaults to 30) so the split is
@@ -1529,7 +1531,9 @@ class TestDispositionsRetentionDays:
         assert resolve_shape_rules_dispositions_retention_days(None) == 30
 
     def test_yaml_key_is_honoured(self) -> None:
-        from athenaeum.config import resolve_shape_rules_dispositions_retention_days
+        from athenaeum.corrections_settings import (
+            resolve_shape_rules_dispositions_retention_days,
+        )
 
         assert (
             resolve_shape_rules_dispositions_retention_days(
@@ -1539,7 +1543,9 @@ class TestDispositionsRetentionDays:
         )
 
     def test_env_var_overrides_yaml(self, monkeypatch) -> None:
-        from athenaeum.config import resolve_shape_rules_dispositions_retention_days
+        from athenaeum.corrections_settings import (
+            resolve_shape_rules_dispositions_retention_days,
+        )
 
         monkeypatch.setenv("ATHENAEUM_SHAPE_RULES_DISPOSITIONS_RETENTION_DAYS", "3")
         assert (

@@ -7,8 +7,7 @@ The resolvers for ``librarian.transcript_receipts_enabled``,
 ``librarian.witness_ledger_enabled``, ``librarian.witness.keys`` and
 ``librarian.writer_registry_path``, moved out of :mod:`athenaeum.config`
 (athenaeum#3336). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
-``from athenaeum.config import resolve_receipt_sealer`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.

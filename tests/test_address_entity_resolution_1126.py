@@ -43,7 +43,6 @@ import pytest
 from athenaeum import identity_resolution, pii
 from athenaeum.batch import process_batch_run
 from athenaeum.compile_file import process_one
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.models import (
     ClassifiedEntity,
     EntityIndex,
@@ -52,6 +51,7 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import facade_for, loading
 from athenaeum.tiers import resolve_address_named_classifications, tier4_escalate
 from tests.conftest import FakeLLMClient

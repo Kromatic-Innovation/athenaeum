@@ -403,10 +403,12 @@ def test_stdio_records_the_agent_on_behalf_of_the_owner_at_declared(
     elif tool == "resolve_merge":
         kwargs = {"id": _seed_merge(kb), "decision": "approve"}
     else:
-        import athenaeum.config as _config
+        import athenaeum.audit_settings as _audit_settings
         import athenaeum.decision_answers as _da
 
-        monkeypatch.setattr(_config, "resolve_reasoning_tier_any_screen_enabled", lambda _c: True)
+        monkeypatch.setattr(
+            _audit_settings, "resolve_reasoning_tier_any_screen_enabled", lambda _c: True
+        )
         monkeypatch.setattr(_da, "preflight_audit", lambda *_a, **_k: (True, None, ""))
         kwargs = {"id": "audit-1", "human_verdict": "confirm"}
 

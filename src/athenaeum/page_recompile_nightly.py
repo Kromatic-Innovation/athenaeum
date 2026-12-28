@@ -27,7 +27,7 @@ librarian wiring (:func:`athenaeum.librarian._run_page_recompile_phase`) is
 a dozen lines that build a client and call this.
 
 **Four modes** (``librarian.page_recompile.mode``, default ``auto`` --
-see :func:`athenaeum.config.resolve_page_recompile_mode`):
+see :func:`athenaeum.page_settings.resolve_page_recompile_mode`):
 
 * ``off`` -- :func:`run_nightly_page_recompile` is never reached; the
   librarian phase returns before building a client. The off switch.
@@ -38,9 +38,9 @@ see :func:`athenaeum.config.resolve_page_recompile_mode`):
   reaches, same as ``queue``, but a plan that is BOTH valid AND
   :data:`~athenaeum.page_recompile_plan.SCOPE_STRUCTURE_ONLY` is applied
   right here instead of queued, when
-  :func:`athenaeum.config.resolve_page_recompile_auto_apply_class` resolves
+  :func:`athenaeum.page_settings.resolve_page_recompile_auto_apply_class` resolves
   to ``structure-only`` (also the default) AND the page's own ``type:``
-  is not in :func:`athenaeum.config.resolve_page_recompile_never_auto_types`.
+  is not in :func:`athenaeum.page_settings.resolve_page_recompile_never_auto_types`.
   Every other plan in ``auto`` -- ``cross-page``, over the
   ``max_auto_applies_per_run`` bound this run, a ``never_auto_types`` page,
   or ``auto_apply_class: none`` -- is queued exactly as in ``queue``. See
@@ -90,7 +90,7 @@ between pages.
 
 Layering: L4 domain/pipeline, the same layer as every other
 ``page_recompile*`` module and as :mod:`athenaeum.audit_queue`, the
-nightly-phase body it is modelled on. Imports :mod:`athenaeum.config`
+nightly-phase body it is modelled on. Imports :mod:`athenaeum.page_settings`
 (L2) and its L4 siblings :mod:`athenaeum.page_recompile`,
 :mod:`athenaeum.page_recompile_plan`, :mod:`athenaeum.page_recompile_queue`
 and (function-local, inside :func:`run_nightly_page_recompile`, same as the
@@ -108,19 +108,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import (
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_recompile_auto_apply_class,
-    resolve_page_recompile_max_api_calls_per_run,
-    resolve_page_recompile_max_auto_applies_per_run,
-    resolve_page_recompile_max_input_chars_per_run,
-    resolve_page_recompile_max_open_items,
-    resolve_page_recompile_max_pages_per_run,
-    resolve_page_recompile_mode,
-    resolve_page_recompile_never_auto_types,
-    resolve_page_recompile_opening_max_pages_per_run,
-    resolve_page_size_threshold_chars,
-)
 from athenaeum.page_recompile import (
     RecompileCandidate,
     decode_page_text,
@@ -138,6 +125,19 @@ from athenaeum.page_recompile_queue import (
     list_pending_page_recompile_plans,
     queue_plan_for_approval,
     rejected_page_skip_reason,
+)
+from athenaeum.page_settings import (
+    resolve_oversize_hard_ceiling_chars,
+    resolve_page_recompile_auto_apply_class,
+    resolve_page_recompile_max_api_calls_per_run,
+    resolve_page_recompile_max_auto_applies_per_run,
+    resolve_page_recompile_max_input_chars_per_run,
+    resolve_page_recompile_max_open_items,
+    resolve_page_recompile_max_pages_per_run,
+    resolve_page_recompile_mode,
+    resolve_page_recompile_never_auto_types,
+    resolve_page_recompile_opening_max_pages_per_run,
+    resolve_page_size_threshold_chars,
 )
 from athenaeum.storage import AccessDenied, read_file
 

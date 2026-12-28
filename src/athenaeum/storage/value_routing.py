@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import sensitivity
-from athenaeum.config import StorageConfigError, resolve_sensitivity_routing
+from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage.markers import (
     POINTER_RE,
@@ -71,6 +71,7 @@ from athenaeum.storage.routing import (
 )
 from athenaeum.storage.vault_records import MAX_ID_PROBES, free_or_matching_record_id
 from athenaeum.storage.wiki_dir import dir_view
+from athenaeum.storage_settings import resolve_sensitivity_routing
 
 __all__ = [
     "SensitivityRoutingError",

@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 from athenaeum.yesno import (
     SubprocessYesNoScorer,

@@ -36,7 +36,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     _render_run_summary,

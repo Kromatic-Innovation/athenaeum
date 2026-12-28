@@ -21,9 +21,13 @@ import pytest
 from keyring.backend import KeyringBackend
 
 from athenaeum import contact_index_cache, erasure
-from athenaeum.config import StorageConfigError, erasure_key_source_ref, resolve_erasure_key_source
+from athenaeum.config_core import StorageConfigError
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local
+from athenaeum.storage_settings import (
+    erasure_key_source_ref,
+    resolve_erasure_key_source,
+)
 
 REF = "op://Private/athenaeum-erasure/password"
 CONFIG_1P = {"erasure": {"key_source": {"type": "1password", "ref": REF}}}

@@ -24,7 +24,7 @@ import athenaeum._cmd_storage
 import athenaeum.storage
 from athenaeum import fold_bodies, fold_migrate
 from athenaeum.cli import main
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import facade, local, put_undo_file
 from tests.store_support import scratch_store, unopened_store

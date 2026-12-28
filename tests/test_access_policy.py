@@ -13,7 +13,7 @@ import yaml
 
 from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
 from athenaeum.access.vocab import Right
-from athenaeum.config import parse_config
+from athenaeum.config_core import parse_config
 
 FIXTURES = Path(__file__).parent / "fixtures" / "access"
 

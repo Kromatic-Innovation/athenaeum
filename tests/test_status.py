@@ -130,7 +130,7 @@ class TestStatus:
         # Written under the CACHE dir (redirected to a per-test tmp dir by
         # the ``_isolate_cache_dir`` autouse fixture), not the knowledge
         # root -- see ``athenaeum.zero_yield``'s module docstring for why.
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.zero_yield import write_state
 
         root = tmp_path / "knowledge"
@@ -162,7 +162,7 @@ class TestStatus:
         # per-test tmp dir by the ``_isolate_cache_dir`` autouse fixture),
         # not the knowledge root -- mirrors the zero-yield sidecar's own
         # reasoning (see its module docstring).
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.run_summary_log import (
             default_run_summary_ledger_path,
             write_run_summary_record,
@@ -242,7 +242,7 @@ class TestStatus:
         # Written under the CACHE dir (redirected to a per-test tmp dir by
         # the ``_isolate_cache_dir`` autouse fixture), same discipline as
         # the librarian-refusal test above.
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.run_summary_log import (
             EMBED_CHROMADB_FIELD,
             EMBED_FALLBACK_FIELD,
@@ -608,7 +608,7 @@ class TestRepairDebtInstrumentation:
         # Written under the CACHE dir (redirected to a per-test tmp dir by
         # the ``_isolate_cache_dir`` autouse fixture), same discipline as the
         # zero-yield test above.
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.unfold import _record_unfold_outcome
 
         root = tmp_path / "knowledge"

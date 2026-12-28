@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from athenaeum.config import (
+from athenaeum.storage_settings import (
     VALID_SENSITIVITY_ROUTING_ACTIONS,
     SensitivityRoutingConfigError,
     resolve_sensitivity_routing,

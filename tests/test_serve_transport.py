@@ -47,7 +47,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import config as config_mod
+from athenaeum import serve_settings
 from athenaeum._cmd_serve import (
     AUTH_ISSUER_SETTING,
     _is_loopback_bind_address,
@@ -469,16 +469,16 @@ class TestFlagPrecedence:
         ]
 
     def test_resolvers_default_without_config_env_or_cli(self) -> None:
-        assert config_mod.resolve_serve_transport(None) == "stdio"
-        assert config_mod.resolve_serve_host(None) == "127.0.0.1"
-        assert config_mod.resolve_serve_port(None) == 8000
+        assert serve_settings.resolve_serve_transport(None) == "stdio"
+        assert serve_settings.resolve_serve_host(None) == "127.0.0.1"
+        assert serve_settings.resolve_serve_port(None) == 8000
 
     def test_an_unknown_transport_falls_back_to_stdio(self) -> None:
         """Out-of-vocabulary values fall back, and the fallback is the safe
         direction: a typo can only ever land on the transport that binds
         nothing."""
-        assert config_mod.resolve_serve_transport({"serve": {"transport": "htttp"}}) == "stdio"
-        assert config_mod.resolve_serve_transport(None, "HTTP") == "http"
+        assert serve_settings.resolve_serve_transport({"serve": {"transport": "htttp"}}) == "stdio"
+        assert serve_settings.resolve_serve_transport(None, "HTTP") == "http"
 
     @pytest.mark.parametrize("bad", [0, -1, 65536, 99999, True, "9000", 80.5])
     def test_an_unusable_port_falls_back_to_the_default(self, bad: object) -> None:
@@ -488,7 +488,7 @@ class TestFlagPrecedence:
         free port, so a config file could produce a server at an address
         nobody was told.
         """
-        assert config_mod.resolve_serve_port({"serve": {"port": bad}}) == 8000
+        assert serve_settings.resolve_serve_port({"serve": {"port": bad}}) == 8000
 
 
 # ---------------------------------------------------------------------------

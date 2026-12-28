@@ -61,7 +61,8 @@ FORBIDDEN_HEAVY_IMPORTS: dict[str, frozenset[str]] = {
     # The lazy root imports one leaf that imports nothing of the package
     # (athenaeum#3352): every public name resolves through PEP 562 `__getattr__`
     # on first access.
-    "athenaeum": _HEAVY_ATHENAEUM | {"athenaeum.config", "athenaeum.search"},
+    # `config` and every settings module import `config_core`.
+    "athenaeum": _HEAVY_ATHENAEUM | {"athenaeum.config_core", "athenaeum.search"},
     "athenaeum.search": _HEAVY_ATHENAEUM,
     "athenaeum.push_metrics": _HEAVY_ATHENAEUM,
     # issue athenaeum#1621: the Claude Code `UserPromptSubmit` adapter defers

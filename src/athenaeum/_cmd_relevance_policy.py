@@ -19,7 +19,7 @@ from pathlib import Path
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def cmd_relevance_policy(args: argparse.Namespace) -> int:

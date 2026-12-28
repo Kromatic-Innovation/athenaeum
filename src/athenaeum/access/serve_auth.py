@@ -655,7 +655,7 @@ def build_serve_auth(
       distinction the operator configured two names to draw.
 
     Precedence is resolved BEFORE this function, per pin, by
-    ``athenaeum.config.resolve_serve_auth_issuer`` / ``_resource`` /
+    ``athenaeum.serve_settings.resolve_serve_auth_issuer`` / ``_resource`` /
     ``_allowed_identities`` / ``_scopes`` (CLI > env > yaml each).
 
     Args:

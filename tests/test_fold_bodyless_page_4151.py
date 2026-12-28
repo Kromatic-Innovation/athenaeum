@@ -414,7 +414,7 @@ def test_an_alias_added_by_hand_is_not_mistaken_for_an_untouched_page(tmp_path: 
 
 
 def test_last_unfold_without_a_pre_image_still_drops_the_aliases(tmp_path: Path) -> None:
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.merge_provenance import read_merge_provenance
 
     store, wiki = _setup(tmp_path)

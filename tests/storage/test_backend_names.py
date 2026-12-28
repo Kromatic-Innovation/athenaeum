@@ -44,7 +44,7 @@ def test_asking_for_a_backend_name_does_not_import_routing_or_config() -> None:
         "import sys\n"
         "from athenaeum.storage import MemoryBackend, FilesBackend, Key\n"
         "assert 'athenaeum.storage.routing' not in sys.modules\n"
-        "assert 'athenaeum.config' not in sys.modules\n"
+        "assert 'athenaeum.config_core' not in sys.modules\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

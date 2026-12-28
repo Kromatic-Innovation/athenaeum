@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_graph_lint import scan_fold_graph
 
 #: Exit code when a violation is found (mirrors ``outbound-lint``'s

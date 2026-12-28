@@ -94,13 +94,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from athenaeum import storage
-from athenaeum.config import (
-    resolve_page_recompile_rejoin_fraction,
-    resolve_page_size_threshold_chars,
-    resolve_rejected_merge_cooldown_days,
-)
+from athenaeum.merge_settings import resolve_rejected_merge_cooldown_days
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import read_relations
+from athenaeum.page_settings import (
+    resolve_page_recompile_rejoin_fraction,
+    resolve_page_size_threshold_chars,
+)
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.t1_census import T1_UNSCREENED_NAME_STRUCTURE, get_t1_census
 
@@ -408,8 +408,8 @@ def exceeds_split_rejoin_bound(
     parent VIA ``"split"`` (:func:`athenaeum.page_relations.read_relations`
     -- the exact relation :mod:`athenaeum.page_recompile_apply` writes, not
     every ``attach``/``fold``/``manual`` parent link), AND their combined
-    size is above :func:`athenaeum.config.resolve_page_recompile_rejoin_fraction`
-    of :func:`athenaeum.config.resolve_page_size_threshold_chars`. A
+    size is above :func:`athenaeum.page_settings.resolve_page_recompile_rejoin_fraction`
+    of :func:`athenaeum.page_settings.resolve_page_size_threshold_chars`. A
     ``False`` return means :func:`scan_qualified_name_splits` proposes the
     pair exactly as before this issue -- in particular, an ordinary
     "one entity written down twice" qualified-name pair with no recorded
@@ -671,7 +671,7 @@ def propose_qualified_name_merges(
     A split a human already ruled on is NOT queued (issue athenaeum#2077):
     the exact source set, or the same qualified page against another base
     page of the same base name, rejected within
-    :func:`athenaeum.config.resolve_rejected_merge_cooldown_days` (default:
+    :func:`athenaeum.merge_settings.resolve_rejected_merge_cooldown_days` (default:
     forever), or approved at any time. Read from the pending-merges sidecar
     and its archive via :mod:`athenaeum.prior_rulings`. Once the cooldown
     lapses the pair is proposed again with the earlier rejection named in the
@@ -830,11 +830,11 @@ def merged_body_within_page_size_threshold(
       duplicate.
 
     The threshold is not a new number. It is
-    :func:`athenaeum.config.resolve_page_size_threshold_chars` -- the same
+    :func:`athenaeum.page_settings.resolve_page_size_threshold_chars` -- the same
     constant, in the same unit (CHARACTERS of the frontmatter-stripped body,
     ``DEFAULT_PAGE_SIZE_THRESHOLD_CHARS``), that the oversize disposition
     already gates on (issue athenaeum#1657 moved this resolver from
-    :mod:`athenaeum.tiers` down to :mod:`athenaeum.config` to keep this
+    :mod:`athenaeum.tiers` down to the settings modules to keep this
     module import-acyclic with ``tiers`` once ``tiers`` gained its own
     reason to import THIS module -- see :func:`athenaeum.config.
     resolve_page_size_threshold_chars`'s docstring; it is still reachable as

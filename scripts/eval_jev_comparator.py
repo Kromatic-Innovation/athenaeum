@@ -100,7 +100,7 @@ import subprocess
 
 from athenaeum._retry import TransientAPIError, TransientError, with_retry
 from athenaeum.comparator import ComparatorPage, page_from_path, page_from_text
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.content_hashing import content_hash
 from athenaeum.decision_provider import (
     DecisionResult,

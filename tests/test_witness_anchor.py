@@ -20,7 +20,7 @@ import athenaeum_witness
 import pytest
 
 from athenaeum import witness_anchor
-from athenaeum.config import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
+from athenaeum.receipt_settings import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
 from tests import witness_helpers
 
 

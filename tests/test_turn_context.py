@@ -4,7 +4,7 @@
 
 Covers the transcript reader (:mod:`athenaeum.turn_context`), the extractor
 input (:func:`athenaeum.query_topics.extract_topics`), the switch
-(:func:`athenaeum.config.resolve_push_context_carryover`) and the hook
+(:func:`athenaeum.recall_settings.resolve_push_context_carryover`) and the hook
 (:mod:`athenaeum.claude_code_adapter`) end to end.
 """
 
@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from athenaeum import query_topics, turn_context
-from athenaeum.config import resolve_push_context_carryover
+from athenaeum.recall_settings import resolve_push_context_carryover
 from athenaeum.turn_context import (
     PREVIOUS_TURN_CHARS,
     TAIL_BYTES,

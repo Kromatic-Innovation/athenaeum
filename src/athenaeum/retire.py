@@ -85,12 +85,8 @@ from pathlib import Path
 from typing import Callable
 
 from athenaeum.answers import parse_pending_questions
-from athenaeum.config import (
-    resolve_cache_dir,
-    resolve_extra_intake_roots,
-    resolve_live_session_guard_enabled,
-    resolve_live_session_guard_quiet_window_seconds,
-)
+from athenaeum.config import resolve_extra_intake_roots
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.decay_sweep import _READ_ERRORS, _read_text
 from athenaeum.live_session_guard import is_live, resolve_owning_session_id
 from athenaeum.memory_index import INDEX_FILENAME, rewrite_index
@@ -101,6 +97,10 @@ from athenaeum.merge import (
 )
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
+from athenaeum.run_settings import (
+    resolve_live_session_guard_enabled,
+    resolve_live_session_guard_quiet_window_seconds,
+)
 from athenaeum.session_recovery import SessionRecoverer
 from athenaeum.storage import (
     ConflictError,
@@ -906,7 +906,7 @@ def run_retire_pass(
         cache_dir: Root holding the live-session guard's session-end markers
             (``<cache_dir>/live-session-markers/<scope>.json``) and the shared
             undo area (``<cache_dir>/undo/``), injectable for tests. Defaults to
-            :func:`athenaeum.config.resolve_cache_dir`.
+            :func:`athenaeum.config_core.resolve_cache_dir`.
 
     Returns:
         A :class:`RetireReport` describing what was (or, on dry-run, would be)

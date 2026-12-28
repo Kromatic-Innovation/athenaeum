@@ -27,17 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.config import (
-    resolve_cache_dir,
-    resolve_person_registry_root,
-    resolve_push_token_budget,
-    resolve_recall_hybrid,
-    resolve_recall_hybrid_fts5_weight,
-    resolve_recall_hybrid_guard_rank,
-    resolve_recall_hybrid_k,
-    resolve_recall_relevance_floor,
-    resolve_recall_sub_pages_cap,
-)
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.entity_index_cache import entity_index_for_uid, person_page_for_uid
 from athenaeum.entity_schema import (
     EntityTypesNotUtf8,
@@ -62,6 +52,16 @@ from athenaeum.recall_overflow import (
     render_overflow_line,
     render_unmatched_names_line,
     unmatched_name_terms,
+)
+from athenaeum.recall_settings import (
+    resolve_person_registry_root,
+    resolve_push_token_budget,
+    resolve_recall_hybrid,
+    resolve_recall_hybrid_fts5_weight,
+    resolve_recall_hybrid_guard_rank,
+    resolve_recall_hybrid_k,
+    resolve_recall_relevance_floor,
+    resolve_recall_sub_pages_cap,
 )
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.storage import (
@@ -348,7 +348,7 @@ def recall_search(
         unprompted: Issue athenaeum#718, re-scoped by athenaeum#1353 — opt into
             the UNPROMPTED push path: hits are packed, in the existing
             relevance order, within
-            :func:`athenaeum.config.resolve_push_token_budget`'s token
+            :func:`athenaeum.recall_settings.resolve_push_token_budget`'s token
             budget. Default ``False`` is today's behavior, byte-identical:
             every hit is returned in plain relevance order with no budget
             cap. ``True`` no longer restricts to a retrieval-cost tier or
@@ -513,7 +513,7 @@ def entity_read(
             Gating is unaffected either way.
         sensitive_reads: The serve-time sensitive-reads pin (issue
             athenaeum#2383), resolved by
-            :func:`athenaeum.config.resolve_serve_sensitive_reads` and pinned
+            :func:`athenaeum.serve_settings.resolve_serve_sensitive_reads` and pinned
             onto the server process by :func:`create_server` -- never a tool
             argument, so a remote caller cannot pass ``True`` for itself.
             ``True`` (the default, and every pre-athenaeum#2383 caller) is
@@ -2460,7 +2460,7 @@ def _recall_via_backend(
     # instrumentation must observe exactly what was pushed, never influence
     # it) and wrapped so any failure here can never surface as a recall
     # failure. Best-effort no-op when instrumentation is disabled (see
-    # `config.resolve_push_metrics_enabled`) or no session id is available.
+    # `recall_settings.resolve_push_metrics_enabled`) or no session id is available.
     try:
         from athenaeum import push_metrics
 

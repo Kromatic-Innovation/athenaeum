@@ -29,7 +29,7 @@ How the UserPromptSubmit hook surfaces wiki context — the hybrid FTS5 + vector
 4. **Enforce the push-token budget (issue athenaeum#1120).** An `awk` pass
    over the merged, deduped, rank-ordered candidates greedily packs them
    into `PUSH_TOKEN_BUDGET` tokens (same `1200` default and env-over-yaml
-   precedence as `athenaeum.config.resolve_push_token_budget`), skipping —
+   precedence as `athenaeum.recall_settings.resolve_push_token_budget`), skipping —
    never truncating — a candidate that would exceed it. See "Push-token
    budget, and the tier gate that was removed" below for the full seam.
 
@@ -78,7 +78,7 @@ How the UserPromptSubmit hook surfaces wiki context — the hybrid FTS5 + vector
 this hook and the MCP `recall` tool — by one shared rule
 (`athenaeum.search.apply_relevance_cap`): emit every hit that already
 cleared the configured relevance floor, up to a hard ceiling
-(`athenaeum.config.resolve_recall_cap_ceiling`, derived from the largest
+(`athenaeum.recall_settings.resolve_recall_cap_ceiling`, derived from the largest
 `aggregation`-class answer set in the eval corpus rather than picked by
 argument), and when candidates fall past the ceiling, emit one overflow
 breadcrumb line naming how many were withheld and what entity types they
@@ -112,8 +112,8 @@ every read surface calls it rather than carrying a default of its own:
 
 | Setting | Resolver | Precedence |
 |---|---|---|
-| which backend answers | `athenaeum.config.resolve_search_backend` | yaml `search_backend` > shipped default (`vector`) |
-| the push-path ceiling | `athenaeum.config.resolve_recall_cap_ceiling` | `ATHENAEUM_RECALL_CAP_CEILING` env > `recall.cap.ceiling` yaml > `RECALL_CAP_CEILING_DEFAULT` |
+| which backend answers | `athenaeum.recall_settings.resolve_search_backend` | yaml `search_backend` > shipped default (`vector`) |
+| the push-path ceiling | `athenaeum.recall_settings.resolve_recall_cap_ceiling` | `ATHENAEUM_RECALL_CAP_CEILING` env > `recall.cap.ceiling` yaml > `RECALL_CAP_CEILING_DEFAULT` |
 
 The surfaces are the `recall` CLI, the MCP `recall` tool and its `serve`
 wiring, `athenaeum context`, `athenaeum codex-context` and the Codex Tier-2
@@ -591,7 +591,7 @@ Built on the first-class parent/child relation athenaeum#2535 added
 `**Parent:** <uid> — <Name>` line read off its `parent:` key; a hit on a
 parent renders a `**Sub-pages:** <uid> — <Name>, ...` line from its `related`
 child rows, capped at a configurable number
-(`athenaeum.config.resolve_recall_sub_pages_cap`) with a count of the
+(`athenaeum.recall_settings.resolve_recall_sub_pages_cap`) with a count of the
 remainder. Both lines are rendered by `recall_service._render_relation_lines`,
 next to `_render_outbound_links`, and resolve names through the SAME
 per-call `_LinkNameIndex` the Links line already uses — so a call whose hits

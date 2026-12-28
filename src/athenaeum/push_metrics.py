@@ -51,7 +51,7 @@ already-public :func:`athenaeum.transcript_verify._iter_session_records`
 own whole-record text scan — the smallest new logic, not a parallel
 transcript reader.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (cache dir + the
+Layering: L3 service. Imports the settings modules (cache dir + the
 enable/disable accessor) and :mod:`athenaeum.transcript_verify` (read-only
 transcript access) at L2/L3. Consumed by :mod:`athenaeum.mcp_server` (write
 side, push records), :mod:`athenaeum.librarian` (``session_end``, reference
@@ -83,7 +83,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.clock import parse_ts as _parse_ts
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.measurement_docs import rewrite_text
@@ -982,7 +982,7 @@ def record_push(
     """Append one push record to the durable ledger. Best-effort.
 
     No-ops (returns ``False``) when instrumentation is disabled
-    (:func:`athenaeum.config.resolve_push_metrics_enabled`) or the record has
+    (:func:`athenaeum.recall_settings.resolve_push_metrics_enabled`) or the record has
     no session id or no pushed items (nothing to measure). Every failure is
     swallowed and logged at warning level — a ledger write must NEVER break
     or slow the live recall path, but a silent failure here would produce the
@@ -1001,7 +1001,7 @@ def record_push(
     removed the stranded-ledger warning it used to enable).
     """
     try:
-        from athenaeum.config import resolve_push_metrics_enabled
+        from athenaeum.recall_settings import resolve_push_metrics_enabled
 
         if not resolve_push_metrics_enabled(config):
             return False
@@ -2337,7 +2337,7 @@ def run_reference_determination_status(
     the artifacts §5.2's table names for relocation).
     """
     try:
-        from athenaeum.config import resolve_push_metrics_enabled
+        from athenaeum.recall_settings import resolve_push_metrics_enabled
 
         if not resolve_push_metrics_enabled(config):
             return ReferenceDeterminationStatus(

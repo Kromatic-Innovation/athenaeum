@@ -52,7 +52,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir, resolve_search_backend
+from athenaeum.config_core import DEFAULT_CACHE_DIR, resolve_cache_dir
+from athenaeum.recall_settings import resolve_search_backend
 from athenaeum.storage import load_config
 
 

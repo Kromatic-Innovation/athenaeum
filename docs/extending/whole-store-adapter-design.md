@@ -592,7 +592,7 @@ that can diverge. The contract must make the coupling explicit (§5.3).
 
 The one exception is the LLM-observation ledger, which resolves under the
 *cache* dir rather than the store (`llm_schemas.py:391-394`, via
-`config.resolve_cache_dir`) — a durable, non-reconstructible record living in
+`config_core.resolve_cache_dir`) — a durable, non-reconstructible record living in
 a directory whose name promises the opposite. §5.2 classifies it.
 
 ## 5. The logical model boundary — confirmed, with one addition
@@ -601,7 +601,7 @@ a directory whose name promises the opposite. §5.2 classifies it.
 
 The boundary north-star §2.11 fixes is **confirmed unchanged**, and it already
 holds physically as well as logically: every derived index lives under the
-cache root (`config.resolve_cache_dir`, `src/athenaeum/config.py:128`; default
+cache root (`config_core.resolve_cache_dir`, `src/athenaeum/config_core.py`; default
 `~/.cache/athenaeum`, `docs/reference/configuration.md:71`), outside `knowledge_root`
 entirely, and is explicitly framed as *"not recovery-critical (recovery is
 git-based)"* (`docs/reference/configuration.md:56`). The FTS5 database, the chromadb

@@ -12,12 +12,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from athenaeum import config
 from athenaeum.storage import load_config
+from tests._settings_modules import modules_with
 
 
 def test_resolver_and_module_are_gone() -> None:
-    assert not hasattr(config, "resolve_ingestion_gate_enabled")
+    assert modules_with("resolve_ingestion_gate_enabled") == []
     with pytest.raises(ImportError):
         __import__("athenaeum.ingestion_gate")
 

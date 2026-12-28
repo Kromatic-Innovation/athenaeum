@@ -38,7 +38,7 @@ Three pieces:
 
 Storage: append-only JSONL under ``<cache_dir>/hook_degradation.jsonl`` (AC7:
 "a status file under the cache dir"), resolved by the CALLER via
-:func:`athenaeum.config.resolve_cache_dir` -- this module never resolves a
+:func:`athenaeum.config_core.resolve_cache_dir` -- this module never resolves a
 cache dir itself, matching :mod:`athenaeum.push_metrics`'s own convention of
 taking a *cache_dir* parameter rather than re-resolving it. Oldest-first, one
 line per event, so "the latest degradation" (what AC8 asks for) is simply

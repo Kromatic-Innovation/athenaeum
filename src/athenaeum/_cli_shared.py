@@ -12,7 +12,7 @@ cycle. ``_cmd_drain`` was the only ``_cmd_*`` module reaching back into ``cli``
 restores ``_cmd_drain`` to.
 
 Layering: L5 presentation-support leaf. Imports only stdlib plus
-:mod:`athenaeum.config`, :mod:`athenaeum.layout_migrate` and
+the settings modules, :mod:`athenaeum.layout_migrate` and
 :mod:`athenaeum.storage.runlock` (all lower, none imports ``cli`` or any
 ``_cmd_*`` module back). ``cli.py`` re-exports these names, so its own internal
 call sites (``_add_lock_args(run_parser)`` etc.) keep working unchanged.
@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.layout_migrate import link_target, linked_wiki_message
 from athenaeum.storage import local, page_changes
 
@@ -48,8 +48,9 @@ def _no_history_declared(store: storage.StorageFacade, command: str) -> bool:
     A command that reads history to restore a snapshot has nothing to read under
     a declared ``none``: it reports that and the caller exits 0.
     """
-    from athenaeum.config import StorageConfigError, resolve_storage_history
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.storage import load_config
+    from athenaeum.storage_settings import resolve_storage_history
 
     knowledge_dir = store.directory()
     try:
@@ -66,7 +67,7 @@ def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Pat
     """Resolve the knowledge root off ``args`` (issue athenaeum#1349, athenaeum#2445).
 
     Shared by every ``_cmd_*`` subcommand that accepts a knowledge-root flag:
-    falls back to :data:`athenaeum.config.DEFAULT_KNOWLEDGE_ROOT` when ``args``
+    falls back to :data:`athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT` when ``args``
     carries no ``attr`` attribute or it is ``None``, then expands a ``~``
     prefix and resolves to an absolute path. Formerly re-derived independently
     in nine modules (seven ``_resolve_wiki_root`` copies plus two of this
@@ -506,7 +507,7 @@ def _acquire_or_exit(
     is what a command waits when neither ``--wait``, ``ATHENAEUM_LOCK_TIMEOUT``
     nor ``librarian.lock_timeout`` says (0 = fail fast; athenaeum#3362).
     """
-    from athenaeum.config import (
+    from athenaeum.run_settings import (
         resolve_lock_break_stale_after,
         resolve_lock_heartbeat_interval,
         resolve_lock_timeout,
@@ -552,7 +553,7 @@ def rebuild_recall_index(
     landed). Which indexes that covers is
     :func:`athenaeum.search.refresh_search_indexes`'s to say (athenaeum#4418).
     """
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.search import refresh_search_indexes
 
     # Issue athenaeum#2458: ONE resolution rule for `search_backend` —

@@ -780,7 +780,7 @@ def prepare_excluded_index(
     if cache_dir is None:
         return pii.ExcludedRecordIndex(contacts_root)
 
-    from athenaeum.config import StorageConfigError
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.contact_index_cache import load_with_stats
     from athenaeum.erasure import key_source_from_config
     from athenaeum.request_context import internal_listing
@@ -1340,7 +1340,7 @@ def resolve_person_mention(
     *registry* lets a caller thread an already-built
     :class:`~athenaeum.person_registry.PersonRegistry` (the O(corpus) scan
     cost paid once per run, mirroring *entity_index* itself). ``None`` (the
-    default) builds one from :func:`athenaeum.config.resolve_person_registry_root`
+    default) builds one from :func:`athenaeum.recall_settings.resolve_person_registry_root`
     — the root is the parent of the store's wiki (at *location*), matching the convention
     :func:`athenaeum.compile_file.process_one` already uses for
     ``screen_raw_for_read``.
@@ -1354,8 +1354,8 @@ def resolve_person_mention(
         return None
 
     if registry is None:
-        from athenaeum.config import resolve_person_registry_root
         from athenaeum.person_registry import PersonRegistry as _PersonRegistry
+        from athenaeum.recall_settings import resolve_person_registry_root
 
         base = store.directory("wiki", location=location).parent
         root = resolve_person_registry_root(base, config)

@@ -19,7 +19,7 @@ leaf/service modules — :mod:`athenaeum.corrections_envelope` and
 :mod:`athenaeum.corrections_registry` (athenaeum#3329),
 :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
 :mod:`athenaeum.precedence`, :mod:`athenaeum.registry`,
-:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.config`,
+:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, the settings modules,
 :mod:`athenaeum.storage`, :mod:`athenaeum.compiled_exempt` (module-scope,
 issue athenaeum#1419 — see :func:`write_correction_handoff`; undeclared in
 ``tests/fixtures/layer_declarations.py`` same as every other importer of it),
@@ -125,16 +125,6 @@ from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum import access, storage
 from athenaeum.compiled_exempt import mark_exempt
-from athenaeum.config import (
-    resolve_corrections_fields,
-    resolve_corrections_max_batch_bytes,
-    resolve_corrections_max_records_per_batch,
-    resolve_corrections_max_records_per_run,
-    resolve_corrections_retry_days,
-    resolve_corrections_schema_slots,
-    resolve_source_trust_edges,
-    resolve_source_trust_enabled,
-)
 from athenaeum.corrections_envelope import (
     KNOWN_SCHEMA_VERSIONS,
     parse_batch_envelope,
@@ -145,6 +135,18 @@ from athenaeum.corrections_registry import (
     handle_matches,
     load_target_registry,
     note_written,
+)
+from athenaeum.corrections_settings import (
+    resolve_corrections_fields,
+    resolve_corrections_max_batch_bytes,
+    resolve_corrections_max_records_per_batch,
+    resolve_corrections_max_records_per_run,
+    resolve_corrections_retry_days,
+    resolve_corrections_schema_slots,
+)
+from athenaeum.merge_settings import (
+    resolve_source_trust_edges,
+    resolve_source_trust_enabled,
 )
 from athenaeum.models import (
     EntityIndex,

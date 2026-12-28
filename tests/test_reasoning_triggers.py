@@ -92,25 +92,25 @@ class TestDiscoverRawBacklogBytes:
 
 class TestResolveReasoningTriggerBacklogFiles:
     def test_default_disabled(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_files
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_files
 
         assert resolve_reasoning_trigger_backlog_files(None) is None
         assert resolve_reasoning_trigger_backlog_files({}) is None
 
     def test_explicit_override(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_files
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_files
 
         cfg = {"librarian": {"reasoning_triggers": {"backlog_files": 25}}}
         assert resolve_reasoning_trigger_backlog_files(cfg) == 25
 
     def test_bool_rejected(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_files
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_files
 
         cfg = {"librarian": {"reasoning_triggers": {"backlog_files": True}}}
         assert resolve_reasoning_trigger_backlog_files(cfg) is None
 
     def test_non_positive_rejected(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_files
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_files
 
         cfg = {"librarian": {"reasoning_triggers": {"backlog_files": 0}}}
         assert resolve_reasoning_trigger_backlog_files(cfg) is None
@@ -120,19 +120,19 @@ class TestResolveReasoningTriggerBacklogFiles:
 
 class TestResolveReasoningTriggerBacklogBytes:
     def test_default_disabled(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_bytes
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_bytes
 
         assert resolve_reasoning_trigger_backlog_bytes(None) is None
         assert resolve_reasoning_trigger_backlog_bytes({}) is None
 
     def test_explicit_override(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_bytes
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_bytes
 
         cfg = {"librarian": {"reasoning_triggers": {"backlog_bytes": 5242880}}}
         assert resolve_reasoning_trigger_backlog_bytes(cfg) == 5242880
 
     def test_bool_and_non_positive_rejected(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_backlog_bytes
+        from athenaeum.run_settings import resolve_reasoning_trigger_backlog_bytes
 
         cfg = {"librarian": {"reasoning_triggers": {"backlog_bytes": True}}}
         assert resolve_reasoning_trigger_backlog_bytes(cfg) is None
@@ -142,19 +142,19 @@ class TestResolveReasoningTriggerBacklogBytes:
 
 class TestResolveReasoningTriggerIntervalHours:
     def test_default_disabled(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_interval_hours
+        from athenaeum.run_settings import resolve_reasoning_trigger_interval_hours
 
         assert resolve_reasoning_trigger_interval_hours(None) is None
         assert resolve_reasoning_trigger_interval_hours({}) is None
 
     def test_explicit_override(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_interval_hours
+        from athenaeum.run_settings import resolve_reasoning_trigger_interval_hours
 
         cfg = {"librarian": {"reasoning_triggers": {"interval_hours": 6}}}
         assert resolve_reasoning_trigger_interval_hours(cfg) == 6
 
     def test_bool_and_non_positive_rejected(self) -> None:
-        from athenaeum.config import resolve_reasoning_trigger_interval_hours
+        from athenaeum.run_settings import resolve_reasoning_trigger_interval_hours
 
         cfg = {"librarian": {"reasoning_triggers": {"interval_hours": True}}}
         assert resolve_reasoning_trigger_interval_hours(cfg) is None
@@ -164,7 +164,7 @@ class TestResolveReasoningTriggerIntervalHours:
 
 class TestResolveReasoningTriggerNightlyBackstopHours:
     def test_default_24(self) -> None:
-        from athenaeum.config import (
+        from athenaeum.run_settings import (
             resolve_reasoning_trigger_nightly_backstop_hours,
         )
 
@@ -172,7 +172,7 @@ class TestResolveReasoningTriggerNightlyBackstopHours:
         assert resolve_reasoning_trigger_nightly_backstop_hours({}) == 24
 
     def test_explicit_override(self) -> None:
-        from athenaeum.config import (
+        from athenaeum.run_settings import (
             resolve_reasoning_trigger_nightly_backstop_hours,
         )
 
@@ -180,7 +180,7 @@ class TestResolveReasoningTriggerNightlyBackstopHours:
         assert resolve_reasoning_trigger_nightly_backstop_hours(cfg) == 12
 
     def test_bool_and_non_positive_rejected(self) -> None:
-        from athenaeum.config import (
+        from athenaeum.run_settings import (
             resolve_reasoning_trigger_nightly_backstop_hours,
         )
 

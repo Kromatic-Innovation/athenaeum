@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.decay_sweep import (
     SWEEP_LEDGER_FILENAME,
     SweepLedgerRecord,

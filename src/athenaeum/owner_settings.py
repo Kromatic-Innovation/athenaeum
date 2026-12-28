@@ -3,8 +3,7 @@
 
 The resolvers for ``owner.*`` and the writer of the ``owner:`` block, moved
 out of :mod:`athenaeum.config` (athenaeum#3337). Behaviour is unchanged: same
-keys, same defaults, same errors. :mod:`athenaeum.config` imports every name
-here back, so ``from athenaeum.config import resolve_owner`` keeps working.
+keys, same defaults, same errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.

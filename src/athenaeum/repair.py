@@ -680,9 +680,9 @@ def backfill_sources(
     nothing. ``limit`` bounds the number of memories acted on per run for a
     resumable batch.
     """
-    from athenaeum.config import resolve_witness_attestation_enabled
     from athenaeum.models import asserter_identity_key
     from athenaeum.provenance import parse_source
+    from athenaeum.receipt_settings import resolve_witness_attestation_enabled
     from athenaeum.transcript_receipts import attest_user_stated_records
     from athenaeum.transcript_verify import (
         classify_backfill_records,

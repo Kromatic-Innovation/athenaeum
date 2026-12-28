@@ -27,7 +27,7 @@ knowledge repo's working tree every single run. Mirrors
 :mod:`athenaeum.detection_state` and :mod:`athenaeum.spend` instead: both are
 cross-run bookkeeping written from a point in the run where a git commit
 isn't natural, so both live under the cache dir
-(:func:`athenaeum.config.resolve_cache_dir`) rather than the knowledge repo.
+(:func:`athenaeum.config_core.resolve_cache_dir`) rather than the knowledge repo.
 
 **Layering:** L2 leaf. Imports only :mod:`athenaeum.storage` (the local face). Consumed
 by the L4 :mod:`athenaeum.librarian` finalize phase (write side) and the L4
@@ -51,7 +51,7 @@ from athenaeum.storage import ANY, local
 log = logging.getLogger(__name__)
 
 #: Sidecar filename, written directly under the resolved cache dir
-#: (:func:`athenaeum.config.resolve_cache_dir`) — no leading underscore since,
+#: (:func:`athenaeum.config_core.resolve_cache_dir`) — no leading underscore since,
 #: unlike the wiki-root ledgers, this is not competing with a ``*.md`` glob.
 STATE_NAME = "zero_yield_state.json"
 

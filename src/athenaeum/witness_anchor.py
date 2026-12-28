@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
+from athenaeum.receipt_settings import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
 from athenaeum.storage import BackendError, dir_view, local
 
 if TYPE_CHECKING:
@@ -554,7 +554,7 @@ def run_nightly_anchor(
     condition, and silently skipping the writes would hide it.
     """
     from athenaeum import receipt_sealers
-    from athenaeum.config import (
+    from athenaeum.receipt_settings import (
         resolve_receipt_anchor_ots_calendars,
         resolve_receipt_anchor_timeout_seconds,
     )

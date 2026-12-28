@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import batch_state, config, librarian, storage
+from athenaeum import batch_state, librarian, run_settings, storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import RawFile
 from athenaeum.request_context import RequestContext
@@ -151,7 +151,7 @@ class TestModuleContract:
                 if node.module == "athenaeum":
                     imported.update(f"athenaeum.{a.name}" for a in node.names)
         assert "athenaeum.librarian" not in imported
-        assert {"athenaeum.config", "athenaeum.storage"} <= imported
+        assert {"athenaeum.config_core", "athenaeum.run_settings", "athenaeum.storage"} <= imported
 
 
 # ---------------------------------------------------------------------------
@@ -393,8 +393,8 @@ class TestHandleContents:
 
 class TestLeaseResolution:
     def test_default_is_72h(self) -> None:
-        assert config.DEFAULT_BATCH_LEASE_SECONDS == 259200.0 == 72 * 3600
-        assert config.resolve_batch_lease_seconds(None) == 259200.0
+        assert run_settings.DEFAULT_BATCH_LEASE_SECONDS == 259200.0 == 72 * 3600
+        assert run_settings.resolve_batch_lease_seconds(None) == 259200.0
 
     def test_leased_until_is_now_plus_the_resolved_lease(
         self, tmp_path: Path, content_reader
@@ -412,12 +412,13 @@ class TestLeaseResolution:
     def test_yaml_overrides_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_BATCH_LEASE_SECONDS", raising=False)
         cfg = {"librarian": {"batch_lease_seconds": 60}}
-        assert config.resolve_batch_lease_seconds(cfg) == 60.0
+        assert run_settings.resolve_batch_lease_seconds(cfg) == 60.0
 
     def test_env_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_BATCH_LEASE_SECONDS", "120")
         assert (
-            config.resolve_batch_lease_seconds({"librarian": {"batch_lease_seconds": 60}}) == 120.0
+            run_settings.resolve_batch_lease_seconds({"librarian": {"batch_lease_seconds": 60}})
+            == 120.0
         )
 
     @pytest.mark.parametrize("bad", [True, "not-a-number", None])
@@ -426,8 +427,8 @@ class TestLeaseResolution:
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_BATCH_LEASE_SECONDS", raising=False)
         assert (
-            config.resolve_batch_lease_seconds({"librarian": {"batch_lease_seconds": bad}})
-            == config.DEFAULT_BATCH_LEASE_SECONDS
+            run_settings.resolve_batch_lease_seconds({"librarian": {"batch_lease_seconds": bad}})
+            == run_settings.DEFAULT_BATCH_LEASE_SECONDS
         )
 
     @pytest.mark.parametrize("value", [0, -1])
@@ -436,7 +437,7 @@ class TestLeaseResolution:
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_BATCH_LEASE_SECONDS", raising=False)
         cfg = {"librarian": {"batch_lease_seconds": value}}
-        assert config.resolve_batch_lease_seconds(cfg) is None
+        assert run_settings.resolve_batch_lease_seconds(cfg) is None
 
     def test_record_handle_honors_a_yaml_lease_length_passed_through(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
@@ -505,7 +506,7 @@ class TestClaimLoopFiltering:
         """Pins the tie-break so a future ``>`` -> ``>=`` edit cannot flip it."""
         raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(tmp_path, {"c1": raw})
-        expiry = NOW + timedelta(seconds=config.DEFAULT_BATCH_LEASE_SECONDS)
+        expiry = NOW + timedelta(seconds=run_settings.DEFAULT_BATCH_LEASE_SECONDS)
         assert batch_state.leased_refs(tmp_path, now=expiry - timedelta(seconds=1)) == {raw.ref}
         assert batch_state.leased_refs(tmp_path, now=expiry) == set()
 

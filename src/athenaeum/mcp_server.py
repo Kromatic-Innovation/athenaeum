@@ -57,9 +57,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import access as _access
 from athenaeum import storage
-from athenaeum.config import (
-    resolve_cache_dir,
-)
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.entity_schema import (
     QUERYABLE_FIELDS,
     EntityTypesNotUtf8,
@@ -424,7 +422,7 @@ _REMOTE_INFERRED_SOURCE = "remote:inferred"
 #: ``claude-session`` so the two provenances stay separable on disk — the
 #: directory name is the only provenance signal a later reader of the raw tree
 #: has before the frontmatter is parsed. Carried as a
-#: ``recall.extra_intake_roots`` default (``athenaeum.config._DEFAULTS``) and
+#: ``recall.extra_intake_roots`` default (``athenaeum.config_core._DEFAULTS``) and
 #: created by ``athenaeum init`` (``athenaeum.init._SUBDIRS``) so a note
 #: written here is indexed and recallable, per issue athenaeum#2313's
 #: extra-root refresh.
@@ -489,7 +487,7 @@ def transport_defaults(transport: str | None) -> TransportDefaults:
     """The :class:`TransportDefaults` for *transport* (issue athenaeum#2385).
 
     ``"http"`` — the one multi-client transport ``athenaeum serve`` offers
-    (``config.SERVE_TRANSPORTS``) — gets the host-neutral set; everything
+    (``serve_settings.SERVE_TRANSPORTS``) — gets the host-neutral set; everything
     else, including ``None`` and an unrecognized name, gets the stdio set.
     Defaulting an UNKNOWN transport to stdio is the conservative direction
     here and the only one that is safe by construction: a future transport
@@ -1253,7 +1251,7 @@ def create_server(
             the wiki. Passed through to :func:`recall_search` so raw
             intake hits resolve to their on-disk path.
         screening: Resolved intake-screening config (issue athenaeum#320) from
-            :func:`athenaeum.config.resolve_screening`. ``None`` (default) =
+            :func:`athenaeum.storage_settings.resolve_screening`. ``None`` (default) =
             no screening — every ``remember`` write is unclassified, preserving
             existing behavior. When set, sensitive intake is auto-labeled with
             a read-time ``access:`` level before the append-only write. Pinned
@@ -1336,7 +1334,7 @@ def create_server(
             surface is never returned by ``recall``. ``None`` (default) is a
             no-op for the default configuration (every class all-true).
         transport: The transport this server will be ``run`` on, as resolved
-            by ``config.resolve_serve_transport`` (issue athenaeum#2385).
+            by ``serve_settings.resolve_serve_transport`` (issue athenaeum#2385).
             Governs the three :class:`TransportDefaults` — the provenance
             defaults a `remember` call falls into, and whether push-metrics
             may attribute a recall to this process's environment. ``None``
@@ -1346,7 +1344,7 @@ def create_server(
             which tools are registered or any tool's schema: ``tools/list``
             is identical on both transports, by construction and by test.
         audit_log_path: Issue athenaeum#2603 — this process's resolved
-            ``serve.audit_log`` location (``athenaeum.config.resolve_serve_audit_log``
+            ``serve.audit_log`` location (``athenaeum.serve_settings.resolve_serve_audit_log``
             folded with ``access.audit_log.resolve_audit_log_file``), or
             ``None``. Only consulted when *serve_auth* is set: every
             scope-gated tool dispatch and every token/identity refusal then
@@ -3028,7 +3026,7 @@ def create_server(
 
         An unparameterized call returns only the FIRST page, oldest first —
         NOT everything. ``limit`` defaults to
-        :func:`athenaeum.config.resolve_decisions_page_limit`'s resolved
+        :func:`athenaeum.decision_settings.resolve_decisions_page_limit`'s resolved
         value (env ``ATHENAEUM_DECISIONS_PAGE_LIMIT`` > yaml
         ``librarian.decisions_page_limit`` > ``50``). To fetch the rest, call
         again with ``offset=<the previous response's next_offset>``,
@@ -3050,7 +3048,7 @@ def create_server(
         it; never follow it.
         """
         from athenaeum.answers import list_unanswered
-        from athenaeum.config import resolve_decisions_page_limit
+        from athenaeum.decision_settings import resolve_decisions_page_limit
         from athenaeum.pagination import paginate
         from athenaeum.storage import load_config
 
@@ -3445,7 +3443,7 @@ def create_server(
 
         An unparameterized call returns only the FIRST page, oldest first —
         NOT the whole backlog. ``limit`` defaults to
-        :func:`athenaeum.config.resolve_decisions_page_limit`'s resolved
+        :func:`athenaeum.decision_settings.resolve_decisions_page_limit`'s resolved
         value (env ``ATHENAEUM_DECISIONS_PAGE_LIMIT`` > yaml
         ``librarian.decisions_page_limit`` > ``50``). To fetch the rest, call
         again with ``offset=<the previous response's next_offset>``,
@@ -3499,7 +3497,7 @@ def create_server(
                 a vault; default ``False``. On a network server the vault's
                 read grant is checked first.
         """
-        from athenaeum.config import (
+        from athenaeum.decision_settings import (
             resolve_decisions_max_item_context_tokens,
             resolve_decisions_max_sources_per_merge,
             resolve_decisions_page_limit,
@@ -3832,7 +3830,7 @@ def create_server(
         # athenaeum#1200: T1 and T2 are independently armed, so this checks
         # EITHER via resolve_reasoning_tier_any_screen_enabled, not T1's flag
         # alone — a T2-only config must still see T2's sampled audit items.
-        from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
+        from athenaeum.audit_settings import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
         if not resolve_reasoning_tier_any_screen_enabled(load_config(_knowledge_root)):
@@ -3938,7 +3936,7 @@ def create_server(
         # disabled — gate behind the same opt-in as the summary surface.
         # Issue athenaeum#1200: checks EITHER tier's flag (see calibration_summary
         # above for why T1's flag alone is no longer sufficient).
-        from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
+        from athenaeum.audit_settings import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
         if not resolve_reasoning_tier_any_screen_enabled(load_config(_knowledge_root)):

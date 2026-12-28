@@ -35,7 +35,7 @@ A directory whose name is not a valid ``store_id`` is reported and never read.
 Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.store_decisions`,
 :mod:`athenaeum.store_access`, :mod:`athenaeum.storage.filestore` (L2 and below),
-:mod:`athenaeum.config` and :mod:`athenaeum.intake` (path helpers only).
+the settings modules and :mod:`athenaeum.intake` (path helpers only).
 """
 
 from __future__ import annotations
@@ -49,8 +49,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import resolve_owner_asserter, resolve_raw_file_max_bytes
 from athenaeum.intake import discover_store_raw_dirs
+from athenaeum.intake_settings import resolve_raw_file_max_bytes
+from athenaeum.owner_settings import resolve_owner_asserter
 from athenaeum.raise_acceptance import DECISION_KIND_HELD, submit_raise
 from athenaeum.raise_acceptance_ledger import DISPOSITION_HELD, disposition_of
 from athenaeum.raise_messages import (

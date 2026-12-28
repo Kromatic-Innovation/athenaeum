@@ -63,9 +63,9 @@ import pytest
 import yaml
 
 from athenaeum.compile_file import process_one
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.harness import (
     EVAL_DATA_ROOT,

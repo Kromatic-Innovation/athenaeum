@@ -43,7 +43,7 @@ from athenaeum.compile_io import (
     run_wiki,
     write_text,
 )
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import RawFile
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache

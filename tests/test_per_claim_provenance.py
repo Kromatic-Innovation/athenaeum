@@ -508,7 +508,7 @@ class TestUncitedSentenceGuardrail:
     def test_threshold_honors_config_and_env(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.config import resolve_unmarked_sentence_max_ratio
+        from athenaeum.page_settings import resolve_unmarked_sentence_max_ratio
 
         assert resolve_unmarked_sentence_max_ratio(None) == 0.5
         assert (

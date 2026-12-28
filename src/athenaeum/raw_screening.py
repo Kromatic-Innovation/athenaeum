@@ -38,7 +38,7 @@ Raw intake addressed to a shared store (``raw/_stores/``), answer files
 screened and not held: the first two are records other installs wait for, the
 last is a tool's operational artifacts, not intake.
 
-Layering: L4 domain/pipeline. Imports :mod:`athenaeum.config` (L2) and
+Layering: L4 domain/pipeline. Imports the settings modules (L2) and
 :mod:`athenaeum.storage` (L1) and :mod:`athenaeum.sensitivity_routing`. Every
 file, git and process access goes through :mod:`athenaeum.storage`.
 """
@@ -53,11 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import sensitivity_routing, storage
-from athenaeum.config import (
-    StorageConfigError,
-    resolve_raw_file_max_bytes,
-    resolve_storage_mapping,
-)
+from athenaeum.config_core import StorageConfigError
+from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     ConflictError,
@@ -76,6 +73,7 @@ from athenaeum.storage import (
     rules_configured,
     set_raw_hold,
 )
+from athenaeum.storage_settings import resolve_storage_mapping
 
 log = logging.getLogger(__name__)
 

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import config as config_mod
+from athenaeum import merge_settings
 from athenaeum.precedence import SOURCE_PRECEDENCE_TIERS, source_rank
 from athenaeum.provenance import parse_source
 from athenaeum.trust_graph import (
@@ -212,7 +212,7 @@ class TestApiSelectorRequiresRef:
     def test_config_load_propagates_the_raise(self) -> None:
         cfg = {"librarian": {"source_trust_edges": [{"over": "api", "under": "user"}]}}
         with pytest.raises(TrustGraphConfigError, match="must name a ref"):
-            config_mod.resolve_source_trust_edges(cfg)
+            merge_settings.resolve_source_trust_edges(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +399,7 @@ class TestLoadTimeContradictionLint:
             }
         }
         with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            edges = config_mod.resolve_source_trust_edges(cfg)
+            edges = merge_settings.resolve_source_trust_edges(cfg)
         assert len(edges) == 2
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
@@ -419,7 +419,7 @@ class TestLoadTimeContradictionLint:
             }
         }
         with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            config_mod.resolve_source_trust_edges(cfg)
+            merge_settings.resolve_source_trust_edges(cfg)
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert not warnings
 
@@ -434,30 +434,30 @@ class TestLoadTimeContradictionLint:
 
 class TestConfigResolvers:
     def test_source_trust_enabled_default_false(self) -> None:
-        assert config_mod.resolve_source_trust_enabled(None) is False
-        assert config_mod.resolve_source_trust_enabled({}) is False
-        assert config_mod.resolve_source_trust_enabled({"librarian": {}}) is False
+        assert merge_settings.resolve_source_trust_enabled(None) is False
+        assert merge_settings.resolve_source_trust_enabled({}) is False
+        assert merge_settings.resolve_source_trust_enabled({"librarian": {}}) is False
 
     def test_source_trust_enabled_reads_yaml(self) -> None:
-        assert config_mod.resolve_source_trust_enabled(
+        assert merge_settings.resolve_source_trust_enabled(
             {"librarian": {"source_trust_enabled": True}}
         ) is True
-        assert config_mod.resolve_source_trust_enabled(
+        assert merge_settings.resolve_source_trust_enabled(
             {"librarian": {"source_trust_enabled": False}}
         ) is False
 
     def test_source_trust_enabled_non_bool_falls_back(self) -> None:
-        assert config_mod.resolve_source_trust_enabled(
+        assert merge_settings.resolve_source_trust_enabled(
             {"librarian": {"source_trust_enabled": "yes"}}
         ) is False
 
     def test_source_trust_edges_default_empty(self) -> None:
-        assert config_mod.resolve_source_trust_edges(None) == ()
-        assert config_mod.resolve_source_trust_edges({}) == ()
-        assert config_mod.resolve_source_trust_edges({"librarian": {}}) == ()
+        assert merge_settings.resolve_source_trust_edges(None) == ()
+        assert merge_settings.resolve_source_trust_edges({}) == ()
+        assert merge_settings.resolve_source_trust_edges({"librarian": {}}) == ()
 
     def test_source_trust_edges_non_list_defaults_empty(self) -> None:
-        assert config_mod.resolve_source_trust_edges(
+        assert merge_settings.resolve_source_trust_edges(
             {"librarian": {"source_trust_edges": "not-a-list"}}
         ) == ()
 
@@ -478,7 +478,7 @@ class TestConfigResolvers:
                 ]
             }
         }
-        edges = config_mod.resolve_source_trust_edges(cfg)
+        edges = merge_settings.resolve_source_trust_edges(cfg)
         assert len(edges) == 1
         edge = edges[0]
         assert isinstance(edge, SourceTrustEdge)
@@ -488,7 +488,7 @@ class TestConfigResolvers:
 
     def test_malformed_entry_raises_not_silently_dropped(self) -> None:
         with pytest.raises(TrustGraphConfigError):
-            config_mod.resolve_source_trust_edges(
+            merge_settings.resolve_source_trust_edges(
                 {"librarian": {"source_trust_edges": ["not-a-dict"]}}
             )
 
@@ -701,7 +701,7 @@ class TestUnrecognizedKeysRejected:
             }
         }
         with pytest.raises(TrustGraphConfigError, match="evidence_kinds"):
-            config_mod.resolve_source_trust_edges(cfg)
+            merge_settings.resolve_source_trust_edges(cfg)
 
 
 class TestSelectorMatchesDatedRefs:

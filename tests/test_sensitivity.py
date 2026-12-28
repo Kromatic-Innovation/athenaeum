@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum import sensitivity
-from athenaeum.config import resolve_sensitivity_classes
 from athenaeum.sensitivity import (
     ClassifiedMatch,
     ReadPolicy,
@@ -28,6 +27,7 @@ from athenaeum.sensitivity import (
     classify,
     register_recognizer,
 )
+from athenaeum.storage_settings import resolve_sensitivity_classes
 from tests.fixtures.phone_2027_fixtures import FALSE_POSITIVES, STILL_MATCHES
 from tests.fixtures.phone_2031_fixtures import (
     FALSE_POSITIVES as FALSE_POSITIVES_2031,
@@ -627,7 +627,7 @@ class TestResolveSensitivityClasses:
         assert set(result) == {"good"}
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "sensitivity" not in _DEFAULTS
 
@@ -660,9 +660,9 @@ class TestBuiltinPiiClass:
 
     def test_pii_not_seeded_in_config_defaults(self) -> None:
         # The shipped default lives in sensitivity._BUILTIN_CLASSES, not
-        # config._DEFAULTS (design note §2.4's rule) — an empty config still
+        # config_core._DEFAULTS (design note §2.4's rule) — an empty config still
         # resolves it via available_classes, never via _DEFAULTS.
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert resolve_sensitivity_classes({}) == {}
         assert "sensitivity" not in _DEFAULTS

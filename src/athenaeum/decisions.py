@@ -211,7 +211,7 @@ _GIST_LIMIT = 160
 
 # Fallback cap on rendered sources per merge item (issue athenaeum#431) used when a
 # caller does not resolve its own value from config. Mirrors the code default
-# in :func:`athenaeum.config.resolve_decisions_max_sources_per_merge` (kept as
+# in :func:`athenaeum.decision_settings.resolve_decisions_max_sources_per_merge` (kept as
 # a plain literal here, not an import, to avoid a decisions->config->decisions
 # import cycle risk; the two are covered by
 # ``tests/test_bound_merge_read_path.py``'s config-parity check).
@@ -219,7 +219,7 @@ _DECISIONS_MAX_SOURCES_DEFAULT = 20
 
 # Fallback per-item context cap (issue athenaeum#717) used when a caller does not
 # resolve its own value from config. Mirrors the code default in
-# :func:`athenaeum.config.resolve_decisions_max_item_context_tokens` (kept as a
+# :func:`athenaeum.decision_settings.resolve_decisions_max_item_context_tokens` (kept as a
 # plain literal here for the same reason as the cap above — no
 # decisions->config->decisions import risk; the two are covered by the
 # config-parity check in ``tests/test_decision_framing.py``).
@@ -635,7 +635,7 @@ def merge_to_decision(
     Args:
         pm: The pending merge to convert.
         max_sources: Cap on rendered sources — see
-            :func:`athenaeum.config.resolve_decisions_max_sources_per_merge`
+            :func:`athenaeum.decision_settings.resolve_decisions_max_sources_per_merge`
             for the config-resolved default (env > yaml > 20).
     """
     rich = merge_to_rich(pm, may_read=may_read, resolve=resolve, hidden=hidden)
@@ -1523,7 +1523,7 @@ def list_pending_decisions(
 
     ``max_sources_per_merge`` (issue athenaeum#431) caps how many sources are rendered
     per merge item — see :func:`merge_to_decision` and
-    :func:`athenaeum.config.resolve_decisions_max_sources_per_merge` for the
+    :func:`athenaeum.decision_settings.resolve_decisions_max_sources_per_merge` for the
     config-resolved default (env > yaml > 20). Callers that already loaded
     config (the CLI, the MCP tool) should resolve it there and pass it
     through; this default keeps direct callers working unchanged.
@@ -1924,7 +1924,7 @@ def collect_unframed_decisions(
 def _store_decisions(store: storage.StorageFacade) -> list[dict]:
     """Items of every other store the owner may answer for (fail-soft read)."""
     knowledge_dir = store.directory()
-    from athenaeum.config import resolve_owner_asserter
+    from athenaeum.owner_settings import resolve_owner_asserter
     from athenaeum.storage import load_config
 
     try:

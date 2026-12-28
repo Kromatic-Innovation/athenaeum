@@ -2,7 +2,7 @@
 """Session-wide tripwire: no test may open a path under the REAL default
 knowledge root or default cache dir (athenaeum#2183).
 
-Both ``athenaeum.config.DEFAULT_KNOWLEDGE_ROOT`` (the unexpanded
+Both ``athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT`` (the unexpanded
 ``~/knowledge`` template, re-expanded at every call site) and
 ``athenaeum.librarian.DEFAULT_KNOWLEDGE_ROOT`` (the same template, but
 expanded exactly ONCE, at import time -- before any fixture or test gets a
@@ -223,7 +223,7 @@ def default_knowledge_root_under_lock(
 
     Takes the dotted module name(s) whose locally-imported
     ``DEFAULT_KNOWLEDGE_ROOT`` binding needs redirecting -- each ``_cmd_*.py``
-    module does its own ``from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT``,
+    module does its own ``from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT``,
     so patching ``athenaeum.config`` alone would not reach a module that
     already imported the name into its own namespace. Same pattern
     ``tests/test_push_metrics_cli.py`` already uses for a single module

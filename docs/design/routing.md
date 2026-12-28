@@ -65,7 +65,7 @@ env vs. its OWN yaml, not about a global env var vs. a *different* knob's
 yaml key.
 
 Verified against the resolvers themselves
-(`provider.resolve_provider`, `config.resolve_model`): the **per-knob**
+(`provider.resolve_provider`, `spend_settings.resolve_model`): the **per-knob**
 chain is `ATHENAEUM_<KNOB>_LLM_PROVIDER` env > `llm.providers.<knob>` yaml >
 the **global default**. The global default is consulted ONLY when the knob
 has neither its own env override nor its own yaml override — and the global
@@ -87,7 +87,7 @@ consulted at all. Only a knob with **no** override of its own — no
 `ATHENAEUM_<KNOB>_LLM_PROVIDER`, no `llm.providers.<knob>` — falls through
 to the global default, and only THEN does the global env var have any say.
 
-The same shape holds for models: `config.resolve_model` reads a per-knob env
+The same shape holds for models: `spend_settings.resolve_model` reads a per-knob env
 var and a per-knob yaml key; there is no global model env var at all for it
 to be overridden by.
 

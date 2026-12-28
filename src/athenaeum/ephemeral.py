@@ -103,9 +103,9 @@ def classify_ephemeral(
         meta: parsed frontmatter dict (or ``None``).
         body: the file body (post-frontmatter); used only for markers.
         ephemeral_scopes: glob patterns from
-            :func:`athenaeum.config.resolve_ephemeral_scopes`.
+            :func:`athenaeum.intake_settings.resolve_ephemeral_scopes`.
         operational_markers: substrings from
-            :func:`athenaeum.config.resolve_operational_markers`.
+            :func:`athenaeum.intake_settings.resolve_operational_markers`.
 
     Returns:
         A drop-reason string when the intake is ephemeral, else ``None``.

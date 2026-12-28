@@ -12,7 +12,7 @@ Two sources feed the candidate list:
 
 - literal name/alias hits from the person registry (athenaeum#1866), capped at
   :data:`PERSON_HINT_MAX_CANDIDATES`;
-- the configured owner (``owner.uid``, see :func:`athenaeum.config.resolve_owner`),
+- the configured owner (``owner.uid``, see :func:`athenaeum.owner_settings.resolve_owner`),
   offered on EVERY classify call in a RESERVED slot outside that cap, so a
   first-person claim ("I", "my", "the user") can attach to the owner's page.
   The owner candidate carries ``"role": "owner"``. It is de-duplicated against
@@ -22,7 +22,7 @@ Two sources feed the candidate list:
 With no owner configured (or an owner whose page cannot be found) the result
 is exactly the pre-athenaeum#2653 literal-hit list.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (L2),
+Layering: L3 service. Imports :mod:`athenaeum.owner_settings` (L2),
 :mod:`athenaeum.intake` (L2), :mod:`athenaeum.person_registry` (L2),
 :mod:`athenaeum.identity_resolution` and :mod:`athenaeum.models` (L1).
 """
@@ -34,10 +34,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import resolve_owner
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
 from athenaeum.models import EntityAction, parse_frontmatter
+from athenaeum.owner_settings import resolve_owner
 from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:

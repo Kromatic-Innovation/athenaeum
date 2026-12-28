@@ -122,9 +122,9 @@ DEFAULT_BUDGET_TOKENS = 1200
 #: The shipped ``search_backend`` default, duplicated here as a same-module
 #: constant (issue athenaeum#2458). Same reasoning as
 #: :data:`_FALLBACK_STOPWORDS` below and :func:`_recall_disabled`'s docstring:
-#: a ``from athenaeum.config import resolve_search_backend`` reached on EVERY
+#: a ``from athenaeum.recall_settings import resolve_search_backend`` reached on EVERY
 #: call adds real marginal cost on top of the already-paid package-root cost
-#: (``config.py`` pulls in ``yaml`` and ``athenaeum.models``), and this
+#: (its ``config_core`` import pulls in ``yaml``), and this
 #: module's wall-clock budget cannot afford it. Measured at ~15ms per call --
 #: 30% of the 50ms delta budget
 #: ``tests/test_context_core.py::test_fts5_path_wall_clock_budget`` pins,
@@ -138,7 +138,7 @@ DEFAULT_BUDGET_TOKENS = 1200
 #: This is a deliberate second copy of a value, so it is pinned:
 #: ``tests/test_recall_backend_resolution.py``'s
 #: ``test_context_default_backend_constant_matches_the_resolver`` asserts it
-#: equals BOTH ``config._DEFAULTS["search_backend"]`` and
+#: equals BOTH ``config_core._DEFAULTS["search_backend"]`` and
 #: ``resolve_search_backend(None)``, so it cannot drift from either.
 _DEFAULT_SEARCH_BACKEND = "vector"
 
@@ -913,7 +913,7 @@ PREAMBLE = (
 #
 # Off unless the caller passes a positive `excerpt_chars` to `build_context`.
 # `build_context_for_turn` resolves one from
-# `athenaeum.config.resolve_push_excerpt_chars`, so every Tier-1 push (the
+# `athenaeum.recall_settings.resolve_push_excerpt_chars`, so every Tier-1 push (the
 # Claude Code adapter, `athenaeum context`, the Codex adapter) gets the same
 # excerpt and they cannot drift apart.
 
@@ -1328,7 +1328,7 @@ def build_context(
 
     ``search_backend=None`` (the default, issue athenaeum#2458) means
     "whatever the deployment configured": it is resolved from ``config``
-    through :func:`athenaeum.config.resolve_search_backend` — the same
+    through :func:`athenaeum.recall_settings.resolve_search_backend` — the same
     yaml-over-shipped-default rule every other recall surface applies —
     rather than silently pinning ``fts5``. Pass an explicit name to
     override it (a ``--backend`` flag still wins over the config). With
@@ -1395,7 +1395,7 @@ def build_context(
         if config is None:
             search_backend = _DEFAULT_SEARCH_BACKEND
         else:
-            from athenaeum.config import resolve_search_backend
+            from athenaeum.recall_settings import resolve_search_backend
 
             search_backend = resolve_search_backend(config)
 
@@ -1682,7 +1682,7 @@ def record_context_push(
 
     ``trace`` (issue athenaeum#2916): the dict :func:`build_context` filled.
     When it carries terms and
-    :func:`athenaeum.config.resolve_push_record_query_terms` is on, the row
+    :func:`athenaeum.recall_settings.resolve_push_record_query_terms` is on, the row
     records the extracted terms and the extractor name; the prompt itself is
     still never stored.
     """
@@ -1696,7 +1696,7 @@ def record_context_push(
         from athenaeum.models import parse_audience_index_string
 
         items: list[Any] = []
-        from athenaeum.config import resolve_push_record_query_terms
+        from athenaeum.recall_settings import resolve_push_record_query_terms
 
         record_terms = resolve_push_record_query_terms(config)
         for c in candidates:
@@ -1994,12 +1994,12 @@ def _resolve_push_relevance_floor(
     config: dict[str, Any] | None,
 ) -> dict[str, float | None] | None:
     """Resolve the push-path floor for each candidate backend via
-    :func:`athenaeum.config.resolve_recall_relevance_floor` with
+    :func:`athenaeum.recall_settings.resolve_recall_relevance_floor` with
     ``unprompted=True`` (issue athenaeum#2978). Returns ``None`` when no
     backend has a floor, so the caller passes nothing and the push is
     unchanged.
     """
-    from athenaeum.config import resolve_recall_relevance_floor
+    from athenaeum.recall_settings import resolve_recall_relevance_floor
 
     floors = {
         backend: resolve_recall_relevance_floor(config, backend, unprompted=True)
@@ -2076,7 +2076,7 @@ def build_context_for_turn(
 
     Top-hit excerpt (issue athenaeum#3032): ``excerpt_chars=None`` (the
     default) resolves the length through
-    :func:`athenaeum.config.resolve_push_excerpt_chars` (env > yaml > 600), so
+    :func:`athenaeum.recall_settings.resolve_push_excerpt_chars` (env > yaml > 600), so
     every Tier-1 caller renders the same excerpt. Pass ``0`` to turn it off.
 
     Linked neighbours (issue athenaeum#3070): ``neighbour_lines`` (default
@@ -2124,7 +2124,7 @@ def build_context_for_turn(
     relevance_floor = _resolve_push_relevance_floor(config)
 
     if excerpt_chars is None:
-        from athenaeum.config import resolve_push_excerpt_chars
+        from athenaeum.recall_settings import resolve_push_excerpt_chars
 
         excerpt_chars = resolve_push_excerpt_chars(config)
 

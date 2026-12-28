@@ -19,16 +19,15 @@ import pytest
 from athenaeum import contact_index_cache as cic
 from athenaeum import erasure, identity_resolution, pii
 from athenaeum import retire_targets as rt
-from athenaeum.config import (
-    IMPLEMENTED_KEY_SOURCE_TYPES,
-    StorageConfigError,
-    resolve_cache_dir,
-    resolve_erasure_key_source,
-    resolve_redaction_ledger_location,
-)
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local
 from athenaeum.storage.authz import AccessDenied
+from athenaeum.storage_settings import (
+    IMPLEMENTED_KEY_SOURCE_TYPES,
+    resolve_erasure_key_source,
+    resolve_redaction_ledger_location,
+)
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations, facade  # noqa: F401
 from tests.store_support import unopened_store
 

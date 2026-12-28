@@ -22,7 +22,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.enumeration import DEFAULT_LIMIT, PREDICATE_KINDS, FieldPredicate
 
 
@@ -171,7 +171,10 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     # athenaeum#3305: this command used to honour the audience pin; a removed
     # access setting still set refuses it instead of widening the read.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
 
     removed_access = removed_access_settings(cfg)
     if removed_access:

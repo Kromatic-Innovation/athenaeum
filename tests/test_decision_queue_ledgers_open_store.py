@@ -241,9 +241,11 @@ _SCENARIOS = {
 @pytest.fixture
 def budget_breach(monkeypatch: pytest.MonkeyPatch) -> None:
     """Any pending item breaches the item-age bound, so ``budget`` records a shape."""
-    from athenaeum import config
+    from athenaeum import decision_settings
 
-    monkeypatch.setattr(config, "resolve_decisions_budget_item_age_p95_days_max", lambda _c: -1)
+    monkeypatch.setattr(
+        decision_settings, "resolve_decisions_budget_item_age_p95_days_max", lambda _c: -1
+    )
 
 
 def _run(argv: list[str]) -> int:

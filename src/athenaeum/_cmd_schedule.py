@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:

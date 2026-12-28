@@ -65,7 +65,7 @@ Layering: L4 domain/pipeline, the same layer as its S1 sibling
 ``tests/test_layer_boundary.py``). Everything else it imports is below it:
 :mod:`athenaeum.provider`, :mod:`athenaeum.prompt_safety` and
 :mod:`athenaeum.page_relations` (all L3),
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models`,
+the settings modules (L2), :mod:`athenaeum.models`,
 :mod:`athenaeum.footnote_markers` and :mod:`athenaeum.storage.filestore` (L1),
 :mod:`athenaeum.json_utils` (L0).
 """
@@ -83,19 +83,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    DEFAULT_CLASSIFY_MODEL,
-    DEFAULT_VERIFY_MODEL,
-    resolve_model,
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_size_threshold_chars,
-)
 from athenaeum.footnote_markers import INLINE_MARKER_RE, parse_footnote_definitions
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.page_recompile import SegmentResult, Unit, check_conservation, decode_page_text
+from athenaeum.page_settings import (
+    resolve_oversize_hard_ceiling_chars,
+    resolve_page_size_threshold_chars,
+)
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
+from athenaeum.spend_settings import (
+    DEFAULT_CLASSIFY_MODEL,
+    DEFAULT_VERIFY_MODEL,
+    resolve_model,
+)
 from athenaeum.storage import (
     AccessDenied,
     append_file,
@@ -146,7 +148,7 @@ LABEL_KNOB = "classify"
 #: that pipeline's per-knob client cache.
 PLAN_KNOB = "page_recompile"
 
-#: The summary check (AC9). ``config.DEFAULT_VERIFY_MODEL`` has named this
+#: The summary check (AC9). ``spend_settings.DEFAULT_VERIFY_MODEL`` has named this
 #: knob ``verify`` since issue athenaeum#1717's proposer/verifier split;
 #: this module is its first registered prompt.
 VERIFY_KNOB = "verify"
@@ -183,7 +185,7 @@ def _get_verify_model(config: dict[str, Any] | None = None) -> str:
     """The model the ``verify`` knob resolves to: env > yaml > code default.
 
     ``ATHENAEUM_VERIFY_MODEL`` > ``models.verify`` >
-    :data:`athenaeum.config.DEFAULT_VERIFY_MODEL`. Factored out rather than
+    :data:`athenaeum.spend_settings.DEFAULT_VERIFY_MODEL`. Factored out rather than
     inlined because :func:`_get_page_recompile_model` DEFAULTS to it (AC2),
     so the two cannot drift.
     """

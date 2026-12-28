@@ -852,7 +852,7 @@ athenaeum#1736, 2026-09-18** (issue athenaeum#1825). This supersedes the
 earlier fts5 pin (ruling R1, athenaeum#1787): `compute_verdicts` now keeps
 only `search_backend == "vector"` rows, and `search_backend: vector` is the
 shipped default everywhere the code used to default to `fts5` --
-`athenaeum.config._DEFAULTS`, the `athenaeum.yaml` template, the
+`athenaeum.config_core._DEFAULTS`, the `athenaeum.yaml` template, the
 `user-prompt-recall.sh` hook, and the `evals.yml` north-star dispatch
 default. The measured basis is the complete hybrid pass (run 35315167602,
 posted on athenaeum#1787 and athenaeum#1736): at `medium` the pooled

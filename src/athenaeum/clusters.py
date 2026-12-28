@@ -58,8 +58,9 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD, resolve_cache_dir
+from athenaeum.config import DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD
 from athenaeum.config import resolve_cluster_threshold as _resolve_cluster_threshold_config
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage import dir_view, local, write_file
 from athenaeum.vecmath import cosine

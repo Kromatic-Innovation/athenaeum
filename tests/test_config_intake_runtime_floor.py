@@ -14,7 +14,7 @@ import logging
 
 import pytest
 
-from athenaeum.config import resolve_intake_runtime_floor
+from athenaeum.intake_settings import resolve_intake_runtime_floor
 
 
 class TestResolveIntakeRuntimeFloor:

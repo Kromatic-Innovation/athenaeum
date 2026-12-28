@@ -19,8 +19,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from athenaeum.answers import parse_pending_questions
-from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.models import EntityAction, EscalationItem, RawFile, parse_frontmatter
+from athenaeum.page_settings import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.tiers import (
     _MAX_EXISTING_BODY_CHARS,
     check_page_size_gate,

@@ -5,7 +5,7 @@ knob (issue athenaeum#1176).
 
 Docs were the actual gap this closes, not routing logic: provider
 (:func:`athenaeum.provider.resolve_provider`) and model
-(:func:`athenaeum.config.resolve_model`) are both already genuinely
+(:func:`athenaeum.spend_settings.resolve_model`) are both already genuinely
 per-knob and threaded end to end (issue athenaeum#841). What was missing was a
 single place that assembled all three axes -- provider, model, batch
 eligibility -- per knob for a given ``athenaeum.yaml`` + environment, and a
@@ -41,7 +41,7 @@ import argparse
 import json
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import load_config, local
 
 
@@ -78,12 +78,12 @@ def resolve_routing_table(config: dict[str, object] | None) -> list[dict[str, ob
     the module docstring. This is assembly and printing, not new resolution
     logic (issue athenaeum#1176).
     """
-    from athenaeum.config import resolve_model_rates
     from athenaeum.librarian import _resolve_run_models
     from athenaeum.models import _rates_for_model, configure_model_rates, model_has_price
     from athenaeum.prompt_registry import KNOBS
     from athenaeum.provider import resolve_provider
     from athenaeum.run_settings import BATCHABLE_KNOBS, librarian_batch_knob, librarian_batch_mode
+    from athenaeum.spend_settings import resolve_model_rates
 
     models_by_knob = dict(_resolve_run_models(config))
     # Mirrors the athenaeum#783 run-startup preflight: install the operator's

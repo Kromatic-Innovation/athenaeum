@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum import fold_bodies, fold_migrate
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.fold_graph_lint import scan_fold_graph
 from athenaeum.merge_resolution import _apply_fold_into_existing, resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter

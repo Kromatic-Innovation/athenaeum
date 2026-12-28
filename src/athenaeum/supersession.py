@@ -161,13 +161,6 @@ from athenaeum.comparator import (
     _quote_in,
     gate1_separator_relations,
 )
-from athenaeum.config import (
-    resolve_auto_supersession_enabled,
-    resolve_standing_state_claim_kinds,
-    resolve_supersession_asserter_weekly_max,
-    resolve_supersession_claim_window_max,
-    resolve_supersession_self_revision_window_days,
-)
 from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
@@ -177,6 +170,13 @@ from athenaeum.dimensions import (
     compare_dimension,
     coordinate_value,
     dimension_applies,
+)
+from athenaeum.merge_settings import (
+    resolve_auto_supersession_enabled,
+    resolve_standing_state_claim_kinds,
+    resolve_supersession_asserter_weekly_max,
+    resolve_supersession_claim_window_max,
+    resolve_supersession_self_revision_window_days,
 )
 from athenaeum.models import (
     ACCESS_LEVELS,
@@ -258,7 +258,7 @@ _BLOCKABLE_CONDITIONS: tuple[str, ...] = _DRIVING_CONDITIONS + (
 
 #: Rolling window for the per-asserter weekly cap (AC10) -- fixed at 7 days,
 #: unlike the per-claim window which is the configurable
-#: :func:`~athenaeum.config.resolve_supersession_self_revision_window_days`.
+#: :func:`~athenaeum.merge_settings.resolve_supersession_self_revision_window_days`.
 _ASSERTER_WEEKLY_WINDOW_DAYS = 7
 
 

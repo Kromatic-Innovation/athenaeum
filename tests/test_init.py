@@ -467,7 +467,7 @@ def test_init_writes_fts5_when_vector_extra_is_absent(
     """athenaeum#3431: no chromadb, so init must not write a backend that warns on first run."""
     import yaml
 
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
 
     _hide_chromadb(monkeypatch, installed=False)
     root = init_knowledge_dir(tmp_path / "kb")
@@ -482,7 +482,7 @@ def test_init_writes_vector_when_vector_extra_is_present(
 ) -> None:
     import yaml
 
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
 
     _hide_chromadb(monkeypatch, installed=True)
     root = init_knowledge_dir(tmp_path / "kb")

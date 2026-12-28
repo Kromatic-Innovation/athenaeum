@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 from athenaeum import erasure
-from athenaeum.config import (
+from athenaeum.provenance import SourceRef
+from athenaeum.storage_settings import (
     resolve_retention_pack_overrides,
     resolve_retention_pack_selection,
 )
-from athenaeum.provenance import SourceRef
 from tests.storage.facade_support import facade
 
 #: The retired cache-file location (athenaeum#3662): it writes the store too.

@@ -58,7 +58,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, env_bool, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.env_flags import env_bool
 from athenaeum.hook_status import unresolved_vector_failures, vector_built_at
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import dir_view, local, repository

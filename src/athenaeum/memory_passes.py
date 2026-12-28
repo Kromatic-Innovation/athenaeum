@@ -31,19 +31,17 @@ from athenaeum.clusters import (
     write_cluster_report,
 )
 from athenaeum.compile_io import path_exists, run_knowledge_store, run_subdir, run_wiki
-from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
-from athenaeum.config import (
-    resolve_extra_intake_roots,
-    resolve_owner_bridge_memory_types,
-    resolve_person_registry_root,
-)
+from athenaeum.config import resolve_extra_intake_roots
+from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.delta import _relpath_for, compute_affected_clusters, splice_cluster_report
 from athenaeum.merge import derive_topic_slug, merge_clusters_to_wiki, read_cluster_rows
 from athenaeum.models import AutoMemoryFile, TokenUsage
 from athenaeum.owner_memory_bridge import bridge_owner_memories
+from athenaeum.owner_settings import resolve_owner_bridge_memory_types
 from athenaeum.person_hints import owner_uid_from_config
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.provider import LLMBackend
+from athenaeum.recall_settings import resolve_person_registry_root
 from athenaeum.run_settings import (
     resolve_delta_max_affected_clusters,
     resolve_delta_max_affected_members,
@@ -824,8 +822,8 @@ def write_transcript_receipts(
         return
     _start = time.monotonic()
     try:
-        from athenaeum.config import ReceiptSealerConfigError
         from athenaeum.receipt_sealers import select_sealer
+        from athenaeum.receipt_settings import ReceiptSealerConfigError
         from athenaeum.transcript_receipts import write_receipts_for_files
 
         # issue athenaeum#2039: WHICH sealer is a config decision, resolved

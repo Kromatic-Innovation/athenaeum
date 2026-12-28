@@ -41,7 +41,7 @@ while writing nothing else (no correction batch, no retirement).
 
 Layering: L3. Imports :mod:`athenaeum.intake` and :mod:`athenaeum.corrections`
 (both L2) plus :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
-:mod:`athenaeum.config`, :mod:`athenaeum.storage.filestore`. Neither `intake` nor
+the settings modules, :mod:`athenaeum.storage.filestore`. Neither `intake` nor
 `corrections` imports this module, so no cycle: this module is a CONSUMER of
 both, not a peer either needs to reach back into.
 
@@ -110,15 +110,17 @@ from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum.clock import now_iso
 from athenaeum.compiled_exempt import mark_exempt
-from athenaeum.config import (
-    resolve_preserved_log_adapter,
-    resolve_preserved_log_dir,
+from athenaeum.corrections import compute_correction_id
+from athenaeum.corrections_settings import (
     resolve_shape_rules_dispositions_retention_days,
     resolve_shape_rules_log_no_match,
     resolve_shape_rules_max_records_per_run,
 )
-from athenaeum.corrections import compute_correction_id
 from athenaeum.intake import discover_raw_files, discover_shape_rule_extra_intake_files
+from athenaeum.intake_settings import (
+    resolve_preserved_log_adapter,
+    resolve_preserved_log_dir,
+)
 from athenaeum.models import (
     MEMORY_BUCKETS,
     RawFile,
@@ -1666,7 +1668,7 @@ def _shape_rule_disposition_row(
 # Issue athenaeum#1274 added a third lever, and re-keyed the second:
 #
 # 3. Suppress-at-write (`librarian.shape_rules.log_no_match`, DEFAULT OFF,
-#    :func:`athenaeum.config.resolve_shape_rules_log_no_match`): the
+#    :func:`athenaeum.corrections_settings.resolve_shape_rules_log_no_match`): the
 #    `no-match` rows dedupe cannot help with -- a corpus of genuinely
 #    distinct unclaimed records has a genuinely distinct row each, and on
 #    the measured deployment they were 1,485,942 of 1,488,689 rows (99.8%)

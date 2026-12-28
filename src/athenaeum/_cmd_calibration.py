@@ -39,6 +39,11 @@ from typing import TYPE_CHECKING
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
+from athenaeum.audit_settings import (
+    resolve_reasoning_tier_any_screen_enabled,
+    resolve_reasoning_tier_auditing_enabled,
+    resolve_reasoning_tier_t2_auto_apply_enabled,
+)
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     DEFAULT_ACCEPTANCE_TIER,
@@ -47,11 +52,6 @@ from athenaeum.calibration import (
     list_pending_audit,
     read_calibration_ledger,
     record_audit_not_applicable,
-)
-from athenaeum.config import (
-    resolve_reasoning_tier_any_screen_enabled,
-    resolve_reasoning_tier_auditing_enabled,
-    resolve_reasoning_tier_t2_auto_apply_enabled,
 )
 from athenaeum.provider import (
     ProviderConfigError,

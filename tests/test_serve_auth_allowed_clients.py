@@ -30,7 +30,7 @@ import pytest
 
 from athenaeum.access.serve_auth import ServeAuthError, build_serve_auth
 from athenaeum.cli import main
-from athenaeum.config import resolve_serve_auth_allowed_clients
+from athenaeum.serve_settings import resolve_serve_auth_allowed_clients
 from tests.test_mcp_oauth_resource_server import (
     DEFAULT_READ_SCOPE,
     DEFAULT_WRITE_SCOPE,

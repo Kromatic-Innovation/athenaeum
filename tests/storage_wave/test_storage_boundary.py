@@ -66,6 +66,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._settings_modules import modules_with
+
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src" / "athenaeum"
 TIER_MAP = REPO / "tests" / "fixtures" / "tier_map.txt"
@@ -1124,18 +1126,6 @@ def test_storage_route_resolvers_are_called_only_from_the_resolver() -> None:
         if path == resolver:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if path.name == "config.py":
-            # ``config`` offers the names ``storage_settings`` defines under their old
-            # address (athenaeum#3342); that re-export import is not a second reader.
-            # A call in ``config`` still counts.
-            tree.body = [
-                node
-                for node in tree.body
-                if not (
-                    isinstance(node, ast.ImportFrom)
-                    and node.module == "athenaeum.storage_settings"
-                )
-            ]
         hit = sorted(_called_or_imported_names(tree) & _ROUTE_RESOLVER_FUNCS)
         if hit:
             offenders.append((path.name, hit))
@@ -1144,8 +1134,8 @@ def test_storage_route_resolvers_are_called_only_from_the_resolver() -> None:
 
 def test_the_deleted_route_resolvers_and_default_table_are_gone() -> None:
     """athenaeum#3173: no public resolver and no built-in read mapping remain."""
-    from athenaeum import config, pii
+    from athenaeum import pii
 
-    assert not hasattr(config, "resolve_excluded_fields_config")
-    assert not hasattr(config, "resolve_excluded_read_mapping")
+    assert modules_with("resolve_excluded_fields_config") == []
+    assert modules_with("resolve_excluded_read_mapping") == []
     assert not hasattr(pii, "DEFAULT_EXCLUDED_READ_MAPPING")

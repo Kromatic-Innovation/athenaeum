@@ -38,8 +38,8 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import resolve_recall_relevance_floor
 from athenaeum.recall_service import recall_search
+from athenaeum.recall_settings import resolve_recall_relevance_floor
 from athenaeum.search import get_backend, meets_relevance_floor
 from tests.evals.corpus import build_corpus, load_probes
 

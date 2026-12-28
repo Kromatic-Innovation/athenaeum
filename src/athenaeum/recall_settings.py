@@ -4,8 +4,7 @@
 The resolvers for ``recall.*``, ``push_metrics.*``, ``push_budget.*``,
 ``search_backend`` and ``person_registry.*``, moved out of
 :mod:`athenaeum.config` (athenaeum#3335). Behaviour is unchanged: same keys,
-same defaults, same errors. :mod:`athenaeum.config` imports every name here
-back, so ``from athenaeum.config import resolve_recall_hybrid`` keeps working.
+same defaults, same errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -16,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import _DEFAULTS, _env_number
+from athenaeum.config_core import _DEFAULTS, env_number
 from athenaeum.env_flags import env_bool
 
 
@@ -97,10 +96,10 @@ def resolve_push_token_budget(config: dict[str, Any] | None) -> int:
 
     Precedence: ``ATHENAEUM_PUSH_TOKEN_BUDGET`` env > ``push_budget.tokens_per_turn``
     yaml > ``1200``. A malformed env value WARNs and falls through (see
-    :func:`_env_number`); a non-int / ``<= 0`` yaml value falls through to
+    :func:`env_number`); a non-int / ``<= 0`` yaml value falls through to
     the default. No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    value = _env_number("ATHENAEUM_PUSH_TOKEN_BUDGET", int)
+    value = env_number("ATHENAEUM_PUSH_TOKEN_BUDGET", int)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):
@@ -119,14 +118,14 @@ def resolve_recall_sub_pages_cap(config: dict[str, Any] | None) -> int:
 
     Precedence: ``ATHENAEUM_RECALL_SUB_PAGES_CAP`` env > ``recall.sub_pages_cap``
     yaml > ``5``. A malformed env value WARNs and falls through (see
-    :func:`_env_number`); a non-int / ``<= 0`` yaml value falls through to
+    :func:`env_number`); a non-int / ``<= 0`` yaml value falls through to
     the default. No seed in ``_DEFAULTS`` (issue athenaeum#231). The cap is
     applied AFTER the same read filters the hit itself passed
     through (:func:`athenaeum.recall_service._render_relation_lines`) — a
     sub-page the caller may not see is excluded before this cap, and
     therefore before the remainder count, ever sees it.
     """
-    value = _env_number("ATHENAEUM_RECALL_SUB_PAGES_CAP", int)
+    value = env_number("ATHENAEUM_RECALL_SUB_PAGES_CAP", int)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):
@@ -163,7 +162,7 @@ def resolve_recall_cap_ceiling(config: dict[str, Any] | None) -> int:
     Precedence: ``ATHENAEUM_RECALL_CAP_CEILING`` env > ``recall.cap.ceiling``
     yaml > :data:`RECALL_CAP_CEILING_DEFAULT`, mirroring
     :func:`resolve_push_token_budget`'s own env > yaml > default shape. A
-    malformed env value WARNs and falls through (see :func:`_env_number`); a
+    malformed env value WARNs and falls through (see :func:`env_number`); a
     non-int / ``<= 0`` yaml value falls through to the default. YAML shape::
 
         recall:
@@ -176,7 +175,7 @@ def resolve_recall_cap_ceiling(config: dict[str, Any] | None) -> int:
     :func:`athenaeum.search.apply_relevance_cap`'s docstring for the shared
     mechanism both callers use.
     """
-    value = _env_number("ATHENAEUM_RECALL_CAP_CEILING", int)
+    value = env_number("ATHENAEUM_RECALL_CAP_CEILING", int)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):
@@ -213,14 +212,14 @@ def resolve_push_excerpt_chars(config: dict[str, Any] | None) -> int:
     yaml > :data:`PUSH_EXCERPT_CHARS_DEFAULT`. ``0`` turns the excerpt off
     (the push is then the bare breadcrumb it was before), and is honoured from
     either source. A negative or malformed env value WARNs or falls through
-    (see :func:`_env_number`); a non-int / negative yaml value falls through to
+    (see :func:`env_number`); a non-int / negative yaml value falls through to
     the default. A value above :data:`PUSH_EXCERPT_CHARS_MAX` is clamped to it.
     YAML shape::
 
         recall:
           push_excerpt_chars: 600
     """
-    value = _env_number("ATHENAEUM_PUSH_EXCERPT_CHARS", int)
+    value = env_number("ATHENAEUM_PUSH_EXCERPT_CHARS", int)
     if value is not None and value >= 0:
         return min(value, PUSH_EXCERPT_CHARS_MAX)
     if isinstance(config, dict):
@@ -351,14 +350,14 @@ def resolve_recall_relevance_floor(
     A genuinely unrecognized ``backend_name`` (anything other than
     ``"fts5"``, ``"keyword"``, or ``"vector"``) always resolves to ``None``:
     no floor is applied regardless of config. A malformed env value WARNs
-    and falls through to yaml/default (see :func:`_env_number`); a
+    and falls through to yaml/default (see :func:`env_number`); a
     non-numeric yaml value is ignored the same way.
     """
     if backend_name not in ("fts5", "keyword", "vector"):
         return None
     env_name = _RECALL_FLOOR_ENV.get((backend_name, unprompted))
     if env_name is not None:
-        env_value = _env_number(env_name, float)
+        env_value = env_number(env_name, float)
         if env_value is not None:
             return env_value
     if isinstance(config, dict):
@@ -512,12 +511,12 @@ def resolve_recall_hybrid_fts5_weight(config: dict[str, Any] | None) -> float:
     an independent lever investigated for the cross-lane regression
     athenaeum#1789's FTS5 body-indexing PR exposed, and MEASURED NOT TO FIX
     IT without breaking far more than it fixed (see that function's own
-    docstring and :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s
+    docstring and :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s
     own comment for the swept values). Only meaningful when
     :func:`resolve_recall_hybrid` is on -- resolved and read from the SAME
     nesting.
 
-    Default :data:`athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (``1.0``,
+    Default :data:`athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (``1.0``,
     a no-op) -- see that constant's own comment for the sweep: any value
     below ``1.0`` in a ``{0.9, 0.8, 0.7, 0.6, 0.5, 0.4}`` sweep produced the
     IDENTICAL 32-failure set (28 new regressions beyond the four this issue
@@ -541,13 +540,13 @@ def resolve_recall_hybrid_fts5_weight(config: dict[str, Any] | None) -> float:
     ``recall.hybrid.fts5_weight`` yaml (only read when ``recall.hybrid`` is
     the dict shape -- the plain-``bool`` shape has no sibling key to read
     from) > the search-module default. A malformed env value WARNs and
-    falls through (see :func:`_env_number`); a non-numeric or out-of-range
+    falls through (see :func:`env_number`); a non-numeric or out-of-range
     (``< 0`` or ``> 1``) yaml value is ignored the same way -- a weight
     outside ``[0, 1]`` would either invert the intended "at most as strong
     as primary" relationship or make the secondary list actively
     subtractive, neither of which this knob is meant to express.
     """
-    env_value = _env_number("ATHENAEUM_RECALL_HYBRID_FTS5_WEIGHT", float)
+    env_value = env_number("ATHENAEUM_RECALL_HYBRID_FTS5_WEIGHT", float)
     if env_value is not None and 0.0 <= env_value <= 1.0:
         return env_value
     if isinstance(config, dict):
@@ -572,13 +571,13 @@ def resolve_recall_hybrid_guard_rank(config: dict[str, Any] | None) -> int:
     hybrid dispatch passes as ``guard_rank`` -- an independent lever
     investigated for the cross-lane regression athenaeum#1789's FTS5
     body-indexing PR exposed, and MEASURED NOT TO FIX IT (see that
-    function's own docstring, and :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s
+    function's own docstring, and :data:`RECALL_HYBRID_GUARD_RANK_DEFAULT`'s
     own comment, for the swept values and why). A hit present in only ONE
     of the vector/fts5 lists, ranked at or better than this threshold
     WITHIN that list, cannot be crowded out of the fused result by a hit
     both lists agree on only moderately.
 
-    Default :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT` (``1``,
+    Default :data:`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT` (``1``,
     issue athenaeum#1800) -- superseding the earlier ``0`` (OFF) default,
     which was picked on a mismatched stand-in/real-model instrument (see
     that issue's Motivation). Re-swept directly on the real embedder:
@@ -589,7 +588,7 @@ def resolve_recall_hybrid_guard_rank(config: dict[str, Any] | None) -> int:
     athenaeum#1851-corrected default instrument: re-measured directly,
     ``guard_rank=1`` still wins on failure count (6 vs 7 at
     ``guard_rank=0``) but changes WHICH cells fail -- see
-    :data:`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s own comment
+    :data:`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s own comment
     and the committed sweep (``docs/measurements/
     recall-hybrid-fusion-sweep.md``) for the winner-selection detail.
     Values above ``1`` were re-measured on the real embedder too (the
@@ -604,10 +603,10 @@ def resolve_recall_hybrid_guard_rank(config: dict[str, Any] | None) -> int:
     int; ``0`` explicitly disables guarding) > ``recall.hybrid.guard_rank``
     yaml (only read when ``recall.hybrid`` is the dict shape) > the
     search-module default. A malformed env value WARNs and falls through
-    (see :func:`_env_number`); a non-int or negative yaml value is ignored
+    (see :func:`env_number`); a non-int or negative yaml value is ignored
     the same way.
     """
-    env_value = _env_number("ATHENAEUM_RECALL_HYBRID_GUARD_RANK", int)
+    env_value = env_number("ATHENAEUM_RECALL_HYBRID_GUARD_RANK", int)
     if env_value is not None and env_value >= 0:
         return env_value
     if isinstance(config, dict):
@@ -636,7 +635,7 @@ def resolve_recall_hybrid_k(config: dict[str, Any] | None) -> int:
     decided by dict-insertion order rather than genuine relevance --
     measurably not a safe default.
 
-    Default :data:`athenaeum.config.RECALL_HYBRID_K_DEFAULT` (``60``, matching
+    Default :data:`athenaeum.recall_settings.RECALL_HYBRID_K_DEFAULT` (``60``, matching
     :func:`athenaeum.search.reciprocal_rank_fusion`'s own unweighted
     default -- a no-op) -- see that constant's own comment for the sweep
     (``k`` in ``{1, 2, 3, 5, 8, 10, 15, 20, 30}`` against the four measured
@@ -657,12 +656,12 @@ def resolve_recall_hybrid_k(config: dict[str, Any] | None) -> int:
     Precedence: ``ATHENAEUM_RECALL_HYBRID_K`` env (a positive int) >
     ``recall.hybrid.k`` yaml (only read when ``recall.hybrid`` is the dict
     shape) > the search-module default. A malformed env value WARNs and
-    falls through (see :func:`_env_number`); a non-int or non-positive
+    falls through (see :func:`env_number`); a non-int or non-positive
     yaml value is ignored the same way (``k=0`` divides by the raw rank
     alone, which is a valid RRF variant but not one this knob is meant to
     express -- pass a real positive int).
     """
-    env_value = _env_number("ATHENAEUM_RECALL_HYBRID_K", int)
+    env_value = env_number("ATHENAEUM_RECALL_HYBRID_K", int)
     if env_value is not None and env_value > 0:
         return env_value
     if isinstance(config, dict):

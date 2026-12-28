@@ -18,8 +18,8 @@ from collections.abc import Callable
 
 from athenaeum.access.providers.base import Authenticated, Evidence, _Principal
 from athenaeum.access.vocab import IdentityProof
-from athenaeum.config import resolve_owner_asserter
 from athenaeum.models import asserter_identity_key
+from athenaeum.owner_settings import resolve_owner_asserter
 
 __all__ = ["LocalProvider", "default_installation_lookup"]
 

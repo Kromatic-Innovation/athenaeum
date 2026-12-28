@@ -52,10 +52,6 @@ from athenaeum.answers import (
 )
 from athenaeum.clock import now_iso
 from athenaeum.comparator_answers import ANSWER_SPECIFIC, ANSWER_SUPERSEDES, read_answer
-from athenaeum.config import (
-    resolve_decisions_max_item_context_tokens,
-    resolve_decisions_max_sources_per_merge,
-)
 from athenaeum.decision_answers import (
     DecisionAnswer,
     MalformedDecisionAnswer,
@@ -76,6 +72,10 @@ from athenaeum.decision_framing import (
     match_widen_candidate,
     read_merge_verdict,
     widen_candidates,
+)
+from athenaeum.decision_settings import (
+    resolve_decisions_max_item_context_tokens,
+    resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import (
     SubjectResolver,

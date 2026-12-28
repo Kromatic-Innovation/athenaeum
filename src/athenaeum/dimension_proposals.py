@@ -28,7 +28,7 @@ backfill plan marks each missing dimension as ``"auto"`` (populate from
 provenance already recorded elsewhere) or ``"ask"`` (a human must answer a
 coordinate question per affected pair). The number of asks a drafted
 proposal would cost is bounded against
-:func:`athenaeum.config.resolve_decisions_budget_items_per_day_max` — the
+:func:`athenaeum.decision_settings.resolve_decisions_budget_items_per_day_max` — the
 SAME items/day effort bound :mod:`athenaeum.decision_budget` already polices
 for the whole queue (issue athenaeum#1990/athenaeum#717); this module reuses
 that resolver rather than inventing a second budget knob. A proposal whose
@@ -65,7 +65,7 @@ signal_mining.ShapeKey`), :mod:`athenaeum.dimensions` (L1/L2, for
 :class:`~athenaeum.dimensions.Dimension`/:data:`~athenaeum.dimensions.SCOPE`/
 :class:`~athenaeum.dimensions.DimensionKind`/:class:`~athenaeum.dimensions.
 NullMeans` — read-only; this module never calls :func:`~athenaeum.dimensions.
-build_registry` or writes to it), :mod:`athenaeum.config` (L2), and
+build_registry` or writes to it), :mod:`athenaeum.decision_settings` (L2), and
 :mod:`athenaeum.storage.filestore` (L3, for the shared durable-append/now_iso
 primitives). :mod:`athenaeum.decisions` imports this module for its mapper;
 this module never imports ``decisions`` back, so no cycle.
@@ -83,7 +83,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_decisions_budget_items_per_day_max
+from athenaeum.decision_settings import resolve_decisions_budget_items_per_day_max
 from athenaeum.dimensions import SCOPE, DimensionKind, NullMeans
 from athenaeum.ledger_records import kind_ids as _kind_ids
 from athenaeum.ledger_records import resolved_ids as _resolved_ids

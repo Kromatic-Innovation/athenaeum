@@ -21,6 +21,12 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.audit_settings import (
+    resolve_audit_max_per_cluster,
+    resolve_audit_sample_rate_attribution,
+    resolve_audit_sample_rate_t1_rejects,
+    resolve_audit_sample_rate_t2_approvals,
+)
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     DEFAULT_ACCEPTANCE_TIER,
@@ -35,12 +41,6 @@ from athenaeum.calibration import (
     sample_probability,
     sample_tier_decision,
     should_sample,
-)
-from athenaeum.config import (
-    resolve_audit_max_per_cluster,
-    resolve_audit_sample_rate_attribution,
-    resolve_audit_sample_rate_t1_rejects,
-    resolve_audit_sample_rate_t2_approvals,
 )
 from athenaeum.decisions import list_pending_decisions
 

@@ -127,7 +127,7 @@ librarian:
   (`athenaeum.storage`) whose `surface_root` may be absolute, so a preserved
   log can land on a different filesystem or mount than the knowledge repo.
 
-**Both keys are fully wired.** `athenaeum.config.resolve_preserved_log_dir`
+**Both keys are fully wired.** `athenaeum.intake_settings.resolve_preserved_log_dir`
 and `resolve_preserved_log_adapter` are consumed by two real call sites:
 `athenaeum.rules`'s `preserve` disposition handler (`src/athenaeum/rules.py`
 around line 2312, which calls both resolvers directly and branches on their

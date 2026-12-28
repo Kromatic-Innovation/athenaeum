@@ -12,10 +12,11 @@ from pathlib import Path
 import pytest
 
 from athenaeum import doctor
-from athenaeum.config import StorageConfigError, resolve_storage_history
+from athenaeum.config_core import StorageConfigError
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import StorageConfigError as StorageReexport
 from athenaeum.storage import facade_for, load_config, open_store
+from athenaeum.storage_settings import resolve_storage_history
 
 
 def _fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

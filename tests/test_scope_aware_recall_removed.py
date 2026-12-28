@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import push_metrics
-from athenaeum.config import (
+from athenaeum.config_core import (
     find_removed_config_keys,
     find_removed_env_vars,
     find_unknown_config_keys,

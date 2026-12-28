@@ -46,7 +46,7 @@ from athenaeum.storage import ANY, local
 log = logging.getLogger(__name__)
 
 #: Sidecar filename, written directly under the resolved cache dir
-#: (:func:`athenaeum.config.resolve_cache_dir`) -- mirrors
+#: (:func:`athenaeum.config_core.resolve_cache_dir`) -- mirrors
 #: :data:`athenaeum.zero_yield.STATE_NAME`'s no-leading-underscore convention
 #: (this is not competing with a ``*.md``/``_*.jsonl`` wiki-root glob).
 STATE_NAME = "push_failure_state.json"

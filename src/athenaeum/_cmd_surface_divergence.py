@@ -78,7 +78,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     wiki_root_location,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import (
     facade_for,
     load_config,

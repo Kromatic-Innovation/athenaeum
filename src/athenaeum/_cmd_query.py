@@ -44,7 +44,7 @@ from athenaeum._cli_shared import (
     _iso_date,
     rebuild_recall_index,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import BackendKeyError, dir_view, facade_for, local
 
 if TYPE_CHECKING:
@@ -457,7 +457,10 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     # athenaeum#3305: this command used to honour the audience pin; a removed
     # access setting still set refuses it instead of widening the read.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
 
     removed_access = removed_access_settings(cfg)
     if removed_access:
@@ -529,11 +532,11 @@ def cmd_recall(args: argparse.Namespace) -> int:
     ``filename``, ``preview``, ``uid``, ``type``, ``uncompiled``), after the
     identical filters. Without the flag the output is byte-identical.
     """
-    from athenaeum.config import resolve_search_backend
     from athenaeum.models import (
         is_inactive_memory,
         parse_frontmatter,
     )
+    from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.search import get_backend
     from athenaeum.storage import is_recallable, load_config, storage_policy_configured
 
@@ -547,7 +550,10 @@ def cmd_recall(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     # athenaeum#3305: this command used to honour the audience pin; a removed
     # access setting still set refuses it instead of widening the read.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
 
     removed_access = removed_access_settings(cfg)
     if removed_access:

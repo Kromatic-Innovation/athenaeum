@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum.config import resolve_attribution_accuracy_floor
+from athenaeum.attribution_settings import resolve_attribution_accuracy_floor
 from athenaeum.pii_attribution import QUESTION_CLASSES
 from tests.evals.data.attribution.generate_cases import (
     _PATTERNS,

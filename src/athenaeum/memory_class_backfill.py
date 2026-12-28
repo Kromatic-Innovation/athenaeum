@@ -36,7 +36,7 @@ and prints nothing — the CLI module owns presentation. :func:`classify_residua
 additionally takes a function-level (deferred) import of the L3
 :mod:`athenaeum.spend` ledger (issue athenaeum#1007) — the same deferred-import
 convention this module already uses for :mod:`athenaeum.provider` /
-:mod:`athenaeum.config` — so its classifier calls route through the shared
+:mod:`athenaeum.spend_settings` — so its classifier calls route through the shared
 spend-recording path (ceiling enforcement + one ledger row per API call
 batch) instead of bypassing it, which is what every other classifier call
 site in athenaeum already does.
@@ -343,7 +343,6 @@ def classify_residual(
       the backfill.
     """
     from athenaeum import push_metrics, spend
-    from athenaeum.config import resolve_model
     from athenaeum.json_utils import extract_json_array
     from athenaeum.models import TokenUsage
     from athenaeum.provider import (
@@ -352,6 +351,7 @@ def classify_residual(
         resolve_thinking,
         response_text,
     )
+    from athenaeum.spend_settings import resolve_model
 
     decisions: dict[Path, str] = {}
     calls = 0

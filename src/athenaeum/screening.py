@@ -15,7 +15,7 @@ The other categories the issue sketches (protected characteristics, financial
 account, card number/PIN, api_key/secret) and the ``drop``/``redact`` action
 for pure secrets are deliberately NOT implemented here; ``drop`` is rejected
 as a config error so a mis-set operator gets a clear signal rather than a
-silent no-op (see :func:`athenaeum.config.resolve_screening`).
+silent no-op (see :func:`athenaeum.storage_settings.resolve_screening`).
 
 Detection is transparent keyword + regex — deliberately not an ML/NER PHI
 model — so the ``type:security`` boundary is auditable and diff-reviewable,
@@ -50,7 +50,7 @@ content itself. :func:`is_medical` is the underlying boolean predicate.
 never writes the stamped label to disk (the ``remember()`` write path does
 that) and never decides the config schema (:mod:`athenaeum.storage_settings`
 owns ``resolve_screening``, the sibling function this module's ``screening``
-dict comes from; :mod:`athenaeum.config` still offers it).
+dict comes from).
 
 **Layering:** policy (tier 2). It imports :data:`_ACCESS_RANK`,
 :data:`VALID_MEDICAL_ACTIONS` and :class:`ScreeningConfigError` from
@@ -242,7 +242,7 @@ def screen_intake(content: str, screening: dict[str, dict] | None) -> str | None
     """Screen raw intake and return the ``access:`` level to stamp, or ``None``.
 
     *screening* is the resolved config from
-    :func:`athenaeum.config.resolve_screening` (``{"medical": {"action",
+    :func:`athenaeum.storage_settings.resolve_screening` (``{"medical": {"action",
     "access"}}``). ``None`` / an ``off`` action / non-medical content all
     return ``None`` (nothing stamped). A ``label_restrict`` medical match
     returns the configured access level (default ``personal``).

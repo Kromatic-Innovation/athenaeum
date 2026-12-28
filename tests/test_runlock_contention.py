@@ -12,7 +12,7 @@ import pytest
 
 from athenaeum import _cmd_run, cli, librarian
 from athenaeum._cli_shared import EXIT_LOCK_HELD, _acquire_or_exit
-from athenaeum.config import resolve_lock_timeout
+from athenaeum.run_settings import resolve_lock_timeout
 from athenaeum.storage import filestore as store
 from athenaeum.storage.filestore import holder_command, lease_holds_current_inode
 from athenaeum.storage.runlock import LockHeld, RunLock, read_holder

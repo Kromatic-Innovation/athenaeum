@@ -10,8 +10,8 @@ import pytest
 import yaml
 
 import athenaeum
-from athenaeum import config as config_mod
-from athenaeum.config import (
+from athenaeum import config_core
+from athenaeum.config_core import (
     _NEVER_EXPIRING_REMOVED_CONFIG_KEYS,
     _REFUSING_REMOVED_CONFIG_KEYS,
     _REMOVED_CONFIG_KEY_RELEASES,
@@ -88,7 +88,7 @@ def test_ignored_only_key_is_not_refusing(monkeypatch: pytest.MonkeyPatch) -> No
     # test registers a stand-in one.
     monkeypatch.setitem(_REMOVED_CONFIG_KEYS, "librarian.example_removed_key", "test stand-in")
     cfg = {"librarian": {"example_removed_key": True}}
-    assert [k for k, _ in config_mod.find_removed_config_keys(cfg)] == [
+    assert [k for k, _ in config_core.find_removed_config_keys(cfg)] == [
         "librarian.example_removed_key"
     ]
     assert find_refusing_removed_config_keys(cfg) == []
@@ -114,7 +114,7 @@ def test_removed_key_sections_are_known_sections() -> None:
 
 
 def test_defaults_seed_only_known_sections() -> None:
-    assert set(config_mod._DEFAULTS) <= KNOWN_CONFIG_SECTIONS
+    assert set(config_core._DEFAULTS) <= KNOWN_CONFIG_SECTIONS
 
 
 def test_default_config_file_sections_are_known(tmp_path: Path) -> None:

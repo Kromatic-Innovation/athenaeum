@@ -139,7 +139,7 @@ derivation :func:`athenaeum.witness_anchor` uses to pick a mirror
 partition). No second derivation is invented here.
 
 Layering: L3 service. Imports :mod:`athenaeum.transcript_receipts` (L2),
-:mod:`athenaeum.witness_attestation` (L2), :mod:`athenaeum.config` (L2) and
+:mod:`athenaeum.witness_attestation` (L2), :mod:`athenaeum.config_core` (L2) and
 :mod:`athenaeum_witness` (its public API only, issue athenaeum#3307: ``open_ledger``
 and the ``PROMPT_KINDS`` table; imported lazily, so the module
 loads and the readout reports "not installed" without them — issue
@@ -160,7 +160,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import transcript_receipts, witness_attestation
 from athenaeum.clock import parse_ts_utc
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -702,7 +702,7 @@ def build_readout(
             :func:`athenaeum.witness_attestation.resolve_default_witness_dir`.
         cache_dir: the athenaeum cache dir holding
             ``witness_hook_errors.jsonl``; defaults to
-            :func:`athenaeum.config.resolve_cache_dir` — the same resolution
+            :func:`athenaeum.config_core.resolve_cache_dir` — the same resolution
             ``claude_code_adapter`` uses when it WRITES that file.
         since: ``YYYY-MM``; records in earlier months are excluded.
 

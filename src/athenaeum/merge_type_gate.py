@@ -41,7 +41,7 @@ merge may reach a write path without first calling
 merge decision would silently reintroduce the pre-athenaeum#433 gap.
 
 Layering: L0/L1-boundary primitive. Imports only the
-:mod:`athenaeum.config` leaf (for the ``librarian.*`` merge-guardrail knobs read
+:mod:`athenaeum.merge_settings` leaf (for the ``librarian.*`` merge-guardrail knobs read
 by :func:`_merge_proposal_suppression_reason`) plus stdlib — no LLM client, no
 merge-engine imports. Factoring rule: this module owns ONLY merge GATING —
 classification (same-class? cross-class?), cite-vs-merge routing, and the athenaeum#421
@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import (
+from athenaeum.merge_settings import (
     resolve_max_merge_sources,
     resolve_min_merge_confidence,
 )

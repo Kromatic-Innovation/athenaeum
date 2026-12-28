@@ -78,19 +78,14 @@ from typing import Any, NamedTuple, TypedDict
 
 from athenaeum import storage
 from athenaeum.clock import now_iso, parse_ts_utc
-from athenaeum.config import (
-    resolve_cache_dir,
-    resolve_drop_log,
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_size_threshold_chars,
-    resolve_unmarked_sentence_max_ratio,
-)
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.footnote_markers import unmarked_sentence_ratio
 from athenaeum.hook_status import (
     read_latest_degradation,
     unresolved_vector_failures,
 )
 from athenaeum.intake import discover_raw_files
+from athenaeum.intake_settings import resolve_drop_log
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile import (
     BlockedPage,
@@ -98,6 +93,11 @@ from athenaeum.page_recompile import (
     RecompileCandidate,
     classify_page_text,
     sort_candidates,
+)
+from athenaeum.page_settings import (
+    resolve_oversize_hard_ceiling_chars,
+    resolve_page_size_threshold_chars,
+    resolve_unmarked_sentence_max_ratio,
 )
 from athenaeum.request_context import current_caller
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
@@ -313,7 +313,7 @@ class StatusInfo(TypedDict):
     page_recompile: dict[str, object]
     # Issue athenaeum#2609: whether drop-ledger logging was on for the most
     # recently CONFIGURED state (read live via
-    # :func:`athenaeum.config.resolve_drop_log`, not from a past run — the
+    # :func:`athenaeum.intake_settings.resolve_drop_log`, not from a past run — the
     # off switch can change between runs and the live value is what a
     # reader deciding "do I need to check `athenaeum drops list`" cares
     # about).
@@ -918,12 +918,12 @@ def _record_section_names() -> list[str]:
 
 def _spend_limit_lines(config: dict[str, Any]) -> list[str]:
     """Display lines for the API dollar limits in force (issue athenaeum#3372)."""
-    from athenaeum.config import (
+    from athenaeum.provider import global_provider_is_metered
+    from athenaeum.spend_settings import (
         format_spend_limit,
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
-    from athenaeum.provider import global_provider_is_metered
 
     metered = global_provider_is_metered(config)
     return [
@@ -934,7 +934,7 @@ def _spend_limit_lines(config: dict[str, Any]) -> list[str]:
 
 def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Structured API dollar limits for ``status --json`` (issue athenaeum#3407)."""
-    from athenaeum.config import (
+    from athenaeum.spend_settings import (
         spend_limit_fields,
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
@@ -1118,8 +1118,8 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     drain_advisory: str | None = None
     try:
         from athenaeum import spend as _spend
-        from athenaeum.config import resolve_drain_warn_days
         from athenaeum.drain_advisor import build_advisory
+        from athenaeum.run_settings import resolve_drain_warn_days
 
         advisory = build_advisory(
             backlog=raw_pending,
@@ -1274,7 +1274,8 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     # discipline as the repair-debt/cluster-snapshot sections above.
     decision_budget: dict[str, object] | None = None
     try:
-        from athenaeum.config import (
+        from athenaeum.decision_budget import budget_report
+        from athenaeum.decision_settings import (
             resolve_decisions_budget_decision_minutes_p50_max,
             resolve_decisions_budget_decision_minutes_p95_max,
             resolve_decisions_budget_item_age_p95_days_max,
@@ -1283,7 +1284,6 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
             resolve_decisions_max_item_context_tokens,
             resolve_decisions_max_sources_per_merge,
         )
-        from athenaeum.decision_budget import budget_report
         from athenaeum.decisions import list_pending_decisions
 
         pending_items = list_pending_decisions(
@@ -1398,7 +1398,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: writer notices skipped (%s): %s", type(exc).__name__, exc)
 
-    from athenaeum.config import resolve_lock_warn_stale_after
+    from athenaeum.run_settings import resolve_lock_warn_stale_after
     from athenaeum.storage import stale_holder
 
     stuck_lock = stale_holder(knowledge_dir, resolve_lock_warn_stale_after(config))

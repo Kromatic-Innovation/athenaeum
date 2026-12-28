@@ -10,7 +10,7 @@ Covers:
   ``models.resolve`` in the athenaeum#232 follow-up (issue athenaeum#513); the pre-athenaeum#232
   ``resolve.model`` key was honored as a lower-precedence fallback until
   athenaeum#2463 removed it outright.
-- Regression guard: none of the new keys are seeded into ``config._DEFAULTS``
+- Regression guard: none of the new keys are seeded into ``config_core._DEFAULTS``
   (the athenaeum#231 shadowing bug) — yaml is read only when the operator set it.
 
 No live API calls; every client is a fake.
@@ -33,10 +33,11 @@ import athenaeum.reasoning_tiers as reasoning_tiers_mod
 import athenaeum.resolutions as resolutions_mod
 import athenaeum.tiers as tiers_mod
 from athenaeum.cli import main
-from athenaeum.config import _DEFAULTS, DEFAULT_CLASSIFY_MODEL
+from athenaeum.config_core import _DEFAULTS
 from athenaeum.librarian import run
 from athenaeum.models import AutoMemoryFile, RawFile
 from athenaeum.run_settings import DEFAULT_MAX_FILES, librarian_max_files
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import facade_for, load_config
 
 # ---------------------------------------------------------------------------
@@ -251,7 +252,7 @@ class TestMaxFilesCLI:
 class TestModelDefaultConsolidation:
     """Issue athenaeum#571 (M19): the four haiku-class stage defaults are single-sourced.
 
-    ``config.DEFAULT_CLASSIFY_MODEL`` is the one literal; the classifier, the
+    ``spend_settings.DEFAULT_CLASSIFY_MODEL`` is the one literal; the classifier, the
     contradiction detector (which shares the ``classify`` knob), the recall
     topic extractor, and the reasoning-T1 tier all take their DEFAULT from it.
     Asserting they AGREE means a future model bump that re-hardcodes one file to

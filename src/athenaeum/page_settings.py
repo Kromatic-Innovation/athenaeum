@@ -10,8 +10,7 @@ The resolvers for the page-size and oversize limits
 (``librarian.field_groups``) and the shared-content page type
 (``librarian.shared_content_page_type``), moved out of :mod:`athenaeum.config`
 (athenaeum#3339). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
-``from athenaeum.config import resolve_page_recompile_mode`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.

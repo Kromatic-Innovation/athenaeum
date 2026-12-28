@@ -69,7 +69,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import content_reader_for, dir_view, facade_for
 from athenaeum.storage import local as _local_storage
 

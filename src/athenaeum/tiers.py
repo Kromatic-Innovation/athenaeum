@@ -36,7 +36,7 @@ named scope): ``{tiers, contradictions, resolutions, answers}`` —
 ``contradictions`` imported ``tiers.DEFAULT_CLASSIFY_MODEL`` at top level while
 ``reresolve_open_questions`` function-locally imports ``contradictions`` /
 ``resolutions`` / ``answers`` back. Issue athenaeum#640 dissolved that cycle by hoisting
-``DEFAULT_CLASSIFY_MODEL`` DOWN to the :mod:`athenaeum.config` leaf, so
+``DEFAULT_CLASSIFY_MODEL`` DOWN to the :mod:`athenaeum.spend_settings` leaf, so
 ``contradictions`` no longer reaches up into this hub; the deferred
 ``tiers`` -> ``resolutions``/``answers``/``contradictions`` edges remain as a
 one-directional (acyclic) top layer.
@@ -101,15 +101,8 @@ from athenaeum.config import (  # noqa: F401  (re-exported: existing import path
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     resolve_classify_note_chars,
     resolve_create_name_escalate_max_chars,
-    resolve_heartbeat_interval,
-    resolve_model,
-    resolve_page_size_threshold_chars,
-    resolve_preserved_log_dir,
     resolve_type_gate_allowed_types,
     resolve_type_gate_excluded_keys,
-)
-from athenaeum.config import (
-    get_classify_model as _get_classify_model,
 )
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
@@ -146,6 +139,7 @@ from athenaeum.generic_headings import (
     resolve_generic_headings,
 )
 from athenaeum.intake import discover_auto_memory_files
+from athenaeum.intake_settings import resolve_preserved_log_dir
 from athenaeum.json_utils import (
     extract_json_object,
     loads_lenient,
@@ -179,6 +173,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
 from athenaeum.progress import PhaseHeartbeat
@@ -208,12 +203,15 @@ from athenaeum.relevance_policy import (
     policy_categories,
     policy_category_descriptions,
 )
+from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.schema_text import (  # noqa: F401
     _MISSING,
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
 )
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
+from athenaeum.spend_settings import get_classify_model as _get_classify_model
+from athenaeum.spend_settings import resolve_model
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -321,7 +319,7 @@ def _read_page_text(path: Path) -> str | None:
 
 # Model defaults — override via env var or the yaml `models:` section
 # (env > yaml > default; issue athenaeum#232). ``DEFAULT_CLASSIFY_MODEL`` moved DOWN to
-# :mod:`athenaeum.config` (issue athenaeum#640) to break the ``contradictions`` -> ``tiers``
+# :mod:`athenaeum.spend_settings` (issue athenaeum#640) to break the ``contradictions`` -> ``tiers``
 # top-level back-edge; import it from there.
 DEFAULT_WRITE_MODEL = "claude-sonnet-5"
 
@@ -3164,7 +3162,7 @@ def tier2_classify(
     )
     _record_usage(response, usage, model=params["model"], knob="classify")
 
-    from athenaeum.config import resolve_owner
+    from athenaeum.owner_settings import resolve_owner
 
     owner = resolve_owner(config)
     # athenaeum#574: a backend that cannot reliably report stop_reason (claude-cli)
@@ -8326,7 +8324,7 @@ def stamp_merge_provenance(
 # ---------------------------------------------------------------------------
 #
 # DEFAULT_PAGE_SIZE_THRESHOLD_CHARS / resolve_page_size_threshold_chars moved
-# DOWN to :mod:`athenaeum.config` (issue athenaeum#1657) to break a
+# DOWN to :mod:`athenaeum.page_settings` (issue athenaeum#1657) to break a
 # tiers<->name_structure import cycle: name_structure.merged_body_within_
 # page_size_threshold_chars (issue athenaeum#1657's own new production
 # caller) needs this resolver, and name_structure already has its own
@@ -8335,12 +8333,12 @@ def stamp_merge_provenance(
 # the other, mirroring the exact DEFAULT_CLASSIFY_MODEL precedent this
 # module's own docstring records for issue athenaeum#640.
 # ``resolve_page_size_threshold_chars`` is imported from there above (see
-# the ``athenaeum.config`` import block) and used directly by this module's
+# the ``athenaeum.page_settings`` import block) and used directly by this module's
 # own call sites below, so it stays reachable as
 # ``athenaeum.tiers.resolve_page_size_threshold_chars`` as a normal
 # consequence of that use. ``DEFAULT_PAGE_SIZE_THRESHOLD_CHARS`` had no such
 # use here -- it was a pure back-compat re-export (issue athenaeum#2436
-# removed it); import it from :mod:`athenaeum.config` directly.
+# removed it); import it from :mod:`athenaeum.page_settings` directly.
 
 # Issue athenaeum#1430: the three EscalationItem.conflict_type values
 # check_page_size_gate can produce (below), treated as one dedup FAMILY by
@@ -8375,7 +8373,7 @@ def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
 
     One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`. Any other value (unknown
     string, wrong type, missing key/section -- including the retired
-    ``"split"`` value, which :func:`athenaeum.config.parse_config` reports
+    ``"split"`` value, which :func:`athenaeum.config_core.parse_config` reports
     with a notice at load) falls back to
     :data:`DEFAULT_OVERSIZE_PAGE_ACTION` (``"review"``) -- the only action
     that is safe to run unattended; see :func:`check_page_size_gate`.
@@ -9231,7 +9229,7 @@ def _correct_gate_wiki(
     on, so only then is the wiki behind *pending_path* resolved (athenaeum#3919): with the
     flag off no store is needed, and a folder the resolver would refuse must not raise.
     """
-    from athenaeum.config import resolve_transcript_receipts_enabled
+    from athenaeum.receipt_settings import resolve_transcript_receipts_enabled
 
     if not resolve_transcript_receipts_enabled(config):
         return None, None

@@ -23,12 +23,10 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import (
-    _DEFAULTS,
-    resolve_decisions_max_sources_per_merge,
-    resolve_merge_body_preview_chars,
-)
+from athenaeum.config_core import _DEFAULTS
+from athenaeum.decision_settings import resolve_decisions_max_sources_per_merge
 from athenaeum.decisions import merge_to_decision
+from athenaeum.merge_settings import resolve_merge_body_preview_chars
 from athenaeum.pending_merges import (
     PendingMerge,
     list_pending_merges,

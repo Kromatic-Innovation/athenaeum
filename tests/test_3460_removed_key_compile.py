@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.cli import main as cli_main
-from athenaeum.config import parse_config
+from athenaeum.config_core import parse_config
 from athenaeum.librarian import run
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index
