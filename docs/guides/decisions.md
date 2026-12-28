@@ -539,8 +539,8 @@ of it:
 
 - the page loses `superseded_by`, `superseded_claim` and `superseded_at`. If this
   supersession had replaced an earlier one that still stands, the page gets that one back;
-- the question is open again. The answers given before are not applied to it, so
-  answer it anew;
+- the pair is asked about again, in a new question made from the pages as they are now. It
+  names the old one and has an id of its own, so no answer given before is applied to it;
 - the contested flag (`status: contradiction-flagged` and `contradictions_detected`)
   goes back on the pages the answer lifted it from;
 - the ruling no longer stands, so the next run compares the pair again. Athenaeum does
@@ -548,17 +548,21 @@ of it:
   `librarian.auto_supersession_enabled` on: it asks.
 
 A later change stays. If somebody has set `status` since, or a later ruling
-decided the pair, that part is left alone and named. A question whose passages or titles
-the pages do not hold any more, or that is about a page marked private since, is not opened
-again: a passage that is gone may have been redacted. The flag then stays off, because only
-an answer lifts it, and the next comparison decides.
+decided the pair, that part is left alone and named. If the pages do not hold the
+passages any more, or one is marked `pii` since, the pair is not asked about: a passage that
+is gone may have been redacted. The flag then stays off, because only an answer lifts it, and
+the next comparison decides. Nothing is taken over from the archived question or its answers.
+
+If a page has an `audience`, `embedded: false` or an `access` other than `open`, the new
+question holds the ids of the two pages and nothing that is on them, and the command names
+the page. Look at the pages themselves to answer it.
 
 When something is left that can still be undone, the command says `partial`, names it with
 the reason and exits with 1; run it again when that is settled. This is so when a page of the
-pair is folded or not found, when the question is not in
-`wiki/_pending_questions_archive.md`, and for an answer applied by a version that did not
-yet record which flags it lifted: set those by hand. If the question has an answer that is
-not applied yet, nothing is changed. The command takes the run lock, and exits with 75 while
+pair is folded or not found, and for an answer applied by a version that did not
+yet record which flags it lifted: set those by hand. If an answer that would retire the page
+is still in the queue, as when `ingest-answers` was stopped, nothing is changed: let
+`ingest-answers` finish first. The command takes the run lock, and exits with 75 while
 another run holds it.
 
 Undoing a fold restores the pages and the links, but not what was decided: the pair is not
