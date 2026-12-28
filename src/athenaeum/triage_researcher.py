@@ -30,7 +30,7 @@ from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
-from athenaeum.config import (
+from athenaeum.decision_settings import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )

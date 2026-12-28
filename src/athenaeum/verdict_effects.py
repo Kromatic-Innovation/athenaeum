@@ -168,16 +168,16 @@ from athenaeum.comparator import (
     asked_fingerprint,
     passages_located,
 )
-from athenaeum.config import (
-    resolve_auto_supersession_enabled,
-    resolve_reversible_verdict_auto_apply_enabled,
-)
 from athenaeum.coordinate_record import (
     challenged_pairs,
     pairs_to_ask_again,
     record_derived_relation,
 )
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
+from athenaeum.merge_settings import (
+    resolve_auto_supersession_enabled,
+    resolve_reversible_verdict_auto_apply_enabled,
+)
 from athenaeum.models import (
     TOMBSTONE_STATUS,
     EscalationItem,
@@ -216,7 +216,7 @@ _MEMBERS_MARKER = "athenaeum:coordinate-batch-members"
 #: loop) rather than queue for one. Every member is REQUIRED to be
 #: REVERSIBLE and gated on a FRESH verdict basis
 #: (:func:`athenaeum.verdicts.can_authorize_auto_operation`) — see
-#: :func:`athenaeum.config.resolve_reversible_verdict_auto_apply_enabled`'s
+#: :func:`athenaeum.merge_settings.resolve_reversible_verdict_auto_apply_enabled`'s
 #: docstring for the full product rule this encodes, and
 #: ``tests/test_verdict_effects_auto_apply.py`` for the test asserting the
 #: dispatch path refuses anything outside this set.
@@ -281,7 +281,7 @@ def _duplicate_auto_apply_authorization(
 
     Three gates, all required (issues athenaeum#716 and athenaeum#1996): the
     operator opt-in
-    (:func:`athenaeum.config.resolve_reversible_verdict_auto_apply_enabled`,
+    (:func:`athenaeum.merge_settings.resolve_reversible_verdict_auto_apply_enabled`,
     default off), a FRESH verdict basis in the issue athenaeum#712 ledger
     (:func:`athenaeum.verdicts.can_authorize_auto_operation` — "a stale
     verdict cannot authorize a new automatic operation"; this function reuses

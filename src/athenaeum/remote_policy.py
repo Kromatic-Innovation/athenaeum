@@ -208,7 +208,7 @@ def build_remote_policy(
     serves the same ``tools/list`` and the same tool output as before.
 
     Precedence is resolved BEFORE this function, per pin, by
-    ``athenaeum.config.resolve_serve_profile`` / ``resolve_serve_tools`` /
+    ``athenaeum.serve_settings.resolve_serve_profile`` / ``resolve_serve_tools`` /
     ``resolve_serve_sensitive_reads`` (CLI > env > yaml each). What is left
     here is how a PROFILE layers with the individual pins: the profile
     supplies defaults, and an explicitly-set individual pin overrides it.

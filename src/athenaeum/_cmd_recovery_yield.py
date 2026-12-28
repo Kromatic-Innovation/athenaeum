@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.recovery_yield import evaluate, load_state, resolve_threshold
 from athenaeum.storage import dir_view, load_config, local

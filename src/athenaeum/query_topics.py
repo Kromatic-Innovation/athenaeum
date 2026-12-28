@@ -46,14 +46,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
-# Single-sourced from ``config.DEFAULT_CLASSIFY_MODEL`` (issue athenaeum#571, M19;
+# Single-sourced from ``spend_settings.DEFAULT_CLASSIFY_MODEL`` (issue athenaeum#571, M19;
 # relocated from ``tiers`` to the ``config`` leaf in athenaeum#640) rather than a fourth
 # copy of the literal — a haiku-class bump now touches one file. The topic env
 # knob (``ATHENAEUM_TOPIC_MODEL``, in ``_get_topic_model``) is unchanged; only

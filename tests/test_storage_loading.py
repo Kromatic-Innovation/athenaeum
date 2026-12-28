@@ -3,7 +3,7 @@
 
 ``config`` and ``models`` stay pure: they read nothing for these entry points and
 import nothing from ``athenaeum.storage``. ``storage.load_config`` reads the file
-and calls the pure ``config.parse_config``; ``storage.load_entity_index`` walks
+and calls the pure ``config_core.parse_config``; ``storage.load_entity_index`` walks
 the pages and ends in ``EntityIndex.from_page_records``.
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import config as config_module
-from athenaeum import storage
+from athenaeum import config_core, storage
 from athenaeum.models import EntityIndex, PageIndexRecord, parse_frontmatter, resolve_page_type
 from tests.store_support import wiki_index
 
@@ -148,17 +148,17 @@ class TestLoadConfig:
         loaded = storage.load_config(tmp_path)
         assert loaded["extra"] == 1
         assert loaded["librarian"]["oversize_page_action"] == "review"
-        assert loaded == config_module.parse_config(
+        assert loaded == config_core.parse_config(
             (tmp_path / "athenaeum.yaml").read_text(encoding="utf-8"), tmp_path
         )
 
     def test_missing_file_is_the_defaults(self, tmp_path: Path) -> None:
-        assert storage.load_config(tmp_path) == config_module.parse_config(None, tmp_path)
+        assert storage.load_config(tmp_path) == config_core.parse_config(None, tmp_path)
 
     def test_invalid_yaml_and_non_mapping_are_the_defaults(self, tmp_path: Path) -> None:
-        defaults = config_module.parse_config(None, tmp_path)
-        assert config_module.parse_config("a: [unclosed", tmp_path) == defaults
-        assert config_module.parse_config("- just\n- a list\n", tmp_path) == defaults
+        defaults = config_core.parse_config(None, tmp_path)
+        assert config_core.parse_config("a: [unclosed", tmp_path) == defaults
+        assert config_core.parse_config("- just\n- a list\n", tmp_path) == defaults
 
     def test_non_utf8_file_still_raises(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_bytes(b"\xff\xfe\x00bad")
@@ -168,15 +168,15 @@ class TestLoadConfig:
             storage.load_config(tmp_path)
 
     def test_parse_config_does_not_mutate_defaults(self, tmp_path: Path) -> None:
-        before = copy.deepcopy(config_module._DEFAULTS)
-        parsed = config_module.parse_config("recall:\n  extra_intake_roots: [a]\n", tmp_path)
+        before = copy.deepcopy(config_core._DEFAULTS)
+        parsed = config_core.parse_config("recall:\n  extra_intake_roots: [a]\n", tmp_path)
         parsed["recall"]["extra_intake_roots"].append("b")
-        assert config_module._DEFAULTS == before
+        assert config_core._DEFAULTS == before
 
     def test_parse_config_warns_on_a_removed_key(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        removed = next(iter(config_module._REMOVED_CONFIG_KEYS))
+        removed = next(iter(config_core._REMOVED_CONFIG_KEYS))
         section, _, rest = removed.partition(".")
         if "." in rest:
             sub, _, key = rest.partition(".")
@@ -184,7 +184,7 @@ class TestLoadConfig:
         else:
             text = f"{section}:\n  {rest}: true\n"
         with caplog.at_level("WARNING", logger=config_module.logger.name):
-            config_module.parse_config(text, tmp_path)
+            config_core.parse_config(text, tmp_path)
         assert removed in caplog.text
         assert str(tmp_path / "athenaeum.yaml") in caplog.text
 
@@ -290,23 +290,23 @@ class TestConfigAndModelsStayPure:
 
 
 class TestLoadConfigParity:
-    """``config._load_config_from_disk`` is the in-module copy of ``storage.load_config``."""
+    """``config_core._load_config_from_disk`` is the in-module copy of ``storage.load_config``."""
 
     def test_fixture_yaml(self, tmp_path: Path) -> None:
         _write(
             tmp_path / "athenaeum.yaml", "recall:\n  extra_intake_roots: [x]\nauto_recall: false\n"
         )
-        assert config_module._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
+        assert config_core._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
 
     def test_missing_file(self, tmp_path: Path) -> None:
-        assert config_module._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
+        assert config_core._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
 
     def test_no_root_falls_back_to_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _write(tmp_path / "knowledge" / "athenaeum.yaml", "auto_recall: false\n")
         monkeypatch.setenv("HOME", str(tmp_path))
-        from_disk = config_module._load_config_from_disk(None)
+        from_disk = config_core._load_config_from_disk(None)
         assert from_disk == storage.load_config(None)
         assert from_disk["auto_recall"] is False
 

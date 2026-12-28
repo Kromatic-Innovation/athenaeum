@@ -59,7 +59,7 @@ and what answering it costs. Each framed item carries:
     escalations, or a shrinking competence rate can be faked by relabelling.
 
 **2. The per-item context cap, enforced in code.** An item whose context
-bundle exceeds :func:`athenaeum.config.resolve_decisions_max_item_context_tokens`
+bundle exceeds :func:`athenaeum.decision_settings.resolve_decisions_max_item_context_tokens`
 may not enter the queue as an oversized item. :func:`frame_decision` applies
 a two-step remedy, in this order:
 

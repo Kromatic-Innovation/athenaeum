@@ -11,7 +11,7 @@ Three modes on ONE subcommand, mutually exclusive:
   ``2`` (hours). Rejected with a plain stderr error (exit 1) when the
   duration is non-positive, exceeds the configured maximum
   (``librarian.quiesce.max_hours``, default 6h — see
-  :func:`athenaeum.config.resolve_quiesce_max_hours`), or (issue
+  :func:`athenaeum.run_settings.resolve_quiesce_max_hours`), or (issue
   athenaeum#1965) names a holder different from an ACTIVE sentinel already
   on disk, unless ``--force`` is given — a holder may always extend its OWN
   quiesce.
@@ -61,7 +61,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from athenaeum.clock import now_iso
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.quiesce import (
     QuiesceDurationExceeded,
     QuiesceHeldByAnother,

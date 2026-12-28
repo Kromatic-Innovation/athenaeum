@@ -1410,7 +1410,7 @@ class TestFoldRecoverability:
         # athenaeum#3619: the tree keeps only the redirect stub; the original
         # content is in the shared undo area, under the id the stub records.
         assert src_body == ""
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
 
         entry = resolve_cache_dir(None) / "undo" / f"{src_meta['fold_body_undo']}.undo"
         assert b"THE ORIGINAL SOURCE CONTENT" in entry.read_bytes()

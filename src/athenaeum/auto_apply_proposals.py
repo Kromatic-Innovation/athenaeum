@@ -27,7 +27,7 @@ pending and cannot be approved or rejected.
 
 **Fully deterministic — no LLM, no client, no prompt.** Every field is
 derived mechanically from the calibration ledger's rows and the configured step
-size (:func:`athenaeum.config.resolve_auto_apply_proposals_widen_step`); this
+size (:func:`athenaeum.corrections_settings.resolve_auto_apply_proposals_widen_step`); this
 module never asks a model anything.
 
 **Never narrows.** A draft is only emitted when the proposed threshold is
@@ -115,6 +115,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.attribution_settings import (
+    resolve_attribution_accuracy_floor,
+    resolve_attribution_thresholds,
+)
 from athenaeum.calibration import (
     ATTRIBUTION_THRESHOLD_ACTION_PREFIX,
     ATTRIBUTION_TIER_NAME,
@@ -125,9 +129,7 @@ from athenaeum.calibration import (
     read_calibration_ledger,
 )
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_attribution_accuracy_floor,
-    resolve_attribution_thresholds,
+from athenaeum.corrections_settings import (
     resolve_auto_apply_proposals_evidence_days,
     resolve_auto_apply_proposals_max_overturn_rate,
     resolve_auto_apply_proposals_min_reviewed,
@@ -402,10 +404,10 @@ def draft_auto_apply_threshold_proposal(
     """Draft one widen proposal for *action*, or ``None`` if not warranted.
 
     ``None`` when: fewer than
-    :func:`athenaeum.config.resolve_auto_apply_proposals_min_reviewed` verdicts
+    :func:`athenaeum.corrections_settings.resolve_auto_apply_proposals_min_reviewed` verdicts
     of *action* from the evidence period are reviewed; the overturned share of
     them is above
-    :func:`athenaeum.config.resolve_auto_apply_proposals_max_overturn_rate`;
+    :func:`athenaeum.corrections_settings.resolve_auto_apply_proposals_max_overturn_rate`;
     *action* never auto-applies (:func:`athenaeum.resolutions.
     resolve_auto_apply_threshold_for` returns ``None``); or the computed
     step would not actually widen the floor (clamped to ``0.0`` and
@@ -682,9 +684,9 @@ def draft_attribution_threshold_proposal(
 
     Direction (design §8.3): WIDEN (lower the bar, ``current - step``) when
     the overturn rate stays BELOW the class's target error rate (``1 -``
-    :func:`athenaeum.config.resolve_attribution_accuracy_floor`\\ ``(config)``);
+    :func:`athenaeum.attribution_settings.resolve_attribution_accuracy_floor`\\ ``(config)``);
     NARROW (raise the bar, ``current + step``) when it EXCEEDS that rate.
-    Reuses :func:`athenaeum.config.resolve_auto_apply_proposals_widen_step`
+    Reuses :func:`athenaeum.corrections_settings.resolve_auto_apply_proposals_widen_step`
     for the step size in both directions — issue athenaeum#2219 adds no
     second step knob; design §8.3 names only the rate/direction logic, not
     a distinct magnitude.

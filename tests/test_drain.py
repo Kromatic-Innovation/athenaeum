@@ -21,8 +21,8 @@ import pytest
 
 from athenaeum import drain, drain_advisor, spend
 from athenaeum.cli import main
-from athenaeum.config import resolve_drain_warn_days
 from athenaeum.models import TokenUsage
+from athenaeum.run_settings import resolve_drain_warn_days
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers

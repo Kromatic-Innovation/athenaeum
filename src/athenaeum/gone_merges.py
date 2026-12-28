@@ -24,7 +24,7 @@ from athenaeum import storage
 from athenaeum.answer_targets import Places
 from athenaeum.answers import held_reason, parse_pending_questions
 from athenaeum.clock import now_iso
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE
 from athenaeum.pending_merges import PendingMerge, revalidate_pending_merges
 from athenaeum.storage import local

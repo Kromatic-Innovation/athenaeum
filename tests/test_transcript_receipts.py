@@ -6,7 +6,7 @@ Covers:
 * :mod:`athenaeum.transcript_receipts` — schema, no-plaintext, single-appender
   (``RunLock``), idempotent append, lookup by ``(origin_scope, memory_digest)``,
   the prefix-digest tamper/resume signal, and the sealer seam (noop + fake).
-* ``athenaeum.config.resolve_transcript_receipts_enabled`` — default off,
+* ``athenaeum.receipt_settings.resolve_transcript_receipts_enabled`` — default off,
   yaml, env precedence.
 * ``resolutions._transcript_authorizes_correct`` — the receipt-aware gate,
   including the flag-off byte-identical pin and the athenaeum#752
@@ -26,8 +26,8 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import resolve_transcript_receipts_enabled
 from athenaeum.models import AutoMemoryFile
+from athenaeum.receipt_settings import resolve_transcript_receipts_enabled
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (

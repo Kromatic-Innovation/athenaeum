@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Issue athenaeum#2333 (TG5): ``athenaeum.config.resolve_witness_keys``.
+"""Issue athenaeum#2333 (TG5): ``athenaeum.receipt_settings.resolve_witness_keys``.
 
 Excluded from ``tests/test_config_resolver_parity_generic.py``'s generic
 probe (``_STRUCTURED_CONTAINER_VALUE`` -- see that file's comment) because
@@ -28,7 +28,7 @@ from athenaeum_witness.signing import TIERS as ATHENAEUM_WITNESS_TIERS
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from athenaeum.config import WITNESS_KEY_STRENGTHS, resolve_witness_keys
+from athenaeum.receipt_settings import WITNESS_KEY_STRENGTHS, resolve_witness_keys
 
 
 def _raw_public_key_b64() -> str:

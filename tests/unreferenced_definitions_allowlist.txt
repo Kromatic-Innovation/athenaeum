@@ -37,6 +37,8 @@ READER_CONTRACT_FIELDS, drift guard (spend reader contract in docs/reference/dat
 SCHEMA_HISTORY, drift guard (sidecar envelope version snapshots)
 DIAGNOSTIC_FIELDS, drift guard (sidecar envelope contract)
 REMOTE_PROFILE_ENABLED_MUTATORS, drift guard (the remote profile's queue-adding tools, asserted against the served set)
+_REMOVED_CONFIG_KEY_RELEASES, drift guard (when each removed-key notice expires, tests/test_config_unknown_keys.py)
+_NEVER_EXPIRING_REMOVED_CONFIG_KEYS, drift guard (the notices that rule leaves out)
 _LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS, drift guard (every prompt knob has an explicit routing decision)
 
 # --- dead code whose tests need rewriting; removal queued past the 800-line cap ---

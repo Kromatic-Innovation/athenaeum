@@ -46,7 +46,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import probe
 from athenaeum.storage.routing import (

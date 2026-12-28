@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.raise_provenance import scan_raised_from
 
 EXIT_FINDINGS = 2

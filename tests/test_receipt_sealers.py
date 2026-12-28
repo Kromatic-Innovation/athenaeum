@@ -52,7 +52,6 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from athenaeum import memory_passes
-from athenaeum.config import ReceiptSealerConfigError
 from athenaeum.models import AutoMemoryFile
 from athenaeum.receipt_sealers import (
     OP_NON_INTERACTIVE_ENV,
@@ -68,6 +67,7 @@ from athenaeum.receipt_sealers import (
     unsealed_ranges,
     verify_all,
 )
+from athenaeum.receipt_settings import ReceiptSealerConfigError
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     NoopSealer,
@@ -1177,7 +1177,7 @@ class TestSeerReviewFindings:
         another — every seal failing for a reason the output could not
         explain.
         """
-        from athenaeum.config import resolve_receipt_signing_public_key_ref
+        from athenaeum.receipt_settings import resolve_receipt_signing_public_key_ref
 
         derived = resolve_receipt_signing_public_key_ref(
             {"librarian": {"receipt_signing": {"op_reference": "op://V2/Item2/private key"}}}
@@ -1285,7 +1285,7 @@ class TestNoBakedInVaultReference2205:
     """
 
     def test_no_default_private_or_public_reference(self) -> None:
-        from athenaeum.config import (
+        from athenaeum.receipt_settings import (
             resolve_receipt_signing_op_reference,
             resolve_receipt_signing_public_key_ref,
         )
@@ -1302,13 +1302,13 @@ class TestNoBakedInVaultReference2205:
         carries the vault name in a published artifact, which is the thing
         the ruling is actually about.
         """
-        from athenaeum import config
+        from athenaeum import receipt_settings
 
-        assert config.DEFAULT_RECEIPT_SIGNING_OP_REFERENCE == ""
-        assert config.DEFAULT_RECEIPT_SIGNING_PUBLIC_KEY_REF == ""
+        assert receipt_settings.DEFAULT_RECEIPT_SIGNING_OP_REFERENCE == ""
+        assert receipt_settings.DEFAULT_RECEIPT_SIGNING_PUBLIC_KEY_REF == ""
 
     def test_an_explicit_reference_is_still_honoured(self) -> None:
-        from athenaeum.config import resolve_receipt_signing_op_reference
+        from athenaeum.receipt_settings import resolve_receipt_signing_op_reference
 
         assert (
             resolve_receipt_signing_op_reference(

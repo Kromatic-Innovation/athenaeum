@@ -52,13 +52,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.config import (
-    StorageConfigError,
-    resolve_hold_unscreened_raw,
+from athenaeum.config_core import StorageConfigError
+from athenaeum.intake_settings import (
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
-    resolve_sensitivity_routing,
-    resolve_storage_mapping,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import ledger_text, local
@@ -99,6 +96,11 @@ from athenaeum.storage.vault_records import (
 )
 from athenaeum.storage.vault_records import (  # re-exported: facade reads it from here
     value_from_vault_body as value_from_vault_body,
+)
+from athenaeum.storage_settings import (
+    resolve_hold_unscreened_raw,
+    resolve_sensitivity_routing,
+    resolve_storage_mapping,
 )
 
 __all__ = [

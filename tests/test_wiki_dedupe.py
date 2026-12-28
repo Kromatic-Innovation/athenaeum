@@ -1044,7 +1044,7 @@ class TestWikiDedupeMinBodyCharsKnob:
     ) -> None:
         """Mirrors ``resolve_min_cluster_cohesion``'s shape: no env var —
         this is a corpus-tuning knob, not an ops-emergency dial."""
-        from athenaeum.config import resolve_wiki_dedupe_min_body_chars
+        from athenaeum.merge_settings import resolve_wiki_dedupe_min_body_chars
 
         monkeypatch.setenv("ATHENAEUM_WIKI_DEDUPE_MIN_BODY_CHARS", "500")
         assert resolve_wiki_dedupe_min_body_chars({"librarian": {}}) == 0
@@ -1629,7 +1629,9 @@ class TestAthenaeum2080ConfidenceFloor:
             assert r["confidence"] is not None
 
     def test_resolver_default_env_and_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_wiki_dedupe_min_confidence as resolve
+        from athenaeum.merge_settings import (
+            resolve_wiki_dedupe_min_confidence as resolve,
+        )
 
         monkeypatch.delenv("ATHENAEUM_WIKI_DEDUPE_MIN_CONFIDENCE", raising=False)
         assert resolve(None) == 0.75

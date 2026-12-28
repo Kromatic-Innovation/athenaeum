@@ -140,7 +140,7 @@ _MAX_KEYS_DATE = {"last_touch", "updated", "apollo_enriched_on"}
 # athenaeum#2472). Which enrichment vendor a deployment uses is deployment
 # policy, not engine behaviour -- these are supplied via config
 # (``dedupe.strong_identifier_keys``, see
-# :func:`athenaeum.config.resolve_strong_identifier_keys`), with the current
+# :func:`athenaeum.merge_settings.resolve_strong_identifier_keys`), with the current
 # Apollo fields shipped as the DEFAULT so an unconfigured install reproduces
 # today's behaviour exactly. This tuple is the ONLY place a vendor-specific
 # frontmatter field name may appear in this module.
@@ -170,7 +170,7 @@ _LINKEDIN_KEYS = {
 # Operator-specific namespace VARIANTS (extra field names that also carry a
 # Google contact id) are NOT hardcoded here -- they are supplied via config
 # (``dedupe.google_contact_keys``, see
-# :func:`athenaeum.config.resolve_google_contact_keys`) and threaded into the
+# :func:`athenaeum.merge_settings.resolve_google_contact_keys`) and threaded into the
 # merge, so no personal contact-namespace literal ships in the wheel
 # (issue athenaeum#269). Default (no config) = base key only.
 _GOOGLE_CONTACT_KEY = "google_contact"
@@ -605,7 +605,7 @@ def _owner_alias_sets(owner: dict[str, Any]) -> tuple[set[str], set[str]]:
 
 # The owner-mailbox-address helper used to live here, re-scanning
 # ``owner["emails"]`` plus any ``@``-bearing alias. Issue athenaeum#2210 lifted
-# it to :func:`athenaeum.config.owner_addresses` so the L3 attribution seam
+# it to :func:`athenaeum.owner_settings.owner_addresses` so the L3 attribution seam
 # (:mod:`athenaeum.pii_attribution`) can share the SAME definition without
 # this L4 module's merge-guard caller importing anything new — ``config`` is
 # L2, strictly below this module already. Behavior is unchanged; only the
@@ -800,13 +800,13 @@ def find_duplicate_persons(
     addresses contradict it.
 
     ``google_contact_keys``: resolve it via
-    :func:`athenaeum.config.resolve_google_contact_keys`.
+    :func:`athenaeum.merge_settings.resolve_google_contact_keys`.
     ``unlisted_google_keys`` is an optional accumulator: each
     ``google_contact_*`` field seen on a person page that is not in
     ``google_contact_keys`` is counted into it.
 
     ``strong_identifier_keys`` (resolve it via
-    :func:`athenaeum.config.resolve_strong_identifier_keys`) lists the
+    :func:`athenaeum.merge_settings.resolve_strong_identifier_keys`) lists the
     frontmatter fields treated as strong identifiers for person dedupe; the
     default reproduces today's shipped behaviour exactly via the current
     Apollo fields (see :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`). Only the
@@ -815,7 +815,7 @@ def find_duplicate_persons(
     disables the strong-identifier signal entirely (no error): pairs still
     surface via ``linkedin_url`` / ``google_contact`` / name.
 
-    When *owner* is supplied (see :func:`athenaeum.config.resolve_owner`)
+    When *owner* is supplied (see :func:`athenaeum.owner_settings.resolve_owner`)
     and the canonical owner page (``uid == owner["uid"]``) is present, any
     page that yields an :func:`owner_signal` auto-binds to that canonical
     owner — the owner stays a singleton instead of fragmenting across
@@ -977,7 +977,7 @@ def _contradicted(
     the configuration or not), different employers, or addresses with none in common. The
     owner's address does not count: imports leave it on other people's pages.
     """
-    from athenaeum.config import owner_addresses
+    from athenaeum.owner_settings import owner_addresses
 
     links = [_canonical_linkedin(str(m.get("linkedin_url") or "")) for m in (a, b)]
     if all(links) and links[0] != links[1]:
@@ -1408,14 +1408,14 @@ def _merge_meta(
     """Merge *absorbed*'s frontmatter into *canonical*'s.
 
     ``strong_identifier_keys`` (resolve it via
-    :func:`athenaeum.config.resolve_strong_identifier_keys`; issue
+    :func:`athenaeum.merge_settings.resolve_strong_identifier_keys`; issue
     athenaeum#2472) lists the frontmatter fields coalesced as the configured
     vendor-enrichment namespace (canonical wins, absorbed-only carries
     forward) -- the current Apollo fields by default (see
     :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`), reproducing today's shipped
     behaviour exactly. An empty list coalesces none of them.
 
-    ``owner`` (see :func:`athenaeum.config.resolve_owner`) arms the
+    ``owner`` (see :func:`athenaeum.owner_settings.resolve_owner`) arms the
     owner-address guard (issue athenaeum#1739): when an owner is configured and
     the canonical page is NOT the owner's, no ``emails`` entry matching an
     owner address is written. Import fragments carrying the operator's own
@@ -1459,7 +1459,7 @@ def _merge_meta(
     # it the owner's (athenaeum#4427).
     identity = {k: canonical.get(k) for k in ("uid", "name")}
     if owner and owner_signal(identity, owner) is None:
-        from athenaeum.config import owner_addresses as _resolve_owner_addresses
+        from athenaeum.owner_settings import owner_addresses as _resolve_owner_addresses
 
         owner_addresses = _resolve_owner_addresses(owner)
 
@@ -2206,17 +2206,17 @@ def merge_duplicate_persons(
     ``google_contact_keys`` lists extra operator-configured Google-contact
     namespace field-names to coalesce alongside the generic ``google_contact``
     key (issue athenaeum#269); resolve it via
-    :func:`athenaeum.config.resolve_google_contact_keys`. Empty (the default)
+    :func:`athenaeum.merge_settings.resolve_google_contact_keys`. Empty (the default)
     merges on the generic key only.
 
     ``strong_identifier_keys`` (issue athenaeum#2472; resolve it via
-    :func:`athenaeum.config.resolve_strong_identifier_keys`) lists the
+    :func:`athenaeum.merge_settings.resolve_strong_identifier_keys`) lists the
     person-dedupe vendor-enrichment namespace fields coalesced on merge --
     the current Apollo fields by default (see
     :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`), reproducing today's shipped
     behaviour exactly. An empty list coalesces none of them, with no error.
 
-    ``owner`` (resolve it via :func:`athenaeum.config.resolve_owner`) arms the
+    ``owner`` (resolve it via :func:`athenaeum.owner_settings.resolve_owner`) arms the
     owner-address guard (issue athenaeum#1739): an ``emails`` entry matching one of
     the owner's own addresses is never written onto a page that is not the
     owner's. Counts land on ``MergeReport.owner_addresses_dropped``, keyed by

@@ -173,7 +173,7 @@ def per_day_limit_warning(max_usd: float, config: dict[str, Any] | None) -> str 
     reaches it, however large ``--max-usd`` is. Returns ``None`` when no
     per-day limit is in force or it is not below ``--max-usd``.
     """
-    from athenaeum.config import spend_usd_per_day_limit
+    from athenaeum.spend_settings import spend_usd_per_day_limit
 
     limit = spend_usd_per_day_limit(config)
     if limit.value is None or max_usd <= limit.value:
@@ -200,7 +200,7 @@ def per_day_limit_stop_note(
     outstanding batch reservations the way the limit check does, so a stop
     caused by in-flight batches is named too (athenaeum#3407).
     """
-    from athenaeum.config import spend_usd_per_day_limit
+    from athenaeum.spend_settings import spend_usd_per_day_limit
 
     try:
         limit = spend_usd_per_day_limit(config)

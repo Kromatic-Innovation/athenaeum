@@ -44,7 +44,7 @@ Reused, not reinvented, per this issue's own instruction:
 :func:`~athenaeum.cluster_comparator.planned_pair_count` /
 :func:`~athenaeum.cluster_comparator.candidate_pairs` /
 :func:`~athenaeum.cluster_comparator.page_from_auto_memory_file`,
-:func:`athenaeum.config.resolve_model`,
+:func:`athenaeum.spend_settings.resolve_model`,
 :class:`athenaeum.models.TokenUsage` /
 :func:`~athenaeum.models.estimate_prompt_tokens`, and
 :mod:`athenaeum.shadow_linkage`'s provenance-stamping helpers
@@ -86,7 +86,6 @@ from athenaeum.cluster_comparator import (
     run_cluster_comparator,
 )
 from athenaeum.comparator import CompareOutcome
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.models import (
     AutoMemoryFile,
     ConflictType,
@@ -97,6 +96,7 @@ from athenaeum.models import (
 )
 from athenaeum.provider import resolve_max_tokens
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.storage import (
     ConflictError,
     DirView,
@@ -729,7 +729,7 @@ def project_shadow_parity(
 
     Models are resolved exactly as the real call sites resolve them: the
     detector via :func:`athenaeum.contradictions._get_model`, the comparator
-    via :func:`athenaeum.config.resolve_model` with the SAME
+    via :func:`athenaeum.spend_settings.resolve_model` with the SAME
     knob/env-var/default triple :func:`athenaeum.comparator.content_relation`
     uses.
     """

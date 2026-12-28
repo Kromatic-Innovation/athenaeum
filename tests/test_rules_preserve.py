@@ -26,10 +26,13 @@ import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum.compiled_exempt import load_exempt
-from athenaeum.config import resolve_preserved_log_adapter, resolve_preserved_log_dir
 from athenaeum.corrections import find_correction_batches
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_audit import discover_unclaimed_shape_rule_candidates
+from athenaeum.intake_settings import (
+    resolve_preserved_log_adapter,
+    resolve_preserved_log_dir,
+)
 from athenaeum.rules import (
     PRESERVED_LOG_SOURCE_SCHEME,
     PreserveViaStoreOutcome,

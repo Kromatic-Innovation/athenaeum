@@ -40,7 +40,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
     lock_held_exit,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
 from athenaeum.storage import dir_view, facade_for, local
 
@@ -654,7 +654,7 @@ def _rebuild_off_corpus_index_if_live(
 def cmd_rebuild_index(args: argparse.Namespace) -> int:
     import time
 
-    from athenaeum.config import resolve_search_backend
+    from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.search import IndexBusy, refresh_search_indexes
     from athenaeum.storage import load_config
 
@@ -1612,7 +1612,7 @@ def _batch_poll_due(config: dict[str, Any]) -> bool:
     One that is backing off is not due. With batch mode off nothing collects it.
     """
     from athenaeum import batch_state
-    from athenaeum.config import resolve_batch_mode
+    from athenaeum.run_settings import resolve_batch_mode
 
     if not resolve_batch_mode(config):
         return False

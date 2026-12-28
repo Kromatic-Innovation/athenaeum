@@ -18,7 +18,8 @@ import anthropic as anthropic_mod
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.decisions import list_pending_decisions
+from athenaeum.intake_settings import (
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
     resolve_quarantine_bound_relax_factor,
@@ -26,7 +27,6 @@ from athenaeum.config import (
     resolve_quarantine_retry_delays_days,
     resolve_raw_file_max_api_calls_by_source,
 )
-from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import run
 from athenaeum.models import RawFile
 from athenaeum.quarantine import (

@@ -13,7 +13,8 @@ import pytest
 
 import athenaeum
 from athenaeum import erasure
-from athenaeum.config import StorageConfigError, resolve_erasure_key_source
+from athenaeum.config_core import StorageConfigError
+from athenaeum.storage_settings import resolve_erasure_key_source
 
 
 def _cfg(path: str) -> dict[str, object]:

@@ -19,11 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import (
-    PUSH_EXCERPT_CHARS_DEFAULT,
-    PUSH_EXCERPT_CHARS_MAX,
-    resolve_push_excerpt_chars,
-)
 from athenaeum.context import (
     EXCERPT_HEADER,
     EXCERPT_MIN_CHARS,
@@ -33,6 +28,11 @@ from athenaeum.context import (
     build_context_for_turn,
     estimate_tokens,
     select_excerpt,
+)
+from athenaeum.recall_settings import (
+    PUSH_EXCERPT_CHARS_DEFAULT,
+    PUSH_EXCERPT_CHARS_MAX,
+    resolve_push_excerpt_chars,
 )
 
 _REPO = Path(__file__).resolve().parent.parent

@@ -2372,7 +2372,7 @@ def test_module_docstring_references_model_constants_not_literals() -> None:
     import athenaeum.librarian as lib
 
     doc = lib.__doc__ or ""
-    assert "config.DEFAULT_CLASSIFY_MODEL" in doc
+    assert "spend_settings.DEFAULT_CLASSIFY_MODEL" in doc
     assert "tiers.DEFAULT_WRITE_MODEL" in doc
     # The drifted literal (and its classify sibling) are gone from the docstring.
     assert "claude-sonnet-4-6" not in doc

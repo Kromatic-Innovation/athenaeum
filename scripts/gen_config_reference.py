@@ -5,7 +5,8 @@
 
 Why generate rather than hand-maintain: at the time this script was written,
 ``docs/reference/configuration.md`` was 3,320 hand-written lines against 128
-``resolve_*`` functions in ``src/athenaeum/config.py``, with nothing noticing
+``resolve_*`` functions in ``src/athenaeum/config.py`` and the settings
+modules, with nothing noticing
 when a new resolver landed undocumented (see the issue for the two measured
 consequences — ``librarian.corrections.fields`` getting one mention in 3,320
 lines, and ``preserved_log_adapter`` getting zero). This script makes the doc
@@ -84,17 +85,14 @@ def settings_sources() -> list[Path]:
     ``dimensions.py`` and each ``*_settings.py`` next to them (athenaeum#3335).
 
     Found by glob, not a hand-kept list, so a new settings module is documented
-    the moment it lands. :mod:`athenaeum.config` re-exports the names of most of
-    these, so a live-object lookup tries ``athenaeum.config`` first and falls
-    back to the defining module (:func:`_live_resolver`).
+    the moment it lands.
     """
     found = [CONFIG_PY, CONFIG_CORE_PY, DIMENSIONS_PY]
     found.extend(sorted(CONFIG_PY.parent.glob("*_settings.py")))
     return [p for p in found if p.exists()]
 
 
-#: Files whose text is the "config layer": an env var read there is reported as
-#: referenced in ``config.py``, the address the settings modules are offered under.
+#: With each ``*_settings.py``, the files that may hold the removed-settings tables.
 _CONFIG_LAYER_NAMES = frozenset(p.name for p in (CONFIG_PY, CONFIG_CORE_PY))
 OUTPUT = REPO_ROOT / "docs" / "reference" / "configuration.md"
 
@@ -689,18 +687,13 @@ def _find_yaml_path(info: _ResolverInfo) -> str | None:
     )
 
 
-def _live_resolver(info: _ResolverInfo, config_mod: Any) -> Any:
-    """The live function: from ``athenaeum.config`` when it offers the name, else
-    from the settings module that defines it (``trust_policy_settings`` is not
-    re-exported)."""
-    fn = getattr(config_mod, info.name, None)
-    if fn is None:
-        fn = getattr(importlib.import_module(f"athenaeum.{info.module}"), info.name)
-    return fn
+def _live_resolver(info: _ResolverInfo) -> Any:
+    """The live function, from the module that defines it."""
+    return getattr(importlib.import_module(f"athenaeum.{info.module}"), info.name)
 
 
-def _invoke_default(info: _ResolverInfo, config_mod: Any) -> Any:
-    fn = _live_resolver(info, config_mod)
+def _invoke_default(info: _ResolverInfo) -> Any:
+    fn = _live_resolver(info)
     params = list(inspect.signature(fn).parameters.keys())
     if params and params[0] == "knowledge_dir":
         return fn(_PLACEHOLDER_KNOWLEDGE_ROOT, {})
@@ -774,9 +767,7 @@ def _scan_env_vars_in_tree(root: Path) -> dict[str, list[str]]:
         names = set(_ENV_VAR_RE.findall(text))
         if not names:
             continue
-        # A settings module is part of the config layer: report it under
-        # ``config.py`` so moving a resolver does not change the page.
-        rel = str((path.with_name("config.py") if is_settings else path).relative_to(REPO_ROOT))
+        rel = str(path.relative_to(REPO_ROOT))
         for name in names:
             refs = found.setdefault(name, [])
             if rel not in refs:
@@ -793,7 +784,7 @@ def _scan_env_vars_in_tree(root: Path) -> dict[str, list[str]]:
 #: model bump can't silently drift the doc from the code.
 #: (label, knob, module_attr_path, used_by)
 _MODEL_KNOBS: tuple[tuple[str, str, str, str], ...] = (
-    ("Classifier", "classify", "athenaeum.config:DEFAULT_CLASSIFY_MODEL",
+    ("Classifier", "classify", "athenaeum.spend_settings:DEFAULT_CLASSIFY_MODEL",
      "Tier-2 classifier and the C4 contradiction detector — one knob by design."),
     ("Writer", "write", "athenaeum.tiers:DEFAULT_WRITE_MODEL", "Tier-3 wiki writer."),
     ("Topic extractor", "topic", "athenaeum.query_topics:DEFAULT_TOPIC_MODEL",
@@ -815,7 +806,7 @@ def _models_table_lines() -> list[str]:
     lines = ["## Models", ""]
     lines.append(
         "All model values are free-form model-id strings passed to the Anthropic SDK. "
-        "One row per model-choosing knob passed to `config.resolve_model` — see "
+        "One row per model-choosing knob passed to `spend_settings.resolve_model` — see "
         "`resolve_model` above for the shared resolution mechanism. Each Default value "
         "below is read live from the knob's own module, never a hand-typed copy."
     )
@@ -842,8 +833,6 @@ def generate() -> str:
     for k in saved_env:
         del os.environ[k]
     try:
-        import athenaeum.config as config_mod
-
         resolvers, all_funcs = _collect_resolvers()
         rows: list[dict[str, str]] = []
         for r in resolvers:
@@ -881,7 +870,7 @@ def generate() -> str:
 
             yaml_path = _find_yaml_path(r)
             env_var = _find_env_var(r, all_funcs)
-            default_value = _invoke_default(r, config_mod)
+            default_value = _invoke_default(r)
 
             has_env = env_var is not None
             has_yaml = yaml_path is not None
@@ -956,7 +945,7 @@ def _render(
     lines.append("# Configuration Reference")
     lines.append("")
     lines.append(
-        "This page is GENERATED from `src/athenaeum/config.py` by "
+        "This page is GENERATED from `src/athenaeum/config.py` and the settings modules by "
         "`scripts/gen_config_reference.py` — do not hand-edit it. CI "
         "(`tests/test_generated_docs_parity.py`) regenerates it and fails the "
         "build on any diff. To change an entry, change the resolver's own "

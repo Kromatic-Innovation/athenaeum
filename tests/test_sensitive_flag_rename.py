@@ -21,12 +21,9 @@ import pytest
 from athenaeum import pii
 from athenaeum._cmd_enumerate import cmd_enumerate
 from athenaeum._cmd_query import cmd_entity, cmd_recall
-from athenaeum.config import (
-    _REMOVED_CONFIG_KEYS,
-    find_removed_config_keys,
-    resolve_serve_sensitive_reads,
-)
+from athenaeum.config_core import _REMOVED_CONFIG_KEYS, find_removed_config_keys
 from athenaeum.remote_policy import RemotePolicyError
+from athenaeum.serve_settings import resolve_serve_sensitive_reads
 from athenaeum.storage import facade_for
 from athenaeum.storage.value_routing import _route_values
 from tests.store_support import root_store, unopened_store

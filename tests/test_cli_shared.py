@@ -16,7 +16,7 @@ the copies' silent assumptions:
   absolute-path test elsewhere in the suite would keep passing regardless).
 - a relative path is resolved to an absolute one.
 - an absent/``None`` attribute on ``args`` falls back to
-  :data:`athenaeum.config.DEFAULT_KNOWLEDGE_ROOT`.
+  :data:`athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT`.
 
 ``TestResolveKnowledgeRoot`` pins this for the default ``attr="path"`` (the
 ``--path`` flag most subcommands expose); ``TestResolveKnowledgeRootAttrParam``
@@ -38,7 +38,7 @@ from athenaeum._cli_shared import (
     _resolve_wiki_root,
     refresh_index_after_run,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def _args(path: Path | None) -> argparse.Namespace:

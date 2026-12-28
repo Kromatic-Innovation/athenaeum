@@ -19,11 +19,8 @@ import pytest
 import yaml
 
 from athenaeum import _cmd_run, cli, doctor
-from athenaeum.config import (
-    StorageConfigError,
-    resolve_extra_intake_roots,
-    resolve_storage_intake_roots,
-)
+from athenaeum.config import resolve_extra_intake_roots
+from athenaeum.config_core import StorageConfigError
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import intake_roots, local
 from athenaeum.storage.backend import BackendKeyError, Key
@@ -31,6 +28,7 @@ from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.intake_roots import IntakeRoot, write_storage_intake_roots
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, Ref
+from athenaeum.storage_settings import resolve_storage_intake_roots
 from tests.storage.facade_support import (  # noqa: F401
     RecordingAuthorizer,
     _store_locations,

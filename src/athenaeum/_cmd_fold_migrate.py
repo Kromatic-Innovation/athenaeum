@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_migrate import (
     MigrationRefused,
     apply_migration,

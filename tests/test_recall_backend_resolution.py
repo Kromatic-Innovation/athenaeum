@@ -4,11 +4,11 @@
 
 Two config resolvers already existed and had no ``src`` callers at all:
 
-* :func:`athenaeum.config.resolve_search_backend` -- yaml ``search_backend``
+* :func:`athenaeum.recall_settings.resolve_search_backend` -- yaml ``search_backend``
   over the shipped default (``vector``).
-* :func:`athenaeum.config.resolve_recall_cap_ceiling` --
+* :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` --
   ``ATHENAEUM_RECALL_CAP_CEILING`` env over ``recall.cap.ceiling`` yaml over
-  :data:`athenaeum.config.RECALL_CAP_CEILING_DEFAULT`.
+  :data:`athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT`.
 
 Meanwhile ``athenaeum context``, ``athenaeum codex-context``,
 :func:`athenaeum.context.build_context` and the Codex adapter pinned
@@ -53,7 +53,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_search_backend
+from athenaeum.recall_settings import RECALL_CAP_CEILING_DEFAULT, resolve_search_backend
 from athenaeum.storage import facade_for
 
 #: The resolver's own answer for "no yaml at all". Never typed as a literal
@@ -457,7 +457,7 @@ def test_context_default_backend_constant_matches_the_resolver() -> None:
     off from every other recall surface.
     """
     from athenaeum import context as context_mod
-    from athenaeum.config import _DEFAULTS
+    from athenaeum.config_core import _DEFAULTS
 
     assert context_mod._DEFAULT_SEARCH_BACKEND == _DEFAULTS["search_backend"]
     assert context_mod._DEFAULT_SEARCH_BACKEND == resolve_search_backend(None)
@@ -610,12 +610,12 @@ def test_claude_code_adapter_ceiling_delegates_to_the_resolver(
     """``_resolve_recall_cap_ceiling`` keeps its documented
     ``ATHENAEUM_RECALL_CAP_CEILING`` > ``RECALL_CAP_CEILING`` >
     default precedence, but the value is now produced by
-    :func:`athenaeum.config.resolve_recall_cap_ceiling` -- the hook-local
+    :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` -- the hook-local
     cached name is handed to it in the YAML position. Asserted against the
     resolver rather than against literals, so this can never drift from it.
     """
     from athenaeum.claude_code_adapter import _resolve_recall_cap_ceiling
-    from athenaeum.config import resolve_recall_cap_ceiling
+    from athenaeum.recall_settings import resolve_recall_cap_ceiling
 
     monkeypatch.delenv("ATHENAEUM_RECALL_CAP_CEILING", raising=False)
     monkeypatch.setenv("RECALL_CAP_CEILING", "5")

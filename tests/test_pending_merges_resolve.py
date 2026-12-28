@@ -1598,7 +1598,7 @@ def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
     # athenaeum#3619: the page as it was when the race hit is what the undo area holds
     # (a second copy is taken, so the edit is never lost); the tree keeps the stub.
     assert source_body == ""
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     entry = resolve_cache_dir(None) / "undo" / f"{source_meta['fold_body_undo']}.undo"
     assert b"EDIT-SOURCE" in entry.read_bytes()

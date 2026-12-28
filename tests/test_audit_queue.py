@@ -29,8 +29,8 @@ from athenaeum.audit_queue import (
     render_stale_table,
     run_nightly_drain,
 )
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.models import parse_frontmatter
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 
 
 def _wiki_store(wiki: Path) -> Any:

@@ -376,10 +376,10 @@ class TestUserMessageFencing:
 
 class TestGetAttributionModel:
     def test_default_falls_back_to_classify_model(self) -> None:
-        from athenaeum import config as config_module
+        from athenaeum import spend_settings
 
         model = pii_attribution._get_attribution_model("held-elsewhere", None)
-        assert model == config_module.DEFAULT_CLASSIFY_MODEL
+        assert model == spend_settings.DEFAULT_CLASSIFY_MODEL
 
     def test_calibration_model_used_when_no_config_override(self) -> None:
         model = pii_attribution._get_attribution_model(

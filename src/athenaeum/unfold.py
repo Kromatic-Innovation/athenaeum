@@ -111,7 +111,7 @@ from typing import Any, TypedDict
 
 from athenaeum import merge_provenance, storage
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.fold_bodies import (
     FOLD_BODY_MIGRATED_FIELD,
     FOLD_BODY_UNDO_FIELD,

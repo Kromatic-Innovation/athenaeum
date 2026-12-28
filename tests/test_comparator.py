@@ -44,6 +44,7 @@ from athenaeum.comparator import (
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
+from tests._settings_modules import modules_with
 from tests.conflict_fakes import conflict_client
 
 # ---------------------------------------------------------------------------
@@ -154,9 +155,7 @@ def _content_payload(
 class TestAC1LandedDark:
     def test_comparator_switch_is_gone(self) -> None:
         """Page de-duplication is always on (athenaeum#3367): no resolver remains."""
-        import athenaeum.config as config_module
-
-        assert not hasattr(config_module, "resolve_comparator_enabled")
+        assert modules_with("resolve_comparator_enabled") == []
 
     def test_comparator_module_not_imported_by_pipeline_entry_points(self) -> None:
         """Neither ``librarian.py`` nor the per-file compile and the

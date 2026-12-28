@@ -74,8 +74,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.audit_settings import resolve_reasoning_tier_auditing_enabled
 from athenaeum.comparator import ComparatorPage, CompareOutcome, page_from_text, record_comparison
-from athenaeum.config import resolve_reasoning_tier_auditing_enabled
 from athenaeum.models import AutoMemoryFile, TokenUsage
 from athenaeum.pending_merges import _make_id
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
@@ -232,7 +232,7 @@ class ClusterScreenContext:
     ``draft_merged_body``.
 
     Note the second gate: even with a context supplied, T1 still only runs
-    when its OWN knob :func:`~athenaeum.config.resolve_reasoning_tier_auditing_enabled`
+    when its OWN knob :func:`~athenaeum.audit_settings.resolve_reasoning_tier_auditing_enabled`
     (``reasoning_tier_auditing_enabled``, default OFF) is on. Arming the
     comparator does not arm the screen.
     """
@@ -384,7 +384,7 @@ def run_cluster_comparator(
             candidate pairs. ``None`` (the default) runs no screen — no
             behaviour change of any kind. Even when supplied, T1 still
             obeys its OWN default-OFF knob
-            (:func:`~athenaeum.config.resolve_reasoning_tier_auditing_enabled`);
+            (:func:`~athenaeum.audit_settings.resolve_reasoning_tier_auditing_enabled`);
             see :func:`_t1_rejects_pair`.
         store: Issue athenaeum#1678. The store whose wiki this run's
             ledger keys and page ids are resolved against — passed as

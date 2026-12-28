@@ -45,7 +45,7 @@ two things:
 Operator override paths: a file kind registered ``overridable`` accepts a full
 file path that replaces its cache-relative location while keeping the kind's
 private mode and API binding. The caller passes ``override=`` (the value its own
-config resolver produced, e.g. ``config.resolve_serve_audit_log``: CLI, env and
+config resolver produced, e.g. ``serve_settings.resolve_serve_audit_log``: CLI, env and
 yaml tiers already folded) and, when the kind names an ``override_env``,
 :mod:`local` reads that variable itself for a caller that has no config. An
 explicit ``override`` beats the env var, which beats the cache default. This
@@ -55,7 +55,7 @@ tier means unset. The override is a file the operator named: it is created
 ``0700`` for its parent only when that parent is absent, and an existing parent
 is never tightened.
 
-The cache root is resolved here exactly as ``athenaeum.config.resolve_cache_dir``
+The cache root is resolved here exactly as ``athenaeum.config_core.resolve_cache_dir``
 does: ``argument > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``, ``~``
 expanded. A parity test pins the two together.
 
@@ -1055,7 +1055,7 @@ def _unregister_kind(name: str) -> None:
 def cache_root(cache_dir: Path | str | None = None) -> Path:
     """The cache root: ``argument > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``.
 
-    Reproduces ``athenaeum.config.resolve_cache_dir`` exactly (``~`` expanded,
+    Reproduces ``athenaeum.config_core.resolve_cache_dir`` exactly (``~`` expanded,
     not resolved). An empty env value counts as unset.
     """
     if cache_dir is not None:

@@ -36,7 +36,7 @@ Evidence-kind vocabulary (pinned for this work order; see
   :data:`EVIDENCE_KINDS` — ``document``, ``verbal``, ``authored-by-agent``.
   A `librarian.source_trust_edges` entry whose `domain.evidence_kind` names
   anything outside this set is rejected at config load (see
-  :func:`athenaeum.config.resolve_source_trust_edges`, which reads this
+  :func:`athenaeum.merge_settings.resolve_source_trust_edges`, which reads this
   module's vocabulary rather than keeping its own copy).
 - A CLAIM whose evidence kind cannot be determined carries
   :data:`UNKNOWN_EVIDENCE_KIND` (``"unknown"``). This is a claim-side value
@@ -128,7 +128,7 @@ class TrustGraphConfigError(ValueError):
 
     Raised rather than silently dropping the edge: a typo in a precedence
     override is a correctness/evidence-ranking knob, not a nuisance -- the
-    same reasoning `config.ReceiptAnchorConfigError` states for anchoring
+    same reasoning `receipt_settings.ReceiptAnchorConfigError` states for anchoring
     adapters. Covers: a non-dict edge, a missing/non-string `over`/`under`,
     an `api` selector with no `:ref`, a malformed selector string, and a
     `domain.evidence_kind` outside :data:`EVIDENCE_KINDS`.
@@ -367,7 +367,7 @@ def parse_edge(raw: Any) -> SourceTrustEdge:
     """Parse and validate one `librarian.source_trust_edges` list entry.
 
     Raises :class:`TrustGraphConfigError` on any malformed shape --
-    :func:`athenaeum.config.resolve_source_trust_edges` lets this propagate
+    :func:`athenaeum.merge_settings.resolve_source_trust_edges` lets this propagate
     (config validation rejects a bad edge at load time, per the issue's
     acceptance criteria) rather than dropping it silently. This includes
     an unrecognized key at either the edge level (anything other than
@@ -409,7 +409,7 @@ def find_contradictory_edges(
     have overlapping domains and assert OPPOSITE directions for the same
     selector pair (*i* says A over B, *j* says B over A). Pure function --
     the actual load-time warning is logged by
-    :func:`athenaeum.config.resolve_source_trust_edges`, which calls this.
+    :func:`athenaeum.merge_settings.resolve_source_trust_edges`, which calls this.
     """
     pairs: list[tuple[int, int]] = []
     for i, edge_i in enumerate(edges):

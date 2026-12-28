@@ -184,7 +184,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import context as ctx
-from athenaeum.config import (
+from athenaeum.recall_settings import (
     RECALL_HYBRID_FTS5_WEIGHT_DEFAULT,
     RECALL_HYBRID_GUARD_RANK_DEFAULT,
     RECALL_HYBRID_K_DEFAULT,

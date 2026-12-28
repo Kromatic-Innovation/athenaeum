@@ -29,7 +29,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     rebuild_recall_index,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
@@ -196,7 +196,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         2 - dry-run found information that WOULD be retired (CI / sign-off
             signal).
     """
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.retire_targets import (
         STORE_CONTACT,
         STORE_OFF_CORPUS,

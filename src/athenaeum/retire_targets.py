@@ -247,7 +247,7 @@ def _surface_rights(root: Path, config: dict[str, Any] | None) -> frozenset[str]
     declaration edited a moment ago governs this run. Fails closed: any error
     resolves as reader only.
     """
-    from athenaeum.config import resolve_owner_asserter
+    from athenaeum.owner_settings import resolve_owner_asserter
     from athenaeum.store_rights import READER_ONLY, resolve_surface_rights
 
     try:

@@ -1227,14 +1227,16 @@ class TestVolumeBound:
         assert summary["dispositions"]["emit"] == 2
 
     def test_env_override_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_shape_rules_max_records_per_run
+        from athenaeum.corrections_settings import (
+            resolve_shape_rules_max_records_per_run,
+        )
 
         monkeypatch.setenv("ATHENAEUM_SHAPE_RULES_MAX_RECORDS_PER_RUN", "7")
         config = {"librarian": {"shape_rules": {"max_records_per_run": 2}}}
         assert resolve_shape_rules_max_records_per_run(config) == 7
 
     def test_runtime_share_default_and_yaml(self) -> None:
-        from athenaeum.config import resolve_shape_rules_runtime_share
+        from athenaeum.corrections_settings import resolve_shape_rules_runtime_share
 
         assert resolve_shape_rules_runtime_share(None) == 0.05
         config = {"librarian": {"shape_rules": {"runtime_share": 0.2}}}

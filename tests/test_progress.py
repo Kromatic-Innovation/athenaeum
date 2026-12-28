@@ -2,7 +2,7 @@
 """Tests for the progress-heartbeat helper (issue athenaeum#398).
 
 Covers :class:`athenaeum.progress.PhaseHeartbeat` and
-:func:`athenaeum.config.resolve_heartbeat_interval`.
+:func:`athenaeum.run_settings.resolve_heartbeat_interval`.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ import logging
 
 import pytest
 
-from athenaeum.config import resolve_heartbeat_interval
 from athenaeum.progress import PhaseHeartbeat
+from athenaeum.run_settings import resolve_heartbeat_interval
 
 
 def _heartbeat_lines(caplog: pytest.LogCaptureFixture) -> list[str]:

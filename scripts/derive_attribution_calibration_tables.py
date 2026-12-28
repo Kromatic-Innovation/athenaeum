@@ -30,7 +30,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from athenaeum import config as config_module  # noqa: E402
+from athenaeum import attribution_settings  # noqa: E402
 from athenaeum.models import TokenUsage  # noqa: E402
 from athenaeum.pii_attribution import (  # noqa: E402
     QUESTION_CLASSES,
@@ -117,7 +117,7 @@ def main() -> int:
     args = ap.parse_args()
 
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
-    floor = config_module.resolve_attribution_accuracy_floor(None)
+    floor = attribution_settings.resolve_attribution_accuracy_floor(None)
     runs = load_runs(summary)
     class_of = {r.case_id: r.question_class for rs in runs.values() for r in rs}
     usage = load_usage(args.fixtures, class_of)

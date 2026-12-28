@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from athenaeum import config, librarian
+from athenaeum import config, config_core, librarian
 
 # The exact source literal the sweep eliminated. Written without the parens so
 # this test file itself is not counted by the scan below.
@@ -47,7 +47,7 @@ IMPORT_HOME = Path.home()
 
 
 def test_config_default_is_the_tilde_template() -> None:
-    assert config.DEFAULT_KNOWLEDGE_ROOT == Path("~/knowledge")
+    assert config_core.DEFAULT_KNOWLEDGE_ROOT == Path("~/knowledge")
 
 
 def test_librarian_default_is_the_expanded_form_of_the_template() -> None:

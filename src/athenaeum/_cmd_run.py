@@ -248,7 +248,7 @@ def _warn_removed_config_keys(store: StorageFacade) -> None:
     ``load_config`` logs the same keys, but a log line is easy to miss in a
     cron run; this notice is printed regardless of log configuration.
     """
-    from athenaeum.config import (
+    from athenaeum.config_core import (
         find_removed_env_vars,
         format_removed_env_notice,
         format_removed_key_notice,
@@ -268,7 +268,7 @@ def _record_intake_roots(store: StorageFacade) -> None:
     cannot be edited in place is reported and the run goes on: the linked folders
     are then not read until the operator lists them.
     """
-    from athenaeum.config import StorageConfigError
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.storage import AccessDenied, BackendKeyError, local, record_intake_roots
 
     try:
@@ -388,7 +388,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 1
     _warn_removed_config_keys(store)
     # athenaeum#3305: a removed access setting still set refuses the run.
-    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+    from athenaeum.config_core import (
+        format_removed_access_refusal,
+        removed_access_settings,
+    )
     from athenaeum.storage import load_config as _load_config
 
     removed_access = removed_access_settings(_load_config(knowledge_root))

@@ -59,7 +59,7 @@ module whose whole job is filesystem I/O over the knowledge root). Imports
 :mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.storage.filestore` (L1, for
 :func:`athenaeum.clock.now_iso` — the single shared UTC-ISO timestamp
 renderer) and :mod:`athenaeum.config` (L2, a peer, for
-:func:`athenaeum.config.resolve_quiesce_max_hours`) — every import is at or
+:func:`athenaeum.run_settings.resolve_quiesce_max_hours`) — every import is at or
 below this module's own declared layer.
 
 **Invariant: the CLI is the sentinel's only writer/releaser** (issue
@@ -89,7 +89,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_quiesce_max_hours
+from athenaeum.run_settings import resolve_quiesce_max_hours
 from athenaeum.storage import local
 
 logger = logging.getLogger(__name__)
@@ -240,7 +240,7 @@ def write_quiesce(
       always overwritable.
 
     ``for_duration`` must be a positive :class:`~datetime.timedelta` at or
-    under :func:`athenaeum.config.resolve_quiesce_max_hours`'s resolved
+    under :func:`athenaeum.run_settings.resolve_quiesce_max_hours`'s resolved
     ceiling (default 6h); either violation raises rather than silently
     clamping — :exc:`ValueError` for a non-positive duration,
     :exc:`QuiesceDurationExceeded` (a :exc:`ValueError` subclass) for one

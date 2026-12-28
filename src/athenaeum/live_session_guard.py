@@ -34,7 +34,7 @@ Two signals, checked in order, first hit wins:
    release). Any ``<projects_root>/<scope>/*.jsonl`` transcript -- of ANY
    session sharing the scope, not just the (perhaps unknown) owner's -- has
    modified within the configurable quiet window (default
-   :data:`athenaeum.config.DEFAULT_LIVE_SESSION_GUARD_QUIET_WINDOW_SECONDS`,
+   :data:`athenaeum.run_settings.DEFAULT_LIVE_SESSION_GUARD_QUIET_WINDOW_SECONDS`,
    30 minutes) of "now" holds the file. No transcript activity within the
    window across the WHOLE scope -- including no transcripts at all --
    releases the hold.

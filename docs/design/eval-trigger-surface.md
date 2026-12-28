@@ -88,7 +88,7 @@ model is asked, how its answer is read, or what is done with that answer:
 | Class | Concrete members today |
 | --- | --- |
 | R1 Prompt text | every constant in `src/athenaeum/prompt_registry.py:PROMPT_META`; every file under `src/athenaeum/prompts/`; inline prompts outside the registry (e.g. `src/athenaeum/memory_class_backfill.py`'s inline classify prompt) |
-| R2 Routing | `src/athenaeum/config.py:resolve_model` and the `DEFAULT_*_MODEL` constants; per-module `_get_*_model` wrappers (`tiers.py`, `resolutions.py`, `contradictions.py`, `claim_kind.py`, `decay_bucket.py`, `query_topics.py`, `rule_proposals.py`); `src/athenaeum/provider.py:resolve_max_tokens` and `resolve_thinking`; `prompt_registry.py:_META_ROWS` (knob and `max_tokens` per prompt) |
+| R2 Routing | `src/athenaeum/spend_settings.py:resolve_model` and the `DEFAULT_*_MODEL` constants; per-module `_get_*_model` wrappers (`tiers.py`, `resolutions.py`, `contradictions.py`, `claim_kind.py`, `decay_bucket.py`, `query_topics.py`, `rule_proposals.py`); `src/athenaeum/provider.py:resolve_max_tokens` and `resolve_thinking`; `prompt_registry.py:_META_ROWS` (knob and `max_tokens` per prompt) |
 | R3 Request building | every function that encloses a model call (e.g. `tiers.py` calls through `_timed_llm_call(lambda: client.messages.create(**params), ...)`; `batch.py` through `client.messages.batches.create`), plus named builders such as `rule_proposals.py:build_rule_proposal_request_params` |
 | R4 Response handling | named parsers such as `tiers.py:parse_merge_ops_response`, and the call-site functions themselves (truncation fallbacks, retries, verdict mapping usually live there) |
 | R5 Gating thresholds | constants and resolvers that decide whether or what reaches a model (relevance floors, candidate caps, similarity cutoffs) and the sidecar delivery path (`examples/claude-code/user-prompt-recall.sh`, `context.py`, `sidecar_blocks.py`, the ranking/floor functions in `search.py`) |
@@ -152,7 +152,7 @@ convention:
   it is not on the surface today.
 - **D2 prompts.** Every `PROMPT_META` row must appear as `path::CONSTANT`
   (replaces `_prompt_registry_modules`' whole-module requirement).
-- **D3 routing seam.** `config.py::resolve_model`, every module-level
+- **D3 routing seam.** `spend_settings.py::resolve_model`, every module-level
   `DEFAULT_*_MODEL` assignment, every `_get_*model` function,
   `provider.py::resolve_max_tokens`, `provider.py::resolve_thinking`,
   `prompt_registry.py::_META_ROWS` — derived by AST name-pattern, not

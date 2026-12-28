@@ -33,8 +33,8 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import resolve_owner_asserter
 from athenaeum.models import asserter_identity_key
+from athenaeum.owner_settings import resolve_owner_asserter
 from athenaeum.storage import available_adapters
 from athenaeum.store_access import RIGHTS
 from athenaeum.store_rights import READER_ONLY, _held_rights

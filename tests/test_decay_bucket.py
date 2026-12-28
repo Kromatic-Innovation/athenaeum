@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum.config import resolve_decay_horizon_days
+from athenaeum.audit_settings import resolve_decay_horizon_days
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.merge import (
     _decay_anchor_date,

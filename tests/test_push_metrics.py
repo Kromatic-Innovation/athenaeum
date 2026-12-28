@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 
 from athenaeum import push_metrics
-from athenaeum.config import resolve_cache_dir, resolve_push_metrics_enabled
+from athenaeum.config_core import resolve_cache_dir
+from athenaeum.recall_settings import resolve_push_metrics_enabled
 from athenaeum.storage import ConflictError
 
 # ---------------------------------------------------------------------------

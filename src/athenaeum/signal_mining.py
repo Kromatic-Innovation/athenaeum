@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
-from athenaeum.config import (
+from athenaeum.corrections_settings import (
     resolve_signal_mining_threshold,
     resolve_signal_mining_window_days,
 )
@@ -286,14 +286,16 @@ def mine_underdetermined_shapes(
     progress: dict[str, ShapeKey] | None = None,
 ) -> list[MinedShape]:
     """AC1's detector: recurring typed shapes among the live ``underdetermined``
-    verdict-ledger entries, over :func:`athenaeum.config.resolve_signal_mining_window_days`.
+    verdict-ledger entries, over
+    :func:`athenaeum.corrections_settings.resolve_signal_mining_window_days`.
 
     Pure and side-effect-free — reads the verdict ledger and the wiki tree
     (for memory_class/scope resolution), writes nothing. Returns every
     shape observed at least once, sorted most-frequent-first then by key, so
     a caller bounded by an ask/draft budget (a later Plan step) drains the
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
-    caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
+    caller which ones actually crossed
+    :func:`athenaeum.corrections_settings.resolve_signal_mining_threshold`.
 
     *should_stop* is asked before each ledger entry is resolved (each costs
     up to two page reads). Once it returns true the loop ends, and the shapes
@@ -434,7 +436,7 @@ def mine_decision_shapes(
 ) -> list[MinedShape]:
     """AC2's detector: recurring typed shapes among ACTIVE (non-revoked)
     resolution claims (:mod:`athenaeum.resolution_claims`, issue athenaeum#2017
-    AC1), over the SAME :func:`athenaeum.config.resolve_signal_mining_window_days`
+    AC1), over the SAME :func:`athenaeum.corrections_settings.resolve_signal_mining_window_days`
     window :func:`mine_underdetermined_shapes` uses.
 
     Pure and side-effect-free. Returns :class:`MinedShape` instances —

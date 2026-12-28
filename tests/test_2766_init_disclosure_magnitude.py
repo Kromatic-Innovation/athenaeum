@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum.cli import main as cli_main
-from athenaeum.config import DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS
+from athenaeum.run_settings import (
+    DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS,
+)
 from athenaeum.run_settings import (
     DEFAULT_MAX_FILES,
     SESSION_END_MAX_API_CALLS,

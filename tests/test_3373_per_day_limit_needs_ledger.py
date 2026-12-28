@@ -16,7 +16,8 @@ import pytest
 import yaml
 
 from athenaeum import doctor
-from athenaeum.config import StorageConfigError, spend_usd_per_day_limit
+from athenaeum.config_core import StorageConfigError
+from athenaeum.spend_settings import spend_usd_per_day_limit
 from athenaeum.storage import facade_for, load_config
 
 _ENV = (

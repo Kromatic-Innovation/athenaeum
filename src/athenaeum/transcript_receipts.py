@@ -75,12 +75,12 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from athenaeum import witness_attestation
 from athenaeum.clock import now_iso
-from athenaeum.config import (
+from athenaeum.frontmatter_stamp import persist_witnessed_source
+from athenaeum.models import AutoMemoryFile, parse_frontmatter
+from athenaeum.receipt_settings import (
     resolve_transcript_receipts_enabled,
     resolve_witness_attestation_enabled,
 )
-from athenaeum.frontmatter_stamp import persist_witnessed_source
-from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.storage import (
     BackendKeyError,
     RunLock,
@@ -1221,7 +1221,7 @@ def write_receipts_for_files(
     THE single entrypoint nightly intake calls
     (``librarian._run_auto_memory_phase``) — checks the
     ``librarian.transcript_receipts_enabled`` flag ITSELF (via
-    :func:`athenaeum.config.resolve_transcript_receipts_enabled`), so the
+    :func:`athenaeum.receipt_settings.resolve_transcript_receipts_enabled`), so the
     call site in ``librarian.py`` is a one-line delegation rather than the
     flag check and the loop living there, which is what let this whole path
     go untested in the first cut of this module (issue athenaeum#753 review).

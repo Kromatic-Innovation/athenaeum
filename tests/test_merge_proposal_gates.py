@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import (
+from athenaeum.merge_settings import (
     resolve_max_merge_sources,
     resolve_min_merge_confidence,
 )

@@ -94,7 +94,7 @@ from athenaeum._cmd_viewer import (
     resolve_editor_command,
     warn_if_editor_missing,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
 #: Default number of sessions ``--list-sessions`` prints (AC2). A sensible

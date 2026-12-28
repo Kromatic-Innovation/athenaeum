@@ -34,10 +34,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import StorageConfigError, resolve_off_corpus_enabled
+from athenaeum.config_core import StorageConfigError
 from athenaeum.storage import local
 from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
 from athenaeum.storage.routing import StorageAdapter, available_adapters, placement_for
+from athenaeum.storage_settings import resolve_off_corpus_enabled
 
 __all__ = [
     "LEDGER_DIRNAME",

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.storage import (
     Destination,
     DiscardedPlacement,

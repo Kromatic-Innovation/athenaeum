@@ -301,7 +301,7 @@ class TestAC1Labelling:
     def test_labelling_rides_the_classify_knob(
         self, wiki_root: Path, segment: SegmentResult
     ) -> None:
-        from athenaeum.config import DEFAULT_CLASSIFY_MODEL
+        from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 
         ids = _unit_ids(segment)
         client = _StubClient([_label_payload(segment, ids)])

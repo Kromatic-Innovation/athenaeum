@@ -46,6 +46,7 @@ Cases:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import time
 from pathlib import Path
@@ -55,13 +56,7 @@ from typing import Any
 import pytest
 
 from athenaeum import contact_patterns, pii, pii_attribution
-from athenaeum.calibration import (
-    ATTRIBUTION_TIER_NAME,
-    read_calibration_ledger,
-    sample_tier_decision,
-)
-from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.attribution_settings import (
     DEFAULT_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN,
     DEFAULT_ATTRIBUTION_MODE,
     AttributionModeConfigError,
@@ -70,9 +65,16 @@ from athenaeum.config import (
     resolve_attribution_max_escalations_per_run,
     resolve_attribution_mode,
 )
+from athenaeum.calibration import (
+    ATTRIBUTION_TIER_NAME,
+    read_calibration_ledger,
+    sample_tier_decision,
+)
+from athenaeum.cli import main
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import TokenUsage, parse_frontmatter, render_frontmatter
 from athenaeum.tiers import tier4_escalate
+from tests._settings_modules import settings_modules
 from tests.conftest import FakeLLMClient
 from tests.store_support import queue_store
 
@@ -3240,21 +3242,19 @@ class TestOneFloorForEveryOutcome:
     re-attribution/``own`` -- none found; :func:`threshold_for_class` and
     :func:`calibrated_probability_for_class` both take only a question
     class, never a judgement verdict). Pinned two ways: structurally (the
-    config module has exactly one attribution floor resolver) and
+    settings modules have exactly one attribution floor resolver) and
     behaviourally (an ``own`` and an ``other-known`` verdict at the same
     score, for the same class, get the identical threshold and calibrated
     probability).
     """
 
     def test_config_has_exactly_one_attribution_floor_resolver(self) -> None:
-        import inspect
-
-        from athenaeum import config as config_module
-
         floor_resolvers = [
             name
-            for name, _fn in inspect.getmembers(config_module, inspect.isfunction)
-            if name.startswith("resolve_") and "floor" in name and "attribution" in name
+            for module in settings_modules()
+            for name, fn in inspect.getmembers(module, inspect.isfunction)
+            if fn.__module__ == module.__name__
+            and name.startswith("resolve_") and "floor" in name and "attribution" in name
         ]
         assert floor_resolvers == ["resolve_attribution_accuracy_floor"]
 

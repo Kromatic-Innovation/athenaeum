@@ -36,9 +36,9 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from athenaeum.config import resolve_model
 from athenaeum.models import _rates_for_model
 from athenaeum.spend import is_librarian_run_type
+from athenaeum.spend_settings import resolve_model
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 
 #: Stable, machine-greppable prefix for the end-of-run backlog-drain advisor

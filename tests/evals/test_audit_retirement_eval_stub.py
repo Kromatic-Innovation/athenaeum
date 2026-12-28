@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.audit import audit_page
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from tests.conftest import FakeLLMClient
 from tests.evals.test_audit_retirement_eval import (
     AUDIT_RETIREMENT_FLOOR,

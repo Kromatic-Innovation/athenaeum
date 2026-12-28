@@ -7,34 +7,42 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import (
-    owner_addresses,
+from athenaeum.attribution_settings import (
+    resolve_operator_mailer_domains,
+    resolve_relay_domains,
+    resolve_relay_local_prefixes,
+)
+from athenaeum.audit_settings import (
     resolve_audit_on_touch_freshness_hours,
+    resolve_reasoning_tier_any_screen_enabled,
+    resolve_reasoning_tier_auditing_enabled,
+    resolve_reasoning_tier_t2_auto_apply_enabled,
+)
+from athenaeum.config import (
     resolve_extra_intake_roots,
+    resolve_reindex_full_rehash_max_age_days,
+)
+from athenaeum.init import write_default_config
+from athenaeum.merge_settings import (
     resolve_max_merge_sources,
     resolve_min_cluster_cohesion,
     resolve_min_cluster_cohesion_scopes,
     resolve_min_merge_confidence,
-    resolve_operator_mailer_domains,
-    resolve_owner,
-    resolve_page_flag_bytes,
-    resolve_page_warn_bytes,
-    resolve_person_registry_root,
-    resolve_push_after_run,
-    resolve_push_branch,
-    resolve_push_remote,
-    resolve_push_token_budget,
-    resolve_reasoning_tier_any_screen_enabled,
-    resolve_reasoning_tier_auditing_enabled,
-    resolve_reasoning_tier_t2_auto_apply_enabled,
-    resolve_reindex_full_rehash_max_age_days,
-    resolve_relay_domains,
-    resolve_relay_local_prefixes,
-    resolve_retire,
     resolve_reversible_verdict_auto_apply_enabled,
     resolve_wiki_dedupe_min_body_chars,
 )
-from athenaeum.init import write_default_config
+from athenaeum.owner_settings import owner_addresses, resolve_owner
+from athenaeum.page_settings import resolve_page_flag_bytes, resolve_page_warn_bytes
+from athenaeum.recall_settings import (
+    resolve_person_registry_root,
+    resolve_push_token_budget,
+)
+from athenaeum.run_settings import (
+    resolve_push_after_run,
+    resolve_push_branch,
+    resolve_push_remote,
+    resolve_retire,
+)
 from athenaeum.storage import load_config
 
 
@@ -71,7 +79,7 @@ class TestResolvePageWarnBytes:
         assert resolve_page_warn_bytes({"librarian": {"page_warn_bytes": 4096}}) == 4096
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "page_warn_bytes" not in _DEFAULTS.get("librarian", {})
 
@@ -103,7 +111,7 @@ class TestResolvePageFlagBytes:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "page_flag_bytes" not in _DEFAULTS.get("librarian", {})
 
@@ -112,14 +120,14 @@ class TestResolveRawFileMaxBytes:
     """Issue athenaeum#898: the per-raw-file byte bound resolver."""
 
     def test_default(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_bytes
+        from athenaeum.intake_settings import resolve_raw_file_max_bytes
 
         assert resolve_raw_file_max_bytes(None) == 5 * 1024 * 1024
         assert resolve_raw_file_max_bytes({}) == 5 * 1024 * 1024
         assert resolve_raw_file_max_bytes({"librarian": {}}) == 5 * 1024 * 1024
 
     def test_yaml_value_wins(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_bytes
+        from athenaeum.intake_settings import resolve_raw_file_max_bytes
 
         assert (
             resolve_raw_file_max_bytes({"librarian": {"raw_file_max_bytes": 1000}})
@@ -127,7 +135,7 @@ class TestResolveRawFileMaxBytes:
         )
 
     def test_bool_and_bad_and_nonpositive_fall_through(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_bytes
+        from athenaeum.intake_settings import resolve_raw_file_max_bytes
 
         default = 5 * 1024 * 1024
         assert (
@@ -148,7 +156,7 @@ class TestResolveRawFileMaxBytes:
         )
 
     def test_env_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_raw_file_max_bytes
+        from athenaeum.intake_settings import resolve_raw_file_max_bytes
 
         monkeypatch.setenv("ATHENAEUM_RAW_FILE_MAX_BYTES", "2048")
         assert (
@@ -157,7 +165,7 @@ class TestResolveRawFileMaxBytes:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "raw_file_max_bytes" not in _DEFAULTS.get("librarian", {})
 
@@ -167,14 +175,14 @@ class TestResolveRawFileMaxApiCalls:
     LLM-call bound resolver."""
 
     def test_default(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_api_calls
+        from athenaeum.intake_settings import resolve_raw_file_max_api_calls
 
         assert resolve_raw_file_max_api_calls(None) == 60
         assert resolve_raw_file_max_api_calls({}) == 60
         assert resolve_raw_file_max_api_calls({"librarian": {}}) == 60
 
     def test_yaml_value_wins(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_api_calls
+        from athenaeum.intake_settings import resolve_raw_file_max_api_calls
 
         assert (
             resolve_raw_file_max_api_calls(
@@ -184,7 +192,7 @@ class TestResolveRawFileMaxApiCalls:
         )
 
     def test_bool_and_bad_and_nonpositive_fall_through(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_api_calls
+        from athenaeum.intake_settings import resolve_raw_file_max_api_calls
 
         assert (
             resolve_raw_file_max_api_calls(
@@ -204,7 +212,7 @@ class TestResolveRawFileMaxApiCalls:
         )
 
     def test_env_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_raw_file_max_api_calls
+        from athenaeum.intake_settings import resolve_raw_file_max_api_calls
 
         monkeypatch.setenv("ATHENAEUM_RAW_FILE_MAX_API_CALLS", "20")
         assert (
@@ -215,7 +223,7 @@ class TestResolveRawFileMaxApiCalls:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "raw_file_max_api_calls" not in _DEFAULTS.get("librarian", {})
 
@@ -225,14 +233,14 @@ class TestResolveRawFileMaxRuntimeSeconds:
     wall-clock bound resolver."""
 
     def test_default(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_runtime_seconds
+        from athenaeum.intake_settings import resolve_raw_file_max_runtime_seconds
 
         assert resolve_raw_file_max_runtime_seconds(None) == 900
         assert resolve_raw_file_max_runtime_seconds({}) == 900
         assert resolve_raw_file_max_runtime_seconds({"librarian": {}}) == 900
 
     def test_yaml_value_wins(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_runtime_seconds
+        from athenaeum.intake_settings import resolve_raw_file_max_runtime_seconds
 
         assert (
             resolve_raw_file_max_runtime_seconds(
@@ -242,7 +250,7 @@ class TestResolveRawFileMaxRuntimeSeconds:
         )
 
     def test_bool_and_bad_and_nonpositive_fall_through(self) -> None:
-        from athenaeum.config import resolve_raw_file_max_runtime_seconds
+        from athenaeum.intake_settings import resolve_raw_file_max_runtime_seconds
 
         assert (
             resolve_raw_file_max_runtime_seconds(
@@ -264,7 +272,7 @@ class TestResolveRawFileMaxRuntimeSeconds:
         )
 
     def test_env_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_raw_file_max_runtime_seconds
+        from athenaeum.intake_settings import resolve_raw_file_max_runtime_seconds
 
         monkeypatch.setenv("ATHENAEUM_RAW_FILE_MAX_RUNTIME_SECONDS", "30")
         assert (
@@ -275,7 +283,7 @@ class TestResolveRawFileMaxRuntimeSeconds:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "raw_file_max_runtime_seconds" not in _DEFAULTS.get("librarian", {})
 
@@ -284,7 +292,7 @@ class TestServeSection:
     """The ``serve`` section carries no shipped default."""
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "serve" not in _DEFAULTS
 
@@ -317,7 +325,7 @@ class TestResolveMinClusterCohesion:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "min_cluster_cohesion" not in _DEFAULTS.get("librarian", {})
 
@@ -400,7 +408,7 @@ class TestResolveWikiDedupeMinBodyChars:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "wiki_dedupe_min_body_chars" not in _DEFAULTS.get("librarian", {})
 
@@ -478,7 +486,7 @@ class TestResolveRetire:
         assert resolve_retire({"librarian": {"retire": "no"}}) is True
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "librarian" not in _DEFAULTS
 
@@ -501,7 +509,7 @@ class TestResolvePushAfterRun:
         assert resolve_push_after_run({"librarian": {"push_after_run": "yes"}}) is False
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "librarian" not in _DEFAULTS
 
@@ -546,7 +554,7 @@ class TestResolveReasoningTierAuditingEnabled:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "librarian" not in _DEFAULTS
 
@@ -595,7 +603,7 @@ class TestResolveReasoningTierT2AutoApplyEnabled:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "librarian" not in _DEFAULTS
 
@@ -649,7 +657,7 @@ class TestResolveReversibleVerdictAutoApplyEnabled:
         )
 
     def test_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "librarian" not in _DEFAULTS
 
@@ -786,7 +794,7 @@ class TestResolveOwner:
         assert "emails:" in _DEFAULT_CONFIG_CONTENT
 
     def test_owner_not_seeded_in_defaults(self) -> None:
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "owner" not in _DEFAULTS
         # Unset owner stays inert through the full load path.
@@ -1324,7 +1332,7 @@ class TestMinMergeConfidenceEnvAuthoritative:
 class TestMalformedNumericEnvWarns:
     """Issue athenaeum#524 (M2): a malformed numeric env value logs a WARNING naming the
     variable and falls back to yaml/default — instead of silently swallowing
-    the typo. Exercises the shared :func:`_env_number` policy across several
+    the typo. Exercises the shared :func:`env_number` policy across several
     numeric knobs (float, int, disable-semantics, and byte-guardrail)."""
 
     def test_malformed_min_merge_confidence_warns_and_falls_back(

@@ -9,8 +9,8 @@ when a ``resolve_*`` defined in ``config.py``, ``config_core.py`` or a
 reference is a ``Name`` / ``Attribute`` / import alias, or a string constant
 equal to the name (``getattr`` and string-keyed tables).
 A test-only caller does not count, and neither does the import in
-``config.py`` that offers a moved resolver under its old address
-(athenaeum#3336): that import is a re-export, not a caller.
+``config.py`` that offers a moved resolver to copied hook scripts
+(athenaeum#3344): that import is a re-export, not a caller.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import (
+from athenaeum.config_core import (
     _REMOVED_CONFIG_KEYS,
     find_removed_config_keys,
     parse_config,
@@ -29,7 +29,7 @@ from athenaeum.config import (
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 _PKG = _SRC / "athenaeum"
-# ``config.py`` plus the modules whose names it offers: ``config_core`` and
+# ``config.py``, ``config_core`` and
 # every ``*_settings.py``, found by glob (athenaeum#3336).
 _CONFIG_FILES = (
     _PKG / "config.py",

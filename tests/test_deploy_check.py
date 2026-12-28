@@ -204,12 +204,12 @@ class TestConfigCheck:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from athenaeum import config as config_mod
+        from athenaeum import config_core
 
         # No ignored-only removed key is left in the table since 0.36.0, so
         # the test registers a stand-in one.
         monkeypatch.setitem(
-            config_mod._REMOVED_CONFIG_KEYS, "librarian.example_removed_key", "test stand-in"
+            config_core._REMOVED_CONFIG_KEYS, "librarian.example_removed_key", "test stand-in"
         )
         root = self._root(tmp_path, "librarian:\n  example_removed_key: true\n")
         assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC

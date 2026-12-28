@@ -19,7 +19,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import resolve_owner, resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter
 from athenaeum.owner_memory_bridge import (
     BRIDGE_SOURCE,
@@ -30,6 +29,7 @@ from athenaeum.owner_memory_bridge import (
     bridge_owner_memories,
     restrict_to_owner,
 )
+from athenaeum.owner_settings import resolve_owner, resolve_owner_bridge_memory_types
 from athenaeum.storage import dir_view, load_config
 
 

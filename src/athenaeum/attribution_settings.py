@@ -3,8 +3,7 @@
 
 The resolvers for ``librarian.attribution.*``, moved out of
 :mod:`athenaeum.config` (athenaeum#3336). Behaviour is unchanged: same keys,
-same defaults, same errors. :mod:`athenaeum.config` imports every name here
-back, so ``from athenaeum.config import resolve_attribution_mode`` keeps working.
+same defaults, same errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -15,7 +14,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from athenaeum.config_core import _env_number, logger
+from athenaeum.config_core import env_number, logger
 from athenaeum.env_flags import env_bool
 
 
@@ -119,11 +118,11 @@ def resolve_attribution_accuracy_floor(config: dict[str, Any] | None) -> float:
     ``librarian.attribution.accuracy_floor`` > this default. A parsed env
     value is authoritative over yaml (mirroring
     :func:`resolve_min_merge_confidence`'s M1 precedent); a malformed env
-    value logs a WARNING (via :func:`_env_number`) and falls back to yaml. A
+    value logs a WARNING (via :func:`env_number`) and falls back to yaml. A
     ``bool``/non-numeric/out-of-``[0, 1]`` yaml value falls through to the
     default — an accuracy floor outside ``[0, 1]`` is never a usable bar.
     """
-    value = _env_number("ATHENAEUM_ATTRIBUTION_ACCURACY_FLOOR", float)
+    value = env_number("ATHENAEUM_ATTRIBUTION_ACCURACY_FLOOR", float)
     if value is not None:
         if 0.0 <= value <= 1.0:
             return value
@@ -340,12 +339,12 @@ def resolve_attribution_max_escalations_per_run(config: dict[str, Any] | None) -
     Env ``ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`` > yaml
     ``librarian.attribution.max_escalations_per_run`` >
     :data:`DEFAULT_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`. A malformed env
-    value logs a WARNING (via :func:`_env_number`) and falls back to yaml; a
+    value logs a WARNING (via :func:`env_number`) and falls back to yaml; a
     ``bool`` or non-integer yaml value falls through to the default. See
     :func:`resolve_relay_local_prefixes` for why this inlines its own
     ``librarian.attribution.*`` chain rather than sharing a helper.
     """
-    value = _env_number("ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN", int)
+    value = env_number("ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN", int)
     if value is not None:
         return value
     if isinstance(config, dict):

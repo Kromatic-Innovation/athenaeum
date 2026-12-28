@@ -35,8 +35,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.owner_settings import resolve_owner_bridge_memory_types
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
 from athenaeum.storage import (
     BackendKeyError,

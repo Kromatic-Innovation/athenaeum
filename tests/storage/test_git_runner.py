@@ -18,11 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import StorageConfigError, resolve_storage_git_hooks_and_signing
+from athenaeum.config_core import StorageConfigError
 from athenaeum.storage.backend import Key
 from athenaeum.storage.backends import git as git_module
 from athenaeum.storage.backends import gitexec
 from athenaeum.storage.backends.git import GitBackend, HistoryUnavailable
+from athenaeum.storage_settings import resolve_storage_git_hooks_and_signing
 from tests.env_contract import require
 from tests.storage.test_git_backend import clean_git_env, git, init_repo  # noqa: F401
 

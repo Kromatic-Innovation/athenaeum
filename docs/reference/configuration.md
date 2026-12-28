@@ -1,6 +1,6 @@
 # Configuration Reference
 
-This page is GENERATED from `src/athenaeum/config.py` by `scripts/gen_config_reference.py` — do not hand-edit it. CI (`tests/test_generated_docs_parity.py`) regenerates it and fails the build on any diff. To change an entry, change the resolver's own docstring (or its default/precedence, if that's what actually changed) and regenerate:
+This page is GENERATED from `src/athenaeum/config.py` and the settings modules by `scripts/gen_config_reference.py` — do not hand-edit it. CI (`tests/test_generated_docs_parity.py`) regenerates it and fails the build on any diff. To change an entry, change the resolver's own docstring (or its default/precedence, if that's what actually changed) and regenerate:
 
 ```
 python scripts/gen_config_reference.py
@@ -12,7 +12,7 @@ Defaults were captured by actually invoking each resolver with no config and no 
 
 ## Models
 
-All model values are free-form model-id strings passed to the Anthropic SDK. One row per model-choosing knob passed to `config.resolve_model` — see `resolve_model` above for the shared resolution mechanism. Each Default value below is read live from the knob's own module, never a hand-typed copy.
+All model values are free-form model-id strings passed to the Anthropic SDK. One row per model-choosing knob passed to `spend_settings.resolve_model` — see `resolve_model` above for the shared resolution mechanism. Each Default value below is read live from the knob's own module, never a hand-typed copy.
 
 | Knob | Env var | YAML key | Default | Used by |
 |---|---|---|---|---|
@@ -531,7 +531,7 @@ surname or a common given name sit well below it. No seed in
 ``_DEFAULTS`` so the code default stays reachable. Env
 ``ATHENAEUM_NAME_SIMILARITY_THRESHOLD`` > yaml
 ``entity_resolution.name_similarity_threshold`` > this default. A
-malformed env value logs a WARNING (via `_env_number`) and falls
+malformed env value logs a WARNING (via `env_number`) and falls
 back to yaml/default; a ``bool``/non-numeric yaml value falls back to
 the default.
 
@@ -644,7 +644,7 @@ Read from ``librarian.attribution.accuracy_floor``. DEFAULT 0.95 (design
 ``librarian.attribution.accuracy_floor`` > this default. A parsed env
 value is authoritative over yaml (mirroring
 `resolve_min_merge_confidence`'s M1 precedent); a malformed env
-value logs a WARNING (via `_env_number`) and falls back to yaml. A
+value logs a WARNING (via `env_number`) and falls back to yaml. A
 ``bool``/non-numeric/out-of-``[0, 1]`` yaml value falls through to the
 default — an accuracy floor outside ``[0, 1]`` is never a usable bar.
 
@@ -747,7 +747,7 @@ deadline).
 Env ``ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`` > yaml
 ``librarian.attribution.max_escalations_per_run`` >
 `DEFAULT_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`. A malformed env
-value logs a WARNING (via `_env_number`) and falls back to yaml; a
+value logs a WARNING (via `env_number`) and falls back to yaml; a
 ``bool`` or non-integer yaml value falls through to the default. See
 `resolve_relay_local_prefixes` for why this inlines its own
 ``librarian.attribution.*`` chain rather than sharing a helper.
@@ -2027,7 +2027,7 @@ is byte-for-byte identical to before this issue.
 Only ``0 < floor < 1`` reserves anything (AC6: a non-positive or malformed
 value falls through to disabled, matching `resolve_max_merge_sources`'s
 own "0 disables" convention — env authoritative including a parsed zero or
-negative value, via `_env_number`, which WARNs on a genuinely
+negative value, via `env_number`, which WARNs on a genuinely
 malformed value rather than swallowing it silently). AC7: a floor ``>= 1.0``
 (reserving the WHOLE window or more) is REFUSED, not clamped — it falls
 through to disabled exactly like any other out-of-range value, mirroring
@@ -2388,7 +2388,7 @@ yaml ``librarian.min_merge_confidence`` > this default. No seed in
 ``_DEFAULTS``. (M1): a parsed env value is authoritative
 over yaml — ``ATHENAEUM_MIN_MERGE_CONFIDENCE=0`` (or negative) disables the
 floor even when yaml sets one, instead of silently falling through. A
-malformed env value logs a WARNING (M2, via `_env_number`) and falls
+malformed env value logs a WARNING (M2, via `env_number`) and falls
 back to yaml. A ``bool`` / non-numeric / ``<= 0`` yaml value falls through
 to 0.0 (off).
 
@@ -3177,7 +3177,7 @@ fresh install imposing no limit.
 
 Precedence: ``ATHENAEUM_RAW_RETENTION_MAX_FILE_BYTES`` env >
 ``librarian.raw_retention.max_file_bytes`` yaml > disabled. A malformed
-env value WARNs and falls through (see `_env_number`); ``bool``
+env value WARNs and falls through (see `env_number`); ``bool``
 (an ``int`` subclass) and non-int / non-positive values — env OR yaml —
 fall through to disabled, same as an unset key.
 
@@ -4954,7 +4954,7 @@ A whole-batch bound on the out-of-process Maya worker — expiry means the batch
 score. No env override is offered for this knob (the interpreter and
 weights paths are the operator-facing knobs that matter at startup; this
 is a tuning value). A non-numeric yaml value falls back to the default
-with a WARNING, mirroring `_env_number`'s malformed-value policy
+with a WARNING, mirroring `env_number`'s malformed-value policy
 for every other numeric knob in this module.
 
 ### `resolve_pii_hazard_classifier_weights_path`
@@ -5052,7 +5052,7 @@ in the per-turn recall hook.)
 
 Precedence: ``ATHENAEUM_PUSH_TOKEN_BUDGET`` env > ``push_budget.tokens_per_turn``
 yaml > ``1200``. A malformed env value WARNs and falls through (see
-`_env_number`); a non-int / ``<= 0`` yaml value falls through to
+`env_number`); a non-int / ``<= 0`` yaml value falls through to
 the default. No seed in ``_DEFAULTS``.
 
 ## `push_metrics`
@@ -5121,7 +5121,7 @@ Resolve the push-path relevance-bounded cap's ceiling.
 Precedence: ``ATHENAEUM_RECALL_CAP_CEILING`` env > ``recall.cap.ceiling``
 yaml > `RECALL_CAP_CEILING_DEFAULT`, mirroring
 `resolve_push_token_budget`'s own env > yaml > default shape. A
-malformed env value WARNs and falls through (see `_env_number`); a
+malformed env value WARNs and falls through (see `env_number`); a
 non-int / ``<= 0`` yaml value falls through to the default. YAML shape:
 ```
 recall:
@@ -5240,12 +5240,12 @@ The FTS5 (``secondary``) list's weight in
 an independent lever investigated for the cross-lane regression
 's FTS5 body-indexing PR exposed, and MEASURED NOT TO FIX
 IT without breaking far more than it fixed (see that function's own
-docstring and `athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s
+docstring and `athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT`'s
 own comment for the swept values). Only meaningful when
 `resolve_recall_hybrid` is on -- resolved and read from the SAME
 nesting.
 
-Default `athenaeum.config.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (``1.0``,
+Default `athenaeum.recall_settings.RECALL_HYBRID_FTS5_WEIGHT_DEFAULT` (``1.0``,
 a no-op) -- see that constant's own comment for the sweep: any value
 below ``1.0`` in a ``{0.9, 0.8, 0.7, 0.6, 0.5, 0.4}`` sweep produced the
 IDENTICAL 32-failure set (28 new regressions beyond the four this issue
@@ -5269,7 +5269,7 @@ Precedence: ``ATHENAEUM_RECALL_HYBRID_FTS5_WEIGHT`` env (any float) >
 ``recall.hybrid.fts5_weight`` yaml (only read when ``recall.hybrid`` is
 the dict shape -- the plain-``bool`` shape has no sibling key to read
 from) > the search-module default. A malformed env value WARNs and
-falls through (see `_env_number`); a non-numeric or out-of-range
+falls through (see `env_number`); a non-numeric or out-of-range
 (``< 0`` or ``> 1``) yaml value is ignored the same way -- a weight
 outside ``[0, 1]`` would either invert the intended "at most as strong
 as primary" relationship or make the secondary list actively
@@ -5289,13 +5289,13 @@ The rank-guard threshold `athenaeum.search.reciprocal_rank_fusion`'s
 hybrid dispatch passes as ``guard_rank`` -- an independent lever
 investigated for the cross-lane regression 's FTS5
 body-indexing PR exposed, and MEASURED NOT TO FIX IT (see that
-function's own docstring, and `athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s
+function's own docstring, and `RECALL_HYBRID_GUARD_RANK_DEFAULT`'s
 own comment, for the swept values and why). A hit present in only ONE
 of the vector/fts5 lists, ranked at or better than this threshold
 WITHIN that list, cannot be crowded out of the fused result by a hit
 both lists agree on only moderately.
 
-Default `athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT` (``1``) -- superseding the earlier ``0`` (OFF) default,
+Default `athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT` (``1``) -- superseding the earlier ``0`` (OFF) default,
 which was picked on a mismatched stand-in/real-model instrument (see
 that issue's Motivation). Re-swept directly on the real embedder:
 ``guard_rank=1`` strictly reduces real-model failures relative to fully
@@ -5305,7 +5305,7 @@ stand-in) selection's pass/xfail set" claim does NOT hold on the
 -corrected default instrument: re-measured directly,
 ``guard_rank=1`` still wins on failure count (6 vs 7 at
 ``guard_rank=0``) but changes WHICH cells fail -- see
-`athenaeum.config.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s own comment
+`athenaeum.recall_settings.RECALL_HYBRID_GUARD_RANK_DEFAULT`'s own comment
 and the committed sweep (``docs/measurements/
 recall-hybrid-fusion-sweep.md``) for the winner-selection detail.
 Values above ``1`` were re-measured on the real embedder too (the
@@ -5320,7 +5320,7 @@ Precedence: ``ATHENAEUM_RECALL_HYBRID_GUARD_RANK`` env (a non-negative
 int; ``0`` explicitly disables guarding) > ``recall.hybrid.guard_rank``
 yaml (only read when ``recall.hybrid`` is the dict shape) > the
 search-module default. A malformed env value WARNs and falls through
-(see `_env_number`); a non-int or negative yaml value is ignored
+(see `env_number`); a non-int or negative yaml value is ignored
 the same way.
 
 ### `resolve_recall_hybrid_k`
@@ -5345,7 +5345,7 @@ but not the other three, and introduced common exact-score ties
 decided by dict-insertion order rather than genuine relevance --
 measurably not a safe default.
 
-Default `athenaeum.config.RECALL_HYBRID_K_DEFAULT` (``60``, matching
+Default `athenaeum.recall_settings.RECALL_HYBRID_K_DEFAULT` (``60``, matching
 `athenaeum.search.reciprocal_rank_fusion`'s own unweighted
 default -- a no-op) -- see that constant's own comment for the sweep
 (``k`` in ``{1, 2, 3, 5, 8, 10, 15, 20, 30}`` against the four measured
@@ -5366,7 +5366,7 @@ the full 96-combination table.
 Precedence: ``ATHENAEUM_RECALL_HYBRID_K`` env (a positive int) >
 ``recall.hybrid.k`` yaml (only read when ``recall.hybrid`` is the dict
 shape) > the search-module default. A malformed env value WARNs and
-falls through (see `_env_number`); a non-int or non-positive
+falls through (see `env_number`); a non-int or non-positive
 yaml value is ignored the same way (``k=0`` divides by the raw rank
 alone, which is a valid RRF variant but not one this knob is meant to
 express -- pass a real positive int).
@@ -5430,7 +5430,7 @@ Precedence: ``ATHENAEUM_PUSH_EXCERPT_CHARS`` env > ``recall.push_excerpt_chars``
 yaml > `PUSH_EXCERPT_CHARS_DEFAULT`. ``0`` turns the excerpt off
 (the push is then the bare breadcrumb it was before), and is honoured from
 either source. A negative or malformed env value WARNs or falls through
-(see `_env_number`); a non-int / negative yaml value falls through to
+(see `env_number`); a non-int / negative yaml value falls through to
 the default. A value above `PUSH_EXCERPT_CHARS_MAX` is clamped to it.
 YAML shape:
 ```
@@ -5504,7 +5504,7 @@ not this function.
 A genuinely unrecognized ``backend_name`` (anything other than
 ``"fts5"``, ``"keyword"``, or ``"vector"``) always resolves to ``None``:
 no floor is applied regardless of config. A malformed env value WARNs
-and falls through to yaml/default (see `_env_number`); a
+and falls through to yaml/default (see `env_number`); a
 non-numeric yaml value is ignored the same way.
 
 ### `resolve_recall_sub_pages_cap`
@@ -5520,7 +5520,7 @@ Resolve how many of a parent hit's sub-pages ``recall`` names on its
 
 Precedence: ``ATHENAEUM_RECALL_SUB_PAGES_CAP`` env > ``recall.sub_pages_cap``
 yaml > ``5``. A malformed env value WARNs and falls through (see
-`_env_number`); a non-int / ``<= 0`` yaml value falls through to
+`env_number`); a non-int / ``<= 0`` yaml value falls through to
 the default. No seed in ``_DEFAULTS``. The cap is
 applied AFTER the same read filters the hit itself passed
 through (`athenaeum.recall_service._render_relation_lines`) — a
@@ -6135,7 +6135,7 @@ The value is filtered against the closed vocabulary
 `SERVE_TRANSPORTS` (case-insensitive, whitespace-trimmed). An
 out-of-vocabulary value at any tier WARNs and falls through to the next
 tier, per this module's malformed-value policy (see
-`_env_number`). The fallback direction is the safe one here:
+`env_number`). The fallback direction is the safe one here:
 every rejected value eventually lands on ``stdio``, which binds no
 socket, so a typo cannot start a listener.
 
@@ -6208,7 +6208,7 @@ an IANA zone name (e.g. ``America/New_York``). A name
 from the running system's tzdata — WARNs and falls back to UTC rather
 than raising: a malformed timezone string must never crash a run any
 more than a malformed number does elsewhere in this module (see
-`_env_number`).
+`env_number`).
 
 ### `resolve_spend_ledger_enabled`
 
@@ -6717,7 +6717,7 @@ type's rule for that field.** The order for field ``F`` of page type ``T`` is th
 at that location for every page type, and for a uid with no page, by a default
 rule, as they have been; a value already on a page stays there unless a rule names
 it, so a company page's own ``emails`` are not moved. The field list is in
-``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
+``athenaeum.storage_settings.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
 conflict. Readers follow the table: a rule for a field on every page type moves
 that field's value on every page, and ``athenaeum.storage.field_destination``,
 ``record_destination`` and ``value_class_destination`` answer where a write goes.
@@ -6943,7 +6943,7 @@ python/yaml-parse path (``session-start-recall.sh`` already falls back to
 a yaml-less bash parser when the python config read fails), the same
 reasoning `resolve_reasoning_tier_any_screen_enabled` documents for
 its own env-only knob. A malformed or non-positive env value WARNs (see
-`_env_number`) and falls back to the default.
+`env_number`) and falls back to the default.
 
 ``session-start-recall.sh`` mirrors this exact precedence in bash (its
 own ``HOOK_BUDGET_SECONDS`` local, with the identical fallback literal)
@@ -6983,12 +6983,12 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ATTRIBUTION_MAX_TOKENS` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_MODEL` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_THINKING` | `src/athenaeum/pii_attribution.py` |
-| `ATHENAEUM_AUDIENCE` | `src/athenaeum/access/migrate.py`, `src/athenaeum/config.py` |
+| `ATHENAEUM_AUDIENCE` | `src/athenaeum/access/migrate.py`, `src/athenaeum/config_core.py` |
 | `ATHENAEUM_BIN` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLASSIFY_MAX_TOKENS` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/comparator.py`, `src/athenaeum/config.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py` |
+| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/comparator.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py`, `src/athenaeum/spend_settings.py` |
 | `ATHENAEUM_CLASSIFY_RETRY_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_CLASSIFY_THINKING` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
 | `ATHENAEUM_CLAUDE_CLI_BIN` | `src/athenaeum/_cmd_import_memory.py`, `src/athenaeum/doctor.py`, `src/athenaeum/init.py`, `src/athenaeum/provider.py`, `src/athenaeum/schedule.py` |
@@ -7000,13 +7000,13 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_CREATE_NAME_VARIANT_DECISION_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_DECAY_BUCKET_MAX_TOKENS` | `src/athenaeum/decay_bucket.py` |
 | `ATHENAEUM_DECAY_BUCKET_THINKING` | `src/athenaeum/decay_bucket.py` |
-| `ATHENAEUM_DECAY_DAILY_HORIZON_DAYS` | `src/athenaeum/config.py` |
-| `ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS` | `src/athenaeum/config.py` |
+| `ATHENAEUM_DECAY_DAILY_HORIZON_DAYS` | `src/athenaeum/audit_settings.py` |
+| `ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS` | `src/athenaeum/audit_settings.py` |
 | `ATHENAEUM_DISABLED` | `src/athenaeum/context.py`, `src/athenaeum/killswitch.py` |
-| `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/config.py` |
+| `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_FREETEXT_EDIT_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_FREETEXT_EDIT_THINKING` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/schedule_interval.py` |
+| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config_core.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/run_settings.py`, `src/athenaeum/schedule_interval.py` |
 | `ATHENAEUM_MERGE_CREATE_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_CREATE_THINKING` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_FULL_MAX_TOKENS` | `src/athenaeum/tiers.py` |
@@ -7026,9 +7026,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PRINCIPALS` | `src/athenaeum/config.py` |
-| `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
+| `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
-| `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/config.py` |
+| `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_REASONING_T1_LLM_PROVIDER` | `src/athenaeum/provider.py` |
 | `ATHENAEUM_REASONING_T1_MAX_TOKENS` | `src/athenaeum/reasoning_tiers.py` |
 | `ATHENAEUM_REASONING_T1_MODEL` | `src/athenaeum/reasoning_tiers.py` |
@@ -7036,10 +7036,10 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_REASONING_T2_MAX_TOKENS` | `src/athenaeum/reasoning_tiers.py`, `src/athenaeum/relevance_classify.py` |
 | `ATHENAEUM_REASONING_T2_MODEL` | `src/athenaeum/reasoning_tiers.py`, `src/athenaeum/relevance_classify.py` |
 | `ATHENAEUM_REASONING_T2_THINKING` | `src/athenaeum/reasoning_tiers.py`, `src/athenaeum/relevance_classify.py` |
-| `ATHENAEUM_RECALL_MIN_SCORE_FTS5` | `src/athenaeum/config.py` |
-| `ATHENAEUM_RECALL_MIN_SCORE_KEYWORD` | `src/athenaeum/config.py` |
-| `ATHENAEUM_RECALL_PUSH_MIN_SCORE_FTS5` | `src/athenaeum/config.py` |
-| `ATHENAEUM_RECALL_PUSH_MIN_SCORE_KEYWORD` | `src/athenaeum/config.py` |
+| `ATHENAEUM_RECALL_MIN_SCORE_FTS5` | `src/athenaeum/recall_settings.py` |
+| `ATHENAEUM_RECALL_MIN_SCORE_KEYWORD` | `src/athenaeum/recall_settings.py` |
+| `ATHENAEUM_RECALL_PUSH_MIN_SCORE_FTS5` | `src/athenaeum/recall_settings.py` |
+| `ATHENAEUM_RECALL_PUSH_MIN_SCORE_KEYWORD` | `src/athenaeum/recall_settings.py` |
 | `ATHENAEUM_RECOVERY_YIELD_THRESHOLD` | `src/athenaeum/recovery_yield.py` |
 | `ATHENAEUM_RESOLVE_AUTO_APPLY` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_RESOLVE_AUTO_APPLY_THRESHOLD` | `src/athenaeum/calibration.py`, `src/athenaeum/config.py`, `src/athenaeum/resolutions.py` |
@@ -7058,13 +7058,13 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
-| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/config.py` |
-| `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
-| `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/config.py` |
-| `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
-| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/init.py`, `src/athenaeum/spend.py` |
-| `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/config.py` |
-| `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/config.py` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/serve_settings.py` |
+| `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/serve_settings.py` |
+| `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/run_settings.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py`, `src/athenaeum/spend_settings.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/drain.py`, `src/athenaeum/init.py`, `src/athenaeum/spend.py`, `src/athenaeum/spend_settings.py` |
+| `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/run_settings.py` |
+| `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MAX_TOKENS` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/init.py`, `src/athenaeum/query_topics.py` |
@@ -7073,9 +7073,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TRIAGE_MODEL` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_TRIAGE_THINKING` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
-| `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/config.py` |
+| `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
-| `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config.py` |
-| `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py` |
+| `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config_core.py` |
+| `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py`, `src/athenaeum/receipt_settings.py` |
 | `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/drain_advisor.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/config.py`, `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |
+| `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py`, `src/athenaeum/run_settings.py` |

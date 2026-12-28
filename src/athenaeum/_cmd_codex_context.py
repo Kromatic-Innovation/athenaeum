@@ -12,7 +12,7 @@ import argparse
 from pathlib import Path
 
 from athenaeum._cli_shared import _positive_int
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 
 
 def cmd_codex_context(args: argparse.Namespace) -> int:

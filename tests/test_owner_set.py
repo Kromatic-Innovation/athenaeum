@@ -9,9 +9,9 @@ import pytest
 import yaml
 
 from athenaeum.cli import main
-from athenaeum.config import resolve_owner
 from athenaeum.models import parse_frontmatter
 from athenaeum.owner_page import set_owner
+from athenaeum.owner_settings import resolve_owner
 from athenaeum.storage import facade_for, load_config
 
 

@@ -228,7 +228,7 @@ def resolve_provider(
     run's global default when *knob* is omitted (issue athenaeum#330).
 
     Two independent precedence chains, mirroring
-    :func:`athenaeum.config.resolve_model`'s per-knob convention:
+    :func:`athenaeum.spend_settings.resolve_model`'s per-knob convention:
 
     * **Per-knob** (*knob* given): ``ATHENAEUM_<KNOB>_LLM_PROVIDER`` env (knob
       upper-cased, e.g. ``reasoning_t1`` -> ``ATHENAEUM_REASONING_T1_LLM_PROVIDER``,
@@ -772,7 +772,7 @@ def capabilities_for_knob(
 # call-site params dict (the audit counted them "scattered across nine call-site
 # dicts", none config-overridable). Resolving them through the seam makes a
 # stage's budget a KNOB a backend can normalize — and, mirroring the model-knob
-# convention (:func:`athenaeum.config.resolve_model`, env > yaml > default),
+# convention (:func:`athenaeum.spend_settings.resolve_model`, env > yaml > default),
 # makes each one config-overridable. Today's values are unchanged: this moves
 # WHERE the value lives, not what it is. A backend that cannot honor
 # ``max_tokens`` (``claude-cli``) still drops it downstream — see
@@ -798,7 +798,7 @@ def resolve_max_tokens(
     """Resolve a stage's ``max_tokens`` from env > yaml ``max_tokens.<knob>`` >
     code default (issue athenaeum#575).
 
-    Mirrors :func:`athenaeum.config.resolve_model`'s precedence, but for a
+    Mirrors :func:`athenaeum.spend_settings.resolve_model`'s precedence, but for a
     stage's OUTPUT-TOKEN budget: the ``env_var`` wins over the yaml
     ``max_tokens.<knob>`` key (read only when the operator set it), and
     *default* — today's baked-in literal, unchanged — is the code default. No
@@ -875,7 +875,7 @@ def resolve_thinking(
     Args:
         knob: the stage name, e.g. ``"resolve"``, ``"merge_patch"``,
             ``"classify"`` — same knob namespace convention as
-            :func:`resolve_max_tokens` and :func:`athenaeum.config.resolve_model`.
+            :func:`resolve_max_tokens` and :func:`athenaeum.spend_settings.resolve_model`.
         env_var: the env var name, e.g. ``"ATHENAEUM_RESOLVE_THINKING"``.
         default: ``"adaptive"`` or ``"disabled"`` — the stage's code default.
         config: optional resolved athenaeum.yaml dict.

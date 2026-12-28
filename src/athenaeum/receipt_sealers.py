@@ -80,7 +80,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from athenaeum.config import (
+from athenaeum.receipt_settings import (
     resolve_receipt_sealer,
     resolve_receipt_signing_key_provider,
     resolve_receipt_signing_op_reference,
@@ -812,7 +812,7 @@ def select_sealer(config: dict[str, Any] | None) -> Sealer:
     ``librarian.receipt_sealer`` picks the sealer and
     ``librarian.receipt_signing.*`` configures the signing one's key
     provider. An unknown value for either RAISES
-    (:class:`athenaeum.config.ReceiptSealerConfigError`) — a typo in a
+    (:class:`athenaeum.receipt_settings.ReceiptSealerConfigError`) — a typo in a
     security knob must never silently fall back to not sealing, which is the
     one failure mode an operator could not detect from the ledger.
     """
@@ -1252,13 +1252,13 @@ def select_anchorers(config: dict[str, Any] | None) -> list[AnchorMethod]:
     value would make the two mutually exclusive.
 
     ``librarian.receipt_anchor.adapters`` names them
-    (:func:`athenaeum.config.resolve_receipt_anchor_adapters`, which
+    (:func:`athenaeum.receipt_settings.resolve_receipt_anchor_adapters`, which
     already guarantees ``"local-clock"`` is present — the mandatory
     fallback that always runs and never fails). OpenTimestamps takes its
     calendars and verification block source from
     ``librarian.receipt_anchor.ots_calendars`` / ``ots_block_source``.
     """
-    from athenaeum.config import (
+    from athenaeum.receipt_settings import (
         resolve_receipt_anchor_adapters,
         resolve_receipt_anchor_ots_block_source,
         resolve_receipt_anchor_ots_calendars,

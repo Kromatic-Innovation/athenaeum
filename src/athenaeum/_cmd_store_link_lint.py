@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import StorageFacade, facade_for
 from athenaeum.store_links import scan_store_links
 

@@ -61,14 +61,7 @@ from athenaeum._cli_shared import (
     _no_history_declared,
     _resolve_knowledge_root,
 )
-from athenaeum.config import (
-    DEFAULT_KNOWLEDGE_ROOT,
-    resolve_pii_hazard_classifier_interpreter,
-    resolve_pii_hazard_classifier_mode,
-    resolve_pii_hazard_classifier_timeout_secs,
-    resolve_pii_hazard_classifier_weights_path,
-    resolve_search_backend,
-)
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.pending_merges_pii import scrub_pending_merges
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
@@ -98,6 +91,7 @@ from athenaeum.pii_verdicts import (
     load_is_pii_values,
     load_not_pii_allowlist,
 )
+from athenaeum.recall_settings import resolve_search_backend
 from athenaeum.sensitivity_lint import (
     SensitivityMappingLintResult,
     lint_sensitivity_storage_mapping,
@@ -110,6 +104,12 @@ from athenaeum.storage_migrate import (
     iter_entity_pages,
     iter_glob_pages,
     plan_pii_migration,
+)
+from athenaeum.storage_settings import (
+    resolve_pii_hazard_classifier_interpreter,
+    resolve_pii_hazard_classifier_mode,
+    resolve_pii_hazard_classifier_timeout_secs,
+    resolve_pii_hazard_classifier_weights_path,
 )
 
 if TYPE_CHECKING:
@@ -564,7 +564,7 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
     root (opened through the storage package). Logic in :mod:`athenaeum.layout_migrate`.
     """
     from athenaeum import layout_migrate
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     knowledge_root = _resolve_knowledge_root(args)
     # The cache dir is global per machine, not per store: the first root migrated takes
@@ -1521,7 +1521,7 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     issue athenaeum#1273 additionally excludes known machine-generated audit
     logs (default: :data:`athenaeum.pii.DEFAULT_PII_SCAN_EXCLUDE_FILENAMES`,
     operator-extendable via ``storage.pii_scan_exclude`` —
-    :func:`athenaeum.config.resolve_pii_scan_exclude`) from BOTH the wiki and
+    :func:`athenaeum.storage_settings.resolve_pii_scan_exclude`) from BOTH the wiki and
     raw scans, by filename. Unlike the allowlist, this is not adjudication:
     ``_shape_rule_dispositions.jsonl`` regenerates nightly with fresh
     timestamps that a phone-shaped detector misreads by the hundred

@@ -10,6 +10,7 @@ import pytest
 
 from athenaeum.cli import build_parser, main
 from athenaeum.storage import DEFAULT_ADAPTER_NAME
+from tests._settings_modules import modules_with
 from tests.env_contract import require
 
 
@@ -1256,13 +1257,13 @@ class TestRunRemovedConfigKeys:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         import athenaeum.librarian as librarian_mod
-        from athenaeum import config as config_mod
+        from athenaeum import config_core
 
         monkeypatch.setattr(librarian_mod, "run", lambda *a, **kw: 0)
         # No ignored-only removed key is left in the table since 0.36.0, so
         # the test registers a stand-in one.
         monkeypatch.setitem(
-            config_mod._REMOVED_CONFIG_KEYS,
+            config_core._REMOVED_CONFIG_KEYS,
             "librarian.example_removed_key",
             "removed for this test; no longer read",
         )
@@ -2195,8 +2196,6 @@ class TestRemovedSurfaces:
         """The switch existed only to announce these two surfaces, so it goes
         with them: no resolver, no message tables, no removal-version
         constant."""
-        import athenaeum.config as config
-
         for name in (
             "resolve_deprecated_cli_surfaces_enabled",
             "deprecated_cli_surface_message",
@@ -2204,7 +2203,7 @@ class TestRemovedSurfaces:
             "DEPRECATED_CLI_SURFACE_VERB_MESSAGES",
             "DEPRECATED_CLI_SURFACE_REMOVAL_VERSION",
         ):
-            assert not hasattr(config, name), name
+            assert modules_with(name) == []
 
 
 class TestSevenOneShotRepairCommandsRemoved:

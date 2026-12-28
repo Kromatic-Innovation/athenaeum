@@ -68,7 +68,7 @@ from athenaeum._cli_shared import (
     add_path_json_args,
     exit_when_compile_disabled,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.models import _FM_RE
 from athenaeum.pending_merges import (

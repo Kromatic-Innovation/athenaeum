@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import (
+from athenaeum.merge_settings import (
     resolve_max_merge_sources,
     resolve_min_merge_confidence,
 )

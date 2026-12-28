@@ -23,9 +23,10 @@ import pytest
 import yaml
 
 from athenaeum import pii, storage
-from athenaeum.config import _REMOVED_CONFIG_KEYS, find_removed_config_keys
+from athenaeum.config_core import _REMOVED_CONFIG_KEYS, find_removed_config_keys
 from athenaeum.corrections import process_correction_record
 from athenaeum.storage import content_reader_for, facade_for
+from tests._settings_modules import modules_with
 from tests.store_support import wiki_index
 
 GOLDEN = Path(__file__).parent / "fixtures" / "removed_routing_keys_golden.json"
@@ -246,10 +247,8 @@ def test_records_written_by_the_previous_release_are_read_without_migration(
 
 
 def test_the_removed_resolvers_and_default_table_are_deleted() -> None:
-    from athenaeum import config
-
-    assert not hasattr(config, "resolve_excluded_fields_config")
-    assert not hasattr(config, "resolve_excluded_read_mapping")
+    assert modules_with("resolve_excluded_fields_config") == []
+    assert modules_with("resolve_excluded_read_mapping") == []
     assert not hasattr(pii, "DEFAULT_EXCLUDED_READ_MAPPING")
 
 

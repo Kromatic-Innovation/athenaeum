@@ -39,10 +39,6 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 from athenaeum import storage
 from athenaeum.audit_on_touch import audit_on_touch
 from athenaeum.comparator import VERDICT_DUPLICATE, compare_pages, page_from_path
-from athenaeum.config import (
-    resolve_rejected_merge_cooldown_days,
-    resolve_reversible_verdict_auto_apply_enabled,
-)
 from athenaeum.decision_framing import DROPPED_FIELDS_MARKER
 from athenaeum.dedupe import owner_signal
 from athenaeum.merge_drop_guard import (
@@ -59,6 +55,10 @@ from athenaeum.merge_drop_guard import (
     value_key,
 )
 from athenaeum.merge_resolution import resolve_merge, same_file
+from athenaeum.merge_settings import (
+    resolve_rejected_merge_cooldown_days,
+    resolve_reversible_verdict_auto_apply_enabled,
+)
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -822,7 +822,7 @@ def resolve_name_collisions(
     there is no threshold to fudge; see
     :func:`_content_comparator_confidence`'s own docstring). When that
     confidence is ``1.0`` AND
-    :func:`athenaeum.config.resolve_reversible_verdict_auto_apply_enabled`
+    :func:`athenaeum.merge_settings.resolve_reversible_verdict_auto_apply_enabled`
     is true (``librarian.reversible_verdict_auto_apply_enabled`` — the SAME
     operator opt-in :mod:`athenaeum.auto_apply` gates its own reversible
     fold-on-duplicate apply with), the pair is folded immediately via

@@ -89,11 +89,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.answers import parse_pending_questions, raise_pending_question
 from athenaeum.compiled_exempt import load_exempt
-from athenaeum.config import (
-    resolve_extra_intake_roots,
-    resolve_non_intake_sources,
-    resolve_raw_file_max_bytes,
-)
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.corrections import find_correction_batches
 from athenaeum.fingerprint import RESOLVED_CONTRADICTIONS_RELPATH
 from athenaeum.intake import (
@@ -101,6 +97,10 @@ from athenaeum.intake import (
     AUTO_MEMORY_FILE_RE,
     RAW_FILE_RE,
     auto_memory_type_from_frontmatter,
+)
+from athenaeum.intake_settings import (
+    resolve_non_intake_sources,
+    resolve_raw_file_max_bytes,
 )
 from athenaeum.models import ContentReader, RawFile, parse_frontmatter
 from athenaeum.storage import load_config, local

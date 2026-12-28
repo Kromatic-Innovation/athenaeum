@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_push_context_carryover
+from athenaeum.recall_settings import resolve_push_context_carryover
 from athenaeum.storage import local
 
 #: Characters kept from each piece of the previous turn (the athenaeum#3104
@@ -177,7 +177,7 @@ def previous_turn_for_hook(
     config: dict[str, Any] | None = None,
 ) -> PreviousTurn | None:
     """:func:`read_previous_turn`, behind the
-    :func:`athenaeum.config.resolve_push_context_carryover` switch: ``None``
+    :func:`athenaeum.recall_settings.resolve_push_context_carryover` switch: ``None``
     when the switch is off. Never raises."""
     try:
         if not resolve_push_context_carryover(config):

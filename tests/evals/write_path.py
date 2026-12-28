@@ -286,7 +286,7 @@ def _ensure_git_repo(knowledge_root: Path) -> None:
 
 
 # Every model knob athenaeum's ``models.<knob>`` yaml block resolves through
-# :func:`athenaeum.config.resolve_model` (for ``resolve``,
+# :func:`athenaeum.spend_settings.resolve_model` (for ``resolve``,
 # :func:`athenaeum.resolutions._get_model` is a thin wrapper over the same
 # helper) that a full :func:`athenaeum.librarian.run` compile can reach:
 # ``write`` (:mod:`athenaeum.tiers` tier3 create/merge — also the write-tier-
@@ -307,7 +307,7 @@ def _write_athenaeum_yaml(knowledge_root: Path, model: str) -> Path:
     """Write a real ``athenaeum.yaml`` pinning every model knob
     (:data:`_MODEL_KNOBS`) a full compile can reach to *model*, via
     ``models.<knob>`` — the SAME yaml precedence layer
-    :func:`athenaeum.config.resolve_model` reads in production (env > yaml >
+    :func:`athenaeum.spend_settings.resolve_model` reads in production (env > yaml >
     default), not a ``config={...}`` dict shortcut threaded past ``run()``
     (which accepts no such parameter). Also pins ``llm.provider: api``
     (:func:`athenaeum.provider.resolve_provider`'s own yaml key) so an

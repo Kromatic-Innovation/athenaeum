@@ -17,12 +17,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from athenaeum import config as athenaeum_config
 from athenaeum import (
     query_topics,
     reasoning_tiers,
     resolutions,
     rule_proposals,
+    spend_settings,
     tiers,
     triage_researcher,
 )
@@ -31,10 +31,10 @@ _DOC = Path(__file__).resolve().parent.parent / "docs" / "reference" / "configur
 
 # One entry per row in the Models table's `models.<knob>` YAML key column,
 # mapped to the same code-level constant each knob's resolver
-# (`config.resolve_model` / the `resolutions._get_model` wrapper) actually
+# (`spend_settings.resolve_model` / the `resolutions._get_model` wrapper) actually
 # falls back to when nothing overrides it. Keep in sync with the table.
 _CODE_DEFAULTS: dict[str, str] = {
-    "classify": athenaeum_config.DEFAULT_CLASSIFY_MODEL,
+    "classify": spend_settings.DEFAULT_CLASSIFY_MODEL,
     "write": tiers.DEFAULT_WRITE_MODEL,
     "topic": query_topics.DEFAULT_TOPIC_MODEL,
     "resolve": resolutions.DEFAULT_RESOLVE_MODEL,

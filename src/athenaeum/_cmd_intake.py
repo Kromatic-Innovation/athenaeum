@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 EXIT_COULD_NOT_RUN = 2
 

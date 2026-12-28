@@ -160,7 +160,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import transcript_receipts, witness_attestation
 from athenaeum.clock import parse_ts_utc
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -702,7 +702,7 @@ def build_readout(
             :func:`athenaeum.witness_attestation.resolve_default_witness_dir`.
         cache_dir: the athenaeum cache dir holding
             ``witness_hook_errors.jsonl``; defaults to
-            :func:`athenaeum.config.resolve_cache_dir` — the same resolution
+            :func:`athenaeum.config_core.resolve_cache_dir` — the same resolution
             ``claude_code_adapter`` uses when it WRITES that file.
         since: ``YYYY-MM``; records in earlier months are excluded.
 

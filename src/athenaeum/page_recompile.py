@@ -69,10 +69,6 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from athenaeum.config import (
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_size_threshold_chars,
-)
 from athenaeum.footnote_markers import (
     FOOTNOTE_DEF_RE,
     INLINE_MARKER_RE,
@@ -85,6 +81,10 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.page_relations import is_inactive_relation_target
+from athenaeum.page_settings import (
+    resolve_oversize_hard_ceiling_chars,
+    resolve_page_size_threshold_chars,
+)
 from athenaeum.storage import AccessDenied, dir_view
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

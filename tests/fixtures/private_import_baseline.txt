@@ -30,7 +30,6 @@ answer_ingest -> resolutions : _mark_member_frontmatter
 cluster_comparator -> pending_merges : _make_id
 contact_record_fold -> pii : _classification_rank
 context -> push_metrics : _query_hash
-deploy_check -> config : _REMOVED_CONFIG_KEYS
 dimension_admin -> config_core : _find_top_level_block
 doctor -> search : _VECTOR_DIR
 drain_advisor -> models : _rates_for_model
@@ -98,7 +97,6 @@ recall_metrics -> transcript_verify : _iter_session_records
 recurring_claims -> search : _iter_wiki_entries
 relevance_policy -> models : _safe_load_frontmatter
 repair -> models : _safe_load_frontmatter
-resolutions -> config : _env_number
 resolutions -> models : _coerce_iso_date
 retire_tombstone -> models : _FM_RE
 schema_migrate -> models : _FM_RE

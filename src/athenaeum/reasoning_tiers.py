@@ -83,8 +83,8 @@ athenaeum#518): T1 is wired, opt-in behind its own flag, defaulting to the
 identical unscreened behavior when it is off.
 
 **Diagnosing "armed but shows nothing" (issue athenaeum#1487).** The flag path is
-:func:`athenaeum.config.resolve_reasoning_tier_auditing_enabled` (T1) /
-:func:`athenaeum.config.resolve_reasoning_tier_t2_auto_apply_enabled` (T2,
+:func:`athenaeum.audit_settings.resolve_reasoning_tier_auditing_enabled` (T1) /
+:func:`athenaeum.audit_settings.resolve_reasoning_tier_t2_auto_apply_enabled` (T2,
 which no screen reads any more) -> :mod:`athenaeum.reasoning_screens`'s T1
 screen (the sole consumer) -> :func:`run_reasoning_pipeline` in this module, which calls
 :func:`record_reasoning_tier_decision` for EVERY decision (reject or
@@ -148,20 +148,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from athenaeum import storage
+from athenaeum.audit_settings import (
+    resolve_reasoning_tier_auditing_enabled,
+    resolve_reasoning_tier_t2_auto_apply_enabled,
+)
 from athenaeum.authority import (
     AuthorityManifest,
     find_duplicate_source,
     load_authority_manifest,
 )
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    DEFAULT_CLASSIFY_MODEL,
-    DEFAULT_REASONING_T2_MODEL,
-    resolve_authority_manifest_path,
-    resolve_model,
-    resolve_reasoning_tier_auditing_enabled,
-    resolve_reasoning_tier_t2_auto_apply_enabled,
-)
+from athenaeum.config import resolve_authority_manifest_path
 from athenaeum.contact_patterns import (
     is_pii_flagged,
 )
@@ -169,6 +166,11 @@ from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
+from athenaeum.spend_settings import (
+    DEFAULT_CLASSIFY_MODEL,
+    DEFAULT_REASONING_T2_MODEL,
+    resolve_model,
+)
 from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
@@ -232,12 +234,12 @@ _T2_MAX_TOKENS = 4096
 # Model selection (issue athenaeum#423) — resolves via the existing provider-aware
 # config chain (env > yaml `models.<knob>` > code default, issue athenaeum#232),
 # exactly like every other tier/classifier in the codebase. NEVER hardcode
-# a model id at a call site — see athenaeum.config.resolve_model.
+# a model id at a call site — see athenaeum.spend_settings.resolve_model.
 # ---------------------------------------------------------------------------
 
 #: T1 is the cheap reject-and-route tier — haiku-class by default. Overridable
 #: via ``ATHENAEUM_REASONING_T1_MODEL`` env or ``models.reasoning_t1`` yaml.
-#: The DEFAULT is single-sourced from ``config.DEFAULT_CLASSIFY_MODEL`` (issue
+#: The DEFAULT is single-sourced from ``spend_settings.DEFAULT_CLASSIFY_MODEL`` (issue
 #: athenaeum#571, M19; relocated from ``tiers`` to the ``config`` leaf in athenaeum#640) so a
 #: haiku-class bump touches one file, not four; the T1 env knob above is
 #: unchanged.

@@ -7,7 +7,7 @@ Two halves, both built on the audit machinery athenaeum#1624 shipped
 * **Report/queue** (:func:`compute_stale_pages`, :func:`render_stale_table`):
   a read-only scan of ``wiki_root`` listing every page whose ``last_audited``
   is missing or older than a configured age
-  (:func:`athenaeum.config.resolve_audit_stale_after_days`), or whose
+  (:func:`athenaeum.audit_settings.resolve_audit_stale_after_days`), or whose
   ``audit_version`` is behind :data:`athenaeum.audit.AUDIT_VERSION` even when
   ``last_audited`` is recent. Sorted never-audited first, then oldest
   ``last_audited``, ties broken by usage
@@ -49,8 +49,8 @@ Two halves, both built on the audit machinery athenaeum#1624 shipped
   returns ``None`` immediately in that case — no wiki scan, no client
   touched, no page read. Stops selecting further pages once the running
   ESTIMATED cost of the pages already selected would cross a configured
-  share (:func:`athenaeum.config.resolve_audit_nightly_spend_share`) of the
-  daily spend ceiling (:func:`athenaeum.config.resolve_spend_max_usd_per_day`)
+  share (:func:`athenaeum.audit_settings.resolve_audit_nightly_spend_share`) of the
+  daily spend ceiling (:func:`athenaeum.spend_settings.resolve_spend_max_usd_per_day`)
   net of what has already been spent today
   (:func:`athenaeum.spend.spend_today`) — the remainder of the page window
   is reported as skipped for budget, never submitted. The estimate
@@ -385,7 +385,7 @@ def run_nightly_drain(
 
     Returns ``None`` immediately — no wiki scan, no client touched — when
     ``audit.nightly_max_pages`` is unset
-    (:func:`athenaeum.config.resolve_audit_nightly_max_pages`); this is the
+    (:func:`athenaeum.audit_settings.resolve_audit_nightly_max_pages`); this is the
     caller's (``athenaeum.librarian._run_audit_nightly_drain_phase``)
     signal that the phase is disabled, distinct from "ran and found zero
     stale pages" (:attr:`NightlyDrainSummary.reason` ``"empty-queue"``) or
@@ -397,12 +397,12 @@ def run_nightly_drain(
     supplied, is never handed to a second spend-ledger write here — the
     caller owns spend accounting.
     """
-    from athenaeum.config import (
+    from athenaeum.audit_settings import (
         resolve_audit_nightly_max_pages,
         resolve_audit_nightly_spend_share,
         resolve_audit_stale_after_days,
-        resolve_spend_max_usd_per_day,
     )
+    from athenaeum.spend_settings import resolve_spend_max_usd_per_day
 
     max_pages = resolve_audit_nightly_max_pages(config)
     if max_pages is None:

@@ -49,8 +49,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.config import resolve_owner_asserter, resolve_raw_file_max_bytes
 from athenaeum.intake import discover_store_raw_dirs
+from athenaeum.intake_settings import resolve_raw_file_max_bytes
+from athenaeum.owner_settings import resolve_owner_asserter
 from athenaeum.raise_acceptance import DECISION_KIND_HELD, submit_raise
 from athenaeum.raise_acceptance_ledger import DISPOSITION_HELD, disposition_of
 from athenaeum.raise_messages import (

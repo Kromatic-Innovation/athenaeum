@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 #: skipped rather than re-audited. Configurable per call via
 #: :func:`audit_on_touch`'s own *freshness_hours* parameter, and — for the
 #: librarian's own three call sites — via
-#: :func:`athenaeum.config.resolve_audit_on_touch_freshness_hours` (env >
+#: :func:`athenaeum.audit_settings.resolve_audit_on_touch_freshness_hours` (env >
 #: yaml ``librarian.audit_on_touch_freshness_hours`` > this constant).
 DEFAULT_FRESHNESS_HOURS: float = 24.0
 

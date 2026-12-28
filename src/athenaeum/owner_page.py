@@ -29,7 +29,6 @@ from typing import Any
 import yaml
 
 from athenaeum import storage
-from athenaeum.config import resolve_owner
 from athenaeum.config_core import _find_top_level_block
 from athenaeum.models import (
     WikiEntity,
@@ -37,6 +36,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.owner_settings import resolve_owner
 from athenaeum.storage import ConflictError, dir_view, load_config, local, read_file
 
 OWNER_PAGE_ACCESS = "personal"

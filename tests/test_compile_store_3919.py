@@ -15,9 +15,9 @@ import pytest
 from athenaeum import access, storage
 from athenaeum.cli import main
 from athenaeum.compile_file import _apply_tier3_results, process_one
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import RawFileOverBudgetError, _compile_store, run
 from athenaeum.models import EscalationItem, ProcessingResult, RawFile, TokenUsage
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import AccessDenied, StorageFacade, facade_for, location_of
 from tests.store_support import wiki_index
 from tests.test_batch_mode import _FakeClient, _scripted_responder

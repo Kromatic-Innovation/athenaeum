@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.run_settings import (
     resolve_lock_break_stale_after,
     resolve_lock_heartbeat_interval,
     resolve_lock_warn_stale_after,

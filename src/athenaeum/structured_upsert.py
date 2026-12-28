@@ -70,15 +70,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.config import (
+from athenaeum.intake import INTAKE_FORMAT_KEY
+from athenaeum.merge_settings import (
     STRUCTURED_UPSERT_PROTECTED_KEYS,
     STRUCTURED_UPSERT_PROVENANCE_KEYS,
-    resolve_page_type_field_groups,
     resolve_structured_upsert,
 )
-from athenaeum.intake import INTAKE_FORMAT_KEY
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
-from athenaeum.page_settings import _field_group_identities, _warn_field_group
+from athenaeum.page_settings import (
+    _field_group_identities,
+    _warn_field_group,
+    resolve_page_type_field_groups,
+)
 from athenaeum.page_text import Section as _Section
 from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence

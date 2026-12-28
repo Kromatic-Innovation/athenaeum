@@ -172,11 +172,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    resolve_page_recompile_min_parent_chars,
-    resolve_page_size_threshold_chars,
-    resolve_shared_content_page_type,
-)
 from athenaeum.declared_relationships import (
     DECLARED_MERGE_REJECTION,
     DeclaredRelationshipFacts,
@@ -245,6 +240,11 @@ from athenaeum.page_relations import (
     read_relations,
     resolve_page_meta_by_uid,
     set_relation,
+)
+from athenaeum.page_settings import (
+    resolve_page_recompile_min_parent_chars,
+    resolve_page_size_threshold_chars,
+    resolve_shared_content_page_type,
 )
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (

@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _positive_int
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -77,13 +77,13 @@ def _default_report_path(ts: str) -> Path:
     """``<cache_dir>/1944/subject-population-<UTC ts>.jsonl`` (the issue's
     own default — host-side, never committed, one file per run).
 
-    ``<cache_dir>`` is :func:`athenaeum.config.resolve_cache_dir`'s result
+    ``<cache_dir>`` is :func:`athenaeum.config_core.resolve_cache_dir`'s result
     (``~/.cache/athenaeum`` unless overridden) — that function is the ONE
     place the ``~/.cache/athenaeum`` literal is constructed
     (``tests/test_cache_dir_resolver.py`` pins this), so this helper routes
     through it rather than reconstructing the literal itself.
     """
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
 
     return resolve_cache_dir(None) / "1944" / f"subject-population-{ts}.jsonl"
 

@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import resolve_google_contact_keys, resolve_strong_identifier_keys
 from athenaeum.dedupe import (
     DuplicatePair,
     _merge_meta,
@@ -24,6 +23,10 @@ from athenaeum.dedupe import (
     pairs_from_yaml,
     pairs_to_yaml,
     rewrite_references,
+)
+from athenaeum.merge_settings import (
+    resolve_google_contact_keys,
+    resolve_strong_identifier_keys,
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import dir_view

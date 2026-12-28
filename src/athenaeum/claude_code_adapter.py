@@ -49,7 +49,7 @@ here:
    at ``user-prompt-recall.sh:147``. The adapter previously always used the
    function's ``"fts5"`` default, ignoring the knob entirely. Since issue
    athenaeum#2458 the fallback for an ABSENT ``SEARCH_BACKEND`` comes from
-   :func:`athenaeum.config.resolve_search_backend` rather than a second
+   :func:`athenaeum.recall_settings.resolve_search_backend` rather than a second
    copy of the default backend name.
 4. **Minimum prompt length.** A prompt shorter than 8 characters produces no
    output, mirroring ``user-prompt-recall.sh:711``
@@ -67,7 +67,7 @@ here:
    ``CEILING="${ATHENAEUM_RECALL_CAP_CEILING:-${RECALL_CAP_CEILING:-7}}"``
    plus its non-numeric/non-positive-value guard -- since issue
    athenaeum#2458 by DELEGATING all of that to
-   :func:`athenaeum.config.resolve_recall_cap_ceiling` rather than
+   :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` rather than
    re-implementing it (see that function's docstring here) -- and the result is now
    forwarded to :func:`~athenaeum.context.build_context_for_turn` as its
    ``n`` argument. Found by the athenaeum#1361 lane's own re-replay, not by
@@ -257,14 +257,10 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import (
-    DEFAULT_KNOWLEDGE_ROOT,
-    env_bool,
-    resolve_cache_dir,
-    resolve_hook_budget_seconds,
-    resolve_recall_cap_ceiling,
-    resolve_search_backend,
-)
+from athenaeum.config import resolve_hook_budget_seconds
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.env_flags import env_bool
+from athenaeum.recall_settings import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.storage import local
 
 #: Default periodic in-session anchor interval, in minutes (issue
@@ -427,7 +423,7 @@ def _resolve_recall_cap_ceiling() -> int:
     have rendered past the third bullet.
 
     **Issue athenaeum#2458: the number itself now comes from**
-    :func:`athenaeum.config.resolve_recall_cap_ceiling`, not from a second
+    :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling`, not from a second
     hand-rolled env read with its own fallback literal. This function is
     reduced to the ONE thing the resolver cannot know: that
     ``RECALL_CAP_CEILING`` (no ``ATHENAEUM_`` prefix) is a hook-local
@@ -456,7 +452,7 @@ def _resolve_recall_cap_ceiling() -> int:
 def _auto_recall_enabled() -> bool:
     """``AUTO_RECALL`` gate: unset defaults to enabled; ``1``/``true``/``yes``/``on``
     (any case) keep it on and ``0``/``false``/``no``/``off`` turn it off, via
-    the one environment on/off rule (:func:`athenaeum.config.env_bool`).
+    the one environment on/off rule (:func:`athenaeum.env_flags.env_bool`).
     Must run AFTER :func:`_load_config_env`, so a kill switch cached in
     ``config.env`` is honoured the same as one set directly in the
     launcher's environment.
@@ -470,7 +466,7 @@ def _witness_ledger_enabled() -> bool:
     read the same way: must run AFTER :func:`_load_config_env`, so a value
     cached in ``config.env`` is honoured the same as one set directly in
     the launcher's environment). Read with the one environment on/off rule
-    (:func:`athenaeum.config.env_bool`), the same as the nightly path, so
+    (:func:`athenaeum.env_flags.env_bool`), the same as the nightly path, so
     ``1`` arms it as ``true`` does; unset stays disabled."""
     return env_bool("ATHENAEUM_WITNESS_LEDGER_ENABLED", False)
 

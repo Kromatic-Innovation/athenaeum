@@ -7,8 +7,7 @@ knobs (``models.<knob>`` through :func:`resolve_model`, and the code defaults
 :data:`DEFAULT_VERIFY_MODEL`) and the per-MTok pricing table (``pricing:``,
 with its startup preflight), moved out of :mod:`athenaeum.config`
 (athenaeum#3341). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports every name here back, so
-``from athenaeum.config import resolve_model`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -27,8 +26,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from athenaeum.config_core import (
     StorageConfigError,
-    _env_number,
     _resolve_optional_positive_number,
+    env_number,
     logger,
 )
 from athenaeum.env_flags import env_bool
@@ -236,7 +235,7 @@ def resolve_spend_accounting_timezone(config: dict[str, Any] | None) -> tzinfo:
     from the running system's tzdata — WARNs and falls back to UTC rather
     than raising: a malformed timezone string must never crash a run any
     more than a malformed number does elsewhere in this module (see
-    :func:`_env_number`).
+    :func:`env_number`).
     """
     env = os.environ.get("ATHENAEUM_SPEND_ACCOUNTING_TIMEZONE")
     name: str | None = None
@@ -362,7 +361,7 @@ def _resolve_spend_usd_limit(
     raw_env = os.environ.get(env_var)
     if raw_env is not None and raw_env.strip().lower() in _SPEND_NO_LIMIT_WORDS:
         return SpendLimit(None, SPEND_SOURCE_NONE)
-    value = _env_number(env_var, float)
+    value = env_number(env_var, float)
     # ``inf`` / ``1e999`` parse as floats but are not limits: reading them as
     # "no limit" would add undocumented spellings, so they fall through like
     # any malformed value (``nan`` already does, since it is not above zero).
@@ -679,7 +678,7 @@ def resolve_spend_warning_threshold_pct(config: dict[str, Any] | None) -> float:
     every run, including one that spent nothing. No seed in ``_DEFAULTS``
     (issue athenaeum#231), matching every other spend knob in this module.
     """
-    value = _env_number("ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT", float)
+    value = env_number("ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT", float)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):

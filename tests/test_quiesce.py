@@ -4,7 +4,7 @@
 Three concerns, class-per-concern (mirrors ``tests/test_reasoning_triggers.py``):
 
 - ``TestResolveQuiesceMaxHours`` — the one config resolver
-  (:func:`athenaeum.config.resolve_quiesce_max_hours`).
+  (:func:`athenaeum.run_settings.resolve_quiesce_max_hours`).
 - ``TestWriteQuiesce`` / ``TestReadQuiesceState`` / ``TestReleaseQuiesce`` —
   the sentinel's I/O: write, read (including the "expired == absent" rule
   and tolerant-reader behavior), release (idempotent).
@@ -22,7 +22,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import resolve_quiesce_max_hours
 from athenaeum.quiesce import (
     QUIESCE_FILENAME,
     QuiesceDurationExceeded,
@@ -33,6 +32,7 @@ from athenaeum.quiesce import (
     release_quiesce,
     write_quiesce,
 )
+from athenaeum.run_settings import resolve_quiesce_max_hours
 
 _FIXED_NOW = datetime(2026, 9, 25, 12, 0, 0, tzinfo=timezone.utc)
 

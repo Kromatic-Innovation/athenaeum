@@ -4,7 +4,7 @@
 Holds what more than one area of settings needs: the config parser and the
 disk fallback loader, the default seed (``_DEFAULTS``), the removed-key and
 removed-env-var tables and their finders, the cache-dir and knowledge-root
-defaults, and the shared parsing helpers (``_env_number``,
+defaults, and the shared parsing helpers (``env_number``,
 ``_resolve_positive_int_knob``).
 
 Layering: settings modules (``*_settings.py``) import this module; :mod:`athenaeum.config`
@@ -45,7 +45,7 @@ DEFAULT_KNOWLEDGE_ROOT = Path("~/knowledge")
 _T = TypeVar("_T")
 
 
-def _env_number(name: str, cast: Callable[[str], _T]) -> _T | None:
+def env_number(name: str, cast: Callable[[str], _T]) -> _T | None:
     """Parse env var *name* via *cast*, or ``None`` if unset **or malformed**.
 
     The one place numeric env overrides are read (issue athenaeum#519/#524). A ``None``
@@ -164,7 +164,7 @@ _DEFAULTS: dict[str, Any] = {
 # not silently look ignored either. Map each removed key to the issue that
 # removed it so a stale operator config gets a loud, specific WARNING
 # instead of quietly doing nothing. Mirrors the WARN-and-fall-back
-# convention :func:`_env_number` established for malformed values -- same
+# convention :func:`env_number` established for malformed values -- same
 # "same typo/same stale-key, same visible outcome" goal, applied to keys
 # instead of values.
 #
@@ -549,6 +549,11 @@ def removed_config_keys_in_file(knowledge_dir: Path | None = None) -> list[tuple
     return find_removed_config_keys(raw) if isinstance(raw, dict) else []
 
 
+def removed_config_key_reason(key: str) -> str:
+    """Why the removed key *key* (dotted) is gone and what to use instead."""
+    return _REMOVED_CONFIG_KEYS[key]
+
+
 def format_removed_key_notice(key: str, reason: str) -> str:
     """One plain-English line naming a removed key and what replaced it."""
     return (
@@ -661,11 +666,11 @@ def _resolve_positive_int_knob(
     yes`` cannot become ``1`` and a nonsensical zero/negative byte count cannot
     silently disable the guardrail. No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    # Issue athenaeum#524 (M2): malformed env values now WARN (via _env_number) instead
+    # Issue athenaeum#524 (M2): malformed env values now WARN (via env_number) instead
     # of silently falling through. The `> 0` rejection is deliberate and kept
     # (a zero/negative byte count must not disable the guardrail), so 0 is NOT
     # authoritative here — unlike the disable-semantics knobs (M1).
-    value = _env_number(env_var, int)
+    value = env_number(env_var, int)
     if value is not None and value > 0:
         return value
 
@@ -745,7 +750,7 @@ def _resolve_sample_rate(
         return max(0.0, min(1.0, value))
 
     # Issue athenaeum#528: malformed env now WARNs + falls back (was silent fall-through).
-    value = _env_number(env_var, float)
+    value = env_number(env_var, float)
     if value is not None:
         return _clamp(value)
     if isinstance(config, dict):
@@ -779,11 +784,11 @@ def _resolve_optional_positive_number(
     become ``1`` and a nonsensical zero/negative ceiling cannot silently pin the
     pass to a no-op. No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    # Issue athenaeum#524 (M2): malformed env values now WARN (via _env_number) instead
+    # Issue athenaeum#524 (M2): malformed env values now WARN (via env_number) instead
     # of silently falling through. The `> 0` rejection is deliberate and kept
     # (a zero/negative ceiling must not silently pin the pass to a no-op), so 0
     # is NOT authoritative here — unlike the disable-semantics knobs (M1).
-    value = _env_number(env_var, cast)
+    value = env_number(env_var, cast)
     if value is not None and value > 0:
         return value
 

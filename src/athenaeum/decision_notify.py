@@ -50,9 +50,10 @@ import yaml
 
 from athenaeum import storage
 from athenaeum.clock import parse_ts_utc as _parse_ts
-from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.content_hashing import content_hash
 from athenaeum.decision_digest import queue_digest
+from athenaeum.decision_settings import resolve_decisions_notify
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)

@@ -64,7 +64,7 @@ from athenaeum.access.serve_auth import (
     build_serve_auth,
 )
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.serve_settings import (
     resolve_serve_auth_allowed_identities,
     resolve_serve_auth_issuer,
     resolve_serve_auth_resource,
@@ -1765,7 +1765,7 @@ class TestTimeClaimSettings:
         monkeypatch.delenv("ATHENAEUM_SERVE_AUTH_CLOCK_LEEWAY", raising=False)
 
     def test_defaults(self) -> None:
-        from athenaeum.config import (
+        from athenaeum.serve_settings import (
             resolve_serve_auth_clock_leeway,
             resolve_serve_auth_max_token_lifetime,
         )
@@ -1774,7 +1774,7 @@ class TestTimeClaimSettings:
         assert resolve_serve_auth_clock_leeway(None) == 60
 
     def test_yaml_env_cli_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import (
+        from athenaeum.serve_settings import (
             resolve_serve_auth_clock_leeway,
             resolve_serve_auth_max_token_lifetime,
         )
@@ -1789,7 +1789,7 @@ class TestTimeClaimSettings:
         assert resolve_serve_auth_clock_leeway(self.YAML, 7) == 7
 
     def test_blank_env_falls_through_to_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import resolve_serve_auth_max_token_lifetime
+        from athenaeum.serve_settings import resolve_serve_auth_max_token_lifetime
 
         monkeypatch.setenv("ATHENAEUM_SERVE_AUTH_MAX_TOKEN_LIFETIME", "  ")
         assert resolve_serve_auth_max_token_lifetime(self.YAML) == 900
@@ -1797,7 +1797,7 @@ class TestTimeClaimSettings:
     @pytest.mark.parametrize("bad", [0, -5, True, 1.5, "abc"])
     def test_invalid_lifetime_is_refused(self, bad: Any) -> None:
         from athenaeum.access.serve_auth import ServeAuthError
-        from athenaeum.config import resolve_serve_auth_max_token_lifetime
+        from athenaeum.serve_settings import resolve_serve_auth_max_token_lifetime
 
         with pytest.raises(ServeAuthError):
             resolve_serve_auth_max_token_lifetime({"serve": {"auth": {"max_token_lifetime": bad}}})
@@ -1805,7 +1805,7 @@ class TestTimeClaimSettings:
     @pytest.mark.parametrize("bad", [-1, True, 1.5, "abc"])
     def test_invalid_leeway_is_refused(self, bad: Any) -> None:
         from athenaeum.access.serve_auth import ServeAuthError
-        from athenaeum.config import resolve_serve_auth_clock_leeway
+        from athenaeum.serve_settings import resolve_serve_auth_clock_leeway
 
         with pytest.raises(ServeAuthError):
             resolve_serve_auth_clock_leeway({"serve": {"auth": {"clock_leeway": bad}}})
@@ -2070,7 +2070,7 @@ class TestJwksSettings:
         monkeypatch.delenv("ATHENAEUM_SERVE_AUTH_JWKS_REFETCH_INTERVAL", raising=False)
 
     def test_defaults_and_precedence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from athenaeum.config import (
+        from athenaeum.serve_settings import (
             resolve_serve_auth_jwks_refetch_interval,
             resolve_serve_auth_jwks_uri,
         )
@@ -2089,7 +2089,7 @@ class TestJwksSettings:
 
     def test_invalid_values_are_refused(self) -> None:
         from athenaeum.access.serve_auth import ServeAuthError
-        from athenaeum.config import (
+        from athenaeum.serve_settings import (
             resolve_serve_auth_jwks_refetch_interval,
             resolve_serve_auth_jwks_uri,
         )

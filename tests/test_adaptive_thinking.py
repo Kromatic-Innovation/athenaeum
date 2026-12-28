@@ -25,7 +25,6 @@ import logging
 import pytest
 
 from athenaeum.claim_kind import _get_classify_model as _claim_kind_model
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.contradictions import DEFAULT_CONTRADICTION_MODEL
 from athenaeum.models import (
     _ADAPTIVE_THINKING_SUPPORTED_PREFIXES,
@@ -38,6 +37,7 @@ from athenaeum.query_topics import DEFAULT_TOPIC_MODEL
 from athenaeum.reasoning_tiers import DEFAULT_T1_MODEL, DEFAULT_T2_MODEL
 from athenaeum.resolutions import DEFAULT_RESOLVE_MODEL
 from athenaeum.rule_proposals import DEFAULT_RULE_PROPOSALS_MODEL
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.tiers import tier3_create_params, tier3_merge_full_params, tier3_merge_params
 
 # ---------------------------------------------------------------------------

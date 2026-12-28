@@ -43,7 +43,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import config as config_module
+from athenaeum import attribution_settings
 from athenaeum.pii_attribution import (
     CALIBRATION_RECORD_FILENAME,
     CONTACT_ATTRIBUTION_JUDGE_SYSTEM,
@@ -97,7 +97,7 @@ def test_attribution_calibration_eval(
     _live_ready: None,
 ) -> None:
     """Run the full corpus against every candidate model; write the record."""
-    accuracy_floor = config_module.resolve_attribution_accuracy_floor(None)
+    accuracy_floor = attribution_settings.resolve_attribution_accuracy_floor(None)
 
     # Zero-token preflight (issue athenaeum#2342): refuse before
     # constructing any client when the corpus is too small to reach the

@@ -4,7 +4,7 @@
 Runs :func:`athenaeum.audit.audit_page` against every case in
 ``tests/evals/data/audit_retirement/cases.yaml`` using a real Anthropic
 Haiku call (the same model ``athenaeum audit`` resolves for the ``classify``
-knob, ``athenaeum.config.DEFAULT_CLASSIFY_MODEL``).
+knob, ``athenaeum.spend_settings.DEFAULT_CLASSIFY_MODEL``).
 
 **Why this layer exists.** ``tests/test_audit_retirement_rules.py``
 (issue athenaeum#1849) only pins SUBSTRINGS of ``AUDIT_SYSTEM``'s prompt
@@ -62,7 +62,7 @@ import pytest
 import yaml
 
 from athenaeum.audit import audit_page
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
     LAYER_AUDIT_RETIREMENT,

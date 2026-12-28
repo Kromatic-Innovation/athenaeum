@@ -414,7 +414,6 @@ def describe_pages(
     against this call's cumulative usage.
     """
     from athenaeum import push_metrics, spend
-    from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.json_utils import extract_json_array
     from athenaeum.models import TokenUsage
     from athenaeum.provider import (
@@ -423,6 +422,7 @@ def describe_pages(
         resolve_thinking,
         response_text,
     )
+    from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 
     decisions: dict[Path, str] = {}
     calls = 0

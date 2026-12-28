@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 from athenaeum import retire
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.retire import run_retire_pass

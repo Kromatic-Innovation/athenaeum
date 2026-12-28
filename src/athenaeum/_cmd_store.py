@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_owner_asserter
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.owner_settings import resolve_owner_asserter
 from athenaeum.storage import facade_for, load_config
 from athenaeum.store_access_check import AccessReport, check_access
 from athenaeum.store_access_evidence import load_evidence

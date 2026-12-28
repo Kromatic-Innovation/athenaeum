@@ -279,7 +279,7 @@ unclassified claim is harmless and a wrongly placed address is not.
 One function, `pii_attribution.judge_contact_attribution(question, client,
 config) -> AttributionJudgement`, in a new module beside `pii` (L3, the same
 layering as `claim_kind`). It follows the `claim_kind` call pattern: the
-model comes from `config.resolve_model`, the call is wrapped in
+model comes from `spend_settings.resolve_model`, the call is wrapped in
 `_retry.with_retry`, the output is strict JSON parsed with
 `json_utils.extract_json_object`, and thinking is resolved per knob.
 
@@ -287,7 +287,7 @@ model comes from `config.resolve_model`, the call is wrapped in
   wins. Then yaml `models.attribution_<class>`, then yaml
   `models.attribution`. Then the shipped calibration record's recommended
   model for that class (§12.4). The last fallback is
-  `config.DEFAULT_CLASSIFY_MODEL`. No code path escalates to a more expensive
+  `spend_settings.DEFAULT_CLASSIFY_MODEL`. No code path escalates to a more expensive
   model because a cheaper one was unsure. If the class's measured tier is not
   confident enough, the item goes to a human, not to a bigger model.
 - **Provider-agnostic.** The function takes an `athenaeum.provider.LLMBackend`,

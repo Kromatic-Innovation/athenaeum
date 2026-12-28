@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import config, dimension_admin, init, owner_page
+from athenaeum import config, config_core, dimension_admin, init, owner_page
 
 
 @pytest.fixture(autouse=True)
@@ -26,20 +26,20 @@ def _umask_022():
 
 def test_a_directory_named_athenaeum_yaml_loads_defaults(tmp_path: Path) -> None:
     (tmp_path / "athenaeum.yaml").mkdir()
-    assert config._load_config_from_disk(tmp_path) == config.parse_config(None, tmp_path)
+    assert config_core._load_config_from_disk(tmp_path) == config_core.parse_config(None, tmp_path)
 
 
 def test_a_missing_file_loads_defaults(tmp_path: Path) -> None:
-    assert config._load_config_from_disk(tmp_path) == config.parse_config(None, tmp_path)
+    assert config_core._load_config_from_disk(tmp_path) == config_core.parse_config(None, tmp_path)
 
 
 def test_removed_keys_of_missing_or_unreadable_file_is_empty(tmp_path: Path) -> None:
-    assert config.removed_config_keys_in_file(tmp_path) == []
+    assert config_core.removed_config_keys_in_file(tmp_path) == []
     (tmp_path / "athenaeum.yaml").mkdir()
-    assert config.removed_config_keys_in_file(tmp_path) == []
+    assert config_core.removed_config_keys_in_file(tmp_path) == []
     (tmp_path / "athenaeum.yaml").rmdir()
     (tmp_path / "athenaeum.yaml").write_text("a: [unclosed\n")
-    assert config.removed_config_keys_in_file(tmp_path) == []
+    assert config_core.removed_config_keys_in_file(tmp_path) == []
 
 
 def test_write_default_config_creates_then_never_touches(tmp_path: Path) -> None:

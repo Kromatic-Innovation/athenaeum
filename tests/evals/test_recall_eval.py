@@ -70,7 +70,7 @@ against live topic-extraction variance.
 
 **Abstention floor is 0, deliberately descriptive, not aspirational
 (issue athenaeum#1492).** ``athenaeum.search.meets_relevance_floor`` /
-``athenaeum.config.resolve_recall_relevance_floor`` ship INACTIVE by
+``athenaeum.recall_settings.resolve_recall_relevance_floor`` ship INACTIVE by
 default — athenaeum#1492's own scope explicitly left production tuning
 open. With no floor active, ``recall_search`` returns a confident,
 non-empty, wrong result for every abstention probe (measured directly,
@@ -116,7 +116,7 @@ layer in the session (``attachment``, ``classify``, ``decomposition``,
 recall's own cost. The ``per_model`` breakdown in the same artifact does
 not separate it either: ``query_topics.extract_topics``'s
 ``DEFAULT_TOPIC_MODEL`` is ``athenaeum.query_topics.DEFAULT_TOPIC_MODEL ==
-athenaeum.config.DEFAULT_CLASSIFY_MODEL == "claude-haiku-4-5-20251001"``
+athenaeum.spend_settings.DEFAULT_CLASSIFY_MODEL == "claude-haiku-4-5-20251001"``
 — the SAME model id ``tiers.tier2_classify`` (the ``classify`` layer,
 6 cases in this run) defaults to — so the ``claude-haiku-4-5-20251001``
 per-model bucket (``input_tokens=17722 output_tokens=3650``) is the SUM of

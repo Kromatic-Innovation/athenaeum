@@ -23,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 
@@ -298,8 +298,9 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
 
 def _print_git_hooks_notice(target: Path) -> None:
     """Say that athenaeum's own git operations skip hooks and signing, unless opted in."""
-    from athenaeum.config import StorageConfigError, resolve_storage_git_hooks_and_signing
+    from athenaeum.config_core import StorageConfigError
     from athenaeum.storage import hooks_and_signing_enabled, load_config
+    from athenaeum.storage_settings import resolve_storage_git_hooks_and_signing
 
     try:
         declared: bool | None = resolve_storage_git_hooks_and_signing(load_config(target))
@@ -334,7 +335,7 @@ def _ensure_installation_key() -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.doctor import check_key_mode
     from athenaeum.init import (
         check_copy_destination,
@@ -364,7 +365,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     if not no_history:
         _print_git_hooks_notice(target)
     if no_history:
-        from athenaeum.config import StorageConfigError, resolve_storage_history
+        from athenaeum.config_core import StorageConfigError
+        from athenaeum.storage_settings import resolve_storage_history
 
         try:
             declared = resolve_storage_history(load_config(target))
@@ -482,7 +484,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     """
     import json
 
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.intake_waiting import set_aside_summary
     from athenaeum.killswitch import format_status_line
     from athenaeum.status import format_status, status
@@ -598,7 +600,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
 
     from athenaeum import spend
     from athenaeum.clock import now_iso
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.config_core import resolve_cache_dir
     from athenaeum.storage import load_config
 
     target = _resolved(args.path.expanduser())
@@ -638,8 +640,8 @@ def cmd_spend(args: argparse.Namespace) -> int:
         # fails a RUN loudly on an unpriced model it is about to use, whereas a
         # historical row naming a model the current table does not price is a
         # legitimate thing to report on, not a reason to refuse the report.
-        from athenaeum.config import resolve_model_rates
         from athenaeum.models import configure_model_rates
+        from athenaeum.spend_settings import resolve_model_rates
 
         configure_model_rates(resolve_model_rates(config))
         repriced = spend.reprice(records)

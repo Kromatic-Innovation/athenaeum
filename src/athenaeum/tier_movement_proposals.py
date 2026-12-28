@@ -350,7 +350,7 @@ def run_tier_movement_proposal_drafting(
     """Detect + draft: usage records crossing the configured threshold ->
     the report of this pass (athenaeum#4238).
 
-    Gated by :func:`athenaeum.config.resolve_tier_movement_proposals_enabled`
+    Gated by :func:`athenaeum.corrections_settings.resolve_tier_movement_proposals_enabled`
     (default OFF, per athenaeum#719's DoD: a self-tuning trigger lands dark
     behind a documented config key until the operator opts in). Returns an
     empty summary, doing no I/O at all, when the key is off.
@@ -373,7 +373,7 @@ def run_tier_movement_proposal_drafting(
     default wiki). A surface keeps its ledger and report at its own root.
     """
     wiki_dir = store.directory("wiki", location=location)
-    from athenaeum.config import (
+    from athenaeum.corrections_settings import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
         resolve_tier_movement_referenced_max,

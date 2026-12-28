@@ -43,7 +43,6 @@ import pytest
 import yaml
 
 from athenaeum.audit import audit_page
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.contradictions import ContradictionResult, detect_contradictions
 from athenaeum.models import AutoMemoryFile, EntityAction
 from athenaeum.query_topics import extract_topics
@@ -53,6 +52,7 @@ from athenaeum.resolutions import (
     ResolutionProposal,
     propose_resolution,
 )
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import facade_for
 from athenaeum.tiers import tier3_create
 from tests.evals.harness import (

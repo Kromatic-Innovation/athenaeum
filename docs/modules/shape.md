@@ -39,7 +39,7 @@ the frontmatter/provenance gates above.
   frontmatter, when validating an update against the existing shape.
 - `models.classify` (env `ATHENAEUM_CLASSIFY_MODEL` > yaml > code default) —
   the model knob `claim_kind.classify_claim_kind` calls through
-  `athenaeum.config.resolve_model`.
+  `athenaeum.spend_settings.resolve_model`.
 - The raw memory's own frontmatter, to short-circuit re-classification: a
   file that already carries a valid `claim_kind:` is never re-classified
   (`athenaeum.claim_kind.stamp_claim_kind` is idempotent).

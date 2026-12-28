@@ -18,8 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.compile_file import process_one
-from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
+from athenaeum.merge_settings import resolve_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.page_settings import resolve_page_type_field_groups
 from athenaeum.structured_upsert import _detect_field_group_misfits, tier0_structured_upsert
 from tests.store_support import scratch_store, wiki_index
 
@@ -1247,7 +1248,7 @@ def test_live_run_misfit_does_write_a_proposal_ledger_entry(
 
 
 class TestResolvePageTypeFieldGroupsDirect:
-    """Direct coverage of ``athenaeum.config.resolve_page_type_field_groups``
+    """Direct coverage of ``athenaeum.page_settings.resolve_page_type_field_groups``
     (issue athenaeum#2197), standing in for
     ``tests/test_config_resolver_parity_generic.py``'s generic yaml-key-read
     check, which excludes this resolver as a

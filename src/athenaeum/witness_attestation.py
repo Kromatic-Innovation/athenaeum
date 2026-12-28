@@ -130,7 +130,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import config as config_mod
+from athenaeum import receipt_settings
 
 if TYPE_CHECKING:
     import athenaeum_witness
@@ -436,7 +436,7 @@ class AttestationIndex:
 
         **Signature verification (issue athenaeum#2333, additive).**
         *config* resolves the operator-declared key registry
-        (:func:`athenaeum.config.resolve_witness_keys`, ``librarian.
+        (:func:`athenaeum.receipt_settings.resolve_witness_keys`, ``librarian.
         witness.keys``) into the enrolled device keys ``Ledger.verify``
         checks each line against. With *config* omitted or the registry
         empty (the default), no signature is checked and every line's
@@ -451,7 +451,7 @@ class AttestationIndex:
         import athenaeum_witness
 
         ledger = athenaeum_witness.open_ledger(witness_dir)
-        registered = config_mod.resolve_witness_keys(config)
+        registered = receipt_settings.resolve_witness_keys(config)
         report = ledger.verify(_trusted_keys(registered))
         turn_index = _TurnIndex()
         anchored_through: dict[str, int] = {}
@@ -548,7 +548,7 @@ class AttestationIndex:
         (no key registered), is treated as unverifiable.
         """
         claimed = claimed_strength(line)
-        strengths = config_mod.WITNESS_KEY_STRENGTHS
+        strengths = receipt_settings.WITNESS_KEY_STRENGTHS
         if claimed == "none" or claimed not in strengths:
             return "none"
         if line.sig is None:

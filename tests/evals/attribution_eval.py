@@ -54,7 +54,6 @@ from typing import Any, Callable
 
 import yaml
 
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, DEFAULT_VERIFY_MODEL
 from athenaeum.models import TokenUsage
 from athenaeum.pii_attribution import (
     QUESTION_CLASSES,
@@ -67,6 +66,7 @@ from athenaeum.pii_attribution import (
     EntityBrief,
     judge_contact_attribution,
 )
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, DEFAULT_VERIFY_MODEL
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.harness import EVAL_DATA_ROOT
 from tests.evals.metrics import (
@@ -100,7 +100,7 @@ AGREEMENT_K = 3
 
 #: Design §12.3's pass bar (the two fixed thresholds; the accuracy floor
 #: itself is the operator-configurable
-#: ``athenaeum.config.resolve_attribution_accuracy_floor``, not a constant
+#: ``athenaeum.attribution_settings.resolve_attribution_accuracy_floor``, not a constant
 #: here).
 MAX_ECE = 0.05
 MAX_ABSTAIN_SHARE = 0.30

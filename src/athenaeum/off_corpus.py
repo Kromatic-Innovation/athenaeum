@@ -113,7 +113,7 @@ _OFF_CORPUS_CACHE_SUBDIR = "off-corpus"
 def off_corpus_adapter(config: dict[str, Any] | None) -> StorageAdapter | None:
     """Resolve the configured off-corpus :class:`~athenaeum.storage.StorageAdapter`.
 
-    ``None`` when :func:`athenaeum.config.resolve_off_corpus_enabled` is
+    ``None`` when :func:`athenaeum.storage_settings.resolve_off_corpus_enabled` is
     ``False`` (the default) — every other function in this module treats
     that as "the off-corpus subsystem is dark," per the issue's Wiring AC.
     Raises :class:`OffCorpusConfigError` when enabled but

@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.cli import main
-from athenaeum.config import resolve_pii_scan_exclude
 from athenaeum.pii import (
     DEFAULT_PII_SCAN_EXCLUDE_FILENAMES,
     iter_corpus_files,
@@ -29,6 +28,7 @@ from athenaeum.pii import (
     scan_excluded_by_name,
 )
 from athenaeum.storage import load_config
+from athenaeum.storage_settings import resolve_pii_scan_exclude
 
 
 def _wiki_store(wiki: Path) -> Any:

@@ -15,7 +15,7 @@ from athenaeum import answers
 from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.answer_targets import Places
 from athenaeum.cli import main
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.gone_merges import archive_gone_merges
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage import facade_for

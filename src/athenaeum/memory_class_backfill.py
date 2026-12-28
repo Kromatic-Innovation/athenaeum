@@ -343,7 +343,6 @@ def classify_residual(
       the backfill.
     """
     from athenaeum import push_metrics, spend
-    from athenaeum.config import resolve_model
     from athenaeum.json_utils import extract_json_array
     from athenaeum.models import TokenUsage
     from athenaeum.provider import (
@@ -352,6 +351,7 @@ def classify_residual(
         resolve_thinking,
         response_text,
     )
+    from athenaeum.spend_settings import resolve_model
 
     decisions: dict[Path, str] = {}
     calls = 0

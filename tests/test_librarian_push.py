@@ -254,7 +254,7 @@ class TestPushFailureAlertState:
         self, push_root: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         from athenaeum import push_state
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.librarian import PUSH_FAILURE_ALERT_PREFIX, git_push
         from athenaeum.run_settings import DEFAULT_PUSH_FAILURE_ALERT_THRESHOLD
 
@@ -305,7 +305,7 @@ class TestPushFailureAlertState:
         self, push_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum import librarian, push_state
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
 
         cache_dir = resolve_cache_dir()
         assert librarian.git_push(push_root, remote="origin") is False
@@ -319,7 +319,7 @@ class TestPushFailureAlertState:
         self, push_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum import librarian, push_state
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
 
         cache_dir = resolve_cache_dir()
         assert librarian.git_push(push_root, remote="origin") is False

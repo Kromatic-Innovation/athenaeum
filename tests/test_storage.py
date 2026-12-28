@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
-from athenaeum.config import resolve_storage_adapters, resolve_storage_mapping
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     CorpusPolicy,
@@ -26,6 +25,7 @@ from athenaeum.storage import (
     resolve_adapter_for_class,
     surface_root_for_class,
 )
+from athenaeum.storage_settings import resolve_storage_adapters, resolve_storage_mapping
 
 
 @pytest.fixture(autouse=True)
@@ -419,7 +419,7 @@ class TestConfigResolvers:
 
     def test_storage_not_seeded_in_defaults(self) -> None:
         # Issue athenaeum#231: the code default (empty) must stay reachable — no seed.
-        from athenaeum.config import _DEFAULTS
+        from athenaeum.config_core import _DEFAULTS
 
         assert "storage" not in _DEFAULTS
 

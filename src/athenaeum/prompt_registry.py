@@ -64,7 +64,7 @@ class PromptMeta:
 
     module: str  # dotted module path, e.g. "athenaeum.tiers"
     constant: str  # constant name in that module, e.g. "CLASSIFY_SYSTEM"
-    knob: str  # model knob string passed to config.resolve_model(...)
+    knob: str  # model knob string passed to spend_settings.resolve_model(...)
     max_tokens: int  # output-token budget at the call site
     #: Whether the call site sets a ``cache_control`` breakpoint on this prompt
     #: (issue athenaeum#927). Declared here so the minimum-cacheable-prefix property
@@ -209,7 +209,7 @@ _META_ROWS: list[tuple[str, str, str, int, bool]] = [
     # athenaeum#1174: the seventh routed knob — was missing from this list (and,
     # by extension, from ``KNOBS`` below and every list derived from it). The
     # ``rule_proposals`` phase itself defaults OFF
-    # (``config.resolve_rule_proposals_enabled``); adding this row does not
+    # (``corrections_settings.resolve_rule_proposals_enabled``); adding this row does not
     # change that. No cache_control breakpoint is set at the call site
     # (`rule_proposals.build_rule_proposal_request_params`), so ``cacheable``
     # is ``False`` like every row above except ``resolutions.resolve_system``.
@@ -249,7 +249,7 @@ _META_ROWS: list[tuple[str, str, str, int, bool]] = [
     #   * ``page_recompile`` -- grouping, routing and the parent summary;
     #     its model defaults to whatever the ``verify`` knob resolves to
     #     (``page_recompile_plan._get_page_recompile_model``).
-    #   * ``verify`` -- named by ``config.DEFAULT_VERIFY_MODEL`` since
+    #   * ``verify`` -- named by ``spend_settings.DEFAULT_VERIFY_MODEL`` since
     #     athenaeum#1717's proposer/verifier split, but with no registered
     #     prompt until now.
     #

@@ -42,7 +42,7 @@ from athenaeum.access.audit_log import (
     canonical_argument_digest,
     resolve_audit_log_file,
 )
-from athenaeum.config import resolve_serve_audit_log
+from athenaeum.serve_settings import resolve_serve_audit_log
 from tests.test_mcp_oauth_resource_server import (
     _INITIALIZE,
     ALLOWED_SUBJECT,

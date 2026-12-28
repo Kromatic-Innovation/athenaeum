@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import config
+from athenaeum import config_core, serve_settings, spend_settings
 from athenaeum.storage import local
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
@@ -98,7 +98,7 @@ def test_cache_root_matches_config_resolve_cache_dir(scenario, tmp_path, monkeyp
         arg = tmp_path / "arg"
     elif scenario == "tilde_argument":
         arg = Path("~/from-arg")
-    assert local.cache_root(arg) == config.resolve_cache_dir(arg)
+    assert local.cache_root(arg) == config_core.resolve_cache_dir(arg)
 
 
 def test_kinds_resolve_to_todays_cache_paths(cache):
@@ -928,7 +928,7 @@ def test_audit_log_override_matches_config_resolve_serve_audit_log(
         monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", str(tmp_path / "e.jsonl"))
         cfg = {"serve": {"audit_log": str(tmp_path / "y.jsonl")}}
         cli = str(tmp_path / "c.jsonl")
-    resolved = config.resolve_serve_audit_log(cfg, cli)
+    resolved = serve_settings.resolve_serve_audit_log(cfg, cli)
     # A caller with config passes the resolver's answer; an env-only caller passes nothing.
     via_resolver = local._locate(local.kind("audit_log"), cache, override=resolved)
     assert via_resolver == (resolved if resolved is not None else cache / "remote-audit.jsonl")
@@ -960,7 +960,7 @@ def test_spend_ledger_override_matches_spend_resolve_ledger_path(
     elif level == "yaml":
         cfg = {"spend": {"ledger_path": str(tmp_path / "y.jsonl")}}
     expected = spend.resolve_ledger_path(cfg, cache_dir=cache)
-    override = config.resolve_spend_ledger_path(cfg)
+    override = spend_settings.resolve_spend_ledger_path(cfg)
     assert local._locate(local.kind("spend_ledger"), cache, override=override) == expected
     if level != "yaml":
         # env tier and default need no help from the caller

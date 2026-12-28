@@ -119,7 +119,7 @@ def _config(*roots: str) -> dict[str, object]:
     """An FTS5 config whose extra intake roots are exactly *roots*.
 
     Pinned explicitly rather than inherited from
-    ``athenaeum.config._DEFAULTS`` so a test asserting "the note is
+    ``athenaeum.config_core._DEFAULTS`` so a test asserting "the note is
     recallable" fails if the ROOT wiring breaks, instead of passing because
     some other default root happened to cover it.
     """
@@ -566,7 +566,7 @@ class TestToolUseIdNoneIsInert:
 
         Same corpus, same calls, same `None` toolUseId — only the transport
         differs. Instrumentation is on by default
-        (``config.resolve_push_metrics_enabled``), so if this did not write a
+        (``recall_settings.resolve_push_metrics_enabled``), so if this did not write a
         row the HTTP assertion would be proving nothing.
         """
         from athenaeum.push_metrics import push_records_path

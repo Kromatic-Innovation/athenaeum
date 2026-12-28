@@ -1743,7 +1743,7 @@ class RawFile:
     # (most of the test suite, and any future in-process caller) rather than
     # through `athenaeum.intake.discover_raw_files`, which is the one place
     # that resolves and sets this from `librarian.raw_file_max_bytes`
-    # (:func:`athenaeum.config.resolve_raw_file_max_bytes`).
+    # (:func:`athenaeum.intake_settings.resolve_raw_file_max_bytes`).
     max_content_bytes: int | None = None
     #: Hash of the bytes as first read. Compiling rewrites ``_content``, never this.
     _read_hash: str | None = field(default=None, repr=False, compare=False)
@@ -2355,7 +2355,7 @@ _MODEL_RATES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 # (e.g. routed via a proxy). Matches the historical pre-athenaeum#247 estimate.
 # Issue athenaeum#783: this fallback is UNCHANGED and stays reachable for genuinely
 # untagged tokens — that is its original purpose (athenaeum#247). What changed is
-# the *reachability* for a TAGGED model: :func:`athenaeum.config.preflight_model_rates`
+# the *reachability* for a TAGGED model: :func:`athenaeum.spend_settings.preflight_model_rates`
 # (wired into ``athenaeum run``'s precondition gate, mirroring
 # :func:`athenaeum.provider.preflight_provider`) resolves every model-knob this
 # run will actually use and fails the run at startup if any is unpriced under
@@ -2388,7 +2388,7 @@ def default_model_rates() -> dict[str, tuple[float, float]]:
 # :func:`model_has_price` consult (issue athenaeum#783). Starts as the code default
 # so any caller that never loads config sees byte-identical pricing to before
 # athenaeum#783. A real ``athenaeum run`` REPLACES this wholesale via
-# :func:`configure_model_rates`, once :func:`athenaeum.config.resolve_model_rates`
+# :func:`configure_model_rates`, once :func:`athenaeum.spend_settings.resolve_model_rates`
 # has read the operator's ``athenaeum.yaml`` ``pricing:`` section — REPLACE
 # semantics, not an overlay/merge with this code table. See the athenaeum#783
 # issue's "Design decision" for why a per-prefix merge (yaml overlaying the
@@ -2405,7 +2405,7 @@ def configure_model_rates(rates: dict[str, tuple[float, float]] | None) -> None:
 
     REPLACES the active table outright — never merges with the code default.
     A non-empty *rates* (validated entries from ``athenaeum.yaml``'s
-    ``pricing:`` section, via :func:`athenaeum.config.resolve_model_rates`)
+    ``pricing:`` section, via :func:`athenaeum.spend_settings.resolve_model_rates`)
     becomes the WHOLE table: a prefix the operator's yaml does not mention is
     no longer priced from this call onward, by design — yaml is authoritative,
     not a floor the code table backfills (see the athenaeum#783 issue). ``None`` or
@@ -2442,7 +2442,7 @@ def model_has_price(model: str) -> bool:
     """Return whether *model* resolves to a real rate under the ACTIVE table
     (issue athenaeum#783) — i.e. would NOT fall back to the blended rate.
 
-    Used by the startup preflight (:func:`athenaeum.config.preflight_model_rates`)
+    Used by the startup preflight (:func:`athenaeum.spend_settings.preflight_model_rates`)
     so a tagged model that would otherwise silently under-report at the
     blended rate instead fails the run loudly before any cost is computed.
     """
@@ -2738,7 +2738,7 @@ class TokenUsage:
     # (``classify`` / ``write`` / ``resolve`` / ``topic`` / ``reasoning_t1`` /
     # ``reasoning_t2`` — see ``prompt_registry._META_ROWS``, the single source
     # of truth) that the call site already passes to
-    # :func:`athenaeum.config.resolve_model`. Mirrors ``per_model`` exactly:
+    # :func:`athenaeum.spend_settings.resolve_model`. Mirrors ``per_model`` exactly:
     # same bucket shape, same additive-subset pattern (the scalar totals
     # above stay authoritative; this dict never feeds cost estimation, it is
     # purely a WHERE-did-the-tokens-go breakdown for ``athenaeum spend
@@ -3030,7 +3030,7 @@ class TokenUsage:
         *knob* (issue athenaeum#781) is the model-KNOB string (``classify`` /
         ``write`` / ``resolve`` / ``topic`` / ``reasoning_t1`` /
         ``reasoning_t2``) the call site already passes to
-        :func:`athenaeum.config.resolve_model`; when given, the counts are
+        :func:`athenaeum.spend_settings.resolve_model`; when given, the counts are
         additionally attributed to that knob in :attr:`per_knob`, mirroring
         *model*'s ``per_model`` accumulation.
 

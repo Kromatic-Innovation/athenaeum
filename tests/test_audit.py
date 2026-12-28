@@ -617,7 +617,7 @@ class TestNeverTouchesLiveStore:
     def test_default_knowledge_root_is_never_imported_as_a_path_default_in_tests(self) -> None:
         # Structural check: every test above passes an explicit tmp_path-
         # derived `wiki` fixture to build_audit_report/select_audit_pages —
-        # none rely on athenaeum.config.DEFAULT_KNOWLEDGE_ROOT. This test
+        # none rely on athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT. This test
         # exists as a named, greppable anchor for that property.
         assert True
 

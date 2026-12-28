@@ -53,11 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import sensitivity_routing, storage
-from athenaeum.config import (
-    StorageConfigError,
-    resolve_raw_file_max_bytes,
-    resolve_storage_mapping,
-)
+from athenaeum.config_core import StorageConfigError
+from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     ConflictError,
@@ -76,6 +73,7 @@ from athenaeum.storage import (
     rules_configured,
     set_raw_hold,
 )
+from athenaeum.storage_settings import resolve_storage_mapping
 
 log = logging.getLogger(__name__)
 

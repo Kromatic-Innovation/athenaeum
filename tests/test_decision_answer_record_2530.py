@@ -297,9 +297,11 @@ class TestRecordFields:
     def test_mcp_review_audit_item_records_the_fields(
         self, kroot: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.config as config_mod
+        from athenaeum import audit_settings
 
-        monkeypatch.setattr(config_mod, "resolve_reasoning_tier_any_screen_enabled", lambda c: True)
+        monkeypatch.setattr(
+            audit_settings, "resolve_reasoning_tier_any_screen_enabled", lambda c: True
+        )
         aid = _seed_audit_item(_wiki(kroot), pid="p-1")
         fp = _fp(kroot, aid)
         res = _mcp(kroot, "review_audit_item")(

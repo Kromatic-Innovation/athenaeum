@@ -702,7 +702,7 @@ class TestSearchBackendPassthrough:
 # (examples/claude-code/user-prompt-recall.sh) resolves
 # ATHENAEUM_RECALL_CAP_CEILING / RECALL_CAP_CEILING (yaml-cached into
 # config.env by session-start-recall.sh) with a default of
-# athenaeum.config.RECALL_CAP_CEILING_DEFAULT (7) and renders that many
+# athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT (7) and renders that many
 # bullets. The adapter never called build_context_for_turn with an ``n=``
 # at all, so it silently rode the core's own ``n=3`` default — every turn
 # lost whatever the shell hook would have rendered as bullets 4-7, on
@@ -744,7 +744,7 @@ class TestRecallCapCeilingPassthrough:
         rc = adapter.main()
 
         assert rc == 0
-        assert captured.get("n") == 7  # athenaeum.config.RECALL_CAP_CEILING_DEFAULT
+        assert captured.get("n") == 7  # athenaeum.recall_settings.RECALL_CAP_CEILING_DEFAULT
 
     def test_atheneaum_recall_cap_ceiling_env_override_is_forwarded(
         self,

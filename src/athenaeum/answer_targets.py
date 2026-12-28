@@ -37,11 +37,8 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.clock import now_epoch
-from athenaeum.config import (
-    StorageConfigError,
-    resolve_cache_dir,
-    resolve_extra_intake_roots,
-)
+from athenaeum.config import resolve_extra_intake_roots
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.contact_index_cache import load_with_stats
 from athenaeum.erasure import key_source_from_config
 from athenaeum.models import aliases_of, has_unreadable_frontmatter, parse_frontmatter, slugify

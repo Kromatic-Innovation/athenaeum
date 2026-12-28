@@ -96,11 +96,6 @@ from athenaeum.compile_routing import (
     correspondent_from_raw,
     resolved_correspondent_uid,
 )
-from athenaeum.config import (
-    resolve_batch_failure_report_after,
-    resolve_drop_log,
-    resolve_page_size_threshold_chars,
-)
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
 from athenaeum.intake import (
     Tier0Outcome,
@@ -108,6 +103,7 @@ from athenaeum.intake import (
     tier0_passthrough,
 )
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_settings import resolve_drop_log
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
     SURFACE_SAME_PAGE_MULTI_MERGE,
@@ -125,6 +121,7 @@ from athenaeum.models import (
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
+from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import (
     PersonHintSet,
     build_hint_action,
@@ -148,6 +145,7 @@ from athenaeum.relatedness import stamp_related_edges
 from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.relevance_policy_file import load_relevance_policy
+from athenaeum.run_settings import resolve_batch_failure_report_after
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.screening import keep_note_access
@@ -1415,7 +1413,7 @@ def process_batch_run(
     reservation = _SpendReservation(
         store=store, config=config, cache_dir=effective_cache_dir, run_type=usage.run_type
     )
-    from athenaeum.config import resolve_owner
+    from athenaeum.owner_settings import resolve_owner
     from athenaeum.storage import load_config
 
     owner = resolve_owner(config)

@@ -10,9 +10,7 @@ queue and bounded nightly re-audit (``audit.*``), the decay horizons
 (``decay.*``) and the audit-on-touch freshness window
 (``librarian.audit_on_touch_freshness_hours``), moved out of
 :mod:`athenaeum.config` (athenaeum#3338). Behaviour is unchanged: same keys,
-same defaults, same errors. :mod:`athenaeum.config` imports every name here
-back, so ``from athenaeum.config import resolve_audit_stale_after_days`` keeps
-working.
+same defaults, same errors. Import these names from here (athenaeum#3344).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -24,9 +22,9 @@ import os
 from typing import Any
 
 from athenaeum.config_core import (
-    _env_number,
     _resolve_optional_positive_number,
     _resolve_sample_rate,
+    env_number,
 )
 from athenaeum.env_flags import env_bool
 
@@ -119,7 +117,7 @@ def resolve_audit_max_per_cluster(config: dict[str, Any] | None) -> int:
     ``librarian.audit_max_per_cluster`` > :data:`DEFAULT_AUDIT_MAX_PER_CLUSTER`.
     ``<= 0`` disables the cap (every draw is kept, pre-athenaeum#2521 behavior).
     """
-    value = _env_number("ATHENAEUM_AUDIT_MAX_PER_CLUSTER", int)
+    value = env_number("ATHENAEUM_AUDIT_MAX_PER_CLUSTER", int)
     if value is not None:
         return value
     if isinstance(config, dict):
@@ -330,7 +328,7 @@ def resolve_audit_stale_after_days(config: dict[str, Any] | None) -> int:
     through to the default — a zero/negative age would mark every page
     stale unconditionally.
     """
-    value = _env_number("ATHENAEUM_AUDIT_STALE_AFTER_DAYS", int)
+    value = env_number("ATHENAEUM_AUDIT_STALE_AFTER_DAYS", int)
     if value is not None and value > 0:
         return value
     if isinstance(config, dict):
@@ -402,7 +400,7 @@ def resolve_audit_transitory_horizon_days(config: dict[str, Any] | None) -> int:
     ``bool`` override (env or yaml) falls back to the default rather than
     producing a zero-or-negative (or immediately-expired) window.
     """
-    env_value = _env_number("ATHENAEUM_AUDIT_TRANSITORY_HORIZON_DAYS", int)
+    env_value = env_number("ATHENAEUM_AUDIT_TRANSITORY_HORIZON_DAYS", int)
     if env_value is not None and env_value > 0:
         return env_value
     if isinstance(config, dict):
@@ -483,7 +481,7 @@ def _resolve_decay_horizon_knob(
     Factored out so :func:`resolve_decay_horizon_days`' two branches cannot
     drift apart in precedence or in malformed-value posture.
     """
-    env_value = _env_number(env_var, int)
+    env_value = env_number(env_var, int)
     if env_value is not None and env_value > 0:
         return env_value
     if isinstance(config, dict):
@@ -544,7 +542,7 @@ def resolve_audit_nightly_spend_share(config: dict[str, Any] | None) -> float:
     ``audit.nightly_spend_share`` yaml > ``0.5``. A ``bool`` / non-numeric /
     value outside ``(0, 1]`` (env or yaml) falls through to the default.
     """
-    value = _env_number("ATHENAEUM_AUDIT_NIGHTLY_SPEND_SHARE", float)
+    value = env_number("ATHENAEUM_AUDIT_NIGHTLY_SPEND_SHARE", float)
     if value is not None and 0.0 < value <= 1.0:
         return value
     if isinstance(config, dict):
@@ -585,7 +583,7 @@ def resolve_audit_on_touch_freshness_hours(config: dict[str, Any] | None) -> flo
     """
     default = 24.0
 
-    value = _env_number("ATHENAEUM_AUDIT_ON_TOUCH_FRESHNESS_HOURS", float)
+    value = env_number("ATHENAEUM_AUDIT_ON_TOUCH_FRESHNESS_HOURS", float)
     if value is not None and value > 0:
         return value
 

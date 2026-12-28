@@ -74,8 +74,8 @@ This module covers:
   `src/athenaeum/retention_packs/` (never a Python literal — see that
   package's own docstring), selected/overridden via
   ``erasure.retention_pack`` / ``erasure.retention_packs.<name>`` in
-  ``athenaeum.yaml`` (:func:`athenaeum.config.resolve_retention_pack_selection`
-  / :func:`athenaeum.config.resolve_retention_pack_overrides`). Honors the
+  ``athenaeum.yaml`` (:func:`athenaeum.storage_settings.resolve_retention_pack_selection`
+  / :func:`athenaeum.storage_settings.resolve_retention_pack_overrides`). Honors the
   ``bucket: daily`` -> ``delete-after`` mapping
   `docs/design/provenance-shape.md` §8.8 commits to
   (:func:`reconcile_bucket_daily_with_pack`) as a **documented mapping**,
@@ -112,16 +112,7 @@ import yaml
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.config import (
-    ErasureKeySourceSpec,
-    StorageConfigError,
-    erasure_key_source_ref,
-    resolve_cache_dir,
-    resolve_erasure_key_source,
-    resolve_redaction_ledger_location,
-    resolve_retention_pack_overrides,
-    resolve_retention_pack_selection,
-)
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.models import slugify
 from athenaeum.provenance import SourceRef, parse_source
 from athenaeum.storage import (
@@ -130,6 +121,14 @@ from athenaeum.storage import (
     erase_file,
     local,
     repository,
+)
+from athenaeum.storage_settings import (
+    ErasureKeySourceSpec,
+    erasure_key_source_ref,
+    resolve_erasure_key_source,
+    resolve_redaction_ledger_location,
+    resolve_retention_pack_overrides,
+    resolve_retention_pack_selection,
 )
 
 if TYPE_CHECKING:
@@ -336,7 +335,7 @@ class OnePasswordKeySource:
     """The key in a 1Password item (``erasure.key_source.type: 1password``).
 
     *ref* is ``op://<vault>/<item>/<field>``, validated by
-    :func:`athenaeum.config.erasure_key_source_ref`. The 1Password CLI (``op``) does the
+    :func:`athenaeum.storage_settings.erasure_key_source_ref`. The 1Password CLI (``op``) does the
     work, run through :func:`athenaeum.storage.local.run`: its absolute path is resolved
     once, the argument list never goes through a shell, standard input is closed (or, to
     create the item, carries the item template so the key is never in an argument list),
@@ -518,7 +517,7 @@ def key_source_from_config(
 ) -> ErasureKeySource:
     """The configured key source: ``erasure.key_source`` of *config*, validated.
 
-    Raises :class:`athenaeum.config.StorageConfigError` for an unimplemented type
+    Raises :class:`athenaeum.config_core.StorageConfigError` for an unimplemented type
     (athenaeum#3498), a malformed block, or a local-file key inside a store location
     (the redaction ledger is always written to the store). There is no fallback to the
     local file. Without an ``erasure.key_source`` block the source is the local file in
@@ -908,7 +907,7 @@ def available_retention_packs(config: dict[str, Any] | None) -> dict[str, Retent
     Precedence: the two packaged packs
     (:data:`PACKAGED_RETENTION_PACK_NAMES`), then
     ``erasure.retention_packs.<name>`` operator entries
-    (:func:`athenaeum.config.resolve_retention_pack_overrides`) — an operator
+    (:func:`athenaeum.storage_settings.resolve_retention_pack_overrides`) — an operator
     entry reusing a packaged name OVERRIDES it wholesale (no field-level
     merge), the same "config wins, wholesale" rule
     :func:`athenaeum.sensitivity.available_classes` already uses for
@@ -927,7 +926,7 @@ def available_retention_packs(config: dict[str, Any] | None) -> dict[str, Retent
 def resolve_active_retention_pack(config: dict[str, Any] | None) -> RetentionPack:
     """The single active :class:`RetentionPack` for this config.
 
-    Selected by :func:`athenaeum.config.resolve_retention_pack_selection`
+    Selected by :func:`athenaeum.storage_settings.resolve_retention_pack_selection`
     (default ``"us-default"``). Raises :class:`RetentionPackError` when the
     selected name is not among :func:`available_retention_packs`'s result —
     a typo'd selection must never silently fall back to a different pack's
@@ -1286,7 +1285,7 @@ def _ledger_location(config: dict[str, Any] | None) -> None:
     """Validate ``erasure.redaction_ledger``; warn that ``machine`` now means the store.
 
     The ledger is always written to the store (athenaeum#3662). A misspelt value still
-    raises :class:`athenaeum.config.StorageConfigError`, as it did when the value decided
+    raises :class:`athenaeum.config_core.StorageConfigError`, as it did when the value decided
     where erasure history lived. ``machine`` is accepted so an existing configuration keeps
     loading, and is logged as retired, once per process.
     """

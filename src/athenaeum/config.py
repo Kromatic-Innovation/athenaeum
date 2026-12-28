@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Athenaeum configuration resolution layer — L2.
 
-Contract: this module is THE resolution layer for every operator-facing
-knob in athenaeum (~50 ``resolve_*`` functions and counting) — not just
-"sidecar behavior" as an early version of this docstring undersold it.
-Every knob, without exception, resolves through the SAME precedence rule:
+Contract: this module, :mod:`athenaeum.config_core` and the per-area
+``*_settings.py`` modules are THE resolution layer for every operator-facing
+knob in athenaeum. Every knob, without exception, resolves through the SAME precedence rule:
 **env var > ``athenaeum.yaml`` > code default.** ``athenaeum.storage.load_config``
 reads ``athenaeum.yaml`` from the knowledge directory root and :func:`parse_config`
 merges it over the defaults; each ``resolve_*``
@@ -15,26 +14,29 @@ to sensible defaults rather than raising — the small set of deliberate
 fail-loud exceptions is documented below.
 
 FACTORING RULE (durable — enforce on every new knob): **a new knob is not
-done until it is added here as a ``resolve_*`` function AND documented in
-``docs/reference/configuration.md``.** This module is the only place precedence is
-implemented; do not hand-roll env/yaml lookups in another module, and do
-not let a knob land without its docs entry — the resolver function and the
-docs page are two halves of one change.
+done until it is added as a ``resolve_*`` function in the ``*_settings.py``
+module for its area AND documented in ``docs/reference/configuration.md``.**
+Those modules, :mod:`athenaeum.config_core` and this one are the only places
+precedence is implemented; do not hand-roll env/yaml lookups in another module,
+and do not let a knob land without its docs entry — the resolver function and
+the docs page are two halves of one change.
+
+IMPORT RULE (athenaeum#3344): import a setting from the module that defines it.
+This module is not an address for the others: it holds the resolvers defined
+below and nothing else, except three names that copies of the example hook
+``session-start-recall.sh`` read from here (``parse_config``,
+``resolve_recall_cap_ceiling``, ``resolve_search_backend``).
+``tests/test_config_reexports.py`` pins that list.
 
 Layering (L2): sits above L1 (models/schemas/provenance/registry/
 authority/storage) and L0 primitives, and below L3 (search/pii/
 fingerprint/...) and everything above. May import L0/L1 freely. It must
-NOT import L3+ at all. ``resolve_screening`` lives in
-:mod:`athenaeum.storage_settings` together with the validation constants and
-exception type it uses (``_ACCESS_RANK``, ``VALID_MEDICAL_ACTIONS``,
-``ScreeningConfigError``), which :mod:`athenaeum.screening` imports from there
-(athenaeum#3342), so neither this module nor any settings module imports
-:mod:`athenaeum.screening`.
+NOT import L3+ at all, and neither may a settings module.
 
 Malformed-env-value policy (issue athenaeum#519/#528)
 --------------------------------------------
 Every numeric env override (``ATHENAEUM_*``) is read through
-:func:`_env_number`, which enforces ONE policy for a value that fails to
+:func:`env_number`, which enforces ONE policy for a value that fails to
 parse: **log a WARNING naming the variable, then fall back** to yaml/default.
 This replaces four incompatible hand-rolled behaviours that used to depend on
 which knob you mistyped — silent fall-through, silent return-default, a silent
@@ -60,435 +62,19 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from athenaeum.attribution_settings import (  # noqa: F401
-    _ATTRIBUTION_VALID_MODES,
-    DEFAULT_ATTRIBUTION_ACCURACY_FLOOR,
-    DEFAULT_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN,
-    DEFAULT_ATTRIBUTION_MODE,
-    AttributionModeConfigError,
-    resolve_attribution_accuracy_floor,
-    resolve_attribution_context_labels,
-    resolve_attribution_context_window_chars,
-    resolve_attribution_escalate,
-    resolve_attribution_max_escalations_per_run,
-    resolve_attribution_mode,
-    resolve_attribution_thresholds,
-    resolve_operator_mailer_domains,
-    resolve_relay_domains,
-    resolve_relay_local_prefixes,
-)
-from athenaeum.audit_settings import (  # noqa: F401
-    DEFAULT_AUDIT_DATE_FILL,
-    DEFAULT_AUDIT_MAX_PER_CLUSTER,
-    DEFAULT_AUDIT_NIGHTLY_SPEND_SHARE,
-    DEFAULT_AUDIT_STALE_AFTER_DAYS,
-    DEFAULT_AUDIT_TRANSITORY_HORIZON_DAYS,
-    DEFAULT_DECAY_DAILY_HORIZON_DAYS,
-    DEFAULT_DECAY_WEEKLY_HORIZON_DAYS,
-    _resolve_decay_horizon_knob,
-    resolve_audit_date_fill,
-    resolve_audit_max_per_cluster,
-    resolve_audit_nightly_max_pages,
-    resolve_audit_nightly_spend_share,
-    resolve_audit_on_touch_freshness_hours,
-    resolve_audit_sample_rate_agent_triage,
-    resolve_audit_sample_rate_attribution,
-    resolve_audit_sample_rate_t1_rejects,
-    resolve_audit_sample_rate_t2_approvals,
-    resolve_audit_stale_after_days,
-    resolve_audit_transitory_horizon_days,
-    resolve_decay_horizon_days,
-    resolve_default_acceptance_audit_sample_rate,
-    resolve_reasoning_tier_any_screen_enabled,
-    resolve_reasoning_tier_auditing_enabled,
-    resolve_reasoning_tier_t2_auto_apply_enabled,
-)
-from athenaeum.config_core import (  # noqa: F401
-    _DEFAULTS,
-    _NEVER_EXPIRING_REMOVED_CONFIG_KEYS,
-    _REFUSING_REMOVED_CONFIG_KEYS,
-    _REMOVED_ACCESS_ENV_VARS,
-    _REMOVED_ACCESS_YAML_KEYS,
-    _REMOVED_CONFIG_KEY_RELEASES,
-    _REMOVED_CONFIG_KEYS,
-    _REMOVED_CONFIG_VALUES,
-    _REMOVED_ENV_VARS,
-    _T,
-    ACCESS_MIGRATION_GUIDE,
-    DEFAULT_CACHE_DIR,
-    DEFAULT_KNOWLEDGE_ROOT,
-    KNOWN_CONFIG_SECTIONS,
+from athenaeum.config_core import (
     StorageConfigError,
-    _env_number,
-    _find_top_level_block,
     _load_config_from_disk,
-    _resolve_optional_positive_number,
     _resolve_positive_int_knob,
-    _resolve_sample_rate,
-    _structured_upsert_str_list,
-    find_refusing_removed_config_keys,
-    find_removed_config_keys,
-    find_removed_config_values,
-    find_removed_env_vars,
-    find_unknown_config_keys,
-    format_removed_access_refusal,
-    format_removed_env_notice,
-    format_removed_key_notice,
-    parse_config,
-    removed_access_settings,
-    removed_config_keys_in_file,
-    resolve_cache_dir,
+    env_number,
+    parse_config,  # noqa: F401  (read by copied hook scripts, see the docstring)
 )
-from athenaeum.corrections_settings import (  # noqa: F401
-    _resolve_corrections_int,
-    _resolve_nested_rate,
-    resolve_auto_apply_proposals_enabled,
-    resolve_auto_apply_proposals_evidence_days,
-    resolve_auto_apply_proposals_max_overturn_rate,
-    resolve_auto_apply_proposals_min_reviewed,
-    resolve_auto_apply_proposals_widen_step,
-    resolve_corrections_fields,
-    resolve_corrections_max_batch_bytes,
-    resolve_corrections_max_escalations_per_run,
-    resolve_corrections_max_records_per_batch,
-    resolve_corrections_max_records_per_run,
-    resolve_corrections_retry_days,
-    resolve_corrections_runtime_share,
-    resolve_corrections_schema_slots,
-    resolve_dimension_proposals_dry_run,
-    resolve_dimension_proposals_enabled,
-    resolve_rule_proposals_enabled,
-    resolve_rule_proposals_exemplar_count,
-    resolve_rule_proposals_max_usd,
-    resolve_rule_proposals_max_usd_since,
-    resolve_rule_proposals_threshold,
-    resolve_rule_proposals_window_days,
-    resolve_shape_rules_dispositions_retention_days,
-    resolve_shape_rules_log_no_match,
-    resolve_shape_rules_max_records_per_run,
-    resolve_shape_rules_runtime_share,
-    resolve_signal_mining_dry_run,
-    resolve_signal_mining_enabled,
-    resolve_signal_mining_threshold,
-    resolve_signal_mining_window_days,
-    resolve_tier_movement_proposals_enabled,
-    resolve_tier_movement_pushed_min,
-    resolve_tier_movement_referenced_max,
-    resolve_tier_movement_window_days,
-)
-from athenaeum.decision_settings import (  # noqa: F401
-    _DEFAULT_DECISIONS_SURFACE_CAPS,
-    resolve_decisions_budget_decision_minutes_p50_max,
-    resolve_decisions_budget_decision_minutes_p95_max,
-    resolve_decisions_budget_item_age_p95_days_max,
-    resolve_decisions_budget_items_per_day_max,
-    resolve_decisions_budget_window_days,
-    resolve_decisions_digest_batch_size,
-    resolve_decisions_max_item_context_tokens,
-    resolve_decisions_max_sources_per_merge,
-    resolve_decisions_notify,
-    resolve_decisions_page_limit,
-    resolve_decisions_surface_caps,
-)
-from athenaeum.env_flags import env_bool  # noqa: F401
-from athenaeum.intake_settings import (  # noqa: F401
-    _DEFAULT_EPHEMERAL_SCOPES,
-    VALID_DROP_ACTIONS,
-    effective_raw_file_llm_call_limit,
-    effective_raw_file_runtime_limit,
-    resolve_drop_action,
-    resolve_drop_log,
-    resolve_ephemeral_scopes,
-    resolve_intake_runtime_floor,
-    resolve_non_intake_sources,
-    resolve_operational_markers,
-    resolve_preserved_log_adapter,
-    resolve_preserved_log_dir,
-    resolve_quarantine_bound_relax_factor,
-    resolve_quarantine_max_attempts,
-    resolve_quarantine_retry_delays_days,
-    resolve_raw_file_llm_calls_chunk_chars,
-    resolve_raw_file_llm_calls_per_chunk,
-    resolve_raw_file_max_api_calls,
-    resolve_raw_file_max_api_calls_by_source,
-    resolve_raw_file_max_bytes,
-    resolve_raw_file_max_runtime_seconds,
-    resolve_raw_retention_max_file_bytes,
-    resolve_raw_retention_max_source_bytes,
-)
-from athenaeum.merge_settings import (  # noqa: F401
-    DEFAULT_WIKI_DEDUPE_MIN_CONFIDENCE,
-    STRUCTURED_UPSERT_PROTECTED_KEYS,
-    STRUCTURED_UPSERT_PROVENANCE_KEYS,
-    resolve_auto_supersession_enabled,
-    resolve_google_contact_keys,
-    resolve_max_merge_sources,
-    resolve_merge_body_preview_chars,
-    resolve_min_cluster_cohesion,
-    resolve_min_cluster_cohesion_scopes,
-    resolve_min_merge_confidence,
-    resolve_name_collision_automerge_enabled,
-    resolve_name_similarity_threshold,
-    resolve_rejected_merge_cooldown_days,
-    resolve_reversible_verdict_auto_apply_enabled,
-    resolve_source_trust_edges,
-    resolve_source_trust_enabled,
-    resolve_standing_state_claim_kinds,
-    resolve_strong_identifier_keys,
-    resolve_structured_upsert,
-    resolve_supersession_asserter_weekly_max,
-    resolve_supersession_claim_window_max,
-    resolve_supersession_self_revision_window_days,
-    resolve_verdict_ledger_enabled,
-    resolve_wiki_dedupe_min_body_chars,
-    resolve_wiki_dedupe_min_confidence,
-)
-from athenaeum.owner_settings import (  # noqa: F401
-    OWNER_BRIDGE_MEMORY_TYPES,
-    owner_addresses,
-    resolve_owner,
-    resolve_owner_asserter,
-    resolve_owner_bridge_memory_types,
-)
-from athenaeum.page_settings import (  # noqa: F401
-    DEFAULT_OVERSIZE_HARD_CEILING_CHARS,
-    DEFAULT_PAGE_RECOMPILE_AUTO_APPLY_CLASS,
-    DEFAULT_PAGE_RECOMPILE_MAX_API_CALLS_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_AUTO_APPLIES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_INPUT_CHARS_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MAX_OPEN_ITEMS,
-    DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_MIN_PARENT_CHARS,
-    DEFAULT_PAGE_RECOMPILE_MODE,
-    DEFAULT_PAGE_RECOMPILE_NEVER_AUTO_TYPES,
-    DEFAULT_PAGE_RECOMPILE_OPENING_MAX_PAGES_PER_RUN,
-    DEFAULT_PAGE_RECOMPILE_REJOIN_FRACTION,
-    DEFAULT_PAGE_SIZE_THRESHOLD_CHARS,
-    PAGE_RECOMPILE_AUTO_APPLY_CLASSES,
-    PAGE_RECOMPILE_MODES,
-    _page_recompile_budget_value,
-    resolve_oversize_hard_ceiling_chars,
-    resolve_page_flag_bytes,
-    resolve_page_recompile_auto_apply_class,
-    resolve_page_recompile_max_api_calls_per_run,
-    resolve_page_recompile_max_auto_applies_per_run,
-    resolve_page_recompile_max_input_chars_per_run,
-    resolve_page_recompile_max_open_items,
-    resolve_page_recompile_max_pages_per_run,
-    resolve_page_recompile_min_parent_chars,
-    resolve_page_recompile_mode,
-    resolve_page_recompile_never_auto_types,
-    resolve_page_recompile_opening_max_pages_per_run,
-    resolve_page_recompile_rejoin_fraction,
-    resolve_page_size_threshold_chars,
-    resolve_page_type_field_groups,
-    resolve_page_warn_bytes,
-    resolve_shared_content_page_type,
-    resolve_unmarked_sentence_max_ratio,
-)
-from athenaeum.recall_settings import (  # noqa: F401
-    _RECALL_FLOOR_ENV,
-    PUSH_CONTEXT_CARRYOVER_DEFAULT,
-    PUSH_EXCERPT_CHARS_DEFAULT,
-    PUSH_EXCERPT_CHARS_MAX,
-    RECALL_CAP_CEILING_DEFAULT,
-    RECALL_HYBRID_FTS5_WEIGHT_DEFAULT,
-    RECALL_HYBRID_GUARD_RANK_DEFAULT,
-    RECALL_HYBRID_K_DEFAULT,
-    resolve_person_registry_root,
-    resolve_push_context_carryover,
-    resolve_push_excerpt_chars,
-    resolve_push_metrics_enabled,
-    resolve_push_record_query_terms,
-    resolve_push_token_budget,
+from athenaeum.recall_settings import (  # noqa: F401  (same reason)
     resolve_recall_cap_ceiling,
-    resolve_recall_hybrid,
-    resolve_recall_hybrid_fts5_weight,
-    resolve_recall_hybrid_guard_rank,
-    resolve_recall_hybrid_k,
-    resolve_recall_relevance_floor,
-    resolve_recall_sub_pages_cap,
     resolve_search_backend,
 )
-from athenaeum.receipt_settings import (  # noqa: F401
-    DEFAULT_RECEIPT_ANCHOR_OTS_BLOCK_SOURCE,
-    DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS,
-    DEFAULT_RECEIPT_SIGNING_OP_REFERENCE,
-    DEFAULT_RECEIPT_SIGNING_PUBLIC_KEY_REF,
-    RECEIPT_ANCHOR_ADAPTERS,
-    RECEIPT_SEALERS,
-    RECEIPT_SIGNING_KEY_PROVIDERS,
-    WITNESS_KEY_STRENGTHS,
-    ReceiptAnchorConfigError,
-    ReceiptSealerConfigError,
-    resolve_receipt_anchor_adapters,
-    resolve_receipt_anchor_ots_block_source,
-    resolve_receipt_anchor_ots_calendars,
-    resolve_receipt_anchor_timeout_seconds,
-    resolve_receipt_sealer,
-    resolve_receipt_signing_key_provider,
-    resolve_receipt_signing_op_reference,
-    resolve_receipt_signing_public_key_openssh,
-    resolve_receipt_signing_public_key_ref,
-    resolve_transcript_receipts_enabled,
-    resolve_witness_attestation_enabled,
-    resolve_witness_keys,
-    resolve_witness_ledger_enabled,
-    resolve_writer_registry_path,
-)
-from athenaeum.run_settings import (  # noqa: F401
-    DEFAULT_BATCH_LEASE_SECONDS,
-    DEFAULT_LIBRARIAN_MAX_API_CALLS,
-    DEFAULT_LIBRARIAN_MAX_FILES,
-    DEFAULT_LIVE_SESSION_GUARD_QUIET_WINDOW_SECONDS,
-    _resolve_librarian_budget,
-    resolve_batch_failure_report_after,
-    resolve_batch_lease_seconds,
-    resolve_batch_mode,
-    resolve_delta_max_affected_clusters,
-    resolve_delta_max_affected_members,
-    resolve_drain_warn_days,
-    resolve_full_compile_every_days,
-    resolve_heartbeat_interval,
-    resolve_live_session_guard_enabled,
-    resolve_live_session_guard_quiet_window_seconds,
-    resolve_lock_break_stale_after,
-    resolve_lock_heartbeat_interval,
-    resolve_lock_timeout,
-    resolve_lock_warn_stale_after,
-    resolve_maintenance_scan_interval_hours,
-    resolve_max_api_calls,
-    resolve_max_files,
-    resolve_pre_entity_runtime_share,
-    resolve_pull_before_run,
-    resolve_push_after_run,
-    resolve_push_branch,
-    resolve_push_remote,
-    resolve_quiesce_max_hours,
-    resolve_reasoning_trigger_backlog_bytes,
-    resolve_reasoning_trigger_backlog_files,
-    resolve_reasoning_trigger_interval_hours,
-    resolve_reasoning_trigger_nightly_backstop_hours,
-    resolve_retire,
-)
-from athenaeum.serve_settings import (  # noqa: F401
-    DEFAULT_SERVE_HOST,
-    DEFAULT_SERVE_PORT,
-    DEFAULT_SERVE_TRANSPORT,
-    SERVE_TRANSPORTS,
-    _normalize_audience_roles,
-    resolve_serve_audit_log,
-    resolve_serve_auth_allowed_clients,
-    resolve_serve_auth_allowed_identities,
-    resolve_serve_auth_clock_leeway,
-    resolve_serve_auth_issuer,
-    resolve_serve_auth_jwks_refetch_interval,
-    resolve_serve_auth_jwks_uri,
-    resolve_serve_auth_max_token_lifetime,
-    resolve_serve_auth_resource,
-    resolve_serve_auth_scopes,
-    resolve_serve_host,
-    resolve_serve_port,
-    resolve_serve_profile,
-    resolve_serve_sensitive_reads,
-    resolve_serve_tools,
-    resolve_serve_transport,
-)
-from athenaeum.spend_settings import (  # noqa: F401
-    _SPEND_ACCOUNT_RE,
-    _SPEND_NO_LIMIT_WORDS,
-    _SPEND_SHIPPED_DEFAULTS,
-    DEFAULT_CLASSIFY_MODEL,
-    DEFAULT_REASONING_T2_MODEL,
-    DEFAULT_SPEND_MAX_USD_PER_DAY,
-    DEFAULT_SPEND_MAX_USD_PER_RUN,
-    DEFAULT_SPEND_WARNING_THRESHOLD_PCT,
-    DEFAULT_VERIFY_MODEL,
-    SPEND_KEY_MAX_TOKENS_PER_DAY,
-    SPEND_KEY_MAX_TOKENS_PER_RUN,
-    SPEND_KEY_MAX_USD_PER_DAY,
-    SPEND_KEY_MAX_USD_PER_RUN,
-    SPEND_NON_METERED_QUALIFIER,
-    SPEND_SOURCE_CONFIG,
-    SPEND_SOURCE_DEFAULT,
-    SPEND_SOURCE_ENV,
-    SPEND_SOURCE_NONE,
-    SPEND_SOURCE_RUN,
-    SPEND_SOURCE_SKIPPED,
-    SpendLimit,
-    _resolve_spend_usd_limit,
-    _system_local_timezone,
-    check_spend_per_day_needs_ledger,
-    format_spend_limit,
-    get_classify_model,
-    invalid_spend_usd_limit_values,
-    preflight_model_rates,
-    resolve_model,
-    resolve_model_rates,
-    resolve_spend_account,
-    resolve_spend_accounting_timezone,
-    resolve_spend_ledger_enabled,
-    resolve_spend_ledger_path,
-    resolve_spend_max_pct_per_day,
-    resolve_spend_max_tokens_per_day,
-    resolve_spend_max_tokens_per_run,
-    resolve_spend_max_usd_per_day,
-    resolve_spend_max_usd_per_run,
-    resolve_spend_warning_threshold_pct,
-    resolve_spend_weekly_token_limit,
-    spend_limit_fields,
-    spend_per_day_ledger_message,
-    spend_per_day_limits_without_ledger,
-    spend_usd_per_day_limit,
-    spend_usd_per_run_limit,
-)
+from athenaeum.receipt_settings import resolve_writer_registry_path
 from athenaeum.storage import local
-from athenaeum.storage_settings import (  # noqa: F401
-    _KEY_SOURCE_OPTIONS,
-    _OP_REF_SCHEME,
-    _PII_HAZARD_CLASSIFIER_VALID_MODES,
-    ALL_PAGE_TYPES,
-    CONTACT_DETAILS_CLASS,
-    CONTACT_DETAILS_PROTECT_RULE,
-    DEFAULT_CONTACT_RULE_FIELDS,
-    DEFAULT_KEY_SOURCE_TYPE,
-    HISTORY_VALUES,
-    IMPLEMENTED_KEY_SOURCE_TYPES,
-    PREVIOUS_READ_MAPPING,
-    REDACTION_LEDGER_LOCATIONS,
-    SCOPE_ANY,
-    SCOPE_WRITTEN,
-    VALID_SENSITIVITY_ROUTING_ACTIONS,
-    ErasureKeySourceSpec,
-    PiiHazardClassifierConfigError,
-    SensitivityRoutingConfigError,
-    class_shorthand_rules,
-    default_field_rules,
-    erasure_key_source_ref,
-    resolve_contact_details,
-    resolve_erasure_key_source,
-    resolve_hold_unscreened_raw,
-    resolve_off_corpus_adapter_name,
-    resolve_off_corpus_enabled,
-    resolve_pii_hazard_classifier_interpreter,
-    resolve_pii_hazard_classifier_mode,
-    resolve_pii_hazard_classifier_timeout_secs,
-    resolve_pii_hazard_classifier_weights_path,
-    resolve_pii_scan_exclude,
-    resolve_redaction_ledger_location,
-    resolve_retention_pack_overrides,
-    resolve_retention_pack_selection,
-    resolve_screening,
-    resolve_sensitivity_classes,
-    resolve_sensitivity_routing,
-    resolve_storage_adapters,
-    resolve_storage_config_with_adapter,
-    resolve_storage_git_hooks_and_signing,
-    resolve_storage_history,
-    resolve_storage_intake_roots,
-    resolve_storage_mapping,
-    resolve_storage_routes,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -577,7 +163,7 @@ def resolve_hook_budget_seconds(config: dict[str, Any] | None) -> int:
     a yaml-less bash parser when the python config read fails), the same
     reasoning :func:`resolve_reasoning_tier_any_screen_enabled` documents for
     its own env-only knob. A malformed or non-positive env value WARNs (see
-    :func:`_env_number`) and falls back to the default.
+    :func:`env_number`) and falls back to the default.
 
     ``session-start-recall.sh`` mirrors this exact precedence in bash (its
     own ``HOOK_BUDGET_SECONDS`` local, with the identical fallback literal)
@@ -589,7 +175,7 @@ def resolve_hook_budget_seconds(config: dict[str, Any] | None) -> int:
     resolver, read by both paths, per this issue's explicit ruling that two
     independently-tuned budgets would be a second thing to keep in sync.
     """
-    value = _env_number("ATHENAEUM_HOOK_BUDGET_SECONDS", int)
+    value = env_number("ATHENAEUM_HOOK_BUDGET_SECONDS", int)
     if value is not None and value > 0:
         return value
     return HOOK_BUDGET_SECONDS_DEFAULT

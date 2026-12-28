@@ -56,8 +56,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence, Union
 
-from athenaeum.config import resolve_name_similarity_threshold
 from athenaeum.embedding import embed_texts
+from athenaeum.merge_settings import resolve_name_similarity_threshold
 
 log = logging.getLogger(__name__)
 

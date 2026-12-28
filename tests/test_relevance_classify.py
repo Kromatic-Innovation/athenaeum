@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, DEFAULT_REASONING_T2_MODEL
 from athenaeum.drops import iter_drops
 from athenaeum.models import ClassifiedEntity
 from athenaeum.relevance_classify import (
@@ -20,6 +19,7 @@ from athenaeum.relevance_classify import (
     parse_escalation_response,
 )
 from athenaeum.relevance_policy_file import load_relevance_policy
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, DEFAULT_REASONING_T2_MODEL
 from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     Tier2ParseStats,

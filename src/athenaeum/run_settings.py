@@ -14,12 +14,10 @@ lease (``librarian.batch_lease_seconds``) and the run budgets and batch mode
 (``librarian.max_api_calls``, ``librarian.max_files``,
 ``librarian.batch_mode``), moved out of :mod:`athenaeum.config`
 (athenaeum#3337). Behaviour is unchanged: same keys, same defaults, same
-errors. :mod:`athenaeum.config` imports those names back, so
-``from athenaeum.config import resolve_lock_timeout`` keeps working.
+errors. Import these names from here (athenaeum#3344).
 
 The ``librarian_*`` and ``session_end_*`` getters, their defaults and the batchable
-knobs came from :mod:`athenaeum.librarian` (athenaeum#3350); import them from here,
-``config`` does not offer them.
+knobs came from :mod:`athenaeum.librarian` (athenaeum#3350).
 
 This module imports only :mod:`athenaeum.config_core` and tier 0 modules; it
 never imports :mod:`athenaeum.config`.
@@ -30,7 +28,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from athenaeum.config_core import _env_number
+from athenaeum.config_core import env_number
 from athenaeum.env_flags import env_bool
 
 
@@ -517,7 +515,7 @@ def resolve_lock_timeout(config: dict[str, Any] | None, *, default: float = 0.0)
     ``athenaeum run``, otherwise 0); a negative value means fail-fast (0).
     """
     # Issue athenaeum#528: malformed env now WARNs + falls back (was a silent hard-zero).
-    value = _env_number("ATHENAEUM_LOCK_TIMEOUT", float)
+    value = env_number("ATHENAEUM_LOCK_TIMEOUT", float)
     if value is not None:
         return value if value > 0 else 0.0
     if isinstance(config, dict):
@@ -558,7 +556,7 @@ def resolve_heartbeat_interval(config: dict[str, Any] | None) -> float:
     default = 60.0
     # Issue athenaeum#528: malformed env now WARNs + falls back to yaml/default (was a
     # silent return-default that skipped yaml).
-    value = _env_number("ATHENAEUM_HEARTBEAT_INTERVAL", float)
+    value = env_number("ATHENAEUM_HEARTBEAT_INTERVAL", float)
     if value is not None:
         return value if value > 0 else 0.0
     if isinstance(config, dict):
@@ -596,7 +594,7 @@ def resolve_lock_break_stale_after(config: dict[str, Any] | None) -> float | Non
     """
     default = 21600.0
     # Issue athenaeum#528: malformed env now WARNs + falls back (was silent return-default).
-    value = _env_number("ATHENAEUM_LOCK_BREAK_STALE_AFTER", float)
+    value = env_number("ATHENAEUM_LOCK_BREAK_STALE_AFTER", float)
     if value is not None:
         return value if value > 0 else None
     if isinstance(config, dict):
@@ -634,7 +632,7 @@ def resolve_lock_warn_stale_after(config: dict[str, Any] | None) -> float | None
     """
     default = 7200.0
     # Issue athenaeum#528: malformed env now WARNs + falls back (was silent return-default).
-    value = _env_number("ATHENAEUM_LOCK_WARN_STALE_AFTER", float)
+    value = env_number("ATHENAEUM_LOCK_WARN_STALE_AFTER", float)
     if value is not None:
         return value if value > 0 else None
     if isinstance(config, dict):
@@ -681,7 +679,7 @@ def resolve_lock_heartbeat_interval(config: dict[str, Any] | None) -> float:
     the heartbeat thread off (a live lock should always get one).
     """
     default = 30.0
-    value = _env_number("ATHENAEUM_LOCK_HEARTBEAT_INTERVAL", float)
+    value = env_number("ATHENAEUM_LOCK_HEARTBEAT_INTERVAL", float)
     if value is not None:
         return value if value > 0 else default
     if isinstance(config, dict):
@@ -728,7 +726,7 @@ def resolve_batch_lease_seconds(config: dict[str, Any] | None) -> float | None:
     :func:`resolve_lock_break_stale_after`'s shape exactly.
     """
     default = DEFAULT_BATCH_LEASE_SECONDS
-    value = _env_number("ATHENAEUM_BATCH_LEASE_SECONDS", float)
+    value = env_number("ATHENAEUM_BATCH_LEASE_SECONDS", float)
     if value is not None:
         return value if value > 0 else None
     if isinstance(config, dict):
@@ -768,7 +766,7 @@ def resolve_batch_failure_report_after(config: dict[str, Any] | None) -> int:
     :data:`DEFAULT_BATCH_FAILURE_REPORT_AFTER` (5). ``bool``, non-numeric and
     ``<= 0`` values fall through to the default.
     """
-    value = _env_number("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", int)
+    value = env_number("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", int)
     if value is None and isinstance(config, dict):
         cfg = config.get("librarian")
         raw = cfg.get("batch_failure_report_after") if isinstance(cfg, dict) else None
@@ -877,8 +875,8 @@ def resolve_batch_mode(config: dict[str, object] | None = None) -> bool:
 # it is the last phase, so it defers remaining intake when the budget is
 # spent. The merge-phase resolver additionally has its own per-run cap
 # (`contradiction.resolve_max_per_run`). The default is
-# `athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`, read through
-# `athenaeum.config.resolve_max_api_calls`.
+# `athenaeum.run_settings.DEFAULT_LIBRARIAN_MAX_API_CALLS`, read through
+# `athenaeum.run_settings.resolve_max_api_calls`.
 
 # Per-run intake batch size (issue athenaeum#232). Precedence: `--max-files` (CLI
 # flag, wins) > `ATHENAEUM_MAX_FILES` (env) > `librarian.max_files` (yaml)
@@ -1031,7 +1029,7 @@ def librarian_max_api_calls(config: dict[str, object] | None = None) -> int:
     Issue athenaeum#220. Environment override wins over the YAML setting so an
     operator can bump the cap on a single run without editing config.
     Negative or non-numeric values fall back to
-    :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. Mirrors
+    :data:`~athenaeum.run_settings.DEFAULT_LIBRARIAN_MAX_API_CALLS`. Mirrors
     :func:`athenaeum.resolutions.resolve_max_per_run`.
     """
     return resolve_max_api_calls(config)

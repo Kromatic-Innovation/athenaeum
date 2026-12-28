@@ -88,7 +88,7 @@ def default_audit_log_path(cache_dir: Path) -> Path:
 def resolve_audit_log_file(configured: Path | None, cache_dir: Path) -> Path:
     """Fold an explicit override with the cache-dir default.
 
-    *configured* is whatever :func:`athenaeum.config.resolve_serve_audit_log`
+    *configured* is whatever :func:`athenaeum.serve_settings.resolve_serve_audit_log`
     already resolved (CLI > env > yaml), or ``None``. Mirrors
     :func:`athenaeum.spend.resolve_ledger_path`'s override-else-default shape
     for the same reason: the yaml/env/CLI precedence lives in ``config.py``

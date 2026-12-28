@@ -12,7 +12,8 @@ and the hand-written parity suite did not catch it because nobody had
 written a case for it.
 
 This module instead ENUMERATES every ``resolve_*`` function on
-``athenaeum.config`` via ``inspect.getmembers`` — no hand-maintained list —
+``athenaeum.config`` and the settings modules via ``inspect.getmembers`` — no
+hand-maintained list —
 and, for each one, uses the resolver's OWN SOURCE CODE to discover which
 yaml key(s) and env var(s) it references, then verifies BY CONSTRUCTION that
 setting those values actually changes the resolver's return value. A
@@ -21,8 +22,8 @@ edits here.
 
 Strategy (see ``_literal_probe`` / ``_env_and_yaml_literals``):
 
-1. Enumerate ``resolve_*`` functions defined in ``athenaeum.config`` via
-   ``inspect.getmembers(config, inspect.isfunction)``.
+1. Enumerate ``resolve_*`` functions defined in each module via
+   ``inspect.getmembers(module, inspect.isfunction)``.
 2. For each resolver, use ``inspect.getsource`` + ``ast`` to collect every
    string-literal argument passed to any function call in its body (this
    covers both a direct ``some_dict.get("key")`` call AND a resolver that
@@ -142,27 +143,42 @@ from typing import Any
 
 import pytest
 
+from athenaeum import (
+    audit_settings,
+    config_core,
+    merge_settings,
+    page_settings,
+    recall_settings,
+    serve_settings,
+    spend_settings,
+)
 from athenaeum import config as config_mod
+from tests._settings_modules import settings_modules
 
 # ---------------------------------------------------------------------------
 # Enumeration (NOT a hand-maintained list): every `resolve_*` function that
-# is actually DEFINED in athenaeum.config or in a module whose names it
-# offers: ``config_core`` and every ``*_settings.py`` next to it, found by glob
-# (athenaeum#3335). A resolver moved into a settings module stays covered.
+# is actually DEFINED in athenaeum.config, ``config_core`` or a ``*_settings.py``
+# next to them, found by glob (athenaeum#3335), so a resolver moved into a
+# settings module stays covered.
+#
+# Two modules are left out, as they were while this enumeration went through
+# ``athenaeum.config`` (which never offered their names): their resolvers read
+# the yaml section through a module-local helper, and ``_env_and_yaml_literals``
+# follows only ``_resolve*`` helpers, so it cannot rebuild the nesting.
+# ``test_triage_researcher.py``, ``test_triage_auto_settle.py`` and
+# ``test_trust_policy.py`` cover those keys directly.
 # ---------------------------------------------------------------------------
 
-_DEFINING_MODULES = frozenset(
-    {config_mod.__name__, "athenaeum.config_core"}
-    | {
-        f"athenaeum.{p.stem}"
-        for p in Path(config_mod.__file__).parent.glob("*_settings.py")
-    }
+_READ_THROUGH_A_SECTION_HELPER = frozenset(
+    {"athenaeum.triage_settings", "athenaeum.trust_policy_settings"}
 )
 
 _ALL_RESOLVERS: list[tuple[str, Any]] = [
     (name, fn)
-    for name, fn in inspect.getmembers(config_mod, inspect.isfunction)
-    if name.startswith("resolve_") and fn.__module__ in _DEFINING_MODULES
+    for module in settings_modules()
+    if module.__name__ not in _READ_THROUGH_A_SECTION_HELPER
+    for name, fn in inspect.getmembers(module, inspect.isfunction)
+    if name.startswith("resolve_") and fn.__module__ == module.__name__
 ]
 
 _RESOLVER_NAMES = sorted(name for name, _ in _ALL_RESOLVERS)
@@ -337,7 +353,7 @@ def _env_and_yaml_literals(fn: Any) -> tuple[list[str], list[str]]:
     literals = list(_call_site_string_literals(source))
     for helper_name in _called_private_helpers(source):
         helper = getattr(sys.modules[fn.__module__], helper_name, None) or getattr(
-            config_mod, helper_name, None
+            config_core, helper_name, None
         )
         if helper is not None:
             literals += _call_site_string_literals(inspect.getsource(helper))
@@ -487,7 +503,7 @@ def test_enumeration_found_the_resolver_surface() -> None:
     nothing."""
     assert len(_ALL_RESOLVERS) >= 40, (
         f"only found {len(_ALL_RESOLVERS)} resolve_* functions in "
-        "athenaeum.config — expected ~50; enumeration may be broken"
+        "the settings modules — expected ~50; enumeration may be broken"
     )
 
 
@@ -674,7 +690,7 @@ class TestGenericResolverParity:
 class TestResolveModelDirect:
     def test_yaml_knob_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_PARITY_PROBE_MODEL", raising=False)
-        result = config_mod.resolve_model(
+        result = spend_settings.resolve_model(
             "parity_probe",
             "ATHENAEUM_PARITY_PROBE_MODEL",
             "code-default",
@@ -684,7 +700,7 @@ class TestResolveModelDirect:
 
     def test_env_var_is_read_and_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_PARITY_PROBE_MODEL", "env-sentinel")
-        result = config_mod.resolve_model(
+        result = spend_settings.resolve_model(
             "parity_probe",
             "ATHENAEUM_PARITY_PROBE_MODEL",
             "code-default",
@@ -694,7 +710,7 @@ class TestResolveModelDirect:
 
     def test_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_PARITY_PROBE_MODEL", raising=False)
-        result = config_mod.resolve_model(
+        result = spend_settings.resolve_model(
             "parity_probe", "ATHENAEUM_PARITY_PROBE_MODEL", "code-default", None
         )
         assert result == "code-default"
@@ -707,19 +723,23 @@ class TestResolveRecallRelevanceFloorDirect:
 
     def test_yaml_knob_is_read_per_backend(self) -> None:
         config = {"recall": {"relevance_floor": {"fts5": -6.0, "keyword": 12.0}}}
-        assert config_mod.resolve_recall_relevance_floor(config, "fts5") == -6.0
-        assert config_mod.resolve_recall_relevance_floor(config, "keyword") == 12.0
+        assert recall_settings.resolve_recall_relevance_floor(config, "fts5") == -6.0
+        assert recall_settings.resolve_recall_relevance_floor(config, "keyword") == 12.0
 
     def test_push_yaml_knob_is_read_independently(self) -> None:
         config = {"recall": {"relevance_floor": {"fts5": -2.0, "push": {"fts5": -9.0}}}}
-        assert config_mod.resolve_recall_relevance_floor(config, "fts5", unprompted=False) == -2.0
-        assert config_mod.resolve_recall_relevance_floor(config, "fts5", unprompted=True) == -9.0
+        assert (
+            recall_settings.resolve_recall_relevance_floor(config, "fts5", unprompted=False) == -2.0
+        )
+        assert (
+            recall_settings.resolve_recall_relevance_floor(config, "fts5", unprompted=True) == -9.0
+        )
 
     def test_env_var_is_read_and_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_RECALL_MIN_SCORE_KEYWORD", raising=False)
         monkeypatch.setenv("ATHENAEUM_RECALL_MIN_SCORE_KEYWORD", "42")
         config = {"recall": {"relevance_floor": {"keyword": 5.0}}}
-        assert config_mod.resolve_recall_relevance_floor(config, "keyword") == 42.0
+        assert recall_settings.resolve_recall_relevance_floor(config, "keyword") == 42.0
 
     def test_push_env_var_is_independent_of_explicit_call_env_var(
         self, monkeypatch: pytest.MonkeyPatch
@@ -727,15 +747,21 @@ class TestResolveRecallRelevanceFloorDirect:
         monkeypatch.delenv("ATHENAEUM_RECALL_MIN_SCORE_FTS5", raising=False)
         monkeypatch.delenv("ATHENAEUM_RECALL_PUSH_MIN_SCORE_FTS5", raising=False)
         monkeypatch.setenv("ATHENAEUM_RECALL_PUSH_MIN_SCORE_FTS5", "-11")
-        assert config_mod.resolve_recall_relevance_floor(None, "fts5", unprompted=False) is None
-        assert config_mod.resolve_recall_relevance_floor(None, "fts5", unprompted=True) == -11.0
+        assert (
+            recall_settings.resolve_recall_relevance_floor(None, "fts5", unprompted=False) is None
+        )
+        assert (
+            recall_settings.resolve_recall_relevance_floor(None, "fts5", unprompted=True) == -11.0
+        )
 
     def test_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for key in list(__import__("os").environ):
             if key.startswith("ATHENAEUM_RECALL"):
                 monkeypatch.delenv(key, raising=False)
-        assert config_mod.resolve_recall_relevance_floor(None, "fts5") is None
-        assert config_mod.resolve_recall_relevance_floor(None, "keyword", unprompted=True) is None
+        assert recall_settings.resolve_recall_relevance_floor(None, "fts5") is None
+        assert (
+            recall_settings.resolve_recall_relevance_floor(None, "keyword", unprompted=True) is None
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -749,31 +775,31 @@ class TestResolveRecallRelevanceFloorDirect:
 class TestDecayHorizonResolverDirect:
     def test_daily_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
-        assert config_mod.resolve_decay_horizon_days("daily", None) == 1
+        assert audit_settings.resolve_decay_horizon_days("daily", None) == 1
 
     def test_weekly_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", raising=False)
-        assert config_mod.resolve_decay_horizon_days("weekly", None) == 7
+        assert audit_settings.resolve_decay_horizon_days("weekly", None) == 7
 
     def test_daily_reads_its_yaml_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         cfg = {"decay": {"daily_horizon_days": 3}}
-        assert config_mod.resolve_decay_horizon_days("daily", cfg) == 3
+        assert audit_settings.resolve_decay_horizon_days("daily", cfg) == 3
 
     def test_weekly_reads_its_yaml_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", raising=False)
         cfg = {"decay": {"weekly_horizon_days": 14}}
-        assert config_mod.resolve_decay_horizon_days("weekly", cfg) == 14
+        assert audit_settings.resolve_decay_horizon_days("weekly", cfg) == 14
 
     def test_daily_env_beats_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", "5")
         cfg = {"decay": {"daily_horizon_days": 3}}
-        assert config_mod.resolve_decay_horizon_days("daily", cfg) == 5
+        assert audit_settings.resolve_decay_horizon_days("daily", cfg) == 5
 
     def test_weekly_env_beats_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", "21")
         cfg = {"decay": {"weekly_horizon_days": 14}}
-        assert config_mod.resolve_decay_horizon_days("weekly", cfg) == 21
+        assert audit_settings.resolve_decay_horizon_days("weekly", cfg) == 21
 
     def test_the_two_families_are_independent(
         self, monkeypatch: pytest.MonkeyPatch
@@ -781,8 +807,8 @@ class TestDecayHorizonResolverDirect:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         monkeypatch.delenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", raising=False)
         cfg = {"decay": {"daily_horizon_days": 3}}
-        assert config_mod.resolve_decay_horizon_days("daily", cfg) == 3
-        assert config_mod.resolve_decay_horizon_days("weekly", cfg) == 7
+        assert audit_settings.resolve_decay_horizon_days("daily", cfg) == 3
+        assert audit_settings.resolve_decay_horizon_days("weekly", cfg) == 7
 
     @pytest.mark.parametrize("bad", [0, -1, "x", True, None])
     def test_malformed_yaml_falls_back_to_default(
@@ -790,14 +816,14 @@ class TestDecayHorizonResolverDirect:
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         cfg = {"decay": {"daily_horizon_days": bad}}
-        assert config_mod.resolve_decay_horizon_days("daily", cfg) == 1
+        assert audit_settings.resolve_decay_horizon_days("daily", cfg) == 1
 
     @pytest.mark.parametrize("bad", ["0", "-1", "not-a-number"])
     def test_malformed_env_falls_back_to_default(
         self, bad: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", bad)
-        assert config_mod.resolve_decay_horizon_days("daily", None) == 1
+        assert audit_settings.resolve_decay_horizon_days("daily", None) == 1
 
     @pytest.mark.parametrize("bucket", ["durable", "", "monthly"])
     def test_no_horizon_for_every_other_bucket(
@@ -808,11 +834,11 @@ class TestDecayHorizonResolverDirect:
         monkeypatch.setenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", "99")
         monkeypatch.setenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", "99")
         cfg = {"decay": {"daily_horizon_days": 99, "weekly_horizon_days": 99}}
-        assert config_mod.resolve_decay_horizon_days(bucket, cfg) == 0
+        assert audit_settings.resolve_decay_horizon_days(bucket, cfg) == 0
 
     def test_config_argument_is_optional(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
-        assert config_mod.resolve_decay_horizon_days("daily") == 1
+        assert audit_settings.resolve_decay_horizon_days("daily") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -838,7 +864,7 @@ class TestClosedVocabularyResolversDirect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_STANDING_STATE_CLAIM_KINDS", raising=False)
-        resolved = config_mod.resolve_standing_state_claim_kinds(
+        resolved = merge_settings.resolve_standing_state_claim_kinds(
             {"librarian": {"standing_state_claim_kinds": ["fact"]}}
         )
         assert resolved == frozenset({"fact"})
@@ -847,7 +873,7 @@ class TestClosedVocabularyResolversDirect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_STANDING_STATE_CLAIM_KINDS", "observation,fact")
-        assert config_mod.resolve_standing_state_claim_kinds(None) == frozenset(
+        assert merge_settings.resolve_standing_state_claim_kinds(None) == frozenset(
             {"observation", "fact"}
         )
 
@@ -855,7 +881,7 @@ class TestClosedVocabularyResolversDirect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_STANDING_STATE_CLAIM_KINDS", "policy")
-        resolved = config_mod.resolve_standing_state_claim_kinds(
+        resolved = merge_settings.resolve_standing_state_claim_kinds(
             {"librarian": {"standing_state_claim_kinds": ["fact"]}}
         )
         assert resolved == frozenset({"policy"})
@@ -866,45 +892,45 @@ class TestClosedVocabularyResolversDirect:
         # The load-bearing behaviour the generic prober trips over: a typo
         # must NOT widen the set of claims auto-supersession may retire.
         monkeypatch.setenv("ATHENAEUM_STANDING_STATE_CLAIM_KINDS", "factt,polcy")
-        assert config_mod.resolve_standing_state_claim_kinds(None) == frozenset(
+        assert merge_settings.resolve_standing_state_claim_kinds(None) == frozenset(
             {"fact", "decision", "policy"}
         )
 
     def test_audit_date_fill_reads_its_yaml_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_AUDIT_DATE_FILL", raising=False)
-        assert config_mod.resolve_audit_date_fill({"audit": {"date_fill": "off"}}) == "off"
+        assert audit_settings.resolve_audit_date_fill({"audit": {"date_fill": "off"}}) == "off"
 
     def test_audit_date_fill_reads_its_env_var(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_AUDIT_DATE_FILL", "off")
-        assert config_mod.resolve_audit_date_fill(None) == "off"
+        assert audit_settings.resolve_audit_date_fill(None) == "off"
 
     def test_audit_date_fill_env_beats_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_AUDIT_DATE_FILL", "constrained")
-        resolved = config_mod.resolve_audit_date_fill({"audit": {"date_fill": "off"}})
+        resolved = audit_settings.resolve_audit_date_fill({"audit": {"date_fill": "off"}})
         assert resolved == "constrained"
 
     def test_audit_date_fill_drops_out_of_vocabulary_values(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_AUDIT_DATE_FILL", "bogus")
-        assert config_mod.resolve_audit_date_fill(None) == "constrained"
+        assert audit_settings.resolve_audit_date_fill(None) == "constrained"
 
     def test_serve_transport_reads_its_yaml_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_SERVE_TRANSPORT", raising=False)
-        assert config_mod.resolve_serve_transport({"serve": {"transport": "http"}}) == "http"
+        assert serve_settings.resolve_serve_transport({"serve": {"transport": "http"}}) == "http"
 
     def test_serve_transport_reads_its_env_var(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_SERVE_TRANSPORT", "http")
-        assert config_mod.resolve_serve_transport(None) == "http"
+        assert serve_settings.resolve_serve_transport(None) == "http"
 
     def test_serve_transport_env_beats_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_SERVE_TRANSPORT", "http")
-        resolved = config_mod.resolve_serve_transport({"serve": {"transport": "stdio"}})
+        resolved = serve_settings.resolve_serve_transport({"serve": {"transport": "stdio"}})
         assert resolved == "http"
 
     def test_serve_transport_cli_beats_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_SERVE_TRANSPORT", "http")
-        assert config_mod.resolve_serve_transport(None, "stdio") == "stdio"
+        assert serve_settings.resolve_serve_transport(None, "stdio") == "stdio"
 
     def test_serve_transport_drops_out_of_vocabulary_values(
         self, monkeypatch: pytest.MonkeyPatch
@@ -912,13 +938,13 @@ class TestClosedVocabularyResolversDirect:
         # The load-bearing direction: a typo must never start a listener, so
         # every unrecognised value lands on the transport that binds nothing.
         monkeypatch.setenv("ATHENAEUM_SERVE_TRANSPORT", "htttp")
-        assert config_mod.resolve_serve_transport(None) == "stdio"
+        assert serve_settings.resolve_serve_transport(None) == "stdio"
 
     def test_page_recompile_mode_reads_its_yaml_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_PAGE_RECOMPILE_MODE", raising=False)
-        resolved = config_mod.resolve_page_recompile_mode(
+        resolved = page_settings.resolve_page_recompile_mode(
             {"librarian": {"page_recompile": {"mode": "shadow"}}}
         )
         assert resolved == "shadow"
@@ -927,13 +953,13 @@ class TestClosedVocabularyResolversDirect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_MODE", "off")
-        assert config_mod.resolve_page_recompile_mode(None) == "off"
+        assert page_settings.resolve_page_recompile_mode(None) == "off"
 
     def test_page_recompile_mode_env_beats_yaml(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_MODE", "off")
-        resolved = config_mod.resolve_page_recompile_mode(
+        resolved = page_settings.resolve_page_recompile_mode(
             {"librarian": {"page_recompile": {"mode": "queue"}}}
         )
         assert resolved == "off"
@@ -947,13 +973,13 @@ class TestClosedVocabularyResolversDirect:
         # unattended structure-only recompiles the safe-by-construction
         # install default, not a special case a typo should dodge.
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_MODE", "auto-apply-everything")
-        assert config_mod.resolve_page_recompile_mode(None) == "auto"
+        assert page_settings.resolve_page_recompile_mode(None) == "auto"
 
     def test_page_recompile_auto_apply_class_reads_its_yaml_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_PAGE_RECOMPILE_AUTO_APPLY_CLASS", raising=False)
-        resolved = config_mod.resolve_page_recompile_auto_apply_class(
+        resolved = page_settings.resolve_page_recompile_auto_apply_class(
             {"librarian": {"page_recompile": {"auto_apply_class": "structure-only"}}}
         )
         assert resolved == "structure-only"
@@ -962,14 +988,14 @@ class TestClosedVocabularyResolversDirect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_AUTO_APPLY_CLASS", "structure-only")
-        resolved = config_mod.resolve_page_recompile_auto_apply_class(None)
+        resolved = page_settings.resolve_page_recompile_auto_apply_class(None)
         assert resolved == "structure-only"
 
     def test_page_recompile_auto_apply_class_env_beats_yaml(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_AUTO_APPLY_CLASS", "none")
-        resolved = config_mod.resolve_page_recompile_auto_apply_class(
+        resolved = page_settings.resolve_page_recompile_auto_apply_class(
             {"librarian": {"page_recompile": {"auto_apply_class": "structure-only"}}}
         )
         assert resolved == "none"
@@ -984,4 +1010,4 @@ class TestClosedVocabularyResolversDirect:
         # all, so a typo here authorises nothing beyond what the applier
         # itself already treats as safe.
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_AUTO_APPLY_CLASS", "anything")
-        assert config_mod.resolve_page_recompile_auto_apply_class(None) == "structure-only"
+        assert page_settings.resolve_page_recompile_auto_apply_class(None) == "structure-only"

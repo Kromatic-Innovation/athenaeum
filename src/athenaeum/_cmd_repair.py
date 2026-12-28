@@ -43,7 +43,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     wiki_root_location,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
@@ -446,7 +446,7 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
             auto-memory root was not found.
         2 — dry-run found memories that WOULD be upgraded (CI gate signal).
     """
-    from athenaeum.config import resolve_owner_asserter
+    from athenaeum.owner_settings import resolve_owner_asserter
     from athenaeum.repair import backfill_sources
     from athenaeum.storage import load_config
 

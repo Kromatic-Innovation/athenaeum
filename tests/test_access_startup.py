@@ -17,18 +17,18 @@ import pytest
 
 from athenaeum import access
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.sensitivity import available_classes
+from athenaeum.sensitivity_routing import class_read_authorized
+from athenaeum.status import format_status, status
+from athenaeum.storage import StorageConfigError, available_adapters, route_for_sensitivity_class
+from athenaeum.storage.value_routing import _route_values
+from athenaeum.storage_settings import (
     CONTACT_DETAILS_CLASS,
     CONTACT_DETAILS_PROTECT_RULE,
     SensitivityRoutingConfigError,
     resolve_contact_details,
     resolve_sensitivity_routing,
 )
-from athenaeum.sensitivity import available_classes
-from athenaeum.sensitivity_routing import class_read_authorized
-from athenaeum.status import format_status, status
-from athenaeum.storage import StorageConfigError, available_adapters, route_for_sensitivity_class
-from athenaeum.storage.value_routing import _route_values
 
 ISSUER = "https://issuer.example.test/"
 RESOURCE = "https://kb.example.test/mcp"

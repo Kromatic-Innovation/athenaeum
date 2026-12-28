@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from athenaeum import access, contact_patterns, identity_resolution, pii
-from athenaeum.config import resolve_cache_dir as _cache_dir
+from athenaeum.config_core import resolve_cache_dir as _cache_dir
 from athenaeum.request_context import AccessDenied, acting_as
 from tests.store_support import unopened_store
 from tests.test_access_scan_rows import (

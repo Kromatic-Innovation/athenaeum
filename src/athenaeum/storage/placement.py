@@ -31,11 +31,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from athenaeum.config import (
+from athenaeum.config_core import StorageConfigError
+from athenaeum.storage_settings import (
     ALL_PAGE_TYPES,
     SCOPE_ANY,
     SCOPE_WRITTEN,
-    StorageConfigError,
     class_shorthand_rules,
     default_field_rules,
     resolve_off_corpus_adapter_name,
@@ -171,7 +171,7 @@ class PlacementTable:
         """Where the thing named goes. At most one question per call.
 
         With *on_page*, the question is about a value already in a page's frontmatter:
-        a field rule whose scope is :data:`~athenaeum.config.SCOPE_WRITTEN` (the default
+        a field rule whose scope is :data:`~athenaeum.storage_settings.SCOPE_WRITTEN` (the default
         rule for engine-written values) is skipped, so the value stays on its page.
 
         * ``erasure=True``: where erasure-class records go.

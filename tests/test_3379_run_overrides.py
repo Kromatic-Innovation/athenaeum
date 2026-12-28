@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import librarian, provider, run_overrides
-from athenaeum.config import (
+from athenaeum.spend_settings import (
     SPEND_SOURCE_ENV,
     SPEND_SOURCE_RUN,
     resolve_spend_max_usd_per_run,
@@ -67,7 +67,7 @@ class TestSpendOverride:
     def test_per_day_limit_is_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "3")
         with run_overrides.applied(run_overrides.RunOverrides(spend_max_usd_per_run=7.5)):
-            from athenaeum.config import resolve_spend_max_usd_per_day
+            from athenaeum.spend_settings import resolve_spend_max_usd_per_day
 
             assert resolve_spend_max_usd_per_day({}) == 3.0
 

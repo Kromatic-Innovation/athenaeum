@@ -128,7 +128,7 @@ from athenaeum._cli_shared import (
     _positive_int,
     _resolve_knowledge_root,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.memory_discovery import (
     CALLS_PER_FILE,
     CostEstimate,

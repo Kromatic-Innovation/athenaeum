@@ -35,7 +35,7 @@ from typing import Any
 import pytest
 
 from athenaeum.answers import list_unanswered, parse_pending_questions
-from athenaeum.config import resolve_decisions_page_limit
+from athenaeum.decision_settings import resolve_decisions_page_limit
 from athenaeum.decisions import list_pending_decisions, list_pending_decisions_page
 from athenaeum.pagination import paginate
 

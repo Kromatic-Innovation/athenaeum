@@ -55,17 +55,15 @@ from athenaeum.batch_transport import (
     execute_batch,
 )
 from athenaeum.cli import main
-from athenaeum.config import (
-    DEFAULT_CLASSIFY_MODEL,
-    DEFAULT_PAGE_SIZE_THRESHOLD_CHARS,
-    resolve_cache_dir,
-)
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import EXIT_LIBRARIAN_REFUSAL, FALLBACK_ACCESS, FALLBACK_TAGS, run
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
+from athenaeum.page_settings import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.request_context import RequestContext
 from athenaeum.run_settings import librarian_batch_mode
 from athenaeum.schemas import KNOWN_TYPES
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.tiers import tier1_programmatic_match
 from tests.store_support import wiki_index
 

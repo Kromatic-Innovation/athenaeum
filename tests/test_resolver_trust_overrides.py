@@ -16,8 +16,8 @@ eval, athenaeum#2365):
   :meth:`athenaeum.trust_graph.SourceTrustEdge.describe`.
 
 Exercises the real :func:`athenaeum.resolutions._build_user_message` and
-the real :func:`athenaeum.config.resolve_source_trust_edges` /
-:func:`athenaeum.config.resolve_source_trust_enabled` against ordinary
+the real :func:`athenaeum.merge_settings.resolve_source_trust_edges` /
+:func:`athenaeum.merge_settings.resolve_source_trust_enabled` against ordinary
 ``librarian:`` yaml-shaped config dicts -- no mocked trust_graph internals.
 """
 

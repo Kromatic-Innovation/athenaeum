@@ -42,10 +42,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.context import build_context
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import parse_audience_index_string
+from athenaeum.recall_settings import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.storage import AccessDenied, BackendKeyError, load_config, local
 
 RENDER_VERSION = "v1"
@@ -209,8 +209,8 @@ def refresh(
 
     ``backend=None`` and ``n=None`` (both defaults, issue athenaeum#2458)
     mean "whatever the deployment configured": they resolve through
-    :func:`athenaeum.config.resolve_search_backend` and
-    :func:`athenaeum.config.resolve_recall_cap_ceiling` respectively, off
+    :func:`athenaeum.recall_settings.resolve_search_backend` and
+    :func:`athenaeum.recall_settings.resolve_recall_cap_ceiling` respectively, off
     the SAME ``athenaeum.yaml`` every other recall surface reads. An
     explicit value (``--backend`` / ``--n``) still wins. Before that the
     backend was pinned to ``fts5`` and the ceiling to the bare

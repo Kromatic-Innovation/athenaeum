@@ -11,7 +11,7 @@ WHEN should a budgeted, resumable, incremental reasoning run happen at all?
 
 The answer used to be "once a night, whatever an operator's external cron /
 launchd invokes" — there is no in-repo scheduler
-(:func:`athenaeum.config.resolve_pull_before_run`'s docstring: "There is no
+(:func:`athenaeum.run_settings.resolve_pull_before_run`'s docstring: "There is no
 shipped nightly cron wrapper in this repo"). Tying reasoning to that one
 nightly window means a bad night is invisible for 24h and a large batch
 waits a full day. athenaeum#909 replaces the single window with a small set of
@@ -44,7 +44,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from athenaeum.clock import stamp_is_ahead
-from athenaeum.config import (
+from athenaeum.run_settings import (
     resolve_reasoning_trigger_backlog_bytes,
     resolve_reasoning_trigger_backlog_files,
     resolve_reasoning_trigger_interval_hours,
@@ -134,18 +134,18 @@ def evaluate_triggers(
        backlog/interval/backstop checks — the ``on_demand`` check above
        already returned before this one is reached.
     3. Backlog-by-file-count vs ``librarian.reasoning_triggers.backlog_files``
-       (:func:`athenaeum.config.resolve_reasoning_trigger_backlog_files`;
+       (:func:`athenaeum.run_settings.resolve_reasoning_trigger_backlog_files`;
        ``None`` — the default, key unset — disables this trigger).
     4. Backlog-by-bytes vs ``librarian.reasoning_triggers.backlog_bytes``
-       (:func:`athenaeum.config.resolve_reasoning_trigger_backlog_bytes`;
+       (:func:`athenaeum.run_settings.resolve_reasoning_trigger_backlog_bytes`;
        ``None`` disables). Literal on-disk bytes, not a cost estimate — see
        :func:`athenaeum.intake.discover_raw_backlog_bytes`.
     5. Elapsed interval vs ``librarian.reasoning_triggers.interval_hours``
-       (:func:`athenaeum.config.resolve_reasoning_trigger_interval_hours`;
+       (:func:`athenaeum.run_settings.resolve_reasoning_trigger_interval_hours`;
        ``None`` disables this trigger entirely).
     6. Nightly backstop vs
        ``librarian.reasoning_triggers.nightly_backstop_hours`` (default 24,
-       :func:`athenaeum.config.resolve_reasoning_trigger_nightly_backstop_hours`)
+       :func:`athenaeum.run_settings.resolve_reasoning_trigger_nightly_backstop_hours`)
        — ONLY reached when none of 1-5 fired. This is AC7's literal wording
        ("the nightly schedule still runs as a backstop when no other trigger
        has fired") encoded directly as evaluation order: the backstop check
@@ -157,7 +157,7 @@ def evaluate_triggers(
     interval and backstop checks, mirroring this codebase's existing
     missing-stamp convention (:func:`athenaeum.librarian._load_full_compile_stamp`
     returning ``None`` makes ``full_compile_due`` ``True`` — see
-    :func:`athenaeum.config.resolve_full_compile_every_days`). Without this,
+    :func:`athenaeum.run_settings.resolve_full_compile_every_days`). Without this,
     a fresh install with no prior run would never satisfy either
     ``since_last_run >= threshold`` comparison and neither trigger could
     ever fire on its own — a silent dead trigger, not merely a slow first

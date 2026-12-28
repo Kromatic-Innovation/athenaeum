@@ -38,18 +38,18 @@ from typing import Any, Literal
 
 from athenaeum import storage
 from athenaeum.access.policy import Policy, PolicyError, compile_policy
-from athenaeum.config import (
-    CONTACT_DETAILS_CLASS,
-    resolve_contact_details,
-    resolve_sensitivity_classes,
-    resolve_sensitivity_routing,
-)
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
     local,
     route_for,
     route_for_sensitivity_class,
+)
+from athenaeum.storage_settings import (
+    CONTACT_DETAILS_CLASS,
+    resolve_contact_details,
+    resolve_sensitivity_classes,
+    resolve_sensitivity_routing,
 )
 
 __all__ = [

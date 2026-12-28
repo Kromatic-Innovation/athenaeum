@@ -41,7 +41,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def cmd_provenance(args: argparse.Namespace) -> int:

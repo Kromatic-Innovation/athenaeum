@@ -47,7 +47,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_REASONING_T2_MODEL, resolve_model
 from athenaeum.intake_decision import (
     CAPTURE_DROP,
     CAPTURE_KEEP,
@@ -72,6 +71,7 @@ from athenaeum.relevance_policy import (
     policy_category_descriptions,
     raw_is_explicit_remember,
 )
+from athenaeum.spend_settings import DEFAULT_REASONING_T2_MODEL, resolve_model
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)

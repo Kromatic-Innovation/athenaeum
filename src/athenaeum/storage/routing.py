@@ -72,21 +72,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum._rights_port import store_rights_resolver
-from athenaeum.config import (
-    HISTORY_VALUES,
-    PREVIOUS_READ_MAPPING,
-    StorageConfigError,
-    class_shorthand_rules,
-    resolve_extra_intake_roots,
-    resolve_hold_unscreened_raw,
-    resolve_owner_asserter,
-    resolve_sensitivity_routing,
-    resolve_storage_adapters,
-    resolve_storage_git_hooks_and_signing,
-    resolve_storage_history,
-    resolve_storage_mapping,
-    resolve_storage_routes,
-)
+from athenaeum.config import resolve_extra_intake_roots
+from athenaeum.config_core import StorageConfigError
+from athenaeum.owner_settings import resolve_owner_asserter
 from athenaeum.storage import load_config, local, paths
 from athenaeum.storage.backend import page_changes
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
@@ -102,6 +90,18 @@ from athenaeum.storage.placement import (
     build_placement_table,
 )
 from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME, RawHold, make_raw_hold
+from athenaeum.storage_settings import (
+    HISTORY_VALUES,
+    PREVIOUS_READ_MAPPING,
+    class_shorthand_rules,
+    resolve_hold_unscreened_raw,
+    resolve_sensitivity_routing,
+    resolve_storage_adapters,
+    resolve_storage_git_hooks_and_signing,
+    resolve_storage_history,
+    resolve_storage_mapping,
+    resolve_storage_routes,
+)
 
 # One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
@@ -1487,7 +1487,7 @@ def route_for_sensitivity_class(
     no rule behaves as it did before ``storage.routes`` existed.
 
     A setting that is a shorthand for a class-of-value route (``access.contact_details:
-    {protect: <location>}`` is one; :func:`athenaeum.config.class_shorthand_rules`
+    {protect: <location>}`` is one; :func:`athenaeum.storage_settings.class_shorthand_rules`
     compiles it) is that route: it answers under its own setting's name, ahead of a
     ``storage.routes`` rule for the class (athenaeum#3304). This function names no
     class of its own (athenaeum#3526).

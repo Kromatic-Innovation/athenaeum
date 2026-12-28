@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 
 from athenaeum import push_metrics
-from athenaeum.config import resolve_push_record_query_terms
 from athenaeum.context import build_context_for_turn
+from athenaeum.recall_settings import resolve_push_record_query_terms
 
 PROMPT = "please summarise the zebrafish migration notes"
 

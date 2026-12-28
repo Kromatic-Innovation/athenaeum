@@ -24,7 +24,7 @@ from athenaeum.authority import AuthorityManifest
 from athenaeum.clock import log_slow_step, phase_clock
 from athenaeum.compile_io import path_exists, read_text, require_given, write_page_text
 from athenaeum.compile_routing import PERSON_ENTITY_TYPE, classify_route, resolved_correspondent_uid
-from athenaeum.config import resolve_cache_dir, resolve_storage_config_with_adapter
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import is_structured_jsonl_raw_file, tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
@@ -69,6 +69,7 @@ from athenaeum.storage import (
     off_page_fields,
     refuse_read_only_write,
 )
+from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED

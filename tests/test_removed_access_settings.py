@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 from athenaeum.cli import main
-from athenaeum.config import (
+from athenaeum.config_core import (
     _REFUSING_REMOVED_CONFIG_KEYS,
     _REMOVED_CONFIG_KEY_RELEASES,
     _REMOVED_ENV_VARS,
@@ -135,7 +135,7 @@ class TestHelper:
 
     @pytest.mark.parametrize("key", sorted(YAML_SETTINGS))
     def test_each_yaml_key_is_a_refusing_never_expiring_removed_key(self, key: str) -> None:
-        from athenaeum.config import _NEVER_EXPIRING_REMOVED_CONFIG_KEYS
+        from athenaeum.config_core import _NEVER_EXPIRING_REMOVED_CONFIG_KEYS
 
         assert key in _REFUSING_REMOVED_CONFIG_KEYS
         assert key in _NEVER_EXPIRING_REMOVED_CONFIG_KEYS

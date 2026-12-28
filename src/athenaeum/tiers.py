@@ -101,15 +101,8 @@ from athenaeum.config import (  # noqa: F401  (re-exported: existing import path
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     resolve_classify_note_chars,
     resolve_create_name_escalate_max_chars,
-    resolve_heartbeat_interval,
-    resolve_model,
-    resolve_page_size_threshold_chars,
-    resolve_preserved_log_dir,
     resolve_type_gate_allowed_types,
     resolve_type_gate_excluded_keys,
-)
-from athenaeum.config import (
-    get_classify_model as _get_classify_model,
 )
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
@@ -146,6 +139,7 @@ from athenaeum.generic_headings import (
     resolve_generic_headings,
 )
 from athenaeum.intake import discover_auto_memory_files
+from athenaeum.intake_settings import resolve_preserved_log_dir
 from athenaeum.json_utils import (
     extract_json_object,
     loads_lenient,
@@ -179,6 +173,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
 from athenaeum.progress import PhaseHeartbeat
@@ -208,12 +203,15 @@ from athenaeum.relevance_policy import (
     policy_categories,
     policy_category_descriptions,
 )
+from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.schema_text import (  # noqa: F401
     _MISSING,
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
 )
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
+from athenaeum.spend_settings import get_classify_model as _get_classify_model
+from athenaeum.spend_settings import resolve_model
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -3164,7 +3162,7 @@ def tier2_classify(
     )
     _record_usage(response, usage, model=params["model"], knob="classify")
 
-    from athenaeum.config import resolve_owner
+    from athenaeum.owner_settings import resolve_owner
 
     owner = resolve_owner(config)
     # athenaeum#574: a backend that cannot reliably report stop_reason (claude-cli)
@@ -8375,7 +8373,7 @@ def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
 
     One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`. Any other value (unknown
     string, wrong type, missing key/section -- including the retired
-    ``"split"`` value, which :func:`athenaeum.config.parse_config` reports
+    ``"split"`` value, which :func:`athenaeum.config_core.parse_config` reports
     with a notice at load) falls back to
     :data:`DEFAULT_OVERSIZE_PAGE_ACTION` (``"review"``) -- the only action
     that is safe to run unattended; see :func:`check_page_size_gate`.
@@ -9231,7 +9229,7 @@ def _correct_gate_wiki(
     on, so only then is the wiki behind *pending_path* resolved (athenaeum#3919): with the
     flag off no store is needed, and a folder the resolver would refuse must not raise.
     """
-    from athenaeum.config import resolve_transcript_receipts_enabled
+    from athenaeum.receipt_settings import resolve_transcript_receipts_enabled
 
     if not resolve_transcript_receipts_enabled(config):
         return None, None

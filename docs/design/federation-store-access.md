@@ -86,7 +86,7 @@ Code anchors below, and throughout this note, are symbols at `develop`
   `raw/answers/` (`src/athenaeum/decision_answers.py`).
 - **A durable identity key.** `src/athenaeum/models.py:asserter_identity_key`
   derives `(iss, sub)` (or the tenant-scoped pair for one provider) from an
-  `asserter` block, and `src/athenaeum/config.py:resolve_owner_asserter` reads
+  `asserter` block, and `src/athenaeum/owner_settings.py:resolve_owner_asserter` reads
   the install owner's block from `owner.asserter`.
 
 There is no store-level right, no propose right and no notion of who
@@ -309,7 +309,7 @@ role that holds `read` does not give them a clone; only the host does that. Remo
 them does not take a clone away. The declaration is used for four things:
 
 1. **Rights resolution.** Each install resolves its owner
-   (`src/athenaeum/config.py:resolve_owner_asserter`) against the declaration
+   (`src/athenaeum/owner_settings.py:resolve_owner_asserter`) against the declaration
    and learns which of the four rights it holds on this store. The result is a
    set of rights, never a role name.
 2. **Narrowing.** An install that does not hold compile refuses to write the

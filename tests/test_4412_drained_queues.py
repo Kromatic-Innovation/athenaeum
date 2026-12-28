@@ -13,7 +13,7 @@ import pytest
 
 from athenaeum import answer_targets
 from athenaeum.answer_targets import KEPT_SHARE, SHRUNK_AFTER, _Queue
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.librarian import _remove_raw_with_undo
 from athenaeum.storage import facade_for, write_file
 from tests import test_4304_half_synced_places as half_synced

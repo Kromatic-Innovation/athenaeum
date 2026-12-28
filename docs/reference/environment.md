@@ -78,8 +78,8 @@ The `athenaeum-claude-lifecycle` hooks also read these (the full table is in
 
 **One resolution rule, every entry point** (issue athenaeum#2458). There is a
 single answer to "which backend answers a recall query", and it is
-`athenaeum.config.resolve_search_backend`: `athenaeum.yaml`'s `search_backend`
-over the shipped default `vector` (`config._DEFAULTS["search_backend"]`). The
+`athenaeum.recall_settings.resolve_search_backend`: `athenaeum.yaml`'s `search_backend`
+over the shipped default `vector` (`config_core._DEFAULTS["search_backend"]`). The
 `recall` CLI, the MCP `recall` tool, `athenaeum context`,
 `athenaeum codex-context`, the Codex Tier-2 adapter, the packaged
 `athenaeum-claude-hook` adapter, `reindex`/`session-end`, `doctor` and the
@@ -99,7 +99,7 @@ in-process caller that omits the argument also gets the configured backend
 rather than a fixed one.
 
 The recall-cap ceiling has exactly one rule too
-(`athenaeum.config.resolve_recall_cap_ceiling`):
+(`athenaeum.recall_settings.resolve_recall_cap_ceiling`):
 `ATHENAEUM_RECALL_CAP_CEILING` env over `recall.cap.ceiling` yaml over
 `RECALL_CAP_CEILING_DEFAULT`. `session-start-recall.sh` caches the resolved
 **yaml** value into `config.env` as `RECALL_CAP_CEILING`; the env override is
@@ -164,7 +164,7 @@ which covers:
 1Password is optional and off by default. The hook variables below matter
 only if you opt into it.
 
-`docs/reference/configuration.md` is generated from `config.py`'s resolvers
+`docs/reference/configuration.md` is generated from the settings modules' resolvers
 and covers resolver-backed knobs only. The variables below are read by the
 shell hook (and, for the two `OP_*` flags, by `op` itself), so they are
 listed here instead.

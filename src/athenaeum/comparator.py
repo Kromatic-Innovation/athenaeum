@@ -172,7 +172,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from athenaeum import storage
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.contact_patterns import (
     is_pii_flagged,
 )
@@ -216,6 +215,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.storage import RunLock, read_file
 from athenaeum.verdicts import (
     VERDICT_VALUES,

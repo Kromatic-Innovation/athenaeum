@@ -17,7 +17,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.config import resolve_screening
 from athenaeum.models import parse_frontmatter
 from athenaeum.recall_service import recall_search
 from athenaeum.remember import remember_write
@@ -28,6 +27,7 @@ from athenaeum.screening import (
     screen_intake,
 )
 from athenaeum.storage import facade_for
+from athenaeum.storage_settings import resolve_screening
 from tests.store_support import wiki_index, wiki_store
 
 LABEL_RESTRICT = {"medical": {"action": "label_restrict", "access": "personal"}}

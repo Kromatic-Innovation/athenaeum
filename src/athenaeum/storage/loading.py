@@ -6,7 +6,7 @@ The entry points that read files on behalf of :mod:`athenaeum.config` and
 imports them one way only:
 
 * :func:`load_config` reads ``athenaeum.yaml`` and calls
-  :func:`athenaeum.config.parse_config`.
+  :func:`athenaeum.config_core.parse_config`.
 * :func:`load_entity_index` walks a :class:`PageLocator`'s pages and builds an
   :class:`~athenaeum.models.EntityIndex` with
   :meth:`~athenaeum.models.EntityIndex.from_page_records`.
@@ -29,11 +29,8 @@ from typing import Any
 
 import yaml
 
-from athenaeum.config import (
-    check_extra_intake_roots,
-    check_spend_per_day_needs_ledger,
-    parse_config,
-)
+from athenaeum.config import check_extra_intake_roots
+from athenaeum.config_core import parse_config
 from athenaeum.models import (
     AmbiguousPageUidError,
     ContentReader,
@@ -44,6 +41,7 @@ from athenaeum.models import (
     underscore_segment_excluded,
 )
 from athenaeum.pass_memo import once
+from athenaeum.spend_settings import check_spend_per_day_needs_ledger
 from athenaeum.storage import paths
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
 
@@ -65,7 +63,7 @@ def load_config(
     A *knowledge_root* with no such file that a live store keeps in memory has the
     configuration that store was opened with (athenaeum#3221).
     Returns defaults merged with any values found in the file. Raises
-    :class:`~athenaeum.config.StorageConfigError` for a configured absolute
+    :class:`~athenaeum.config_core.StorageConfigError` for a configured absolute
     ``recall.extra_intake_roots`` entry that is missing or is not a directory
     (athenaeum#3544), and for a per-day spending limit set while
     ``spend.ledger_enabled`` is false (athenaeum#3373). ``athenaeum doctor`` passes

@@ -46,7 +46,7 @@ from athenaeum.answers import parse_pending_questions
 from athenaeum.clock import now_iso
 from athenaeum.comparator import DECIDED_BY, VERDICT_DISTINCT, _json_safe_dates
 from athenaeum.comparator_answers import lift_contested_flag
-from athenaeum.config import StorageConfigError
+from athenaeum.config_core import StorageConfigError
 from athenaeum.coordinate_record import (
     DERIVED_KIND,
     WRITE_KIND,

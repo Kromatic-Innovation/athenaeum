@@ -808,7 +808,7 @@ class TestWitnessStrengthVerification:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Defensive branch: a claimed tier that is not even in
-        :data:`~athenaeum.config.WITNESS_KEY_STRENGTHS` (corrupt/foreign
+        :data:`~athenaeum.receipt_settings.WITNESS_KEY_STRENGTHS` (corrupt/foreign
         ledger data) is treated as unverifiable, same as "no key" -- never
         an ``IndexError``/``ValueError`` from the strength-ordering
         lookup."""

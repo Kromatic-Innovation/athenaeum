@@ -5,7 +5,7 @@ The CLI surface for :mod:`athenaeum.convergence`'s quarterly supply/demand
 report. Always available and read-only, regardless of whether the self-
 tuning loop's own nightly mining/drafting phase
 (``librarian._run_signal_mining_phase``, gated by
-:func:`athenaeum.config.resolve_signal_mining_enabled`) is turned on — an
+:func:`athenaeum.corrections_settings.resolve_signal_mining_enabled`) is turned on — an
 operator must be able to check what the registry's history looks like even
 while the automated loop stays off, the same "viewing is free, automating
 costs an opt-in" split :mod:`athenaeum._cmd_decisions` already draws between
@@ -23,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, load_config
 from athenaeum.storage import local as _local_storage
 

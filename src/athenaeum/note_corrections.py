@@ -847,7 +847,10 @@ def dry_run_report(
     """``--dry-run``: counts only (AC4). Never reads or writes a target
     page's content, and never writes anything — including the ledger.
     """
-    from athenaeum.config import resolve_page_flag_bytes, resolve_page_size_threshold_chars
+    from athenaeum.page_settings import (
+        resolve_page_flag_bytes,
+        resolve_page_size_threshold_chars,
+    )
 
     wiki = store.directory("wiki", location=location)
     idx = (

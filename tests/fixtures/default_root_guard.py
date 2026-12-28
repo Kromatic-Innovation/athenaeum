@@ -2,7 +2,7 @@
 """Session-wide tripwire: no test may open a path under the REAL default
 knowledge root or default cache dir (athenaeum#2183).
 
-Both ``athenaeum.config.DEFAULT_KNOWLEDGE_ROOT`` (the unexpanded
+Both ``athenaeum.config_core.DEFAULT_KNOWLEDGE_ROOT`` (the unexpanded
 ``~/knowledge`` template, re-expanded at every call site) and
 ``athenaeum.librarian.DEFAULT_KNOWLEDGE_ROOT`` (the same template, but
 expanded exactly ONCE, at import time -- before any fixture or test gets a

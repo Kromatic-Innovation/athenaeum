@@ -56,7 +56,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     exit_when_compile_disabled,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 
 def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:

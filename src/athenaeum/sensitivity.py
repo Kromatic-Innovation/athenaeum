@@ -70,7 +70,7 @@ helpers) and :mod:`athenaeum.screening` (a sibling L3 module, for
 ``_ACCESS_RANK`` — the same ``access:`` vocabulary a class's ``read_policy``
 reuses rather than inventing, per design note §4) at module scope; both are
 safe peer imports (neither imports back). This slice additionally imports
-:mod:`athenaeum.config` (L2) for :func:`~athenaeum.config.resolve_sensitivity_classes`
+:mod:`athenaeum.config` (L2) for :func:`~athenaeum.storage_settings.resolve_sensitivity_classes`
 — an L3-importing-L2 "reach down" is the normal direction (unlike
 ``config.py``'s own module docstring, which must NOT import L3 at module
 scope; this module has no such restriction). Importing this module has no
@@ -87,7 +87,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.config import CONTACT_DETAILS_CLASS, resolve_sensitivity_classes
 from athenaeum.contact_patterns import (
     BARE_PHONE_MIN_DIGITS,
     EMAIL_RE,
@@ -102,6 +101,10 @@ from athenaeum.contact_patterns import (
     normalize_phone_token,
 )
 from athenaeum.screening import _ACCESS_RANK
+from athenaeum.storage_settings import (
+    CONTACT_DETAILS_CLASS,
+    resolve_sensitivity_classes,
+)
 
 
 class SensitivityConfigError(ValueError):
@@ -598,7 +601,7 @@ class SensitivityClass:
 
 
 #: The shipped default sensitivity class (design note §5) — this module's own
-#: single source of truth for it (not ``config._DEFAULTS``). Merged in by
+#: single source of truth for it (not ``config_core._DEFAULTS``). Merged in by
 #: :func:`available_classes` at the LOWEST precedence tier — a
 #: ``sensitivity.classes.pii`` config entry overrides this block WHOLESALE
 #: (recognisers and read_policy alike, not merged field-by-field — design
@@ -666,7 +669,7 @@ def available_classes(config: dict[str, Any] | None) -> dict[str, SensitivityCla
     """Resolve every sensitivity class available to this config, keyed by name.
 
     Precedence, lowest to highest: :data:`_BUILTIN_CLASSES`, then
-    :func:`athenaeum.config.resolve_sensitivity_classes`'s operator entries —
+    :func:`athenaeum.storage_settings.resolve_sensitivity_classes`'s operator entries —
     mirroring :func:`athenaeum.storage.available_adapters`'s precedence with
     the "code" tier omitted, because a class is pure declared policy with
     nothing to register in code (design note §7 Decision D2). UNLIKE

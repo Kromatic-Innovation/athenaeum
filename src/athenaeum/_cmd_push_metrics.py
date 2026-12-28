@@ -117,7 +117,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 

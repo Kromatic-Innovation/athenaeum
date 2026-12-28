@@ -11,7 +11,7 @@ import pytest
 
 from athenaeum import access
 from athenaeum.cli import main
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config_core import resolve_cache_dir
 from athenaeum.storage import facade, facade_for
 
 

@@ -37,7 +37,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     CLAIM_KINDS,
@@ -55,6 +54,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.spend_settings import get_classify_model as _get_classify_model
 from athenaeum.storage import BackendKeyError, ConflictError, ScreeningError, dir_view, local
 
 if TYPE_CHECKING:

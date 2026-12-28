@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum.claim_kind import _snippet
-from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     MEMORY_BUCKETS,
@@ -65,6 +64,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.spend_settings import get_classify_model as _get_classify_model
 from athenaeum.storage import BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:

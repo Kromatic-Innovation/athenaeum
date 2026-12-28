@@ -113,8 +113,8 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.config import resolve_recall_cap_ceiling
 from athenaeum.recall_service import recall_search
+from athenaeum.recall_settings import resolve_recall_cap_ceiling
 from athenaeum.search import get_backend
 from tests.evals.corpus import Corpus, Probe, _content_terms, build_corpus
 from tests.evals.relevance_metrics import (
@@ -156,7 +156,7 @@ _SCALES: tuple[str, ...] = ("core", "medium")
 _TOP_K = 5
 
 #: The shipped hook's own cap (issue athenaeum#1783: the resolved
-#: relevance-bounded cap ceiling, `athenaeum.config.resolve_recall_cap_ceiling`
+#: relevance-bounded cap ceiling, `athenaeum.recall_settings.resolve_recall_cap_ceiling`
 #: -- the old fixed `head -3` this constant used to name literally is gone;
 #: see `tests/test_recall_cap.py` for the two tests binding the ceiling
 #: value itself). Not this module's to pick a NUMBER for -- it reads the

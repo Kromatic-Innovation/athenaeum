@@ -21,7 +21,7 @@ Three things hold:
    The grant ranking, the map that ordered grants and the
    `librarian.writer_identity_enforced` switch no longer exist. A configuration
    that still sets them is refused with a pointer to the migration guide
-   (`src/athenaeum/config.py:removed_access_settings`).
+   (`src/athenaeum/config_core.py:removed_access_settings`).
 3. A label-only writer registry, read through the access package
    (`src/athenaeum/access/principals.py:load_writer_registry`).
 
@@ -109,7 +109,7 @@ precedence for evaluative claims, and `"unknown"` is already its safe fallback.
 `src/athenaeum/authority.py` manifest-loader shape: YAML, `version: 1`, a
 malformed file raising `WriterRegistryError` that names the defect, a missing
 file meaning an empty registry. The path resolves through
-`src/athenaeum/config.py:resolve_writer_registry_path` (env
+`src/athenaeum/receipt_settings.py:resolve_writer_registry_path` (env
 `ATHENAEUM_WRITER_REGISTRY` > yaml `librarian.writer_registry_path` >
 `<knowledge_root>/writer-registry.yaml`).
 

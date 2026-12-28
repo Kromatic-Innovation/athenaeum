@@ -753,7 +753,7 @@ class TestRefusalPersistedToLedger:
     omits the key entirely."""
 
     def test_refusal_run_writes_the_refusal_field(self, tmp_path: Path) -> None:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.run_summary_log import (
             default_run_summary_ledger_path,
             read_run_summary_ledger,
@@ -798,7 +798,7 @@ class TestRefusalPersistedToLedger:
         # here would be indistinguishable from a run whose verdict was
         # never evaluated at all (see ``TestUnevaluatedVerdictOmitsRefusalField``
         # below), which is exactly the bug this follow-up closes.
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.run_summary_log import (
             default_run_summary_ledger_path,
             read_run_summary_ledger,
@@ -849,7 +849,7 @@ class TestUnevaluatedVerdictOmitsRefusalField:
     def test_stop_on_deadline_writes_an_unevaluated_not_a_clean_record(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.run_summary_log import (
             default_run_summary_ledger_path,
             read_run_summary_ledger,
@@ -899,7 +899,7 @@ class TestRefusalVisibleInStatusAcrossRuns:
     def test_zero_calls_refusal_visible_in_status_while_zero_yield_stays_zero(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum.config import resolve_cache_dir
+        from athenaeum.config_core import resolve_cache_dir
         from athenaeum.status import format_status, status
         from athenaeum.zero_yield import load_state as load_zero_yield_state
 
