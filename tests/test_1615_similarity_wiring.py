@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """athenaeum#1615 end-to-end wiring: the meaning-based resolver, through
-:func:`athenaeum.librarian.process_one` (same "end-to-end" precedent set by
+:func:`athenaeum.compile_file.process_one` (same "end-to-end" precedent set by
 ``tests/test_create_name_gate_1173.py::TestSyncTransportWiring`` for the
 athenaeum#1170 exact-collision disambiguation this issue extends).
 
@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import process_one
+from athenaeum.compile_file import process_one
 from athenaeum.models import ClassifiedEntity, RawFile
 from tests.store_support import wiki_index, wiki_store
 
@@ -132,7 +132,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
         monkeypatch.setattr(
             "athenaeum.entity_resolution.embed_texts", _stub_embed_identical_vectors
         )
@@ -215,7 +215,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
             )
         ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
         monkeypatch.setattr(
             "athenaeum.entity_resolution.embed_texts", _stub_embed_identical_vectors
         )
@@ -275,7 +275,7 @@ class TestDegradedEmbedderNeverMerges:
             MagicMock(text="# Bill Lennan\n\n## Notes\n\n- 2026-09-15: Launching a program.\n")
         ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
         monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", lambda texts: None)
 
         classify_client = MagicMock()
@@ -322,7 +322,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
             return [_classified("Bill Lennan", observations="Called about the project.")]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
         monkeypatch.setattr(
             "athenaeum.entity_resolution.embed_texts", _stub_embed_identical_vectors
         )

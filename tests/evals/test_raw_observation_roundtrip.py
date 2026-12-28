@@ -5,7 +5,7 @@
 librarian's tiering/merge WIRING: an observation stream generated from one
 core page's own ``answer_tokens`` (:func:`tests.evals.corpus.
 generate_page_observations`), fed one file at a time through
-``athenaeum.librarian.process_one`` (the real Tier 0/1/2/3 chain, the exact
+``athenaeum.compile_file.process_one`` (the real Tier 0/1/2/3 chain, the exact
 seam ``tests/evals/test_attachment_eval.py`` already grades), compiles into a
 wiki page that still carries every one of those planted tokens.
 
@@ -41,8 +41,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.compile_file import process_one
 from athenaeum.intake import discover_raw_files
-from athenaeum.librarian import process_one
 from athenaeum.models import TokenUsage, parse_frontmatter
 from tests.evals.corpus import (
     Observation,

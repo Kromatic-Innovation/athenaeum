@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.intake_destination import destination_for_entity
-from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import (
     EntityIndex,
     ProcessingResult,

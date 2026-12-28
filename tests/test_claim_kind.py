@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from athenaeum.claim_kind import classify_claim_kind, stamp_claim_kind
-from athenaeum.librarian import tier0_passthrough
+from athenaeum.intake import tier0_passthrough
 from athenaeum.models import (
     parse_claim_kind,
     parse_frontmatter,

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import pii
+from athenaeum.compile_file import process_one
 from athenaeum.corrections import (
     build_ledger_record,
     process_batch_file,
@@ -24,7 +25,7 @@ from athenaeum.intake_decision import (
     Description,
     decide,
 )
-from athenaeum.librarian import _render_run_summary, process_one
+from athenaeum.librarian import _render_run_summary
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.run_summary_log import build_run_summary_ledger_record

@@ -114,13 +114,13 @@ if TYPE_CHECKING:
         deliverability_for_page,
         join_identifier,
     )
+    from athenaeum.compile_file import process_one
     from athenaeum.init import init_knowledge_dir
     from athenaeum.librarian import (
         IngestResult,
         SessionEndResult,
         discover_raw_files,
         ingest,
-        process_one,
         reindex,
         run,
         session_end,
@@ -242,6 +242,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Deliverability": "athenaeum.bounce_join",
     "deliverability_for_page": "athenaeum.bounce_join",
     "join_identifier": "athenaeum.bounce_join",
+    # athenaeum.compile_file
+    "process_one": "athenaeum.compile_file",
     # athenaeum.init
     "init_knowledge_dir": "athenaeum.init",
     # athenaeum.librarian
@@ -249,7 +251,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SessionEndResult": "athenaeum.librarian",
     "discover_raw_files": "athenaeum.librarian",
     "ingest": "athenaeum.librarian",
-    "process_one": "athenaeum.librarian",
     "rebuild_index": "athenaeum.wiki_index",
     "reindex": "athenaeum.librarian",
     "run": "athenaeum.librarian",

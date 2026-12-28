@@ -25,14 +25,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import batch_state, storage
+from athenaeum import batch_state, compile_file, storage
 from athenaeum import librarian as librarian_mod
-from athenaeum.librarian import (
-    RunContext,
-    _apply_tier3_results,
-    process_one,
-    run,
-)
+from athenaeum.compile_file import _apply_tier3_results, process_one
+from athenaeum.librarian import RunContext, run
 from athenaeum.models import (
     ClassifiedEntity,
     ProcessingResult,
@@ -145,7 +141,7 @@ def _knowledge(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _stub_tier2(monkeypatch: pytest.MonkeyPatch, *entities: ClassifiedEntity) -> None:
-    monkeypatch.setattr("athenaeum.librarian.tier2_classify", lambda *_a, **_k: list(entities))
+    monkeypatch.setattr("athenaeum.compile_file.tier2_classify", lambda *_a, **_k: list(entities))
 
 
 def _write_client(text: str) -> MagicMock:
@@ -558,13 +554,13 @@ def test_tier3_destination_reads_through_the_store_it_is_given(
     held = _record_scopes(monkeypatch)
     rebuilt = _record_as_store_from_readers(monkeypatch)
     given: list[Any] = []
-    original = librarian_mod.destination_for_new_entity
+    original = compile_file.destination_for_new_entity
 
     def _destination(entity: Any, config: Any, store: Any) -> Any:
         given.append(store)
         return original(entity, config, store)
 
-    monkeypatch.setattr(librarian_mod, "destination_for_new_entity", _destination)
+    monkeypatch.setattr(compile_file, "destination_for_new_entity", _destination)
     entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
     result = _apply(wiki, reader, new_entities=[entity])
     assert [e.name for e in result.created] == ["Acme Corp"]
@@ -583,13 +579,13 @@ def test_process_one_attribution_reads_through_the_store_it_is_given(
     held = _record_scopes(monkeypatch)
     rebuilt = _record_as_store_from_readers(monkeypatch)
     built: list[Any] = []
-    original = librarian_mod.pii_attribution.build_attribution_context
+    original = compile_file.pii_attribution.build_attribution_context
 
     def _build(store: Any, *args: Any, **kwargs: Any) -> Any:
         built.append(store)
         return original(store, *args, **kwargs)
 
-    monkeypatch.setattr(librarian_mod.pii_attribution, "build_attribution_context", _build)
+    monkeypatch.setattr(compile_file.pii_attribution, "build_attribution_context", _build)
     run_()
     assert built and built[0] is named
     assert held and all(store is not named for store in held)

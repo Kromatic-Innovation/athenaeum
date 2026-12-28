@@ -14,14 +14,9 @@ import pytest
 
 from athenaeum import access, storage
 from athenaeum.cli import main
+from athenaeum.compile_file import _apply_tier3_results, process_one
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
-from athenaeum.librarian import (
-    RawFileOverBudgetError,
-    _apply_tier3_results,
-    _compile_store,
-    process_one,
-    run,
-)
+from athenaeum.librarian import RawFileOverBudgetError, _compile_store, run
 from athenaeum.models import EscalationItem, ProcessingResult, RawFile, TokenUsage
 from athenaeum.storage import AccessDenied, StorageFacade, facade_for, location_of
 from tests.store_support import wiki_index
@@ -152,17 +147,17 @@ def test_tier3_results_read_config_at_the_knowledge_root_for_a_nested_surface(
             "adapters": {"shared": {"backing_store": "markdown", "surface_root": "kb/shared"}},
         }
     }
-    from athenaeum import librarian, storage
+    from athenaeum import compile_file, storage
     from athenaeum.request_context import RequestContext
 
     loaded: list[Path] = []
-    original = librarian.load_config
+    original = compile_file.load_config
 
     def _load(folder: Path) -> dict[str, Any]:
         loaded.append(Path(folder))
         return original(folder)
 
-    monkeypatch.setattr(librarian, "load_config", _load)
+    monkeypatch.setattr(compile_file, "load_config", _load)
     with storage.acting_as(RequestContext.system("cli")):
         store = storage.open_facade(config, root, create=True)
     try:

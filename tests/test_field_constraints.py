@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.field_constraints import (
     BODY_PSEUDO_FIELD,
     FIELD_CONSTRAINT_LEDGER_NAME,
@@ -31,7 +32,6 @@ from athenaeum.field_constraints import (
     guard_entity_field_constraints,
     load_field_constraints,
 )
-from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from tests.store_support import wiki_index
 

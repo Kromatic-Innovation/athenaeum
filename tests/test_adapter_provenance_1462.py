@@ -17,7 +17,7 @@ Covers the issue's four acceptance criteria:
   ``TestEndToEndCompile::test_compiled_page_carries_no_adapter_fields``.
 - **AC4** (end-to-end join without reading the raw file):
   ``TestEndToEndCompile::test_resolve_source_for_page_after_raw_unlinked``
-  compiles a fixture record through the real :func:`athenaeum.librarian.process_one`
+  compiles a fixture record through the real :func:`athenaeum.compile_file.process_one`
   pipeline, deletes the raw file, and resolves page -> source purely from
   the ledger.
 """
@@ -38,7 +38,7 @@ from athenaeum.adapter_provenance import (
     record_adapter_provenance_for_pages,
     resolve_source_for_page,
 )
-from athenaeum.librarian import process_one
+from athenaeum.compile_file import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
@@ -259,7 +259,7 @@ class TestLedgerRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# AC3 / AC4 -- end to end through athenaeum.librarian.process_one
+# AC3 / AC4 -- end to end through athenaeum.compile_file.process_one
 # ---------------------------------------------------------------------------
 
 
@@ -287,7 +287,7 @@ class TestEndToEndCompile:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(

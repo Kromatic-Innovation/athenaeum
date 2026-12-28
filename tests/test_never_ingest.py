@@ -494,7 +494,7 @@ class TestEntityTierWiring:
     def test_refused_file_never_reaches_the_llm_tiers(
         self, tmp_path: Path, content_reader, store
     ) -> None:
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -536,7 +536,7 @@ class TestEntityTierWiring:
         per ``athenaeum.never_ingest``'s own module docstring, so it is
         never "progress pending" the way a structured-upsert refusal is).
         """
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -564,7 +564,7 @@ class TestEntityTierWiring:
         self, tmp_path: Path, content_reader,
         store,
     ) -> None:
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -599,7 +599,7 @@ class TestEntityTierWiring:
         no longer creates that file. FAILS on pre-athenaeum#2468 code, which
         wrote ``_never_ingest_refusals.jsonl`` under the cache dir here too.
         """
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
@@ -637,7 +637,7 @@ class TestEntityTierWiring:
         without changing what's under test -- whether the never-ingest gate
         fired.
         """
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -713,8 +713,8 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
         still returns that same file -- refusal is a per-run compile
         decision, not a discovery-time exclusion.
         """
+        from athenaeum.compile_file import process_one
         from athenaeum.intake import discover_raw_files
-        from athenaeum.librarian import process_one
 
         raw_root = tmp_path / "raw"
         matching = (

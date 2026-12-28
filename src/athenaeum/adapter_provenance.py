@@ -76,7 +76,7 @@ participants:                                 # NOT captured -- not in the allow
 **Where the ledger is written.** Not literally inside
 :mod:`athenaeum.intake` -- the join between a raw record and the page(s) it
 produced is only known once Tier 3 has actually written its create/update
-result, which happens in :func:`athenaeum.librarian._apply_tier3_results`.
+result, which happens in :func:`athenaeum.compile_file._apply_tier3_results`.
 That is the earliest point in the pipeline where both halves of the join
 (the raw record's frontmatter, and the uid(s) of the page(s) it just landed
 on) are simultaneously available, which is what "written at intake" (the
@@ -260,7 +260,7 @@ def record_adapter_provenance_for_pages(
 ) -> list[AdapterProvenanceRecord]:
     """Ledger one row per page uid *raw_ref* just compiled onto (issue athenaeum#1462).
 
-    The single call a compile-time caller (:func:`athenaeum.librarian._apply_tier3_results`)
+    The single call a compile-time caller (:func:`athenaeum.compile_file._apply_tier3_results`)
     makes once it knows which uid(s) a raw file's Tier-3 create/update
     actually landed. A no-op (returns ``[]``, writes nothing) when
     *page_uids* is empty or :func:`extract_adapter_provenance` finds nothing

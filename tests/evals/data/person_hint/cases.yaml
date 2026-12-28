@@ -5,7 +5,7 @@
 # gain a claim only when the file actually ASSERTS something about them -- and
 # is the rest of the file still compiled?
 #
-# `attachment/cases.yaml` runs the same entry point (`librarian.process_one`)
+# `attachment/cases.yaml` runs the same entry point (`compile_file.process_one`)
 # but passes no `person_registry=`, so tier 0's person-registry consult never
 # engages there and that layer cannot see this decision at all. This set
 # passes one, which is what puts the consult on the path.

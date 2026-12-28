@@ -605,7 +605,7 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
     raw = root / "raw" / "sessions" / "20240410T120000Z-aabbccd0.md"
     raw.write_text("Met Delta Person.\n")
     monkeypatch.setattr(
-        "athenaeum.librarian.tier2_classify",
+        "athenaeum.compile_file.tier2_classify",
         lambda *_a, **_k: [
             ClassifiedEntity(
                 name="Delta Person",
@@ -701,7 +701,7 @@ def _cold_tick_setup(
             )
         ]
 
-    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    monkeypatch.setattr("athenaeum.compile_file.tier2_classify", classify)
     root = _knowledge(tmp_path, existing)
     raws = [root / "raw" / "sessions" / f"2024041{n}T120000Z-aabbccd{n}.md" for n in range(files)]
     for raw in raws:
@@ -754,16 +754,16 @@ def _full_path(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
 
 
 def _counted_classify(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    from athenaeum import librarian
+    from athenaeum import compile_file
 
-    real = librarian.tier2_classify
+    real = compile_file.tier2_classify
     calls = [0]
 
     def classify(*args: Any, **kwargs: Any) -> Any:
         calls[0] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(librarian, "tier2_classify", classify)
+    monkeypatch.setattr(compile_file, "tier2_classify", classify)
     return calls
 
 
@@ -1564,14 +1564,16 @@ def test_a_model_that_dies_mid_run_leaves_the_page_to_compare(
 ) -> None:
     """It answers the first check of the run and stops during the classify call."""
     root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+    from athenaeum import compile_file
+
     slow.down = False
-    real_classify = librarian.tier2_classify
+    real_classify = compile_file.tier2_classify
 
     def classify(*args: Any, **kwargs: Any) -> Any:
         slow.down = True
         return real_classify(*args, **kwargs)
 
-    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    monkeypatch.setattr("athenaeum.compile_file.tier2_classify", classify)
     real_write = stuck_ledger.write_uncompared_names
     attempts: list[int] = []
 
@@ -1637,14 +1639,16 @@ def test_a_structured_record_after_the_model_died_is_not_noted(
     raws[1].write_text(
         "---\nuid: rec00001\ntype: person\nname: Structured Person\n---\n\nA record.\n"
     )
+    from athenaeum import compile_file
+
     slow.down = False
-    real_classify = librarian.tier2_classify
+    real_classify = compile_file.tier2_classify
 
     def classify(*args: Any, **kwargs: Any) -> Any:
         slow.down = True
         return real_classify(*args, **kwargs)
 
-    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    monkeypatch.setattr("athenaeum.compile_file.tier2_classify", classify)
 
     _compile(root)
 

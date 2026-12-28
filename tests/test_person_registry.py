@@ -54,9 +54,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.compile_file import process_one
 from athenaeum.identity_resolution import resolve_person_mention
 from athenaeum.intake import tier0_passthrough
-from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.storage import facade_for

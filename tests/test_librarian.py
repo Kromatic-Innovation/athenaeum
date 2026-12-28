@@ -632,7 +632,7 @@ class TestTier0Passthrough:
         )
 
     def test_promotes_prestructured_verbatim(self, tmp_path: Path, store, content_reader) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
@@ -661,7 +661,7 @@ class TestTier0Passthrough:
         assert "# Nadia Sorensen" in written
 
     def test_registers_in_index(self, tmp_path: Path, store, content_reader) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
@@ -675,7 +675,7 @@ class TestTier0Passthrough:
         assert hit[0] == "35297ed5"
 
     def test_idempotent_on_existing_uid(self, tmp_path: Path, store, content_reader) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         # Pre-seed wiki with the same uid
@@ -696,7 +696,7 @@ class TestTier0Passthrough:
         assert "Nicole" in existing.read_text()
 
     def test_falls_through_when_unstructured(self, tmp_path: Path, store, content_reader) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(
@@ -713,7 +713,7 @@ class TestTier0Passthrough:
     def test_falls_through_when_type_not_in_schema(
         self, tmp_path: Path, store, content_reader
     ) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(
@@ -726,7 +726,7 @@ class TestTier0Passthrough:
         assert tier0_passthrough(raw, index, store, ["person"]) is None
 
     def test_dry_run_does_not_write(self, tmp_path: Path, store, content_reader) -> None:
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
@@ -747,7 +747,7 @@ class TestTier0Passthrough:
         self, tmp_path: Path, store, content_reader
     ) -> None:
         """source + field_sources must round-trip raw → wiki unchanged."""
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         sourced = (
@@ -787,7 +787,7 @@ class TestTier0Passthrough:
         """Per-value field_sources list shape (athenaeum#102) must round-trip
         byte-for-byte through tier0_passthrough — the shape contract in
         docs/design/provenance-shape.md §3."""
-        from athenaeum.librarian import tier0_passthrough
+        from athenaeum.intake import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         sourced = (
@@ -1508,7 +1508,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         """
         import json
 
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
         from athenaeum.registry import UnplaceableSourceHandleError
 
         wiki_root = tmp_path / "wiki"
@@ -1571,7 +1571,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         """Control: a populated-handle seed that resolves normally through
         tier0 (existing entity, matched by name) is unaffected — the check
         only fires when NOTHING written for the raw carries the handle."""
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -1685,7 +1685,7 @@ class TestProcessOnePerKnobClientRouting:
     ) -> None:
         import json
 
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -1732,7 +1732,7 @@ class TestProcessOnePerKnobClientRouting:
         client, byte-identical to before."""
         import json
 
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -1786,7 +1786,7 @@ class TestProcessOneProseCompileScrub:
         import json
 
         from athenaeum import pii_attribution
-        from athenaeum.librarian import process_one
+        from athenaeum.compile_file import process_one
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()

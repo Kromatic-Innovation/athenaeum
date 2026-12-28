@@ -7,7 +7,7 @@ NAMES them, does that person's page gain a claim only when the file actually
 ASSERTS something about them -- and is the rest of the file still compiled?
 
 ``tests/evals/attachment.py`` (issue athenaeum#1580) grades the same entry
-point, ``librarian.process_one``, but passes no ``person_registry=``. Tier 0's
+point, ``compile_file.process_one``, but passes no ``person_registry=``. Tier 0's
 person-registry consult therefore never engages on that layer, and the
 decision this module grades is invisible to it. Everything here is offline and
 deterministic; the metered half lives in
@@ -305,7 +305,7 @@ def tier0_person_matches(result: Any, call_models: Sequence[str]) -> int:
     :func:`~tests.evals.attachment.attribute_tier`'s ``matched`` argument is
     fed from ``ProcessingResult.matched``, which is set immediately after
     ``tiers.tier1_programmatic_match`` runs. The person-registry consult
-    early-returns BEFORE that line (``librarian.process_one``), so on the
+    early-returns BEFORE that line (``compile_file.process_one``), so on the
     shipped path ``result.matched`` is 0 for every case in this layer and
     ``attribute_tier`` would report ``decided_by="none"`` for a decision that
     was very much made -- deterministically, at tier 0. AC4 asks for the tier

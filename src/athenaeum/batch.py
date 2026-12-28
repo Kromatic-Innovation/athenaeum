@@ -4,7 +4,7 @@ athenaeum#236) — L4 domain/pipeline.
 
 Contract: an alternate, opt-in EXECUTION STRATEGY for the same tier-2/
 tier-3 work ``librarian.py``'s synchronous loop performs — same tier
-semantics (see :func:`athenaeum.librarian.process_one`), different
+semantics (see :func:`athenaeum.compile_file.process_one`), different
 transport (phased Anthropic Messages Batch API fan-out instead of one
 call per file). Factoring rule: this module owns PHASE ASSEMBLY AND
 RESULT APPLICATION; submitting, polling and collecting one batch is
@@ -1292,14 +1292,14 @@ def process_batch_run(
     request is built/sent — both at request-ASSEMBLY time (the batched
     patch-mode request, below) and at the ``sync_merges`` FINALIZE fallback
     (unbatched write knob / same-page multi-merge / anchor-unsafe body).
-    The same closure :func:`athenaeum.librarian.process_one` is given for
+    The same closure :func:`athenaeum.compile_file.process_one` is given for
     the synchronous transport — see
     :meth:`athenaeum.librarian.RunContext.build_audit_hook`, the ONE place
     it is built, so a tier-3 merge is re-audited before it rewrites a page
     regardless of which transport reaches it. ``audit_hook=None`` (every
     pre-athenaeum#1627 caller) disables the hook entirely.
 
-    Mirrors the per-file semantics of :func:`athenaeum.librarian.process_one`
+    Mirrors the per-file semantics of :func:`athenaeum.compile_file.process_one`
     (tier 0/1 programmatic pass, per-file failure isolation, write-only-when-
     all-calls-succeeded, tier-4 escalation, raw deletion on success) while
     fanning the tier-2/tier-3 LLM calls out into two Messages Batch API
@@ -1361,7 +1361,7 @@ def process_batch_run(
     supplied, *raw_files* is not read: the states come from the handle.
 
     Issue athenaeum#2363: *never_ingest_manifest* threads in the same
-    :mod:`athenaeum.never_ingest` gate :func:`athenaeum.librarian.process_one`
+    :mod:`athenaeum.never_ingest` gate :func:`athenaeum.compile_file.process_one`
     checks for the synchronous transport. This function does not call
     ``process_one`` (it replicates the tier-0 steps inline, same as the
     ``tier0_structured_upsert`` call just below), so without this parameter
@@ -1369,7 +1369,7 @@ def process_batch_run(
     unrefused on the batch transport and then be unlinked at finalize —
     both transports must refuse and retain the same files identically.
     ``None`` (every pre-athenaeum#2363 caller) is a complete no-op, matching
-    :func:`athenaeum.librarian.process_one`'s own default.
+    :func:`athenaeum.compile_file.process_one`'s own default.
 
     *knowledge_store* (athenaeum#3919) is the store over the parent folder of the wiki
     *store* and *location* name. The address gate's identity records, the attribution
@@ -1477,7 +1477,7 @@ def process_batch_run(
             screen_raw_for_read(raw, config=config, knowledge_root=wiki_dir.parent)
 
             # Issue athenaeum#2363: the never-ingest class gate, entity tier --
-            # mirrors athenaeum.librarian.process_one's own check (the only
+            # mirrors athenaeum.compile_file.process_one's own check (the only
             # other entity-tier call site of check_and_refuse) so the batch
             # transport refuses the same files the synchronous transport
             # does, before Tier 0 passthrough or any LLM tier sees the raw.
@@ -1518,7 +1518,7 @@ def process_batch_run(
                     continue
 
             # Issue athenaeum#2644: the relevance-policy gate -- the SAME
-            # ``gate_raw_content`` decision ``librarian.process_one`` makes,
+            # ``gate_raw_content`` decision ``compile_file.process_one`` makes,
             # ahead of the Tier-0 paths and every LLM tier. A raw covered
             # WHOLE is done (skipped, no pages; ``st.done`` finalizes it by
             # deleting the raw exactly as for any consumed raw); a MIXED raw
@@ -1579,7 +1579,7 @@ def process_batch_run(
                     if su_outcome.field_group_misfits:
                         # Issue athenaeum#2197: same schema-amendment
                         # proposal rail the synchronous path raises from
-                        # (see athenaeum.librarian.process_one) -- the
+                        # (see athenaeum.compile_file.process_one) -- the
                         # batch transport must not silently drop the same
                         # misfit signal.
                         record_field_group_misfits(
@@ -1630,7 +1630,7 @@ def process_batch_run(
             # Deterministic self-resolving-document guard (athenaeum#300 follow-up,
             # athenaeum#304): flag embedded self-confirmation claims BEFORE the
             # tier2 request is assembled, mirroring the sync path in
-            # librarian.process_one (see the longer comment there for the
+            # compile_file.process_one (see the longer comment there for the
             # disk-vs-downstream-wiki persistence distinction). Mutates
             # only this in-memory RawFile's cached content.
             raw._content = flag_self_resolving_claims(raw.content)
@@ -2033,7 +2033,7 @@ def process_batch_run(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
             )
         # Issue athenaeum#2690: an owner-only bridge note may only touch the
-        # owner's page; same deterministic scope as ``librarian.process_one``,
+        # owner's page; same deterministic scope as ``compile_file.process_one``,
         # applied before any gate or tier-3 call.
         if is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             _owner_uid = st.hint_set.owner_uid
@@ -2117,7 +2117,7 @@ def process_batch_run(
                 )
             )
         # Issue athenaeum#1173: create-path name gate, same call as the sync
-        # transport (librarian.process_one) — sits immediately after the
+        # transport (compile_file.process_one) — sits immediately after the
         # athenaeum#1126 address gate above and BEFORE actions are built, so a
         # rejected/escalated name never reaches a tier-3 create action (batch
         # request or sync-create) on this transport either.
@@ -2150,7 +2150,7 @@ def process_batch_run(
         classified = name_gate_outcome.kept
         st.address_escalations.extend(name_gate_outcome.escalations)
         # Issue athenaeum#2647: the relevance policy's post-classify gate -- the
-        # SAME ``gate_classified_entities`` call ``librarian.process_one``
+        # SAME ``gate_classified_entities`` call ``compile_file.process_one``
         # makes. The escalation (reasoning tier) is a live call, through the
         # same batch-wrapped client the name gate above uses.
         _rel_jsonl = st.raw.path.suffix.lower() == ".jsonl"
@@ -2224,7 +2224,7 @@ def process_batch_run(
         if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
-        # page), shared with ``librarian.process_one``.
+        # page), shared with ``compile_file.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             st.actions, _rel_update_drops = gate_update_actions(
                 st.actions,
@@ -2976,7 +2976,7 @@ def process_batch_run(
                     updated_uids.append(action.existing_uid or "")
 
             # Issue athenaeum#1949: the same routing guard
-            # `librarian._apply_tier3_results` applies on the synchronous
+            # `compile_file._apply_tier3_results` applies on the synchronous
             # path, at the same point (before the merge writes). This guard
             # can PREVENT a write, which is wiki-visible, and this
             # transport's standing contract with the synchronous one — see
@@ -2984,7 +2984,7 @@ def process_batch_run(
             # write-boundary behaviour belongs on both or on neither.
             # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
-            # The same last guard as ``librarian._apply_tier3_results``: a merge
+            # The same last guard as ``compile_file._apply_tier3_results``: a merge
             # that would drop most of a page is queued instead of written.
             _admitted: list[int] = []
             for _idx, (_path, _content) in enumerate(pending_updates):
@@ -3086,7 +3086,7 @@ def process_batch_run(
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
             # Issue athenaeum#1576: the same compile-time ``related:`` stamp
-            # ``librarian._apply_tier3_results`` applies on the synchronous
+            # ``compile_file._apply_tier3_results`` applies on the synchronous
             # path, at the same point (after the merge writes, before the
             # create loop renders). The batch and synchronous transports must
             # produce byte-identical wiki output --
@@ -3198,7 +3198,7 @@ def process_batch_run(
             result.updated += len(_applied_updated_uids)
             result.escalated += len(escalations)
             # Issue athenaeum#1248: derived from `escalations` by conflict_type,
-            # mirroring athenaeum.librarian._apply_tier3_results on the
+            # mirroring athenaeum.compile_file._apply_tier3_results on the
             # synchronous transport — covers BOTH this file's batched merge_ids
             # escalations and its finalize-time sync_merges escalations, since
             # both were folded into the same `escalations` list above. Issue

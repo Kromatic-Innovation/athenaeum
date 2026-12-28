@@ -125,7 +125,7 @@ log = logging.getLogger(__name__)
 #: are enforced at their own COMPILE choke point, never at discovery:
 #: ``auto-memory`` in ``librarian._run_auto_memory_phase`` (right after
 #: ``discover_auto_memory_files``, via :func:`filter_never_ingest`);
-#: ``entity`` in ``librarian.process_one`` (per raw file, right after its
+#: ``entity`` in ``compile_file.process_one`` (per raw file, right after its
 #: frontmatter is parsed, via :func:`check_and_refuse` directly) —
 #: deliberately NOT inside :func:`athenaeum.intake.discover_raw_files`
 #: itself, whose return value ``backlog_price_sheet.py`` /
@@ -309,7 +309,7 @@ def check_and_refuse(
 
     The SINGLE shared primitive both intake tiers call (issue athenaeum#968):
     :func:`filter_never_ingest` (auto-memory, pre-clustering) and
-    ``athenaeum.librarian.process_one`` (entity tier, per-file at the
+    ``athenaeum.compile_file.process_one`` (entity tier, per-file at the
     compile choke point — never at discovery, see :data:`NEVER_INGEST_TIER_ENTITY`'s
     docstring for why). One code path means the classify → build → log
     sequence cannot drift between the two tiers.

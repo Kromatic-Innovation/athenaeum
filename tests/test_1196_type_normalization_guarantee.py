@@ -3,7 +3,7 @@
 declared type vocabulary.
 
 AC1 (the guarantee test): feeds foreign-shaped raw intake through the REAL
-pipeline (:func:`athenaeum.librarian.process_one` — Tier 0 -> Tier 1 -> Tier
+pipeline (:func:`athenaeum.compile_file.process_one` — Tier 0 -> Tier 1 -> Tier
 2 -> Tier 3, exactly the entry point the nightly entity loop calls per raw
 file) with a canned-response :class:`~tests.conftest.FakeLLMClient` standing
 in for the live Anthropic call, and asserts every resulting wiki page has a
@@ -44,8 +44,8 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
+from athenaeum.compile_file import _apply_tier3_results, process_one
 from athenaeum.entity_schema import declared_entity_classes
-from athenaeum.librarian import _apply_tier3_results, process_one
 from athenaeum.models import (
     EntityAction,
     ProcessingResult,
