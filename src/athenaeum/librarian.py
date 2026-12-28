@@ -4037,8 +4037,8 @@ def _write_deferred_manifest(
     athenaeum#220 API-call-COUNT-budget trip), ``"deadline"`` (the wall-clock
     deadline trip), ``"entity-share"`` (issue athenaeum#440 — the entity phase
     yielded the rest of the window to the downstream C4 detector),
-    ``"machine-failure"`` (the disk took no write), or ``"spend-ceiling"`` (issue athenaeum#1135 — a metered-dollar or
-    subscription-token :func:`athenaeum.spend.ceiling_tripped` breach,
+    ``"machine-failure"`` (the disk took no write), or ``"spend-ceiling"``
+    (issue athenaeum#1135 — a metered-dollar or subscription-token :func:`athenaeum.spend.ceiling_tripped` breach,
     distinct from the plain call-count budget above). The rest of the
     manifest — the counts and the deferred-file list — is identical either
     way; only the explanatory header differs.

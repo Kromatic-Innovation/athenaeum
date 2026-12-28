@@ -23,7 +23,7 @@ from athenaeum.intake_waiting import held_raw_refs
 from athenaeum.librarian import _stuck_backoff_window_open, run
 from athenaeum.reasoning_triggers import evaluate_triggers
 from athenaeum.status import status
-from athenaeum.storage import AccessDenied
+from athenaeum.storage import AccessDenied, content_reader_for
 from athenaeum.stuck_ledger import (
     is_machine_failure,
     load_stuck_ledger,
@@ -267,7 +267,7 @@ def test_notes_an_earlier_version_held_for_the_machine_come_back(
 ) -> None:
     error = _oserror(code)
     _old_entries(root, monkeypatch, type(error).__name__, str(error))
-    raws = discover_raw_files(_store_over(root), {})
+    raws = discover_raw_files(_store_over(root), {}, reader=content_reader_for(root, {}))
     assert held_raw_refs(_store_over(root), raws, stuck_threshold=3) == {}
     _run(root, minutes=5)
     assert _notes(root) == []
