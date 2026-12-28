@@ -778,6 +778,7 @@ wa2-models,tests/test_recall_frontmatter_tag_coercion.py
 wb16-search-index,tests/test_recall_identity_resolution.py
 wb17-recall-surfaces,tests/test_recall_metrics.py
 wa2-models,tests/test_recall_personal_name_reachability.py
+wb16-search-index,tests/test_recall_reader_scores.py
 wb05-mcp-memory,tests/test_recall_session_attribution.py
 wb05-mcp-memory,tests/test_recall_tool_schema_parity.py
 wb05-mcp-memory,tests/test_recall_unmatched_names.py

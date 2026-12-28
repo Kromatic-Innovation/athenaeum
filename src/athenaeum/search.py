@@ -58,7 +58,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import heapq
 import importlib.util
+import math
 import os
 import re
 import sqlite3
@@ -66,7 +68,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
@@ -264,8 +266,15 @@ class SearchBackend(Protocol):
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Search the index.
+
+        ``readable`` is given for a caller who may read only some of the indexed pages,
+        and says which by index file name. The answer (hits, scores, order, and whether
+        the index counts as degraded) must be that of an index of those pages alone. An
+        engine that hands a query to another one passes it on; one that cannot honor it
+        must raise. ``None`` means every page.
 
         ``metadata_only`` (issue athenaeum#1789 cross-lane regression, tracked
         against athenaeum#1800) restricts the query to a page's identity
@@ -1529,6 +1538,64 @@ def undo_killed_commit(cache_dir: Path) -> None:
                 conn.close()
 
 
+#: The constants of SQLite's ``bm25()``, which it does not let a caller set.
+_BM25_K1, _BM25_B = 1.2, 0.75
+
+
+def _fts5_row_tokens(size: bytes) -> int:
+    """The words in one row, from its ``wiki_docsize`` record: one varint a column."""
+    total = value = 0
+    for byte in size:
+        value = (value << 7) | (byte & 0x7F)
+        if byte < 0x80:
+            total += value
+            value = 0
+    return total
+
+
+def _fts5_phrase_hits(
+    conn: sqlite3.Connection,
+    phrases: Sequence[str],
+    weights: Mapping[str, float],
+    rows: Container[int],
+) -> Iterator[dict[int, float]]:
+    """For each of *phrases*, the *rows* that hold it, with its count in each.
+
+    An occurrence counts as the weight of its column; a column that is not in *weights*
+    is not looked at. The words are split and stemmed by the tokenizer of the index.
+    """
+    conn.execute(
+        f"CREATE VIRTUAL TABLE temp.asked USING fts5(phrase, {FTS5Backend._TOKENIZE_SQL})"
+    )
+    conn.executemany("INSERT INTO temp.asked(rowid, phrase) VALUES (?, ?)", enumerate(phrases))
+    conn.execute("CREATE VIRTUAL TABLE temp.asked_words USING fts5vocab(temp, asked, instance)")
+    conn.execute("CREATE VIRTUAL TABLE temp.wiki_words USING fts5vocab(main, wiki, instance)")
+    words: list[list[str]] = [[] for _ in phrases]
+    for place, word in conn.execute("SELECT doc, term FROM temp.asked_words ORDER BY doc, offset"):
+        words[place].append(word)
+    order = {column: at for at, column in enumerate(weights)}
+    columns = list(weights)
+    where = "SELECT doc, col, offset FROM temp.wiki_words WHERE term = ?"
+    for phrase in words:
+        found: dict[int, float] = {}
+        if len(phrase) == 1:
+            for row, column, _ in conn.execute(where, phrase):
+                if column in order and row in rows:
+                    found[row] = found.get(row, 0.0) + weights[column]
+        elif phrase:
+            starts: set[tuple[int, int, int]] | None = None
+            for at, word in enumerate(phrase):
+                here = {
+                    (row, order[column], offset - at)
+                    for row, column, offset in conn.execute(where, (word,))
+                    if column in order and row in rows
+                }
+                starts = here if starts is None else starts & here
+            for row, column_at, _ in sorted(starts or ()):
+                found[row] = found.get(row, 0.0) + weights[columns[column_at]]
+        yield found
+
+
 class FTS5Backend:
     """SQLite FTS5 full-text search with BM25 ranking and porter stemming."""
 
@@ -1614,14 +1681,17 @@ class FTS5Backend:
     # status except the two intended coverage gains (removed below).
     _BM25_WEIGHTS: tuple[float, ...] = (1.0, 8.0, 4.0, 8.0, 3.0, 0.15)
 
+    #: The indexed columns, in the order of :attr:`_BM25_WEIGHTS`; ``body`` is last.
+    _RANKED_COLUMNS = ("filename", "name", "tags", "aliases", "description", "body")
+
     # SQL fragments shared by the full and incremental build paths. ``type``
     # is UNINDEXED (out of the BM25 term space, exact-matched via WHERE) —
     # same storage shape ``audience`` established (issue athenaeum#312).
+    _TOKENIZE_SQL = 'tokenize="porter unicode61"'
     _CREATE_SQL = (
         "CREATE VIRTUAL TABLE IF NOT EXISTS wiki USING fts5"
         "(filename, name, tags, aliases, description, body, audience UNINDEXED, "
-        "type UNINDEXED, surface UNINDEXED, "
-        'tokenize="porter unicode61")'
+        f"type UNINDEXED, surface UNINDEXED, {_TOKENIZE_SQL})"
     )
     _INSERT_SQL = "INSERT INTO wiki VALUES (?,?,?,?,?,?,?,?,?)"
 
@@ -2046,8 +2116,13 @@ class FTS5Backend:
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Query the FTS5 index. Returns ``(filename, name, score)`` triples.
+
+        *readable* is given for a caller who may read only some of the indexed pages. It
+        says, by index file name, which: only those are returned, and their scores are
+        computed from those alone (:meth:`_query_readable`). ``None`` means every page.
 
         ``metadata_only`` (issue athenaeum#1789 cross-lane regression, tracked
         against athenaeum#1800): when ``True``, the MATCH is restricted to the
@@ -2190,6 +2265,23 @@ class FTS5Backend:
         # in ``tests/evals/test_recall_covers_grep.py`` for the full,
         # pytest-measured account of what this parameter does and does not
         # fix.
+        if readable is not None:
+            return self._query_readable(
+                cache_dir,
+                terms[:8],
+                f"SELECT rowid FROM wiki WHERE wiki MATCH ? {exclude_clause}{type_clause} "
+                "ORDER BY rowid",
+                [fts_query, *params, *type_params],
+                readable,
+                n=n,
+                weights={
+                    column: weight
+                    for column, weight in zip(
+                        self._RANKED_COLUMNS, self._BM25_WEIGHTS, strict=True
+                    )
+                    if not (metadata_only and column == "body")
+                },
+            )
         score_expr = "bm25(wiki, " + ", ".join(str(w) for w in self._BM25_WEIGHTS) + ")"
         conn = _index_conn(cache_dir)
         try:
@@ -2202,6 +2294,67 @@ class FTS5Backend:
             return [(row[0], row[1], row[2]) for row in cursor.fetchall()]
         except sqlite3.OperationalError:
             return []
+        finally:
+            conn.close()
+
+    def _query_readable(
+        self,
+        cache_dir: Path,
+        terms: Sequence[str],
+        match_sql: str,
+        match_params: Sequence[str],
+        readable: Callable[[str], bool],
+        *,
+        n: int,
+        weights: Mapping[str, float],
+    ) -> list[tuple[str, str, float]]:
+        """The first *n* readable rows of *match_sql*, scored over the readable pages.
+
+        SQLite's ``bm25()`` always takes the number of rows, their average length and
+        the number of rows with each word from the whole table. This is the same formula
+        added up in the same order, over the rows whose file name is *readable*; with
+        every row readable the scores are those of ``bm25()``. *weights* has the columns
+        *match_sql* looks at, in table order, each with its weight.
+
+        Raises :class:`DegradedIndexError` when the index does not give the numbers:
+        there is no other score to fall back on.
+        """
+        conn = _index_conn(cache_dir)
+        try:
+            conn.execute("BEGIN")  # one state of the index for all the reads below
+            names = {
+                rowid: name
+                for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                if readable(name)
+            }
+            matched = [row[0] for row in conn.execute(match_sql, match_params) if row[0] in names]
+            if not matched:
+                return []
+            sizes = {
+                rowid: _fts5_row_tokens(size)
+                for rowid, size in conn.execute("SELECT id, sz FROM wiki_docsize")
+                if rowid in names
+            }
+            average = sum(sizes[rowid] for rowid in names) / len(names)
+            scores = dict.fromkeys(matched, 0.0)
+            for hits in _fts5_phrase_hits(conn, terms, weights, names):
+                idf = math.log((len(names) - len(hits) + 0.5) / (len(hits) + 0.5))
+                if idf <= 0.0:
+                    idf = 1e-6  # as bm25() does for a word in more than half of the rows
+                for rowid in matched:
+                    freq = hits.get(rowid, 0.0)
+                    length = 1 - _BM25_B + _BM25_B * sizes[rowid] / average
+                    scores[rowid] += idf * (
+                        (freq * (_BM25_K1 + 1.0)) / (freq + _BM25_K1 * length)
+                    )
+            best = heapq.nsmallest(n, matched, key=lambda rowid: -scores[rowid])
+            title = "SELECT name FROM wiki WHERE rowid = ?"
+            return [
+                (names[rowid], conn.execute(title, (rowid,)).fetchone()[0], -scores[rowid])
+                for rowid in best
+            ]
+        except (sqlite3.Error, ArithmeticError, LookupError, TypeError, ValueError) as exc:
+            raise DegradedIndexError(f"the FTS5 index could not be scored ({exc})") from exc
         finally:
             conn.close()
 
@@ -2513,8 +2666,9 @@ def _exact_name_candidates(
     """Indexed pages whose name is *query*, or whose name or aliases hold it as a phrase.
 
     A candidate only: the index joins every alias into one string, so the caller
-    compares each one with the page's own frontmatter. *keep* is asked before the
-    phrase matches are cut to 50.
+    compares each one with the page's own frontmatter. With *keep*, the candidates and
+    their order are those of an index of the pages it answers true for; when that order
+    cannot be computed there are none.
     """
     phrase = '{name aliases}: "' + query.replace('"', '""') + '"'
     try:
@@ -2525,16 +2679,31 @@ def _exact_name_candidates(
         rows = conn.execute(
             "SELECT filename FROM wiki WHERE name = ? COLLATE NOCASE", (query,)
         ).fetchall()
-        rows += conn.execute(
-            "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT ?",
-            (phrase, 50 if keep is None else -1),
-        ).fetchall()
+        if keep is None:
+            rows += conn.execute(
+                "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT ?",
+                (phrase, 50),
+            ).fetchall()
     except sqlite3.OperationalError:
         return []
     finally:
         conn.close()
-    names = dict.fromkeys(row[0] for row in rows if isinstance(row[0], str))
-    return list(names) if keep is None else [name for name in names if keep(name)][:50]
+    names = [row[0] for row in rows if isinstance(row[0], str)]
+    if keep is not None:
+        try:
+            ranked = FTS5Backend()._query_readable(
+                cache_dir,
+                [query],
+                "SELECT rowid FROM wiki WHERE wiki MATCH ? ORDER BY rowid",
+                [phrase],
+                keep,
+                n=50,
+                weights={"name": 1.0, "aliases": 1.0},  # as ``rank`` weighs them
+            )
+        except DegradedIndexError:
+            return []
+        names = [name for name in names if keep(name)] + [hit[0] for hit in ranked]
+    return list(dict.fromkeys(names))
 
 
 def promote_exact_name_hits(
@@ -2865,6 +3034,9 @@ class DegradedIndexError(RuntimeError):
     an explicit, actionable error is required by athenaeum#489 so the silent failure —
     confidently-formatted, completely wrong results with no signal — can never
     reach the caller as if it were a real ranked answer.
+
+    Also raised when the FTS5 index does not give the numbers that scoring over the
+    pages one caller may read needs.
     """
 
 
@@ -2901,6 +3073,7 @@ def _hits_from_query_results(
     n: int,
     *,
     type_narrowed: bool = False,
+    readable: Callable[[str], bool] | None = None,
 ) -> list[tuple[str, str, float]]:
     """Turn a chromadb ``collection.query`` result into ranked recall hits.
 
@@ -2924,6 +3097,9 @@ def _hits_from_query_results(
     built to catch a *global, unfiltered* query returning uniformly flat
     scores, not a legitimately narrow one. Skips the guard in that case only;
     an unfiltered (or exclude-only) query is checked exactly as before.
+
+    With ``readable``, the first *n* results it answers true for are the result set, for
+    the check as for the hits.
     """
     ids_rows = results.get("ids") or []
     if not ids_rows or not ids_rows[0]:
@@ -2935,6 +3111,11 @@ def _hits_from_query_results(
     dist_row = dist_rows[0] if dist_rows else []
 
     distances = [dist_row[i] if i < len(dist_row) else 0.0 for i in range(len(id_row))]
+    if readable is not None:
+        kept = [i for i, doc_id in enumerate(id_row) if readable(doc_id)][:n]
+        id_row = [id_row[i] for i in kept]
+        meta_row = [meta_row[i] if i < len(meta_row) else None for i in kept]
+        distances = [distances[i] for i in kept]
     if (
         not type_narrowed
         and len(distances) >= 2
@@ -3659,6 +3840,7 @@ class VectorBackend:
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Query the chromadb collection with semantic search.
 
@@ -3702,6 +3884,7 @@ class VectorBackend:
                 wiki_location=wiki_location,
                 type_filter=type_filter,
                 metadata_only=metadata_only,
+                readable=readable,
             )
         del wiki_store, wiki_location  # Vector reads the pre-built chromadb collection
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
@@ -3783,13 +3966,23 @@ class VectorBackend:
                 n_results=fetch_n,
                 where=where,
             )
+            while readable is not None and fetch_n < count:
+                found = (results.get("ids") or [[]])[0]
+                if len(found) < fetch_n or sum(map(readable, found)) >= n:
+                    break
+                fetch_n = min(fetch_n * 4, count)
+                results = collection.query(
+                    query_texts=[query],
+                    n_results=fetch_n,
+                    where=where,
+                )
 
             # athenaeum#489 AC3/AC4: guard None metadata (no 'NoneType'.get crash) and
             # surface a degenerate flat-score result set as an explicit error —
             # unless a type filter (athenaeum#964) legitimately narrowed the candidate
             # set, in which case a coincidental distance tie is not a signal.
             return _hits_from_query_results(
-                results, n, type_narrowed=normalized_types is not None
+                results, n, type_narrowed=normalized_types is not None, readable=readable
             )
         except Exception as exc:
             # The per-prompt hook swallows this and serves keyword results.
@@ -4057,6 +4250,7 @@ class KeywordBackend:
         type_filter: str | Sequence[str] | None = None,
         store: Store | None = None,
         metadata_only: bool = False,
+        readable: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Score every non-underscore wiki page and return the top-n hits.
 
@@ -4121,6 +4315,8 @@ class KeywordBackend:
                 continue
             rel = rel_path.as_posix()
             if rel in excluded:
+                continue
+            if readable is not None and not readable(rel):
                 continue
             try:
                 with scan_checks(once):
