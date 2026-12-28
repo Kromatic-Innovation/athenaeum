@@ -2,6 +2,7 @@
 compile_file
 compile_io
 librarian
+memory_passes
 run_bookkeeping
 tier0_marks
 wiki_index

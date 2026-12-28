@@ -51,7 +51,6 @@ intake_check -> corrections : _read_text
 intake_check -> corrections : _universal_lines
 intake_check -> intake : _is_claimed_correction_batch
 intake_check -> intake : _read_first_line
-librarian -> delta : _relpath_for
 librarian -> intake : _AUTO_MEMORY_SKIP_NAMES
 librarian -> page_recompile_plan : _get_page_recompile_model
 librarian -> page_recompile_plan : _get_verify_model

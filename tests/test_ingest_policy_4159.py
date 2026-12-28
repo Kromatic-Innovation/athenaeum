@@ -205,7 +205,7 @@ def test_the_phase_reports_nothing_when_it_stops_at_the_deadline(
     def _stop(*_a: Any, **_k: Any) -> Any:
         raise RunDeadlineExceeded("merge")
 
-    monkeypatch.setattr(librarian, "_compile_auto_memory", _stop)
+    monkeypatch.setattr(librarian, "compile_auto_memory", _stop)
     result = _ingest(root, tmp_path)
 
     assert result.exit_code == librarian.EXIT_GRACEFUL_PARTIAL

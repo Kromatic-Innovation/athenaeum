@@ -282,6 +282,7 @@ class TestPhase2StaysDark:
         "src/athenaeum/librarian.py",
         "src/athenaeum/compile_file.py",
         "src/athenaeum/run_bookkeeping.py",
+        "src/athenaeum/memory_passes.py",
         "src/athenaeum/merge.py",
         "src/athenaeum/contradictions.py",
     )

@@ -716,7 +716,7 @@ def cluster_auto_memory_files(
             files land in a cluster.
         out_embedder_counts: Optional mutable out-param (issue athenaeum#1279,
             mirrors the ``out_stats``/``out_merge_stats`` convention
-            :func:`athenaeum.librarian._compile_auto_memory` already uses):
+            :func:`athenaeum.memory_passes.compile_auto_memory` already uses):
             when given, this function tallies the resolved per-FILE
             ``embedder_sources`` map into it as ``{EMBEDDER_*: count}``,
             INCREMENTING existing keys rather than overwriting — so a caller

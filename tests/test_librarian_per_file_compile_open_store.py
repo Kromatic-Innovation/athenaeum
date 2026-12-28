@@ -637,7 +637,7 @@ class TestBatchKnowledgeScope3919:
 _RUN_HELPERS = (
     compile_io.run_wiki,
     compile_io.run_raw,
-    librarian_mod._knowledge_store,
+    compile_io.run_knowledge_store,
 )
 
 
@@ -664,6 +664,6 @@ def test_the_run_helpers_return_the_context_stores(tmp_path: Path) -> None:
     ctx.knowledge_res = storage.Resolved(store, None)
     ctx.wiki_res = storage.Resolved(store, "surface-a")
     ctx.raw_res = storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
-    assert librarian_mod._knowledge_store(ctx) is store
+    assert compile_io.run_knowledge_store(ctx) is store
     assert compile_io.run_wiki(ctx) is ctx.wiki_res
     assert compile_io.run_raw(ctx) is ctx.raw_res

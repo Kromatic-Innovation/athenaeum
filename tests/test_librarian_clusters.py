@@ -1245,13 +1245,13 @@ class TestRotationPruneNonFatal:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A raising prune must warn but leave the run successful (rc=0)."""
-        import athenaeum.librarian as librarian_mod
+        from athenaeum import memory_passes
         from athenaeum.librarian import run
 
         def _boom(*_args: object, **_kwargs: object) -> list:
             raise OSError("simulated unlink failure")
 
-        monkeypatch.setattr(librarian_mod, "prune_cluster_rotations", _boom)
+        monkeypatch.setattr(memory_passes, "prune_cluster_rotations", _boom)
 
         with caplog.at_level("WARNING"):
             rc = run(
