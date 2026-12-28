@@ -14,7 +14,7 @@ The pages of an item are taken from what the engine wrote down: the page a quest
 raised over, the location stamped on it, the page ids of a compared pair, the sources of
 a merge, the pages an audit names. Never from an entity's name, which two pages can share.
 
-Layering: L3, below :mod:`athenaeum.decisions`, which takes a reader as an argument and
+Layering: tier 4, records. :mod:`athenaeum.decisions` takes a reader as an argument and
 does not import this module.
 """
 

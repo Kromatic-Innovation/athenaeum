@@ -962,6 +962,7 @@ wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py
 wb01-tiers,tests/test_tiers_auto_apply_threshold_gating.py
 wb11-fold-repair,tests/test_tombstone_status_pairs_3541.py
+wa2-models,tests/test_tools_by_location.py
 wx-shared,tests/test_tracker_citation_prefixes.py
 wb11-fold-repair,tests/test_trailing_prose_3539.py
 wb11-fold-repair,tests/test_trailing_prose_3644.py

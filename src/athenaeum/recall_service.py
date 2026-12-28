@@ -811,6 +811,10 @@ def _readable_hits(
     return readable
 
 
+def _may_show_page(readable: Callable[[tuple[str, str, float]], bool], name: str) -> bool:
+    return readable((name, "", 0.0))
+
+
 def _fill_window(
     search: Callable[[int], list[tuple[str, str, float]]],
     window: int,
@@ -1766,7 +1770,7 @@ def _recall_via_backend(
     # Every list below is cut to the pages this caller may read before it is ranked with
     # another, cut to *top_k* or counted.
     _refused = storage.refused_locations(store, indexed_roots, location=location)
-    readable = (
+    may_show = (
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
 
@@ -1783,7 +1787,7 @@ def _recall_via_backend(
             )
             return found
 
-        return _fill_window(search, window, readable)
+        return _fill_window(search, window, may_show)
 
     try:
         hits = _query(backend)
@@ -2046,7 +2050,7 @@ def _recall_via_backend(
         limit=window,
         types=normalized_types,
         config=config,
-        keep=None if readable is None else lambda name: readable((name, "", 0.0)),
+        keep=None if may_show is None else functools.partial(_may_show_page, may_show),
     )
 
     hits = drop_vanished_hits(
