@@ -563,6 +563,8 @@ def _resolve_fold_question(
                     f"merge {merge_id} already resolved"
                 )
             detail = f"{error_code}: {result.get('message')}"
+            if error_code == "hold_not_recorded":
+                return "held", detail  # athenaeum#4361: carried out once that is put right
             if error_code == "fold_drops_values":
                 # athenaeum#4152: the proposal stays open so a person can
                 # accept the loss or correct the draft.
@@ -1086,7 +1088,15 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
             "(set off_corpus.enabled and off_corpus.adapter)."
         )
     print(timing)
-    return 0
+    # athenaeum#4361: a merge that could not be made for this reason must not look done.
+    from athenaeum.triage_settled import damaged_ledger
+
+    wrong = {o.message for o in decision_report.outcomes if o.error_code == "hold_not_recorded"}
+    if damage := damaged_ledger(store):
+        wrong = {damage.replace(" of _", f" of {target / 'wiki'}/_", 1)}
+    for reason in sorted(wrong):
+        print(f"error: {reason}", file=sys.stderr)
+    return 1 if wrong else 0
 
 
 def cmd_ingest_merges(args: argparse.Namespace) -> int:

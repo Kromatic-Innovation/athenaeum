@@ -394,8 +394,22 @@ You change no setting for that.
 [audit sampler](#reviewing-a-sampled-triage-answer). Until you have confirmed the
 sample of an answer, none of its pages is folded or superseded without a person,
 not by an automatic merge and not by an agent's answer. You can always do it
-yourself. An answer that was never sampled is never confirmed, so raise
-`librarian.audit_sample_rate_agent_triage` if you rely on automatic merges.
+yourself, and the page you keep is then held as well, because it takes on the
+values. That is recorded before the fold; if it cannot be, nothing is folded and the
+proposal waits. If a ledger behind this is damaged, `ingest-answers` names the
+file and the line, says how to repair it, and ends with exit code 1. `triage report` lists the held pages, with the answer and since when.
+
+Until you have confirmed 20 answers of a kind, every settled answer comes back to
+you as an audit item; after that, a share does
+(`librarian.audit_sample_rate_agent_triage`). `triage.confirm_first` raises the 20
+and cannot lower it. Confirm an answer that was not sampled with:
+
+```bash
+athenaeum triage confirm-settled <answer id>
+```
+
+It shows what the answer says and needs a terminal. It does not lift an overturn: take
+such an answer back, as described below.
 Settled answers never count as your own answers in the agreement figures.
 
 **Taking an answer back.**
@@ -408,8 +422,11 @@ Run it on the machine that applied the answer: the record of what was written ca
 be read only there. It is done when the command ends with exit code 0: nothing of the
 answer is left, and its pages may be folded automatically again. If anything is left,
 for example a field somebody has changed since, the command names it, ends with exit
-code 1, and the pages stay protected; run it again once that is settled. Before the
-answer is applied, the command cancels it.
+code 1, and the pages stay protected; run it again once that is settled. If a page of
+the answer was folded, the page that was kept counts instead: the command names each
+value of the answer it still has, also where the fold kept one as an alias. Once you
+have removed or replaced those, run it again and the page is free. A kept page that is
+not found keeps the hold. Before the answer is applied, the command cancels it.
 
 A challenge puts back every field and the text of a page, not the bytes of its
 frontmatter: comments, quotes and the layout may differ, as after any change

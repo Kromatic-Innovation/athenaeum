@@ -971,6 +971,7 @@ def sample_triage_decision(
     confidence: str = "",
     researcher_version: str = "",
     sources: Sequence[str] = (),
+    every: bool = False,
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     location: str | None = None,
@@ -1008,7 +1009,8 @@ def sample_triage_decision(
     """
     from athenaeum.config import resolve_audit_sample_rate_agent_triage
 
-    rate = resolve_audit_sample_rate_agent_triage(config)
+    # *every*: selected whatever the rate is (athenaeum#4361).
+    rate = 1.0 if every else resolve_audit_sample_rate_agent_triage(config)
     if not should_sample(TRIAGE_TIER_NAME, proposal_id, rate=rate):
         return None
 

@@ -183,8 +183,9 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum subject-population`](#athenaeum-subject-population) (command) — Meaning-based subject: population over the comparator-eligible wiki pages (concept/reference/principle) -- the operator CLI over athenaeum.subject_population. Default is dry run (streams a JSONL report); apply happens separately, from that report, via --from-report PATH --apply.
 - [`athenaeum surface-divergence`](#athenaeum-surface-divergence) (command) — Report the two-surface divergence for a REGISTERED field (wiki frontmatter vs. the contacts/excluded surface) and, by default, exit non-zero when it exceeds the field's declared allowance. Generalizes bounce-divergence / do-not-email-divergence into one per-field guard. Read-only; output is safe to paste publicly.
 - [`athenaeum test-mcp`](#athenaeum-test-mcp) (command) — Smoke-test MCP remember/recall against a synthetic knowledge dir
-- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit.
+- [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit, confirm-settled.
 - [`athenaeum triage accept-version`](#athenaeum-triage-accept-version) (command) — Accept the page reader's present version after seeing its results next to those of every other version. Until then, answers that another version was measured on first do not count for it. Needs a terminal, and asks for the version by name.
+- [`athenaeum triage confirm-settled`](#athenaeum-triage-confirm-settled) (command) — Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
 - [`athenaeum triage labels`](#athenaeum-triage-labels) (command) — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - [`athenaeum triage measure`](#athenaeum-triage-measure) (command) — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - [`athenaeum triage place-audit`](#athenaeum-triage-place-audit) (command) — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
@@ -2413,11 +2414,12 @@ Smoke-test MCP remember/recall against a synthetic knowledge dir
 
 ## `athenaeum triage`
 
-Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit.
+Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report, labels, measure, accept-version, place-audit, confirm-settled.
 
 Subcommands:
 
 - `athenaeum triage accept-version` — Accept the page reader's present version after seeing its results next to those of every other version. Until then, answers that another version was measured on first do not count for it. Needs a terminal, and asks for the version by name.
+- `athenaeum triage confirm-settled` — Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
 - `athenaeum triage labels` — List the items that are open in an earlier copy of the store and that a person has answered since, one JSON object per line, for `triage measure`. An answer whose record names no person is listed and marked. Reading the file and deleting every answer you did not give yourself is your job: what is left counts as yours. Makes no model call and writes only the output file.
 - `athenaeum triage measure` — Run the page reader on the items of a labels file against the earlier copy, and store how its answers compare with yours. Reading and pruning the labels file first is your job: every line left counts as your own answer. Calls a model under the same limits as `triage run`; run it again to go on after a limit.
 - `athenaeum triage place-audit` — Say what an overturned triage audit was about when its sample does not. While one is open, no bar is met; `triage report` names it. It then counts as a disagreement for that kind and researcher. Needs a terminal.
@@ -2431,6 +2433,18 @@ Accept the page reader's present version after seeing its results next to those 
 **Positional arguments:**
 
 - `version` — The version set up now, as `triage report` names it.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum triage confirm-settled`
+
+Confirm an answer that triage settled without a person and that was not sampled. Its pages may then be folded automatically again. `triage report` lists such answers. Shows the answer first, and needs a terminal.
+
+**Positional arguments:**
+
+- `answer_id` — The answer, as `triage report` names it.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
