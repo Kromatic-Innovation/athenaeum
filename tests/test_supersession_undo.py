@@ -324,6 +324,22 @@ def test_a_later_answer_under_the_same_question_id_stands(
     assert meta_of(a)["superseded_by"] == "page-b" and "superseded_by" not in meta_of(b)
 
 
+def test_a_later_ruling_on_a_renamed_page_stands(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    b = b.rename(b.with_name("page-new.md"))
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path, "no conflict")
+    capsys.readouterr()
+    assert unfold(tmp_path, "page-new", "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "later ruling" in reasons(report)["question"]
+    assert open_questions(store) == [] and not FLAG & {*meta_of(a), *meta_of(b)}
+    entry = lookup_pair(store, "page-a+page-new")
+    assert entry is not None and not entry.stale and "superseded_by" not in meta_of(b)
+
+
 @pytest.mark.parametrize("verdict", ["distinct", "contradiction"])
 def test_a_later_ruling_stands(
     store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], verdict: str
@@ -663,20 +679,107 @@ def test_a_damaged_byte_in_the_ledger_does_not_lose_a_question(store: Any, tmp_p
         ("replaced", "x"),
         ("replaced", {"by": 3}),
         ("uids", "x"),
+        ("uids", {"page-a": "a" * 16, "page-b": "x"}),
+        ("uids", {"page-a": "x", "page-b": "b" * 16}),
         ("question", ["x"]),
         ("located_passages", 3),
+        ("located_passages", []),
+        ("winner_id", 3),
+        ("loser_id", None),
+        ("", "missing"),
+        ("", "torn"),
     ],
 )
-def test_a_damaged_row_counts_as_not_recorded(
+def test_damage_to_the_ledger_is_never_a_success(
     store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, value: Any
 ) -> None:
-    _a, b, _before, _question = ruled(store, tmp_path)
+    """The pages hold the passages, so nobody may be told that they do not."""
+    a, b, before, question = ruled(store, tmp_path)
     ledger = store.directory("wiki") / "_supersessions.jsonl"
-    row = {**json.loads(ledger.read_text("utf-8")), name: value}
-    ledger.write_text(json.dumps(row) + "\n", "utf-8")
+    text = ledger.read_text("utf-8")
+    if name:
+        ledger.write_text(json.dumps({**json.loads(text), name: value}) + "\n", "utf-8")
+    elif value == "torn":
+        ledger.write_text(text[: len(text) // 2], "utf-8")
+    else:
+        ledger.unlink()
     code, report = report_of(tmp_path, capsys)
+    assert code == 1 and report["left"] > 0
+    assert any(k.get("file") == "wiki/_supersessions.jsonl" for k in report["kept"])
+    assert not any("do not hold" in k["reason"] for k in report["kept"])
     assert "superseded_by" not in meta_of(b) and meta_of(b)["name"] == "page-b"
-    assert code == (1 if name == "lifted" else 0), report
+    if value != {"page-a": "x", "page-b": "b" * 16}:  # which page the winner is, is unknown
+        assert asked_anew(store, question) and stale(store)
+        # The flags as the output says, and it can be finished.
+        for path in (a, b):
+            edit(path, status="contradiction-flagged", contradictions_detected=True)
+        assert unfold(tmp_path) == 0
+        assert texts(a, b) == before
+
+
+def test_an_answer_that_is_held_is_named_with_the_way_out(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    a.write_text(a.read_text("utf-8") + "More.\n", "utf-8")
+    compare(store, tmp_path, a, b)
+    (asked,) = open_questions(store)
+    a_moment_later()
+    write_decision_answer(
+        store, decision_id=asked.id, decision_type="question", verdict="B supersedes A"
+    )
+    a.write_text(a.read_text("utf-8").replace("on Jan 1", "on Feb 2"), "utf-8")
+    ingest(tmp_path)
+    code, report = report_of(tmp_path, capsys)
+    assert code == 1 and asked.id in report["error"] and '"waived"' in report["error"]
+    queue = store.directory("wiki") / "_pending_questions.md"
+    queue.write_text(queue.read_text("utf-8").replace("**: held", "**: waived"), "utf-8")
+    assert unfold(tmp_path) == 0
+    assert "superseded_by" not in meta_of(b)
+
+
+# -- What a retired page may hold ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asked_again", [False, True])
+@pytest.mark.parametrize(
+    ("change", "stored"),
+    [
+        ({"access": "confidential"}, False),
+        ({"embedded": False}, False),
+        ({"access": "open"}, True),
+        ({}, True),
+    ],
+)
+def test_a_page_holds_only_passages_that_its_readers_may_read(
+    store: Any, tmp_path: Path, asked_again: bool, change: dict[str, Any], stored: bool
+) -> None:
+    a, b = two_pages(store, {**SAME, **change}, SAME)
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path)
+    if asked_again:
+        assert unfold(tmp_path) == 0
+        rule(store, tmp_path)
+    claim = meta_of(b)["superseded_claim"]
+    assert "on July 4" in claim and ("on Jan 1" in claim) == stored
+    assert (supersession.CLAIM_WITHHELD in claim) != stored
+    assert unfold(tmp_path) == 0 and "superseded_claim" not in meta_of(b)
+
+
+def test_both_passages_are_stored_on_a_page_that_is_as_strict(store: Any, tmp_path: Path) -> None:
+    strict = {**SAME, "access": "confidential"}
+    a, b = two_pages(store, strict, strict)
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path)
+    assert meta_of(b)["superseded_claim"] == ["on Jan 1", "on July 4"]
+
+
+def test_the_answer_says_that_a_passage_is_not_stored(store: Any, tmp_path: Path) -> None:
+    a, b = two_pages(store, {**SAME, "access": "confidential"}, SAME)
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path)
+    archive = (store.directory("wiki") / "_pending_questions_archive.md").read_text("utf-8")
+    assert "the passage of page-a is not stored on page-b" in archive
 
 
 # -- Pages that were renamed, folded or removed -------------------------------------------------
@@ -732,7 +835,8 @@ def test_a_passage_of_a_page_that_is_private_now_does_not_come_back(
     rule(store, tmp_path, "B supersedes A")
     edit(a, **change)
     assert unfold(tmp_path) == 0
-    assert meta_of(b)["superseded_by"] == "page-a" and "superseded_claim" not in meta_of(b)
+    assert meta_of(b)["superseded_by"] == "page-a"
+    assert "on Jan 1" not in meta_of(b).get("superseded_claim", [])
 
 
 def test_an_earlier_winner_that_is_gone_is_said(

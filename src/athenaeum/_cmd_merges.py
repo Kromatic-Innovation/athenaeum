@@ -1351,6 +1351,8 @@ def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
             reason = f": {item['reason']}" if "reason" in item else ""
             if "question" in item:
                 lines.append(f"question {item['question']}: {question_text}{reason}")
+            elif "file" in item:
+                lines.append(f"{item['file']}{reason}")
             else:
                 if not item["fields"]:
                     lines.append(f"{item['page']}{reason}")

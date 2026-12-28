@@ -53,7 +53,6 @@ from athenaeum.comparator_answers import ANSWER_SUPERSEDES, read_answer
 from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.coordinate_record import verdict_ref
 from athenaeum.coordinate_undo import (
-    _ANSWERED,
     _ATTEMPTS,
     _BUSY,
     _CHANGED,
@@ -74,16 +73,25 @@ from athenaeum.models import (
 from athenaeum.queue_tombstones import withdraw_items
 from athenaeum.resolution_claims import default_resolution_claims_path
 from athenaeum.supersession import (
+    CLAIM_WITHHELD,
     SUPERSESSION_APPLIED,
     SUPERSESSION_LEDGER_NAME,
     SUPERSESSION_REVERSED,
     append_supersession_record,
+    claim_for,
+    is_claim_of,
     names_page,
     read_supersession_records,
     uids_of,
 )
 from athenaeum.verdict_effects import CONTRADICTION_STATUS_FLAGGED, ask_contradiction
-from athenaeum.verdicts import lookup_pair, make_pair_key, mark_pairs_stale, page_id_for_path
+from athenaeum.verdicts import (
+    iter_live_entries,
+    lookup_pair,
+    make_pair_key,
+    mark_pairs_stale,
+    page_id_for_path,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from athenaeum.storage import RunLock, StorageFacade
@@ -113,6 +121,10 @@ _UNRECORDED = (
     "the answer was applied before this was recorded; if the page had the contested flag, "
     "set it by hand"
 )
+_DAMAGED = (
+    f"its record in wiki/{SUPERSESSION_LEDGER_NAME} is missing or damaged, or does not fit the "
+    "page; check the contested flags of both pages, or repair the file, and run the command again"
+)
 _NOT_IN_LEDGER = "the supersession before this one is not in the ledger, so its text is not known"
 
 #: What is left belongs to somebody else now. Anything else that is left can still be undone.
@@ -136,6 +148,20 @@ class _Applied:
     rows: list[dict[str, Any]] = field(default_factory=list)
     #: An earlier run has begun to take it back: its row.
     begun: dict[str, Any] | None = None
+    #: The page has the mark of a supersession that the ledger does not hold.
+    lost: bool = False
+
+    @property
+    def damaged(self) -> bool:
+        """Whether something about it is missing from the ledger that should be there."""
+        rows = [*self.rows, *([self.begun] if self.begun else [])]
+        return self.lost or any(row.get("damaged") for row in rows)
+
+    @property
+    def passages(self) -> list[str]:
+        """The passages it was decided on, from the newest record that has them."""
+        rows = [*([self.begun] if self.begun else []), *reversed(self.rows)]
+        return next((row["located_passages"] for row in rows if row["located_passages"]), [])
 
     @property
     def recorded(self) -> bool:
@@ -189,21 +215,32 @@ def _is_replaced(value: object) -> bool:
 
 def _checked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*rows* without what is damaged: a row that names no two pages goes, and of any other
-    the damaged part, which then counts as not recorded. So nothing fails half-way."""
+    the damaged part, and the row says so. So nothing fails half-way."""
     out = []
     for row in rows:
         if not all(isinstance(row.get(k), str) and row[k] for k in ("winner_id", "loser_id")):
             continue
+        uids, passages = row.get("uids", {}), row.get("located_passages")
         clean = {**row, "uids": uids_of(row)}
-        passages = row.get("located_passages")
+        damaged = not isinstance(uids, Mapping) or not all(
+            isinstance(uid, str) for uid in uids.values()
+        )
+        applied = row.get("action") == SUPERSESSION_APPLIED
         if not isinstance(passages, list) or not all(isinstance(p, str) for p in passages):
             clean["located_passages"] = []
-        for name, valid in (("lifted", _is_lifted), ("replaced", _is_replaced)):
+            damaged = damaged or applied or passages is not None
+        elif applied and not passages:
+            damaged = True
+        checks = {
+            "lifted": _is_lifted,
+            "replaced": _is_replaced,
+            "question": lambda value: isinstance(value, str),
+        }
+        for name, valid in checks.items():
             if name in row and not valid(row[name]):
                 del clean[name]
-        if not isinstance(row.get("question", ""), str):
-            del clean["question"]
-        out.append(clean)
+                damaged = True
+        out.append({**clean, "damaged": damaged or row.get("damaged") is True})
     return out
 
 
@@ -220,28 +257,29 @@ def _rows_about(
     rows = _checked(read_supersession_records(store, location=location))
     meta = page_from_path(path).meta
     page_id, uid = page_id_for_path(path), str(meta.get("uid") or "")
-    # A page without a uid that was renamed is known by the mark it has, or by the row of
-    # the run that began to take it back.
     by, claim, at = parse_superseded_by(meta), meta.get("superseded_claim"), meta.get(_KEYS[2])
-    names = {
-        row["loser_id"]
-        for row in rows
-        if not uid
-        and (
-            row.get("now") == page_id
-            or (
-                row.get("action") == SUPERSESSION_APPLIED
-                and _names(by, row["winner_id"])
-                and claim == row["located_passages"]
-                and str(at) == str(row.get("at"))
-            )
-        )
-    }
-    return rows, [
-        row
-        for row in rows
-        if row["loser_id"] in names or names_page(row, row["loser_id"], page_id, uid)
-    ]
+
+    def about(row: dict[str, Any]) -> bool:
+        if names_page(row, row["loser_id"], page_id, uid):
+            return True
+        # A page without a uid that was renamed is known by the mark it has, or by the row
+        # of the run that began to take it back.
+        if not uid and row.get("now") == page_id:
+            return True
+        if not (
+            row.get("action") == SUPERSESSION_APPLIED
+            and at is not None
+            and _names(by, row["winner_id"])
+            and str(at) == str(row.get("at"))
+            and (row["loser_id"] == page_id or is_claim_of(claim, row["located_passages"]))
+        ):
+            return False
+        if uid and uids_of(row).get(row["loser_id"]):
+            row["damaged"] = True  # it is this mark, but the row gives the page another uid
+        return True
+
+    names = {row["loser_id"] for row in rows if about(row)} if not uid else set()
+    return rows, [row for row in rows if row["loser_id"] in names or about(row)]
 
 
 def _standing(rows: list[dict[str, Any]]) -> tuple[list[_Applied], dict[str, Any] | None]:
@@ -281,9 +319,9 @@ class _Run:
     page_id: str  #: the name the ledger knows the page by
     applied: _Applied
     earlier: _Applied | None
-    ruling: VerdictEntry | None
     question: str
-    later: bool  #: another supersession of the pair was applied after this one
+    ruling: VerdictEntry | None = None  #: the newest one that stands
+    later: bool = False  #: another supersession of the pair was applied after this one
     restored: list[dict[str, Any]] = field(default_factory=list)
     kept: list[dict[str, Any]] = field(default_factory=list)
     opened: bool = False
@@ -296,7 +334,20 @@ class _Run:
         self.uids: dict[str, str] = {}
         for row in [*self.applied.rows, *([self.applied.begun] if self.applied.begun else [])]:
             self.uids.update(uids_of(row))
-        winner, _reason = self.find(self.applied.winner)
+        meta = self.pages.meta(self.path)
+        claim = meta.get("superseded_claim")
+        #: The passages; for want of a record, the ones that the mark on the page shows.
+        self.passages = self.applied.passages
+        if (
+            not self.passages
+            and _names(parse_superseded_by(meta), self.applied.winner)
+            and isinstance(claim, list)
+            and all(isinstance(p, str) for p in claim)
+            and CLAIM_WITHHELD not in claim
+        ):
+            self.passages = claim
+        winner, reason = self.find(self.applied.winner)
+        self.damaged = self.applied.damaged or reason == _DAMAGED
         #: The pair as the pages are named now, and as the ledger knows it.
         self.pairs = {
             make_pair_key(page_id_for_path(self.path), page_id_for_path(winner))
@@ -307,7 +358,7 @@ class _Run:
 
     def uids_now(self) -> dict[str, str]:
         """The uids of the pair, by the names the ledger has, with those given since."""
-        found = dict(self.uids)
+        found = {k: v for k, v in self.uids.items() if k != self.page_id}
         for page_id in (self.page_id, self.applied.winner):
             path, _reason = self.find(page_id)
             if path is not None and not found.get(page_id) and (uid := self.pages.uid(path)):
@@ -318,7 +369,10 @@ class _Run:
         """The page that the ledger calls *page_id*, or the reason why there is none."""
         if page_id == self.page_id:
             return self.path, ""
-        return self.pages.find(page_id, self.uids.get(page_id, ""))
+        path, reason = self.pages.find(page_id, self.uids.get(page_id, ""))
+        if path is None and self.uids.get(page_id) and self.pages.find(page_id, "")[0]:
+            reason = _DAMAGED  # there is a page of that name, with another uid
+        return path, reason
 
     @property
     def ours(self) -> bool:
@@ -363,10 +417,11 @@ class _Run:
             "superseded_claim": passages,
             "superseded_at": row.get("at"),
         }
-        if self._still_said(passages, row):
-            return mark, ""
+        claim = self._still_said(passages, row)
+        if claim:
+            return {**mark, "superseded_claim": claim}, ""
         del mark["superseded_claim"]
-        return mark, _REDACTED
+        return mark, _REDACTED if passages else _DAMAGED
 
     def restore_page(self) -> None:
         """Remove the mark, or put the one back that it replaced."""
@@ -398,19 +453,19 @@ class _Run:
             lost = [name for name in _KEYS if name not in earlier]
             self._keep(missing, **{**item, "fields": lost})
 
-    def _still_said(self, passages: list[str], row: Mapping[str, Any]) -> bool:
-        """Whether the pages of the earlier supersession *row* still hold its *passages*."""
+    def _still_said(self, passages: list[str], row: Mapping[str, Any]) -> list[str]:
+        """The *passages* of the earlier supersession *row* as this page may hold them;
+        ``[]`` when the two pages do not hold them any more."""
         winner = str(row["winner_id"])
         other, _reason = self.pages.find(winner, uids_of(row).get(winner, ""))
         if other is None:
-            return False
+            return []
         sides = [page_from_path(path) for path in (self.path, other)]
-        # The other page's passage goes onto this one, so it must not be one to hide.
-        return (
-            not any(is_pii_flagged(side.meta) for side in sides)
-            and not _is_restricted(sides[1].meta)
-            and passages_located(passages, sides[0].body, sides[1].body)
-        )
+        if any(is_pii_flagged(side.meta) for side in sides) or not passages_located(
+            passages, sides[0].body, sides[1].body
+        ):
+            return []
+        return claim_for(sides[0].meta, sides[0].body, sides[1].meta, passages)
 
     # -- the question -------------------------------------------------------------------------
 
@@ -423,15 +478,28 @@ class _Run:
             if pq.source.strip() in sources and pq.conflict_type != "duplicate"
         ]
 
-    def answer_is_waiting(self) -> bool:
-        """Whether ``ingest-answers`` would still retire the page: it was stopped before it
-        had finished with the answer, or has not begun."""
-        return any(
-            pq.id == self.question
-            or read_answer(pq.source, pq.description, answer_body(pq)).verdict == ANSWER_SUPERSEDES
-            for pq in self._blocks(self.pending)
-            if pq.answered
-        )
+    def why_not_yet(self) -> str:
+        """Why nothing may be done yet: ``ingest-answers`` was stopped before it had finished
+        with an answer that retires the page, or has not begun, or holds it. ``""`` if none."""
+        for pq in self._blocks(self.pending):
+            held = re.search(r"^\*\*Write-back\*\*: (held|waived)", pq.raw_block, re.MULTILINE)
+            state = held.group(1) if held else ""
+            if not pq.answered or state == "waived":
+                continue
+            said = read_answer(pq.source, pq.description, answer_body(pq)).verdict
+            if pq.id != self.question and said != ANSWER_SUPERSEDES:
+                continue
+            if state == "held":
+                return (
+                    f"question {pq.id} has an answer that `ingest-answers` holds. To go on "
+                    f'without it, change "held" to "waived" in its block in '
+                    f"wiki/{self.pending.name} and run this again"
+                )
+            return (
+                f"question {pq.id} has an answer that is not applied yet; run "
+                "`athenaeum ingest-answers`, then this again"
+            )
+        return ""
 
     def open_question(self) -> None:
         """Ask about the pair again, unless something says otherwise."""
@@ -471,9 +539,9 @@ class _Run:
             if is_pii_flagged(page.meta):
                 return _PRIVATE
             sides.append(page)
-        passages = next(
-            (row["located_passages"] for row in reversed(self.applied.rows)), list[str]()
-        )
+        passages = self.passages
+        if not passages:
+            return _DAMAGED
         if not passages_located(passages, sides[0].body, sides[1].body):
             return _REDACTED
         hidden = [side for side in sides if _is_restricted(side.meta)]
@@ -505,7 +573,8 @@ class _Run:
             for page_id in make_pair_key(self.page_id, self.applied.winner).split("+", 1):
                 path, reason = self.find(page_id)
                 if path is None or not set(_FLAG) <= set(self.pages.meta(path)):
-                    why = closed or reason or _UNRECORDED
+                    damaged = _DAMAGED if self.damaged else ""
+                    why = closed or reason or damaged or _UNRECORDED
                     self._keep(why, page=page_id, fields=list(_FLAG))
         for page_id, fields in lifted.items():
             item = {"page": page_id, "fields": [str(f["field"]) for f in fields]}
@@ -593,14 +662,16 @@ def _find(
     _all, rows = _rows_about(store, location, path)
     stack, done = _standing(rows)
     stamped = parse_superseded_by(meta)
+    # Only `enact_supersession` writes the other two fields, and it adds a row to the ledger.
+    marked = any(name in meta for name in _KEYS[1:])
     if not stack:
-        return _Applied(slugify(stamped), "") if stamped else None, None, done
+        return _Applied(slugify(stamped), "", lost=marked) if stamped else None, None, done
     # Always the last one, also when the page has the mark of an earlier one, or none: then
     # a run was interrupted, or left something, after it had written the page.
     last = stack[-1]
     known = {s.winner for s in stack} | {str((last.replaced or {}).get("by") or "")} - {""}
     if stamped and last.begun is None and not any(_names(stamped, name) for name in known):
-        return _Applied(slugify(stamped), ""), None, done  # the ledger does not know it
+        return _Applied(slugify(stamped), "", lost=marked), None, done
     return last, next((s for s in reversed(stack[:-1]) if s.begun is None), None), done
 
 
@@ -635,20 +706,15 @@ def take_back(
         return _finish_done(store, done, path, lock=lock, location=location)
     known_as = str(applied.rows[-1]["loser_id"]) if applied.rows else page_id_for_path(path)
     pair = make_pair_key(known_as, applied.winner)
-    ruling = lookup_pair(store, pair, location=location)
     question = applied.question
-    if not question and not applied.recorded and ruling is not None:
-        if ruling.verdict == VERDICT_CONTRADICTION:
+    if not question and not applied.recorded:
+        ruling = lookup_pair(store, pair, location=location)
+        if ruling is not None and ruling.verdict == VERDICT_CONTRADICTION:
             question = _question_of(ruling.basis.authority_basis)
     # By its place in the ledger: a question may have been answered twice under one id.
     every, _about = _rows_about(store, location, path)
     last = applied.rows[-1] if applied.rows else None
     place = max((i for i, row in enumerate(every) if row == last), default=len(every))
-    later = any(
-        row.get("action") == SUPERSESSION_APPLIED
-        and make_pair_key(row["winner_id"], row["loser_id"]) == pair
-        for row in every[place + 1 :]
-    )
     run = _Run(
         store=store,
         location=location,
@@ -656,36 +722,65 @@ def take_back(
         page_id=known_as,
         applied=applied,
         earlier=earlier,
-        ruling=ruling,
         question=question,
-        later=later,
     )
-    if run.answer_is_waiting():
-        raise TakeBackNotPossible(_ANSWERED)
+    run.later = any(
+        row.get("action") == SUPERSESSION_APPLIED
+        and make_pair_key(row["winner_id"], row["loser_id"]) in run.pairs
+        for row in every[place + 1 :]
+    )
+    # The pair may have been ruled on under the new name of a page that was renamed.
+    rulings = [
+        entry
+        for _month, entry in iter_live_entries(store, location=location)
+        if entry.pair in run.pairs and not entry.stale
+    ]
+    ruling = max(enumerate(rulings), key=lambda e: (e[1].at, e[0]))[1] if rulings else None
+    run.ruling = ruling
+    recorded = any(row["located_passages"] for row in applied.rows)
+    if why := run.why_not_yet():
+        raise TakeBackNotPossible(why)
+    base: dict[str, Any] = {
+        "action": SUPERSESSION_REVERSED,
+        "winner_id": applied.winner,
+        "loser_id": known_as,
+        # Only where the record of the supersession itself has none.
+        "located_passages": [] if recorded else run.passages,
+        "question": question,
+        "uids": run.uids_now(),
+        "now": page_id_for_path(path),
+    }
+
+    def record(**said: Any) -> None:
+        stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+        append_supersession_record(store, {**base, **said, "at": stamped_at}, location=location)
+
+    if run.damaged and applied.begun is None:
+        # Said once, whatever else comes of it. And the mark is about to go from the page,
+        # which is then all that is known: with this row, a second run can go on.
+        run.kept.append({"file": f"wiki/{SUPERSESSION_LEDGER_NAME}", "reason": _DAMAGED})
+        record(complete=False, opened=False, verdict="")
     run.restore_page()
     if question:
         run.open_question()
         run.restore_flags()
-    row: dict[str, Any] = {
-        "action": SUPERSESSION_REVERSED,
-        "winner_id": applied.winner,
-        "loser_id": known_as,
-        "located_passages": [],
+    said = {
         "complete": not run.left,
         "opened": run.opened or bool((applied.begun or {}).get("opened")),
-        "question": question,
-        "uids": run.uids_now(),
-        "now": page_id_for_path(path),
-        "verdict": verdict_ref(ruling) if ruling is not None and run.ours else "",
+        "verdict": verdict_ref(ruling)
+        if ruling is not None and run.ours
+        else (applied.begun or {}).get("verdict", ""),
     }
-    if applied.begun is None or any(applied.begun.get(k) != v for k, v in row.items()):
-        stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-        append_supersession_record(store, {**row, "at": stamped_at}, location=location)
+    if applied.begun is None or any(applied.begun.get(k) != v for k, v in {**base, **said}.items()):
+        record(**said)
     # After the row: a pair that is compared again must find it.
     marked = 0
     if ruling is not None and not ruling.stale and run.ours:
         marked = mark_pairs_stale(
-            store, {pair: "the supersession was taken back"}, lock=lock, location=location
+            store,
+            dict.fromkeys(run.pairs, "the supersession was taken back"),
+            lock=lock,
+            location=location,
         )
     return {
         "ok": not run.left,

@@ -647,6 +647,10 @@ unchanged since the fold, and otherwise queues a proposal for a human to
 decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
 is neither folded nor superseded.
 
+`superseded_claim` holds the passage of each page. If more people may read the retired page
+than the other one, a fixed sentence stands for the other page's passage, and the outcome of
+the answer says so.
+
 **Undoing a supersession.** `athenaeum decisions unfold PAGE --apply` on a page
 that was retired by the answer "A supersedes B", or by athenaeum itself, takes back all
 of it:
@@ -676,7 +680,9 @@ the reason and exits with 1; run it again when that is settled. This is so when 
 pair is folded or not found, and for an answer applied by a version that did not
 yet record which flags it lifted: set those by hand. If an answer that would retire the page
 is still in the queue, as when `ingest-answers` was stopped, nothing is changed: let
-`ingest-answers` finish first. The command takes the run lock, and exits with 75 while
+`ingest-answers` finish first. If it holds that answer, the command says how to go on. When the
+record in `wiki/_supersessions.jsonl` is missing or damaged, the command does what it still
+can, names the file and exits with 1. The command takes the run lock, and exits with 75 while
 another run holds it.
 
 Undoing a fold restores the pages and the links, but not what was decided: the pair is not
