@@ -930,6 +930,25 @@ def test_a_listed_kind_below_the_bar_is_named_once_with_its_counts(
     assert said.count(line) == 1
 
 
+def test_the_agreement_report_says_whether_each_listed_kind_may_be_settled(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["triage", "report", "--path", str(root)]
+    configure(root, OFF)
+    measured(live, 40, 3)
+    assert cli.main(argv) == 0
+    assert "nothing, triage.auto_settle is empty" in capsys.readouterr().out
+    configure(root)
+    assert cli.main(argv) == 0
+    why = "coordinate apart is not settled now: bar not met; 40 of 43 answers agree"
+    assert why in capsys.readouterr().out
+    configure(root, "triage:\n  auto_settle: [coordinate]\n")
+    measured(live, 200)
+    assert cli.main([*argv, "--json"]) == 0
+    [entry] = json.loads(capsys.readouterr().out)["settling"]
+    assert entry["why_not"] == "not_the_measured_researcher"
+
+
 # -- Taking it back ----
 
 

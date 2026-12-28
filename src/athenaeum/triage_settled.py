@@ -82,22 +82,31 @@ def _append(store: StorageFacade, row: Mapping[str, Any]) -> None:
     store.ledgers.append(SETTLED_FILENAME, line.encode("utf-8"), whole_lines=True)
 
 
-def _rows(folder: Path, name: str) -> list[dict[str, Any]]:
-    """The rows of the ledger *name* in *folder*; raises ``ValueError`` on a damaged line."""
-    raw = storage.read_file(folder / name)
+def _parsed(raw: bytes | None) -> list[dict[str, Any]]:
+    """The rows of a ledger; raises ``ValueError`` on a damaged line."""
     rows = [json.loads(x) for x in (raw or b"").decode("utf-8").splitlines() if x.strip()]
     if not all(isinstance(row, dict) for row in rows):
-        raise ValueError(f"{name} holds a line that is not a record")
+        raise ValueError("a ledger line is not a record")
     return rows
 
 
-def read_settled(folder: Path) -> dict[str, Settled]:
-    """The settled answers of the wiki in *folder*, by decision id, without the ones taken back.
+def _stored(store: StorageFacade, location: str | None = None) -> list[dict[str, Any]]:
+    if store.ledgers.meta(SETTLED_FILENAME, location=location) is None:
+        return []
+    return _parsed(store.ledgers.read(SETTLED_FILENAME, location=location))
+
+
+def read_settled(store: StorageFacade, *, location: str | None = None) -> dict[str, Settled]:
+    """The settled answers of *store*, by decision id, without the ones taken back.
 
     Raises when the ledger is there and cannot be read.
     """
+    return _standing(_stored(store, location))
+
+
+def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
     found: dict[str, Settled] = {}
-    for row in _rows(folder, SETTLED_FILENAME):
+    for row in rows:
         if row.get("reversed") is True:
             found.pop(str(row["id"]), None)
             continue
@@ -111,8 +120,7 @@ def read_settled(folder: Path) -> dict[str, Settled]:
 
 def was_settled(store: StorageFacade, decision_id: str) -> bool:
     """Whether *decision_id* was ever settled, also when that was taken back since."""
-    rows = _rows(store.directory("wiki"), SETTLED_FILENAME)
-    return any(str(row.get("id")) == decision_id for row in rows)
+    return any(str(row.get("id")) == decision_id for row in _stored(store))
 
 
 def _confirmed(folder: Path) -> set[tuple[str, ...]]:
@@ -120,7 +128,7 @@ def _confirmed(folder: Path) -> set[tuple[str, ...]]:
     confirmed and nobody has overturned."""
     samples: dict[str, tuple[str, ...]] = {}
     said: dict[str, bool] = {}
-    for row in _rows(folder, CALIBRATION_LEDGER_FILENAME):
+    for row in _parsed(storage.read_file(folder / CALIBRATION_LEDGER_FILENAME)):
         if row.get("tier") != TRIAGE_TIER_NAME:
             continue
         audit_id = str(row.get("id"))
@@ -145,7 +153,7 @@ def held_by(paths: Iterable[Path | None]) -> str:
     pages = [Path(path) for path in paths if path is not None]
     for folder in dict.fromkeys(path.parent for path in pages):
         try:
-            settled = read_settled(folder)
+            settled = _standing(_parsed(storage.read_file(folder / SETTLED_FILENAME)))
             if not settled:
                 continue
             confirmed = _confirmed(folder)

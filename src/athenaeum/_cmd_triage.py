@@ -56,7 +56,12 @@ from athenaeum.calibration import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
 from athenaeum.storage import facade_for, load_config, local
-from athenaeum.triage import DETERMINISTIC_REF, coordinate_request_researcher, run_triage
+from athenaeum.triage import (
+    DETERMINISTIC_REF,
+    coordinate_request_researcher,
+    run_triage,
+    settling_now,
+)
 from athenaeum.triage_agreement import (
     acceptance_row,
     agreement_report,
@@ -160,18 +165,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if report.settling:
         would = "would be settled" if args.dry_run else "settled"
         print(f"without a person: {report.competence_settled} {would}")
-        for entry in report.settling:
-            if entry["why_not"]:
-                print(
-                    f"  {entry['kind']} {entry['answer_class']} is not settled now: "
-                    f"{_words(entry['why_not'])}; {entry['agreed']} of {entry['counted']} "
-                    "answers agree"
-                )
+        _print_settling([entry for entry in report.settling if entry["why_not"]])
         for reason, count in sorted(report.not_settled.items()):
             print(f"  left to you, {_words(reason)}: {count}")
     if not args.dry_run and (report.competence_absorbed or report.competence_settled):
         print("Run `athenaeum ingest-answers` to apply the absorbed answer(s).")
     return 0
+
+
+def _print_settling(entries: list[dict[str, Any]]) -> None:
+    for entry in entries:
+        why = f"is not settled now: {_words(entry['why_not'])}" if entry["why_not"] else "may be"
+        print(
+            f"  {entry['kind']} {entry['answer_class']} {why}; {entry['agreed']} of "
+            f"{entry['counted']} answers agree"
+        )
 
 
 def _words(code: str) -> str:
@@ -429,6 +437,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
     by_kind = triage_summary_by_kind(store)
     try:
         figures = _agreement(store, config)
+        settling = settling_now(
+            store, config, measured=resolve_triage_researcher(config) == RESEARCHER_PAGE_READER
+        )
     except ValueError as exc:  # an unusable setting
         return _fail(exc)
 
@@ -443,6 +454,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     "confirmed_wrong_threshold": CONFIRMED_WRONG_QUARTER_THRESHOLD,
                     "confirmed_wrong_threshold_breached": breached,
                     "agreement": figures,
+                    "settling": settling,
                 }
             )
             + "\n"
@@ -465,6 +477,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"{CONFIRMED_WRONG_QUARTER_THRESHOLD}{flag}"
     )
     _print_agreement(figures)
+    print(f"without a person: {'' if settling else 'nothing, triage.auto_settle is empty'}")
+    _print_settling(settling)
     return 0
 
 

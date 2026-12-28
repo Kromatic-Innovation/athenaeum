@@ -633,7 +633,7 @@ def settled_refusal(
     from athenaeum.triage_settled import read_settled
 
     try:
-        given = read_settled(store.directory("wiki", location=location)).get(answer.decision_id)
+        given = read_settled(store, location=location).get(answer.decision_id)
         if given is None or _from_a_person(answer):
             return "nothing records that it was settled"
         if other_answer_on_disk(store, answer.decision_id):

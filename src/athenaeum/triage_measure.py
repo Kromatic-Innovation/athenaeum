@@ -798,7 +798,7 @@ def save_before_settled(
     the comparison could not be made.
     """
     try:
-        settled = read_settled(live.directory("wiki"))
+        settled = read_settled(live)
     except (ValueError, KeyError, TypeError, OSError):
         return frozenset()  # the applier refuses each of them
     waiting = settled.keys() & _Queue.of(live).open.keys() if settled else set()

@@ -1272,9 +1272,6 @@ class _Settling:
             type(researcher) is PageReader and researcher.version == self._version
         )
 
-    def _unsaved(self) -> list[dict[str, Any]]:
-        return live_comparison(self._store, config=self._config)
-
     def _check(
         self,
         item: dict[str, Any],
@@ -1316,7 +1313,7 @@ class _Settling:
             confidence=confidence,
             researcher_version=self._version,
             config=config,
-            unsaved=self._unsaved,
+            unsaved=lambda: live_comparison(store, config=config),
         )
         if why:
             return why, given, ""
@@ -1442,36 +1439,47 @@ class _Settling:
         return None
 
     def summary(self) -> list[dict[str, Any]]:
-        """Whether each listed answer may be settled now, with the counts. Once per run."""
-        found = []
-        for kind, given in REVERSIBLE_ANSWERS:
-            if kind not in self.kinds:
-                continue
-            try:
-                why, figure = gate.standing(
-                    self._store,
-                    kind=kind,
-                    answer_class=given,
-                    confidence=CONFIDENCE_HIGH,
-                    researcher_version=self._version,
-                    config=self._config,
-                    unsaved=self._unsaved,
-                )
-            except _PASS_FATAL:
-                raise
-            except Exception as exc:  # noqa: BLE001 - said, not hidden
-                log.warning("triage: cannot read the figures (%s)", type(exc).__name__)
-                why, figure = NOT_SETTLED_ERROR, None
-            found.append(
-                {
-                    "kind": kind,
-                    "answer_class": given,
-                    "counted": figure.counted if figure else 0,
-                    "agreed": figure.agreed if figure else 0,
-                    "why_not": why or ("" if self._measured else gate.NOT_THE_READER),
-                }
+        return settling_now(self._store, self._config, measured=self._measured)
+
+
+def settling_now(
+    store: StorageFacade, config: dict[str, Any] | None, *, measured: bool
+) -> list[dict[str, Any]]:
+    """Whether each answer listed in ``triage.auto_settle`` may be settled now.
+
+    With the counts and, in ``why_not``, the reason. *measured* says whether the page reader
+    is the researcher that is asked. Writes nothing.
+    """
+    found = []
+    kinds = resolve_triage_auto_settle(config)
+    for kind, given in REVERSIBLE_ANSWERS:
+        if kind not in kinds:
+            continue
+        try:
+            why, figure = gate.standing(
+                store,
+                kind=kind,
+                answer_class=given,
+                confidence=CONFIDENCE_HIGH,
+                researcher_version=configured_version(config),
+                config=config,
+                unsaved=lambda: live_comparison(store, config=config),
             )
-        return found
+        except _PASS_FATAL:
+            raise
+        except Exception as exc:  # noqa: BLE001 - said, not hidden
+            log.warning("triage: cannot read the figures (%s)", type(exc).__name__)
+            why, figure = NOT_SETTLED_ERROR, None
+        found.append(
+            {
+                "kind": kind,
+                "answer_class": given,
+                "counted": figure.counted if figure else 0,
+                "agreed": figure.agreed if figure else 0,
+                "why_not": why or ("" if measured else gate.NOT_THE_READER),
+            }
+        )
+    return found
 
 
 def run_triage(
@@ -1855,4 +1863,5 @@ __all__ = [
     "coordinate_request_researcher",
     "submit_answer",
     "run_triage",
+    "settling_now",
 ]
