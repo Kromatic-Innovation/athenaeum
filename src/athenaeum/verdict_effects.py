@@ -1100,7 +1100,7 @@ def queue_coordinate_batch(
 
     plural = "pair" if len(members) == 1 else "pairs"
     dims_text = ", ".join(dims) or "an unnamed dimension"
-    # No BLANK lines anywhere in this block: ``answers._parse_block``'s
+    # No BLANK lines anywhere in this block: ``answers.parse_block``'s
     # ``**Description**:`` continuation window closes on the first blank
     # line (a blank line is a pure section terminator there), so a
     # multi-paragraph description would lose everything after its first

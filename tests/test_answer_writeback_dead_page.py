@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import answers
-from athenaeum.answers import IngestAnswersReport, ingest_answers, parse_pending_questions
+from athenaeum import answer_ingest
+from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
+from athenaeum.answers import parse_pending_questions
 from athenaeum.storage import facade_for
 
 
@@ -131,7 +132,7 @@ def test_a_dead_page_outside_the_stores_wiki_is_held_without_building_its_index(
     new.write_text(_page("u2", "New"), encoding="utf-8")
     before = old.read_bytes(), new.read_bytes()
     built: list[bool] = []
-    monkeypatch.setattr(answers._CorrectionPass, "index", lambda self: built.append(True))
+    monkeypatch.setattr(answer_ingest._CorrectionPass, "index", lambda self: built.append(True))
     pending = second / "_pending_questions.md"
     pending.write_text(
         "# Pending Questions\n\n"

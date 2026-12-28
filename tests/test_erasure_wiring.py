@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.decay_sweep import apply_sweep, build_sweep_report
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.off_corpus import off_corpus_store
@@ -321,7 +321,7 @@ class TestAC2AnswersLaneClassification:
         """
         import logging
 
-        from athenaeum.answers import IngestAnswersReport
+        from athenaeum.answer_ingest import IngestAnswersReport
 
         knowledge_root = tmp_path / "knowledge"
         raw_root = knowledge_root / "raw"
@@ -338,7 +338,7 @@ class TestAC2AnswersLaneClassification:
 
         report = IngestAnswersReport()
         raw_store = open_test_store.for_directory(raw_root).store
-        with caplog.at_level(logging.ERROR, logger="athenaeum.answers"):
+        with caplog.at_level(logging.ERROR, logger="athenaeum.answer_ingest"):
             count = ingest_answers(pending_path, raw_store, report=report)
 
         assert count == 0, "a refused answer is not ingested"

@@ -20,11 +20,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from athenaeum.answers import (
-    PendingQuestion,
-    _writeback_source,
-    ingest_answers,
-)
+from athenaeum.answer_ingest import _writeback_source, ingest_answers
+from athenaeum.answers import PendingQuestion
 from athenaeum.models import TokenUsage
 from athenaeum.resolutions import propose_freetext_source_edits
 

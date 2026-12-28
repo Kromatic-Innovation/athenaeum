@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import answers, resolutions, storage, tiers
+from athenaeum import answer_ingest, resolutions, storage, tiers
 from athenaeum.fingerprint import (
     find_resolved_record,
     fingerprint_from_description,
@@ -62,9 +62,9 @@ def test_a_correction_in_another_stores_queue_is_held(tmp_path: Path) -> None:
         "**Conflict type**: field-correction\n**Description**: field correction.\n\nratify\n"
     )
     pending.write_text(block, encoding="utf-8")
-    report = answers.IngestAnswersReport()
+    report = answer_ingest.IngestAnswersReport()
     with scratch_store(other):
-        assert answers.ingest_answers(pending, store, report=report) == 0
+        assert answer_ingest.ingest_answers(pending, store, report=report) == 0
     assert report.held == 1 and report.corrections_applied == 0
 
 

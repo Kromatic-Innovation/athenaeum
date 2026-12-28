@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from athenaeum import comparator_answers, corrections, storage
+from athenaeum.answer_ingest import _CorrectionPass
 from athenaeum.answers import (
-    _answer_body,
-    _CorrectionPass,
+    answer_body,
     answer_predates_reopening,
     held_reason,
     parse_pending_questions,
@@ -759,7 +759,7 @@ def test_an_answer_keeps_its_whole_text_and_its_author(kb: Path, answer: str) ->
 
     got, other = parse_pending_questions(_pending(kb))
 
-    assert _answer_body(got) == answer
+    assert answer_body(got) == answer
     assert got.answered_by_agent == "bot"
     assert (got.reopened_at, got.pages_as_asked) == ("", "")
     assert other.answered is False
@@ -938,7 +938,8 @@ def test_a_held_block_is_not_rewritten_when_only_the_date_moves(
     _file_answer(kb, _only(kb).id, "maybe")
     _ingest(kb, capsys)
     held = _pending(kb).read_bytes()
-    monkeypatch.setattr("athenaeum.answers.now_iso", lambda *_: LATER)
+    for module in ("answers", "answer_ingest"):
+        monkeypatch.setattr(f"athenaeum.{module}.now_iso", lambda *_: LATER)
 
     _ingest(kb, capsys)
 

@@ -30,6 +30,7 @@ from tests.test_decision_answers import _write_question_block
 from tests.unbound_writes import record_unbound_writes
 
 _GROUP = (
+    "answer_ingest.py",
     "answers.py",
     "decision_answers.py",
     "retraction_cascade.py",

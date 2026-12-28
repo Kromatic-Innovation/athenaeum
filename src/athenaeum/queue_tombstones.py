@@ -31,9 +31,9 @@ from pathlib import Path
 from athenaeum import storage
 from athenaeum.answers import (
     PendingQuestion,
-    _parse_block,
-    _split_blocks,
     join_question_blocks,
+    parse_block,
+    split_question_blocks,
 )
 from athenaeum.clock import now_iso
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
@@ -341,8 +341,8 @@ def _sweep(
         result = QueueRetirementResult()
         kept: list[str] = []
         archived: list[tuple[str, str]] = []
-        for index, block in enumerate(_split_blocks(raw.decode("utf-8")), start=1):
-            pq = _parse_block(block, block_index=index)
+        for index, block in enumerate(split_question_blocks(raw.decode("utf-8")), start=1):
+            pq = parse_block(block, block_index=index)
             retire, trim = decide(pq) if pq is not None else (None, None)
             if pq is not None and retire is not None:
                 result.retired.append(retire)

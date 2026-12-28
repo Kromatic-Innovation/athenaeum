@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 from athenaeum import corrections, pii
-from athenaeum.answers import ingest_answers, parse_pending_questions
+from athenaeum.answer_ingest import ingest_answers
+from athenaeum.answers import parse_pending_questions
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter

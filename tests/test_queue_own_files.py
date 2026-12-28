@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from athenaeum import answers, corrections, decisions, storage
-from athenaeum.answers import ingest_answers, parse_pending_questions
+from athenaeum import answer_ingest, corrections, decisions, storage
+from athenaeum.answer_ingest import ingest_answers
+from athenaeum.answers import parse_pending_questions
 from athenaeum.intake import discover_auto_memory_files, discover_raw_files
 from athenaeum.pending_merges import (
     _holding_sources,
@@ -324,7 +325,7 @@ def test_a_folder_swapped_after_the_check_is_not_written_through(
     own = _page(root / "raw" / "sessions" / "note.md")
     other = _page(tmp_path / "elsewhere" / "note.md")
     before = other.read_text(encoding="utf-8")
-    real = answers._writeback_source
+    real = answer_ingest._writeback_source
     swapped: list[bool] = []
 
     def swap_then_write(*args: Any, **kwargs: Any) -> int:
@@ -333,7 +334,7 @@ def test_a_folder_swapped_after_the_check_is_not_written_through(
         swapped.append(True)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(answers, "_writeback_source", swap_then_write)
+    monkeypatch.setattr(answer_ingest, "_writeback_source", swap_then_write)
 
     _answer(root, "sessions/note.md", answer)
 
@@ -494,14 +495,14 @@ def test_a_refused_write_keeps_the_question_open(
     root = _root(tmp_path)
     own = _page(root / "raw" / "sessions" / "note.md")
     other = _page(tmp_path / "elsewhere" / "note.md")
-    real = answers._writeback_source
+    real = answer_ingest._writeback_source
 
     def swap_then_write(*args: Any, **kwargs: Any) -> int:
         own.parent.rename(tmp_path / "moved")
         own.parent.symlink_to(other.parent)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(answers, "_writeback_source", swap_then_write)
+    monkeypatch.setattr(answer_ingest, "_writeback_source", swap_then_write)
 
     left = _answer(root, "sessions/note.md", "deprecate: old")
 

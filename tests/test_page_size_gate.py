@@ -61,7 +61,7 @@ import pytest
 import yaml
 
 from athenaeum import pii
-from athenaeum.answers import ingest_answers
+from athenaeum.answer_ingest import ingest_answers
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.librarian import _apply_tier3_results, process_one
 from athenaeum.models import (
@@ -1121,7 +1121,7 @@ class TestOversizeEscalationDedup:
         (raw_root / "sessions" / "one.md").write_text("Kromatic notes.\n", encoding="utf-8")
 
         # Answer + archive the block (same mechanism a human answer takes,
-        # via athenaeum.answers.ingest_answers -- the "existing archive-on-
+        # via athenaeum.answer_ingest.ingest_answers -- the "existing archive-on-
         # resolve path" AC5 also reuses).
         text = pending.read_text().replace("- [ ]", "- [x]", 1)
         text = text.replace("- [x]", "- [x]\n\nSplit the page.\n", 1)
@@ -1198,7 +1198,7 @@ class TestArchivedOversizeBlocksStillParse:
         self, tmp_path: Path
     ) -> None:
         """A real ``_pending_questions_archive.md`` shape (issue athenaeum#1430's
-        ``_render_archive_block`` trailer), carrying one answered
+        ``render_archive_block`` trailer), carrying one answered
         ``oversize_page`` block and one answered ``oversize_split`` block
         side by side -- both parse, with ``conflict_type`` intact, and
         neither is silently dropped the way an unparseable block would be

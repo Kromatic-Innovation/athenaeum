@@ -3155,7 +3155,7 @@ def enact_resolution(
 # and free-text human answers carry no destructive side effect. Instead of
 # deleting or marking a member they record a NON-destructive disambiguation
 # footnote on the source body so the contradiction context is preserved and
-# auditable. ``answers.ingest_answers`` / ``answers.resolve_by_id`` use this
+# auditable. ``answer_ingest.ingest_answers`` / ``answers.resolve_by_id`` use this
 # helper for the non-enacting branch; the enacting branch reuses
 # :func:`enact_resolution` above.
 _ANNOTATION_MARKER = "> [!note] Ratified annotation (athenaeum#197)"
@@ -3200,7 +3200,7 @@ _FREETEXT_EDIT_SYSTEM = (
 
 
 # Audit H8 diff-size bound. A boundary break (or a model going off the rails) can
-# return a `new_body` that truncates or wholesale-replaces a page; `answers.py`
+# return a `new_body` that truncates or wholesale-replaces a page; `answer_ingest.py`
 # then writes it over the real source file. Reject a proposed body whose size is
 # wildly out of line with the original and fall back to annotation. Ratio bounds
 # catch runaway shrink/growth on substantial files; the absolute allowance keeps
@@ -3278,7 +3278,7 @@ def propose_freetext_source_edits(
             response's token + cache counts accumulate via
             :meth:`TokenUsage.add_tokens` (tagged with the resolved model id
             for per-model attribution, athenaeum#247); ``api_calls`` is NOT bumped
-            here — the orchestrating call site (``answers._writeback_source``)
+            here — the orchestrating call site (``answer_ingest._writeback_source``)
             counts the attempt.
 
     Returns:

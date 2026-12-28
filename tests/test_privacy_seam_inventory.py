@@ -42,7 +42,7 @@ ISSUE_NAMED = frozenset(
         ("storage_migrate", "INLINE_REDACTION_MARKER"),
         ("erasure", "classify_inference_taint"),
         ("merge", "_route_merged_entry_write"),
-        ("answers", "ingest_answers"),
+        ("answer_ingest", "ingest_answers"),
         ("decay_sweep", "_apply_off_corpus_routing"),
         ("pii", "contacts_surface_root"),
     }

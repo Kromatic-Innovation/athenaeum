@@ -90,7 +90,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, cast
 
 from athenaeum.answers import (
-    _answer_body,
+    answer_body,
     parse_pending_questions,
     raise_pending_question,
     resolve_by_id,
@@ -2608,7 +2608,7 @@ def _answered_widen_value(
             if not pq.answered:
                 continue
             first_line = next(
-                (ln for ln in _answer_body(pq).splitlines() if ln.strip()), ""
+                (ln for ln in answer_body(pq).splitlines() if ln.strip()), ""
             )
             value = match_widen_candidate(first_line, candidates)
             if value is not None:
@@ -4805,7 +4805,7 @@ def ingest_resolved_merges(
     an ``access:`` block nothing changes (``config`` is read from the knowledge
     root when not given; a config that fails to load archives nothing).
 
-    Same shape as :func:`athenaeum.answers.ingest_answers` for the
+    Same shape as :func:`athenaeum.answer_ingest.ingest_answers` for the
     questions sidecar. Idempotent. Returns the number of merges archived
     on this run.
 

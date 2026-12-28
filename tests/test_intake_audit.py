@@ -547,7 +547,7 @@ class TestResolutionClearsTheFlag:
         """The stronger form of AC6: after a REAL ``ingest-answers`` tick
         moves the resolved block out of the primary file and into the
         archive, a later run still must not re-raise."""
-        from athenaeum.answers import ingest_answers
+        from athenaeum.answer_ingest import ingest_answers
 
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/only.bak", "{}\n")
