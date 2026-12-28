@@ -180,13 +180,12 @@ own only when you do not use `index-check`.
 3. A single-flight lock (`rebuild.lock/` in the cache). A live holder makes
    the run skip. A dead holder's lock is reclaimed, and what it left running
    is stopped.
-4. `athenaeum session-end`, the incremental ingest and reindex. Exit `75` (a
+4. `athenaeum session-end`, the incremental ingest and reindex. For the
+   `vector` backend that refreshes the FTS5 index as well, which hybrid recall
+   also reads ([which indexes exist](../modules/recall.md#which-indexes-exist-and-what-keeps-them-current)). Exit `75` (a
    graceful stop) falls back to `athenaeum reindex`. Any other failure also
    falls back, but the stamp is then not advanced, so the next trigger
    retries the ingest.
-5. For the `vector` backend, the FTS5 index hybrid recall also reads is
-   refreshed when the corpus is newer than its own stamp
-   (`fts5-secondary.stamp`).
 
 Every step is logged to `rebuild.log` in the cache. The log is rotated to
 `rebuild.log.1` when it is larger than `KNOWLEDGE_REBUILD_LOG_MAX_BYTES`.

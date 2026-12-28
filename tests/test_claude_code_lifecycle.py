@@ -876,8 +876,6 @@ class FakeAthenaeum:
         args = argv[1:]
         self.calls.append(args)
         key = "references" if "--references-only" in args else args[0]
-        if key == "reindex" and "--backend" in args:
-            key = "secondary"
         answer = self.answers.get(
             key, _done(0, '{"reindexed": true}' if key == "session-end" else "")
         )
@@ -1066,30 +1064,44 @@ def test_a_failed_reindex_fallback_aborts_without_a_stamp(kroot: Path, cache: Pa
     assert not (cache / "rebuild.lock" / "pid").exists()
 
 
-def test_vector_backend_refreshes_the_fts5_secondary_on_its_own_stamp(
-    kroot: Path, cache: Path
-) -> None:
+def test_the_vector_backend_needs_no_second_command_for_fts5(kroot: Path, cache: Path) -> None:
+    """``session-end`` refreshes both indexes itself (athenaeum#4418)."""
     local.secret("config_env", cache_dir=cache).write(b"SEARCH_BACKEND=vector\n")
     fake = FakeAthenaeum({"session-end": _done(0, '{"reindexed": false}')})
     assert _rebuild(kroot, cache, fake).execute() == 0
-    assert fake.calls[-1][:3] == ["reindex", "--backend", "fts5"]
-    assert "no existing fts5 index (session-end did_reindex=false, not consulted)" in _log(cache)
-    assert (cache / "fts5-secondary.stamp").exists()
-
-    _fts5_index(cache, 1)
-    _page(kroot / "wiki", "a.md", "x")
-    old = os.path.getmtime(kroot / "wiki" / "a.md") - 100
-    os.utime(kroot / "wiki" / "a.md", (old, old))
-    fake = FakeAthenaeum()
-    _rebuild(kroot, cache, fake, force=False).execute()
-    assert "fts5 secondary current" in _log(cache)
+    assert [c[0] for c in fake.calls] == ["session-end"]
+    assert (cache / "rebuild.stamp").exists()
 
 
-def test_a_failed_secondary_aborts_without_a_stamp(kroot: Path, cache: Path) -> None:
+def test_an_fts5_index_that_was_not_refreshed_opens_the_change_gate(
+    kroot: Path, cache: Path
+) -> None:
+    """``session-end`` only logs that failure, so the stamp moves on without it."""
     local.secret("config_env", cache_dir=cache).write(b"SEARCH_BACKEND=vector\n")
-    fake = FakeAthenaeum({"secondary": _done(1)})
+    (cache / "wiki-vectors").mkdir()
+    _fts5_index(cache, 1)
+    manifest = cache / "fts5-manifest.json"
+    manifest.write_text('{"version": 1, "hashes": {}}', encoding="utf-8")
+    (cache / "rebuild.stamp").write_text("", encoding="utf-8")
+    fake = FakeAthenaeum()
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert fake.calls == [] and "no corpus change" in _log(cache)
+
+    manifest.unlink()  # what a failed refresh leaves
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert [c[0] for c in fake.calls] == ["session-end"]
+    assert "did not finish — rebuilding" in _log(cache)
+
+
+def test_fts5_is_refreshed_while_compile_is_switched_off(kroot: Path, cache: Path) -> None:
+    local.secret("config_env", cache_dir=cache).write(b"SEARCH_BACKEND=vector\n")
+    off = _done(0, '{"command": "session-end", "noop": true, "reason": "disabled"}')
+    fake = FakeAthenaeum({"session-end": off})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert fake.calls[-1][:3] == ["reindex", "--backend", "fts5"]
+    (cache / "rebuild.stamp").unlink()
+    fake = FakeAthenaeum({"session-end": off, "reindex": _done(1)})
     assert _rebuild(kroot, cache, fake).execute() == 1
-    assert not (cache / "fts5-secondary.stamp").exists()
     assert not (cache / "rebuild.stamp").exists()
 
 

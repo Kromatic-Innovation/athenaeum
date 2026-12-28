@@ -708,20 +708,32 @@ if src:
     sys.path.insert(0, os.path.join(src, 'src'))
 from pathlib import Path
 from athenaeum.claude_code_adapter import open_hook_store, store_failure_message
-from athenaeum.search import build_vector_index
-from athenaeum.storage import location_of
+try:
+    from athenaeum.search import refresh_search_indexes
+except ImportError:
+    print('vector index build skipped: this script needs a newer athenaeum package; upgrade it')
+    sys.exit(0)
+from athenaeum.pass_memo import one_pass
+from athenaeum.storage import load_config, location_of
+import logging
 wiki = Path(sys.argv[1])
 try:
-    store = open_hook_store(wiki.parent)
+    with one_pass():  # settings are parsed, and their notices given, once
+        store = open_hook_store(wiki.parent)
+        config = load_config(wiki.parent)
     location = location_of(store, wiki, 'wiki')
+    # A hook says nothing about an intake folder that is not there; commands do.
+    logging.getLogger('athenaeum.config').setLevel(logging.ERROR)
 except Exception as e:
     print(store_failure_message('vector index build', e), file=sys.stderr)
     sys.exit(0)
-try:
-    count = build_vector_index(store, sys.argv[2], location=location)
-    print(f'vector index: {count} wiki pages')
-except ImportError as e:
-    print(f'vector backend unavailable: {e}', file=sys.stderr)
+built = refresh_search_indexes(
+    store, Path(sys.argv[2]), backend='vector', config=config, wiki_location=location
+)
+if built.vector_unavailable is not None:
+    print(f'vector backend unavailable: {built.vector_unavailable}', file=sys.stderr)
+else:
+    print(f'vector index: {built.pages} pages')
 " "$WIKI_ROOT" "$CACHE_DIR" || true
     fi
 
@@ -1076,18 +1088,34 @@ from athenaeum.claude_code_adapter import (
     store_failure_message,
     store_failure_output,
 )
-from athenaeum.search import build_fts5_index
-from athenaeum.storage import location_of
+try:
+    from athenaeum.search import refresh_search_indexes
+except ImportError:
+    print(store_failure_output(
+        'athenaeum: index build skipped: the session-start hook script needs a newer '
+        'athenaeum package; upgrade it',
+        event='SessionStart',
+    ))
+    sys.exit(0)
+from athenaeum.pass_memo import one_pass
+from athenaeum.storage import load_config, location_of
+import logging
 wiki = Path(sys.argv[1])
 try:
-    store = open_hook_store(wiki.parent)
+    with one_pass():  # settings are parsed, and their notices given, once
+        store = open_hook_store(wiki.parent)
+        config = load_config(wiki.parent)
     location = location_of(store, wiki, 'wiki')
+    # A hook says nothing about an intake folder that is not there; commands do.
+    logging.getLogger('athenaeum.config').setLevel(logging.ERROR)
 except Exception as e:
     # On stdout, as hook JSON: the shipped settings discard stderr (athenaeum#3919).
     print(store_failure_output(store_failure_message('index build', e), event='SessionStart'))
     sys.exit(0)
-count = build_fts5_index(store, sys.argv[2], location=location)
-print(f'[Knowledge] FTS5 index: {count} wiki pages', file=sys.stderr)
+built = refresh_search_indexes(
+    store, Path(sys.argv[2]), backend='fts5', config=config, wiki_location=location
+)
+print(f'[Knowledge] FTS5 index: {built.pages} pages', file=sys.stderr)
 " "$WIKI_ROOT" "$CACHE_DIR"
 _athenaeum_fts5_status=$?
 set -e
