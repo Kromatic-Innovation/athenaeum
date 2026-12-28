@@ -26,7 +26,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
@@ -66,6 +66,7 @@ from athenaeum.triage_recommendations import (
     TriageReadFailed,
     TriageRecommendation,
     TriageWouldRead,
+    content_hash,
 )
 
 if TYPE_CHECKING:
@@ -232,7 +233,20 @@ class PageReader:
         self.items_read += 1
         if self._client is None:
             raise TriageWouldRead
-        return self._read(evidence, self._ask(evidence), store)
+        result = self._read(evidence, self._ask(evidence), store)
+        if isinstance(result, TriageRecommendation):
+            # The pages can change while the model reads (athenaeum#4361).
+            shown = {page.id: content_hash(page.text.encode("utf-8")) for page in evidence.pages}
+            return replace(result, shown=shown)
+        return result
+
+    def is_configured(self, config: dict[str, Any] | None) -> bool:
+        """Whether it asks the model and provider that *config* names, as its version says."""
+        return (
+            self.version == configured_version(config)
+            and self._model == _get_triage_model(config)
+            and self._provider == resolve_provider(config, knob="triage")
+        )
 
     def _limit_reached(self, store: StorageFacade) -> str:
         """Why no further item may be read, or ``""``."""
