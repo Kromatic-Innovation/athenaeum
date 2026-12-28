@@ -29,8 +29,12 @@ from tests.test_mcp_oauth_resource_server import (
     ISSUER,
     STRANGER_SUBJECT,
     _FakeIssuer,
-    issuer,  # noqa: F401 - a fixture
 )
+from tests.test_mcp_oauth_resource_server import (
+    issuer as _issuer_fixture,
+)
+
+issuer = _issuer_fixture
 
 #: Every page, note and item about the second location holds this word, and no other does.
 SIDE = "HERON"
@@ -212,7 +216,7 @@ def _raise_items(world: Store) -> None:
 
 
 @pytest.fixture
-def queue(tmp_path: Path, issuer: _FakeIssuer) -> Store:  # noqa: F811
+def queue(tmp_path: Path, issuer: _FakeIssuer) -> Store:
     world = Store(tmp_path, issuer, _raise_items)
     path = world.wiki / "_pending_questions.md"
     path.write_text(path.read_text() + "\n---\n\n" + _question_about(world.side_page))
@@ -265,6 +269,14 @@ def test_the_other_tools_over_queue_records_follow_the_same_rule(queue: Store) -
     axioms = axioms if isinstance(axioms, list) else [axioms]
     assert [a["slug"] for a in axioms] == [queue.main_page.stem]
 
+    config = {**queue.config, "librarian": {"reasoning_tier_auditing_enabled": True}}
+    (queue.knowledge / "athenaeum.yaml").write_text(yaml.safe_dump(config))
+    sampled = {
+        sub: queue.ask(sub, "calibration_summary")["T1"]["sampled"] for sub in (MAIN_READER, OWNER)
+    }
+    assert sampled == {MAIN_READER: 1, OWNER: 2}
+    assert queue.ask(MAIN_READER, "scan_retraction_cascade") == {"flagged": 0, "items": []}
+
 
 def test_the_owner_lists_every_item(queue: Store) -> None:
     for _ in range(2):  # also after a caller who is shown a part of it
@@ -278,7 +290,7 @@ def test_the_owner_lists_every_item(queue: Store) -> None:
 
 
 def test_a_listing_for_one_reader_leaves_the_stored_queue_as_it_was(
-    tmp_path: Path, issuer: _FakeIssuer  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer
 ) -> None:
     """Also when that reader may write the main location."""
     world = Store(tmp_path, issuer, _raise_items, main_rights=("read", "write", "compile"))
@@ -335,7 +347,7 @@ def test_a_page_reached_through_a_link_is_in_both_locations(tmp_path: Path) -> N
 
 
 def test_a_reader_lists_the_queue_of_a_store_with_one_location(
-    tmp_path: Path, issuer: _FakeIssuer  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer
 ) -> None:
     world = World(tmp_path, issuer)
     question = world.knowledge / "wiki" / "_pending_questions.md"
@@ -378,7 +390,7 @@ def _hits(answer: str) -> list[str]:
 
 @pytest.mark.parametrize("backend", ["fts5", "vector", "keyword"])
 def test_a_search_is_answered_from_the_pages_the_caller_may_read(
-    tmp_path: Path, issuer: _FakeIssuer, backend: str  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer, backend: str
 ) -> None:
     if backend == "vector":
         pytest.importorskip("chromadb")
@@ -401,7 +413,7 @@ def test_a_search_is_answered_from_the_pages_the_caller_may_read(
 
 
 def test_a_reader_of_the_second_location_reads_its_pages_by_uid(
-    tmp_path: Path, issuer: _FakeIssuer  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer
 ) -> None:
     world = Store(tmp_path, issuer)
     # A search is of the main location, and is refused to who may not read it.
@@ -416,7 +428,7 @@ def test_a_reader_of_the_second_location_reads_its_pages_by_uid(
 
 @pytest.mark.parametrize("owner_first", [False, True])
 def test_a_page_is_read_by_uid_whatever_other_locations_there_are(
-    tmp_path: Path, issuer: _FakeIssuer, owner_first: bool  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer, owner_first: bool
 ) -> None:
     world = Store(tmp_path, issuer)
 
@@ -440,12 +452,10 @@ def test_a_page_is_read_by_uid_whatever_other_locations_there_are(
 
 
 def test_classes_and_listings_are_of_the_pages_the_caller_may_read(
-    tmp_path: Path, issuer: _FakeIssuer  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer
 ) -> None:
     world = Store(tmp_path, issuer, _many)
-    counts = {
-        c["name"]: c["count"] for c in world.ask(OWNER, "entity_schema")["classes"]
-    }
+    counts = {c["name"]: c["count"] for c in world.ask(OWNER, "entity_schema")["classes"]}
     assert counts["person"] == 7
     # The classes are the main location's: they are not told to who may not read it.
     assert world.call(SIDE_READER, "entity_schema") == (True, "athenaeum: not-permitted")
@@ -459,7 +469,7 @@ def test_classes_and_listings_are_of_the_pages_the_caller_may_read(
 
 
 def test_a_location_the_policy_does_not_name_holds_nothing_back_from_the_owner(
-    tmp_path: Path, issuer: _FakeIssuer  # noqa: F811
+    tmp_path: Path, issuer: _FakeIssuer
 ) -> None:
     """Nobody can be granted it, so it is no reason to show the owner less."""
 
@@ -500,12 +510,8 @@ def test_an_item_kind_that_names_no_page_is_for_who_may_read_every_page(queue: S
                 "unheard of": {"type": "new", "id": "n"},
                 "gone question": {"type": "question", "id": "none"},
                 "raw note": {"type": "quarantine", "id": "q", "payload": raw},
-                "main page": {
-                    "type": "page-recompile", "id": "c", "payload": {"uid": "aaaa0001"}
-                },
-                "side page": {
-                    "type": "page-recompile", "id": "c", "payload": {"uid": "bbbb0001"}
-                },
+                "main page": {"type": "page-recompile", "id": "c", "payload": {"uid": "aaaa0001"}},
+                "side page": {"type": "page-recompile", "id": "c", "payload": {"uid": "bbbb0001"}},
             }.items()
         }
     assert shown == {

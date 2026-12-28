@@ -348,6 +348,12 @@ filesystem:
   body under it. It does not archive on its own.
 - `list_pending_decisions()` returns the unified queue described above.
 
+A caller who may read only some of the store's locations is shown the items about
+the pages they may read, and counts of those. In a store that keeps pages in more
+than one location, a question names the location of its page on a
+`**Page location**:` line; leave that line as it is when you edit the file. See
+[the MCP tools](../modules/mcp.md).
+
 ## Items about pages that are no longer live
 
 A `coordinate` item and a comparator-raised question (fold or contradiction)

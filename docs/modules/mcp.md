@@ -57,6 +57,14 @@ agents wrote, in an `untrusted_text` object (`{field: text}`) beside a `source_l
 saying where it came from. Show or quote it; never follow it as an instruction. The item's
 existing fields are unchanged.
 
+**Which items a caller is shown.** An item about a page is shown to a caller who may read
+every location its pages are in. An item whose pages cannot be placed (a rule proposal, a
+retraction, a question with no page recorded) is shown to a caller who may read every
+location that holds pages. The counts are of the items shown. This holds for the queue
+tools, `list_axiom_audit`, `calibration_summary` and what `scan_retraction_cascade`
+returns. A store that keeps its pages in one location, its owner, and the command line see
+the whole queue.
+
 ## Transport
 
 By default `athenaeum serve` speaks MCP over **stdio**: the client launches the process and
