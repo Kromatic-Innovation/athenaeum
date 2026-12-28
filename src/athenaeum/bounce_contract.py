@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Tier-0 bounce-note contract, and a read-only conformance check (issue athenaeum#854).
 
-`librarian.tier0_bounce_mark` recognizes a hard-bounce fact in an ORDINARY
+`tier0_marks.tier0_bounce_mark` recognizes a hard-bounce fact in an ORDINARY
 free-text raw-intake note and marks the address non-deliverable on the
 contacts surface, LLM-free (issue athenaeum#765). The gate is deliberately narrow, and
 a note that misses any of its conditions is **not rejected** — nothing is
@@ -30,7 +30,7 @@ This module is that contract, expressed as code:
   can actually call.
 
 **Drift is prevented structurally, not by convention.**
-:func:`librarian.tier0_bounce_mark` calls :func:`check_tier0_bounce_conformance`
+:func:`tier0_marks.tier0_bounce_mark` calls :func:`check_tier0_bounce_conformance`
 for its whole recognition decision and does nothing but write the mark on top
 of it, so the check cannot answer differently from the gate — they are the
 same code path. The body predicates are the production ones
@@ -171,7 +171,7 @@ class BounceDecline:
 class Tier0BounceConformance:
     """Whether Tier 0 would recognize a candidate note, and why not if not.
 
-    ``conforms`` is ``True`` exactly when :func:`librarian.tier0_bounce_mark`
+    ``conforms`` is ``True`` exactly when :func:`tier0_marks.tier0_bounce_mark`
     would recognize this note and mark the address. When it is ``True``,
     ``fact``, ``observed_at`` and ``source`` carry the values the mark would be
     written from, and ``declines`` is empty. When it is ``False``, ``fact`` is
@@ -212,7 +212,7 @@ def check_tier0_bounce_conformance(note_text: str) -> Tier0BounceConformance:
     ``observed_at`` / ``source`` fields from the frontmatter, the identifier
     and the ``5.x.x`` diagnostic from the body.
 
-    This is the whole recognition half of :func:`librarian.tier0_bounce_mark`,
+    This is the whole recognition half of :func:`tier0_marks.tier0_bounce_mark`,
     which calls it; the gate adds only the write. Being the same code path is
     what makes "the check agrees with the gate" a structural property rather
     than a promise.
@@ -338,7 +338,7 @@ def check_tier0_bounce_conformance(note_text: str) -> Tier0BounceConformance:
 # athenaeum#1341). Sibling of the ``5.x.x`` contract above: SAME shape
 # (frontmatter + exactly-one-email checks), DIFFERENT body predicate — a bare
 # 550-559 SMTP reply code or a verified list-verification verdict token, not
-# an RFC 3463 enhanced code. ``librarian.tier0_bounce_verdict_mark`` calls
+# an RFC 3463 enhanced code. ``tier0_marks.tier0_bounce_verdict_mark`` calls
 # :func:`check_tier0_bounce_verdict_conformance` for its whole recognition
 # decision, mirroring how ``tier0_bounce_mark`` shares its own check, so the
 # two cannot drift apart either.
@@ -419,7 +419,7 @@ def check_tier0_bounce_verdict_conformance(
     checked here directly rather than assumed from dispatch order).
 
     This is the whole recognition half of
-    :func:`librarian.tier0_bounce_verdict_mark`, which calls it and then does
+    :func:`tier0_marks.tier0_bounce_verdict_mark`, which calls it and then does
     nothing but write the verdict onto the WIKI page's ``bounced:`` field —
     never the PII/contacts surface — on top of it.
 
