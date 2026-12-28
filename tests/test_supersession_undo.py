@@ -289,6 +289,77 @@ def test_the_supersession_that_this_one_replaced_comes_back(
     assert "superseded_by" not in meta_of(b) and "superseded_by" not in meta_of(c)
 
 
+@pytest.mark.parametrize("how", ["page away", "interrupted"])
+def test_going_on_does_not_undo_the_supersession_that_came_back(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """After the first run the page has the earlier mark again. A second run finishes the
+    one that was begun and leaves the earlier one, its question and its ruling alone."""
+    _a, b, _before, first = ruled(store, tmp_path)
+    c = store.directory("wiki") / "page-c.md"
+    write_page(c, "The launch is on Jan 1.\n", uid="c" * 16, **SAME)
+    compare(store, tmp_path, b, c)
+    second = rule(store, tmp_path, "B supersedes A")
+    if how == "page away":
+        aside = c.rename(c.with_suffix(".aside"))
+        assert unfold(tmp_path) == 1
+        aside.rename(c)
+    else:
+
+        def stop(*_args: Any, **_kwargs: Any) -> Any:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(supersession_undo, "asked_again", stop)
+            with pytest.raises(KeyboardInterrupt):
+                unfold(tmp_path)
+    assert meta_of(b)["superseded_by"] == "page-a"
+    assert unfold(tmp_path) == 0
+    assert meta_of(b)["superseded_by"] == "page-a" and not stale(store)
+    assert [q.id for q in open_questions(store)] == [second] != [first]
+    assert unfold(tmp_path) == 0  # and now the earlier one, by its own command
+    assert "superseded_by" not in meta_of(b) and stale(store)
+
+
+def test_a_mark_that_the_ledger_does_not_know_comes_back(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = two_pages(store, SAME, {**SAME, "superseded_by": "by-hand"})
+    compare(store, tmp_path, a, b)
+    before = texts(a, b)
+    rule(store, tmp_path)
+    assert meta_of(b)["superseded_by"] == "page-a"
+    code, report = report_of(tmp_path, capsys)
+    assert (code, report["kept"]) == (0, [])
+    assert texts(a, b) == before
+
+
+def test_the_text_of_a_mark_that_the_ledger_does_not_know_is_named_as_lost(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mark = {"superseded_by": "by-hand", "superseded_claim": ["red kite"]}
+    a, b = two_pages(store, SAME, {**SAME, **mark})
+    compare(store, tmp_path, a, b)
+    rule(store, tmp_path)
+    for _again in range(2):
+        code, report = report_of(tmp_path, capsys)
+        assert code == 1 and "not in the ledger" in reasons(report)["page-b"]
+        assert meta_of(b)["superseded_by"] == "by-hand" and "superseded_claim" not in meta_of(b)
+    assert "kite" not in json.dumps(read_supersession_records(store))
+
+
+def test_a_mark_that_somebody_removed_does_not_come_back(store: Any, tmp_path: Path) -> None:
+    _a, b, _before, _question = ruled(store, tmp_path)
+    edit(b, superseded_by=None, superseded_claim=None, superseded_at=None)
+    c = store.directory("wiki") / "page-c.md"
+    write_page(c, "The launch is on Jan 1.\n", uid="c" * 16, **SAME)
+    compare(store, tmp_path, b, c)
+    rule(store, tmp_path, "B supersedes A")
+    assert meta_of(b)["superseded_by"] == "page-c"
+    assert unfold(tmp_path) == 0
+    assert "superseded_by" not in meta_of(b)
+
+
 # -- What is left, and going on --------------------------------------------------------------
 
 
@@ -347,15 +418,46 @@ def test_an_interrupted_run_can_be_run_again(
     assert unfold(tmp_path) == 2
 
 
+def as_recorded_before(store: Any) -> None:
+    """The ledger row as earlier versions wrote it."""
+    ledger = store.directory("wiki") / "_supersessions.jsonl"
+    row = json.loads(ledger.read_text("utf-8"))
+    for name in ("uids", "replaced", "question", "lifted"):
+        del row[name]
+    ledger.write_text(json.dumps(row) + "\n", "utf-8")
+
+
+def test_an_old_answer_whose_question_stays_closed_can_be_finished(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    as_recorded_before(store)
+    a.write_text(a.read_text("utf-8").replace("on Jan 1", "on [redacted]"), "utf-8")
+    code, report = report_of(tmp_path, capsys)
+    assert code == 0 and not any("by hand" in why for why in reasons(report).values())
+    assert not FLAG & {*meta_of(a), *meta_of(b)}
+    assert unfold(tmp_path) == 2
+
+
+def test_an_old_answer_whose_question_was_answered_anew_can_be_finished(
+    store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, _before, _question = ruled(store, tmp_path)
+    as_recorded_before(store)
+    assert unfold(tmp_path) == 1
+    a_moment_later()
+    rule(store, tmp_path, "no conflict")
+    now = texts(a, b)
+    code, report = report_of(tmp_path, capsys)
+    assert code == 0 and not any("by hand" in why for why in reasons(report).values())
+    assert texts(a, b) == now and not stale(store)
+
+
 def test_an_answer_from_before_this_was_recorded_is_named(
     store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _a, b, _before, question = ruled(store, tmp_path)
-    ledger = store.directory("wiki") / "_supersessions.jsonl"
-    row = json.loads(ledger.read_text("utf-8"))
-    for name in ("uids", "question", "lifted"):
-        del row[name]
-    ledger.write_text(json.dumps(row) + "\n", "utf-8")
+    as_recorded_before(store)
     code, report = report_of(tmp_path, capsys)
     assert code == 1 and set(reasons(report)) == {"page-a", "page-b"}
     assert report["question"] == question and [q.id for q in open_questions(store)] == [question]

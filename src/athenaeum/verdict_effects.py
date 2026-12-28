@@ -1384,8 +1384,10 @@ def _answers_taken_back(
     """The ids of the questions whose "supersedes" answer about this pair was taken back."""
     if store is None:
         return []  # `_queue` refuses it, by name
-    from athenaeum.supersession import reversals_of
-
+    try:
+        from athenaeum.supersession import reversals_of
+    except ImportError:
+        return []  # as `_apply_contradiction`: without it nothing was ever superseded
     found = reversals_of(store, (page_a.id, page_b.id), location=location)
     return sorted({str(row["question"]) for row in found if row.get("question")})
 
@@ -1440,14 +1442,22 @@ def _enact_applied_supersession(
     bytes through the same guarded write path before reporting a plain failure.
     Every failure is logged.
 
-    The ledger record also says which pages the pair is, by uid, and holds *undo*: what the
-    caller is about to change besides, so that ``decisions unfold`` can put it back.
+    The ledger record also says which pages the pair is, by uid, whose mark the page had
+    before, and holds *undo*: what the caller is about to change besides. With that,
+    ``decisions unfold`` can put everything back.
     """
     loser_path: Path | None = None
+    replaced: dict[str, Any] = {}
     winner_meta: dict[str, Any] | None = None
     for page, path in ((page_a, path_a), (page_b, path_b)):
         if page.id == decision.loser_id:
             loser_path = path
+            if page.meta.get("superseded_by"):
+                marks = ("superseded_by", "superseded_claim", "superseded_at")
+                replaced = {
+                    "by": str(page.meta["superseded_by"]),
+                    "fields": [name for name in marks if name in page.meta],
+                }
         elif page.id == decision.winner_id:
             winner_meta = page.meta
     if loser_path is None:
@@ -1475,6 +1485,7 @@ def _enact_applied_supersession(
             winner_meta=winner_meta,
             undo={
                 "uids": {page.id: str(page.meta.get("uid") or "") for page in (page_a, page_b)},
+                "replaced": replaced,
                 **(undo or {}),
             },
         )

@@ -37,6 +37,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -112,6 +113,7 @@ _UNRECORDED = (
     "the answer was applied before this was recorded; if the page had the contested flag, "
     "set it by hand"
 )
+_NOT_IN_LEDGER = "the supersession before this one is not in the ledger, so its text is not known"
 
 #: What is left belongs to somebody else now. Anything else that is left can still be undone.
 _SETTLED = frozenset({_CHANGED, _LATER_RULING, _RENAMED, _PRIVATE, _REDACTED, _AGAIN})
@@ -139,6 +141,11 @@ class _Applied:
     def recorded(self) -> bool:
         """Whether the ledger says what else was changed."""
         return any("uids" in row for row in self.rows)
+
+    @property
+    def replaced(self) -> dict[str, Any] | None:
+        """The mark the page had before (``{}`` for none); ``None`` if nothing says so."""
+        return next((dict(row["replaced"]) for row in self.rows if "replaced" in row), None)
 
 
 def _question_of(text: object) -> str:
@@ -231,24 +238,42 @@ class _Run:
 
     # -- the page ---------------------------------------------------------------------------
 
+    def _mark_before(self) -> tuple[dict[str, Any], str]:
+        """``(the superseded_* fields from before, why some of them are missing)``."""
+        replaced = self.applied.replaced
+        if replaced == {}:
+            return {}, ""  # also when the ledger has an earlier one: somebody had cleared it
+        known = self.earlier if self.earlier is not None and self.earlier.rows else None
+        if replaced and not (known and _names(replaced["by"], known.winner)):
+            lost = [name for name in replaced["fields"] if name != "superseded_by"]
+            return {"superseded_by": replaced["by"]}, _NOT_IN_LEDGER if lost else ""
+        if known is None:
+            return {}, ""
+        row = known.rows[-1]
+        passages = list(row.get("located_passages") or [])
+        mark = {
+            "superseded_by": row["winner_id"],
+            "superseded_claim": passages,
+            "superseded_at": row.get("at"),
+        }
+        if self._still_said(passages, row):
+            return mark, ""
+        del mark["superseded_claim"]
+        return mark, _REDACTED
+
     def restore_page(self) -> None:
-        """Remove the stamp, or put the one back that it replaced."""
-        earlier: dict[str, Any] = {}
-        claim_gone = False
-        if self.earlier is not None and self.earlier.rows:
-            row = self.earlier.rows[-1]
-            earlier = {
-                "superseded_by": row["winner_id"],
-                "superseded_claim": list(row.get("located_passages") or []),
-                "superseded_at": row.get("at"),
-            }
-            claim_gone = not self._still_said(earlier["superseded_claim"], row)
-            if claim_gone:
-                del earlier["superseded_claim"]
+        """Remove the mark, or put the one back that it replaced."""
+        earlier, missing = self._mark_before()
 
         def put_back(meta: dict[str, Any]) -> str:
-            if not _names(parse_superseded_by(meta), self.applied.winner):
-                return "" if not meta.get("superseded_by") else _CHANGED
+            by = parse_superseded_by(meta)
+            if not by or (
+                _names(by, str(earlier.get("superseded_by") or ""))
+                and str(meta.get("superseded_at")) == str(earlier.get("superseded_at"))
+            ):
+                return ""  # an earlier run did it
+            if not _names(by, self.applied.winner):
+                return _CHANGED
             for name in _KEYS:
                 if name in earlier:
                     meta[name] = earlier[name]
@@ -262,8 +287,9 @@ class _Run:
             self._keep(reason, **item)
         elif changed:
             self.restored.append(item)
-            if claim_gone:
-                self._keep(_REDACTED, **{**item, "fields": ["superseded_claim"]})
+        if missing and not reason:
+            lost = [name for name in _KEYS if name not in earlier]
+            self._keep(missing, **{**item, "fields": lost})
 
     def _still_said(self, passages: list[str], row: Mapping[str, Any]) -> bool:
         """Whether the pages of the earlier supersession *row* still hold its *passages*."""
@@ -370,21 +396,23 @@ class _Run:
         for row in self.applied.rows:
             for page_id, fields in (row.get("lifted") or {}).items():
                 lifted.setdefault(page_id, fields)
+        closed = next(
+            (str(k["reason"]) for k in self.kept if k.get("question") == self.question), ""
+        )
         if not self.applied.recorded:
             for page_id in make_pair_key(self.page_id, self.applied.winner).split("+", 1):
                 path, reason = self.pages.find(page_id, "")
                 if path is None or not set(_FLAG) <= set(self.pages.meta(path)):
-                    self._keep(reason or _UNRECORDED, page=page_id, fields=list(_FLAG))
+                    why = closed or reason or _UNRECORDED
+                    self._keep(why, page=page_id, fields=list(_FLAG))
         for page_id, fields in lifted.items():
             item = {"page": page_id, "fields": [str(f["field"]) for f in fields]}
             path, reason = self.pages.find(page_id, self.uids.get(page_id, ""))
             changed = False
             if path is not None and not self.opened:
-                reason = next(
-                    str(k["reason"]) for k in self.kept if k.get("question") == self.question
-                )
+                reason = closed
             elif path is not None:
-                changed, reason = _edit(path, lambda meta, _f=fields: _set_fields(meta, _f))
+                changed, reason = _edit(path, partial(_set_fields, fields))
             if reason:
                 self._keep(reason, **item)
             elif changed:
@@ -396,7 +424,7 @@ class _Run:
         return sum(1 for item in self.kept if item["reason"] not in _SETTLED)
 
 
-def _set_fields(meta: dict[str, Any], fields: list[dict[str, Any]]) -> str:
+def _set_fields(fields: list[dict[str, Any]], meta: dict[str, Any]) -> str:
     """Add *fields* to *meta*, each after the field it came after."""
     for entry in fields:
         name, after = str(entry["field"]), str(entry.get("after") or "")
@@ -452,16 +480,15 @@ def _find(
     rows = _rows_about(store, location, page_id_for_path(path), str(meta.get("uid") or ""))
     stack, done = _standing(rows)
     stamped = parse_superseded_by(meta)
-    if stamped:
-        applied = next((s for s in reversed(stack) if _names(stamped, s.winner)), None)
-        if applied is None:
-            return _Applied(slugify(stamped), ""), None, done  # the ledger does not know it
-    elif stack:
-        applied = stack[-1]  # the page is live again, but the rest was not undone
-    else:
-        return None, None, done
-    below = stack[: stack.index(applied)]
-    return applied, next((s for s in reversed(below) if s.begun is None), None), done
+    if not stack:
+        return _Applied(slugify(stamped), "") if stamped else None, None, done
+    # Always the last one, also when the page has the mark of an earlier one, or none: then
+    # a run was interrupted, or left something, after it had written the page.
+    last = stack[-1]
+    known = {s.winner for s in stack} | {str((last.replaced or {}).get("by") or "")} - {""}
+    if stamped and last.begun is None and not any(_names(stamped, name) for name in known):
+        return _Applied(slugify(stamped), ""), None, done  # the ledger does not know it
+    return last, next((s for s in reversed(stack[:-1]) if s.begun is None), None), done
 
 
 def superseded_by(store: StorageFacade, page_path: Path, *, location: str | None = None) -> str:

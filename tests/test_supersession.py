@@ -847,6 +847,7 @@ class TestConditionsAlwaysFullyPopulated:
             "recorded_time_not_earlier",
             "asserter_route",
             "no_third_conflicting_live_claim",
+            "not_taken_back",
             "rate_limit_per_claim",
             "rate_limit_per_asserter",
             "route_a_same_asserter",
@@ -1310,12 +1311,14 @@ class TestPublicAPIShape:
             "SUPERSESSION_APPLIED",
             "SUPERSESSION_LEDGER_NAME",
             "SUPERSESSION_QUEUE",
+            "SUPERSESSION_REVERSED",
             "SupersessionDecision",
             "SupersessionNotEnactable",
             "append_supersession_record",
             "decide_supersession",
             "enact_supersession",
             "read_supersession_records",
+            "reversals_of",
         }
 
     def test_constants(self) -> None:
