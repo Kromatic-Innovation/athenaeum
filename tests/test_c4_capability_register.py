@@ -18,7 +18,7 @@ All three tests are OFFLINE — no network call is made anywhere in this file.
 Register (post-retirement state):
 
 1. :class:`TestRecallHeaderRender` — the contested-header line rendered by
-   ``athenaeum.mcp_server._recall_metadata_lines`` off
+   ``athenaeum.recall_service._recall_metadata_lines`` off
    ``status == "contradiction-flagged"``. UNCHANGED: writes the status
    directly to a page on disk, so it never depended on the detector in the
    first place. CONSUMER-side.
@@ -80,8 +80,8 @@ from athenaeum.comparator import (
     CompareOutcome,
     page_from_text,
 )
-from athenaeum.mcp_server import recall_search
 from athenaeum.merge import MergedWikiEntry
+from athenaeum.recall_service import recall_search
 from athenaeum.retire import _move_eligibility
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import apply_verdict_effect
@@ -113,7 +113,7 @@ def _comparator_page(page_id: str, body: str) -> object:
 
 
 # ---------------------------------------------------------------------------
-# 1. mcp_server.py: recall header render
+# 1. recall_service.py: recall header render
 # ---------------------------------------------------------------------------
 
 
@@ -121,7 +121,7 @@ class TestRecallHeaderRender:
     """Pins the contested-header line the recall tool renders.
 
     Capability-loss register (athenaeum#1254 / athenaeum#1256): unaffected
-    by the detector's retirement -- ``mcp_server.py`` itself documents this
+    by the detector's retirement -- ``recall_service.py`` itself documents this
     as "the load-bearing case -- silently returning one side of a disputed
     pair is the failure this header prevents" (the failure athenaeum#325
     closed). Whatever writes ``status: contradiction-flagged`` now (the

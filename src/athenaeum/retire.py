@@ -140,11 +140,11 @@ SKIP = "skip"
 # timing, retry next run" at a glance.
 HOLD_LIVE_SESSION = "hold_live_session"
 
-# Issue athenaeum#2497: recognizes the held-write-back stamp athenaeum.answers
+# Issue athenaeum#2497: recognizes the held-write-back stamp athenaeum.answer_ingest
 # (issue athenaeum#1804) appends to an ANSWERED block whose write-back could not
 # happen yet — ``**Write-back**: held — <refs> as of <ts>; ...``. Mirrors
-# ``athenaeum.answers._WRITEBACK_STATUS_RE`` (same anchoring, same captured
-# token) rather than importing it: that regex is private to ``answers.py``,
+# ``athenaeum.answers.WRITEBACK_STATUS_RE`` (same anchoring, same captured
+# token) rather than importing it: that regex belongs to ``answers.py``,
 # and this module's athenaeum#2497 file set excludes editing ``answers.py``.
 # Duplicated so the detection reads the exact field the writer stamps, not a
 # bare substring scan of the block.
@@ -374,7 +374,7 @@ def _move_eligibility(
 def _write_back_is_pending(raw_block: str) -> bool:
     """True while an answered block's write-back has not happened.
 
-    :func:`athenaeum.answers.ingest_answers` archives a block it processes, so
+    :func:`athenaeum.answer_ingest.ingest_answers` archives a block it processes, so
     one still in ``_pending_questions.md`` with no ``**Write-back**:`` stamp has
     not been processed yet, and a ``held`` stamp means its source did not
     resolve. Either way the member it names is still needed (athenaeum#4044).

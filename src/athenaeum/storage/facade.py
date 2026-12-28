@@ -2943,7 +2943,7 @@ class StorageFacade:
                 stamped[location] = fresh
         with _undo.undo_operation():
             for location, key in targets:
-                self._undo_copy(location, key)
+                self._undo_copy(location, key, replaced=True)
             written = {
                 location: self._locations[location].backend.put(
                     key, stamped.get(location, data), expect=expect
@@ -2955,7 +2955,7 @@ class StorageFacade:
                 self._mark_adopted(ref, [location], stamped.get(location, data))
         return written
 
-    def _undo_copy(self, location: str, key: Key) -> str | None:
+    def _undo_copy(self, location: str, key: Key, *, replaced: bool = False) -> str | None:
         """File the current bytes of *key* in the undo area before it is replaced or removed.
 
         The one undo hook of the facade (athenaeum#3790): ``put`` over an existing
@@ -2965,7 +2965,8 @@ class StorageFacade:
         when there is nothing to copy (the object does not exist yet: a create) or the
         registry declares the object exempt (:func:`athenaeum.storage.registry.undo_treatment`).
         A copy that cannot be filed raises :class:`~athenaeum.storage.undo.UndoCopyError`,
-        so the write is refused and the object stays as it was.
+        so the write is refused and the object stays as it was. *replaced* is recorded in
+        the entry: the object is written again, not removed (athenaeum#4412).
         """
         if _registry.undo_treatment(key.namespace, key.name) != _registry.UNDO_COPY:
             return None
@@ -3001,9 +3002,12 @@ class StorageFacade:
             path=physical if physical is not None else f"{key.namespace}:{key.name}",
             mode=mode,
             cache_dir=self._cache_dir,
+            replaced=replaced,
         )
 
-    def _view_undo_copy(self, path: str, data: bytes, mode: int | None) -> str:
+    def _view_undo_copy(
+        self, path: str, data: bytes, mode: int | None, *, replaced: bool = False
+    ) -> str:
         """File *data*, the current bytes of the file at the absolute *path* that a directory
         view is about to replace or remove, in the undo area (athenaeum#3790).
 
@@ -3024,6 +3028,7 @@ class StorageFacade:
             path=path,
             mode=mode,
             cache_dir=self._cache_dir,
+            replaced=replaced,
         )
 
     def forget_undo(self, ref: Ref) -> list[str]:

@@ -272,7 +272,7 @@ def test_schema_advertises_dismiss_for_a_short_name_notice() -> None:
 def test_dismiss_archives_the_parked_observation_without_attaching(
     roots: tuple[Path, Path], store
 ) -> None:
-    from athenaeum.answers import ingest_answers
+    from athenaeum.answer_ingest import ingest_answers
 
     wiki, raw = roots
     pending = wiki / "_pending_questions.md"

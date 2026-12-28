@@ -266,7 +266,7 @@ class MergedWikiEntry:
     # :attr:`bucket` (never a second validity concept — the value lands in
     # the same ``valid_until:`` key ``athenaeum.models.valid_until_expired``
     # has always read, which is what lets ``athenaeum.decay_sweep`` and
-    # ``mcp_server._is_deprioritized_for_currency`` act on a compiled page at
+    # ``recall_service._is_deprioritized_for_currency`` act on a compiled page at
     # all). ``""`` (unset) for a ``durable``/unbucketed page, and for a
     # bucketed one whose winning member declares no window and yields no
     # anchor. Computed by :func:`merge_cluster_row` from the SAME member that
@@ -1305,7 +1305,7 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     # next to the bucket it came from. This is the existing athenaeum#308
     # ``valid_until`` key, not a parallel one — which is precisely what makes
     # the compiled page legible to ``athenaeum.decay_sweep`` and to
-    # ``mcp_server._is_deprioritized_for_currency``, both of which already
+    # ``recall_service._is_deprioritized_for_currency``, both of which already
     # key on ``models.valid_until_expired``. Omitted entirely when unset
     # (always, for a ``durable`` or unbucketed page).
     if entry.valid_until:

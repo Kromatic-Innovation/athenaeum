@@ -51,6 +51,7 @@ _cmd_viewer,wb17-recall-surfaces
 _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
 adapter_provenance,wb05-mcp-memory
+answer_ingest,wb06-answers
 answers,wb06-answers
 attribution_settings,wa1-config
 audit,wb26-ops-health
@@ -201,6 +202,7 @@ reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
+recall_service,wb05-mcp-memory
 recall_settings,wa1-config
 receipt_sealers,wb08-corrections
 receipt_settings,wa1-config

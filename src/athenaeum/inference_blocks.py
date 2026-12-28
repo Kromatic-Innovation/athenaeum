@@ -172,7 +172,7 @@ def parse_inference_blocks(text: str) -> list[InferenceBlock]:
     file with frontmatter is harmless since frontmatter never starts a line
     with ``## ``.
 
-    Blocks are delimited the same way ``answers._split_blocks`` /
+    Blocks are delimited the same way ``answers.split_question_blocks`` /
     ``pending_merges`` split their sidecar blocks: a new block starts at
     every line beginning with ``## Inference`` (case-sensitive, matching
     the documented header exactly) and runs until the next ``## `` header

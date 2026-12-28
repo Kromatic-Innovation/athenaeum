@@ -33,12 +33,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.answers import (
-    PendingQuestion,
-    _block_source_refs,
-    _writeback_source,
-    parse_pending_questions,
-)
+from athenaeum.answer_ingest import _block_source_refs, _writeback_source
+from athenaeum.answers import PendingQuestion, parse_pending_questions
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, EntityAction, RawFile
 from athenaeum.tiers import (

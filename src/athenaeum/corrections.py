@@ -2104,7 +2104,7 @@ def _process_correction_record(
     otherwise unchanged (design ``docs/design/attribution-verification.md``
     §9.1). :func:`process_correction_batch` and :func:`retry_parked_corrections`
     build one context per batch and thread it through; a caller processing a
-    single ratified correction (:mod:`athenaeum.answers`) shares one per pass.
+    single ratified correction (:mod:`athenaeum.answer_ingest`) shares one per pass.
 
     ``dry_run_pages`` (issue athenaeum#873) is the per-run dry-run page overlay
     — see :data:`DryRunPageOverlay`. Optional and defaulting to ``None`` so
@@ -2115,7 +2115,7 @@ def _process_correction_record(
 
     ``ratified_source`` (issue athenaeum#1850, keyword-only, ``None`` by
     default so every existing caller is byte-identical): set by
-    :func:`athenaeum.answers._apply_field_correction` to re-drive a
+    :func:`athenaeum.answer_ingest._apply_field_correction` to re-drive a
     synthesized record built from an operator-ratified escalation block.
     The operator has already settled the §6.2 conflict, so ratified mode
     changes exactly three things, each reachable ONLY through this
@@ -4574,7 +4574,7 @@ _CORRECTION_ID_MARKER = "Correction ID:"
 def render_correction_id_marker(correction_id: str) -> str:
     """Embed a correction_id inside an escalation description in a shape
     :func:`open_correction_ids` can recover — deliberately NOT a
-    ``**Key**:``-style tag (those are reserved by ``answers._parse_block``
+    ``**Key**:``-style tag (those are reserved by ``answers.parse_block``
     for ``Conflict type``/``Description``/``Also affects``/``Fingerprint``;
     inventing a new one risks the parser mis-classifying it)."""
     return f"{_CORRECTION_ID_MARKER} {correction_id}"
@@ -4589,7 +4589,7 @@ def open_correction_ids(pending_questions: Iterable[Any]) -> set[str]:
     :class:`athenaeum.answers.PendingQuestion`-shaped objects (each exposing
     ``.answered``/``.description``) rather than a ``pending_path`` it parses
     itself. This module must not import :mod:`athenaeum.answers` at module
-    OR function scope — :func:`athenaeum.answers._apply_field_correction`
+    OR function scope — :func:`athenaeum.answer_ingest._apply_field_correction`
     now imports THIS module (deferred, per the ratified-apply wiring), and
     the reverse edge this function used to carry would reopen the very
     {answers, corrections} import cycle athenaeum#545/#640 dissolved
@@ -4622,7 +4622,7 @@ class EscalatedCorrection:
     ``source_text`` is the escalation's original ``Source:`` line, kept
     verbatim as PROVENANCE TEXT ONLY (for the archive stamp) — the ratified
     apply never reuses it as the write's actual ``source``; see
-    :func:`athenaeum.answers._apply_field_correction`, which mints its own
+    :func:`athenaeum.answer_ingest._apply_field_correction`, which mints its own
     ``user:pending-question:<id>`` source instead. ``schema_version`` is
     the :data:`KNOWN_SCHEMA_VERSIONS` member that reproduced the block's own
     ``Correction ID:`` — passed back to :func:`process_correction_record`'s
@@ -4662,7 +4662,7 @@ def parse_escalated_correction(description: str) -> "EscalatedCorrection | str":
     unparseable ``Value:``, or (the integrity check over the whole parse)
     no :data:`KNOWN_SCHEMA_VERSIONS` member whose recomputed
     :func:`compute_correction_id` matches the block's own ``Correction
-    ID:``. The caller (:func:`athenaeum.answers._apply_field_correction`)
+    ID:``. The caller (:func:`athenaeum.answer_ingest._apply_field_correction`)
     treats a ``str`` return as "hold — cannot act on this", never as a
     reason to guess.
     """

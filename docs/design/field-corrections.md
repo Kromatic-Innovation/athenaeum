@@ -694,7 +694,7 @@ answer `ratify` with a fabricated correction id, exactly as anything with `raw/`
 access can already forge a `source`. This introduces no new boundary, only a second
 surface the existing one already covers.
 
-`athenaeum ingest-answers` is the applier (`src/athenaeum/answers.py`); see §5.4 above for
+`athenaeum ingest-answers` is the applier (`src/athenaeum/answer_ingest.py`); see §5.4 above for
 the answer grammar and the hold behavior when the applier cannot act.
 
 ---

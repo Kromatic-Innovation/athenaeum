@@ -148,7 +148,7 @@ def test_auto_apply_writer_is_refused_unattended(tmp_path: Path) -> None:
 
 
 def test_ratified_fold_question_is_refused(tmp_path: Path, open_test_store) -> None:
-    from athenaeum.answers import IngestAnswersReport
+    from athenaeum.answer_ingest import IngestAnswersReport
     from tests.test_fold_question_answers import _run as run_answer
     from tests.test_fold_question_answers import _setup_pages
 

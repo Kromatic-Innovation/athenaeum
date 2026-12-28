@@ -15,7 +15,7 @@
   cache_dir/no-cache_dir equivalence and no-full-build guarantee, now for the
   three readers that moved onto the shared
   :mod:`athenaeum.entity_index_cache` mechanism —
-  :func:`athenaeum.mcp_server.entity_read`, :func:`athenaeum.pii.read_entity`,
+  :func:`athenaeum.recall_service.entity_read`, :func:`athenaeum.pii.read_entity`,
   :func:`athenaeum.pii.read_identifier_facts`.
 """
 
@@ -35,7 +35,7 @@ import pytest
 
 import athenaeum
 from athenaeum import entity_index_cache as eic
-from athenaeum import identity_resolution, mcp_server, pii
+from athenaeum import identity_resolution, pii, recall_service
 from athenaeum.models import EntityIndex
 from athenaeum.storage import content_reader_for, loading
 from tests.store_support import wiki_index
@@ -612,10 +612,10 @@ class TestSingleUidReadersFastPath:
     def test_entity_read_identical_with_and_without_cache(
         self, single_uid_knowledge: Path, cache_dir: Path, uid: str, found: bool
     ) -> None:
-        uncached = mcp_server.entity_read(
+        uncached = recall_service.entity_read(
             _store_of(single_uid_knowledge), uid, page_class="person", config=EXCLUDED_CONFIG
         )
-        cached = mcp_server.entity_read(
+        cached = recall_service.entity_read(
             _store_of(single_uid_knowledge),
             uid,
             page_class="person",
@@ -633,7 +633,7 @@ class TestSingleUidReadersFastPath:
 
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
-        result = mcp_server.entity_read(
+        result = recall_service.entity_read(
             _store_of(single_uid_knowledge),
             "aaaa1111",
             page_class="person",

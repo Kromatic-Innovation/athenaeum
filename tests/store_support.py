@@ -183,7 +183,7 @@ def root_store(root: Path) -> StorageFacade:
     The one the test already holds open there (the ``store`` fixture, or a store the
     code under test opened), else a real test store opened with :func:`open_test_store`
     and closed when the test ends. For an entry point that takes the store, never the
-    folder (``mcp_server.entity_read``).
+    folder (``recall_service.entity_read``).
     """
     store = _live_store_over(Path(root))
     if store is None:
@@ -215,7 +215,7 @@ def wiki_store(wiki: Path) -> StorageFacade:
     """:func:`root_store` for the ``<root>/wiki`` folder a test laid pages out in.
 
     For an entry point that takes the store whose default wiki holds the pages, never
-    the wiki folder (``mcp_server.recall_search``).
+    the wiki folder (``recall_service.recall_search``).
     """
     return root_store(location_root(Path(wiki)))
 

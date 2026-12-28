@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter, render_frontmatter, stamp_tombstone
+from athenaeum.recall_service import recall_search
 from athenaeum.search import FTS5Backend, find_personal_page_by_exact_name
 
 if TYPE_CHECKING:

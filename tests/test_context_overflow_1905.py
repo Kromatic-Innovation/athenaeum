@@ -174,7 +174,7 @@ class TestSingleSourcedWording:
         """The whole point of athenaeum#1905: this surface and the MCP
         ``recall`` surface must render the SAME sentence from the SAME file,
         so neither can drift the way the awk copy did."""
-        from athenaeum.mcp_server import _render_recall_overflow_line
+        from athenaeum.recall_service import _render_recall_overflow_line
 
         text = _render(tmp_path, ["note"] * 3 + ["project"] * 2, n=3)
         assert _overflow_line(text) == _render_recall_overflow_line(

@@ -2059,11 +2059,8 @@ class TestWidenQuestionReadBack:
     def test_answer_already_archived_is_still_consumed(self, tmp_path: Path) -> None:
         """AC1: an ingest-answers tick archives an answered block; the
         read-back must find the answer in the archive too."""
-        from athenaeum.answers import (
-            ingest_answers,
-            parse_pending_questions,
-            resolve_by_id,
-        )
+        from athenaeum.answer_ingest import ingest_answers
+        from athenaeum.answers import parse_pending_questions, resolve_by_id
 
         wiki = tmp_path / "wiki"
         target, merges_path, pm_id, _ = _fold_setup(

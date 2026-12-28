@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from athenaeum.mcp_server import recall_search
+from athenaeum.recall_service import recall_search
 from athenaeum.search import get_backend
 from tests.evals import relatedness as R
 from tests.evals.corpus import (

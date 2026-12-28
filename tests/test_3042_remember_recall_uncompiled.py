@@ -107,7 +107,7 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.config import resolve_extra_intake_roots
-        from athenaeum.mcp_server import recall_search
+        from athenaeum.recall_service import recall_search
 
         knowledge, cache = self._seed(tmp_path)
         store = facade_for(knowledge)

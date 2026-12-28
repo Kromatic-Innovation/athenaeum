@@ -360,8 +360,16 @@ If you removed files on purpose, nothing needs doing. A folder that stays at a
 lower count for 30 days has that count as its new largest, and closing starts
 again with the usual two sightings. The 30 days start again if the folder gains
 more than about a tenth in that time, since its files may still be arriving.
-`raw/` shrinks when notes are compiled, so an answer about a lost note can wait
-that long after a large batch.
+
+`raw/` and the extra intake folders are queues: a compile takes files out of
+them. Athenaeum keeps an undo copy of each file it removes, so it knows which
+files it took itself, and it does not expect those to be there any more, neither
+in the 24-hour check nor in the largest count. Files that went away in some other
+way count as missing, and files that arrive later do not make up for them: the
+24-hour check looks only for the files that were there at the first sighting. The
+held line says how many are missing and from which folder. A missing file that
+comes back counts as there again, and one that stays away is no longer waited for
+after 30 days.
 
 Limits:
 
@@ -370,6 +378,14 @@ Limits:
 - The counts are kept per machine, in `place-counts-*.json` in the cache
   directory. If you delete it, they start from what is there now, or from the
   counts in a held answer's first sighting when those are larger.
+- Only what this machine removed is known. If another machine compiled the
+  files, if you moved, renamed or deleted them yourself, or if more time than the
+  undo window (`librarian.undo_window_days`) passed since the last pass, they
+  count as missing, and the 30 days apply. So do files that Athenaeum moved out
+  of `raw/` instead of removing them, because a move leaves no undo copy: a file
+  put in quarantine, or one that a shape rule preserves as a source document.
+  The same goes once for a count kept by a version up to 0.38.0, which did not
+  record what was taken.
 
 ## I want to work through the merge-proposal queue
 

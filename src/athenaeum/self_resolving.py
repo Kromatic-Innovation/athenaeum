@@ -45,7 +45,7 @@ _WARNING_PREFIX = (
 # others' matching logic.
 #
 # Deliberately NOT included: a bare ``resolved_at:`` frontmatter-style
-# key. `answers.py::_render_answer_raw_file` writes exactly that key on
+# key. `answer_ingest.py::_render_answer_raw_file` writes exactly that key on
 # every legitimately-resolved question's raw intake file (`raw/answers/
 # {ts}-{slug}.md`), which flows back through this same pipeline on the
 # next run — flagging it would label athenaeum's own honest output as an

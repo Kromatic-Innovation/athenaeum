@@ -2331,7 +2331,7 @@ class TestDurablePushRecordsPath:
         assert resolved == scratch_cache_dir / push_metrics.PUSH_RECORDS_FILENAME
 
     def test_no_split_brain_on_a_fresh_store(self, tmp_path: Path, store: Any) -> None:
-        """The production WRITE path (record_push, as mcp_server.py calls it)
+        """The production WRITE path (record_push, as recall_service.py calls it)
         and the production READ path (read_push_records, as
         build_coverage_worksheet/compute_baseline/determine_references call
         it) must agree on where a fresh store's ledger lives — issue

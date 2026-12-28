@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import _cmd_index, _cmd_pending, answers
+from athenaeum import _cmd_index, _cmd_pending, answer_ingest, answers
 from athenaeum.cli import main
 from athenaeum.librarian import ANSWER_PASS_STAMP_NAME
 from athenaeum.storage.runlock import RunLock
@@ -148,7 +148,6 @@ def test_the_deadline_leaves_the_rest_untouched_and_fires_again(
 def test_a_tick_with_nothing_new_reads_no_queue(
     home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum import answers
 
     root, wiki = _root(home)
     _pending(wiki, [_block(1, {"uid": "p1"}, answer="perhaps")])
@@ -157,7 +156,8 @@ def test_a_tick_with_nothing_new_reads_no_queue(
     def no_read(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("an unchanged queue was parsed")
 
-    monkeypatch.setattr(answers, "parse_pending_questions", no_read)
+    for module in (answers, answer_ingest):
+        monkeypatch.setattr(module, "parse_pending_questions", no_read)
 
     assert _ingest(root, capsys, "--if-triggered")["trigger"] != "answers"
 
@@ -241,7 +241,7 @@ def test_a_held_file_is_not_new_again_after_a_pass_that_ran_out_of_time(
 
     def held_and_stopped(*_args: object, **_kwargs: object) -> object:
         report = decision_answers.ApplyReport(stopped=True, spend_held=[name])
-        return report, 0, answers.IngestAnswersReport()
+        return report, 0, answer_ingest.IngestAnswersReport()
 
     monkeypatch.setattr(_cmd_pending, "run_answer_pass", held_and_stopped)
     args = argparse.Namespace(path=root, cache_dir=home / "cache")
