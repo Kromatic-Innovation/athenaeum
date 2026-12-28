@@ -68,7 +68,6 @@ ANSWERS = {
     "rule then heading": "FIRST part.\n\n---\n\n## Why\n\nLAST part.",
     "closed fence": "FIRST part.\n\n```\n---\n## not a heading\n```\n\nLAST part.",
     "tilde fence": "FIRST part.\n\n~~~\n---\n## not a heading\n~~~\n\nLAST part.",
-    "pasted header": "FIRST part.\n\n" + HEADER.format(name="other") + "LAST part.",
     "pasted header in a fence": "FIRST part.\n\n```\n"
     + HEADER.format(name="other")
     + "```\n\nLAST part.",
@@ -115,6 +114,9 @@ def test_the_question_id_does_not_change_when_a_heading_is_typed() -> None:
 
 
 UNCLEAR = {
+    "a pasted question header": _typed_above("FIRST\n\n" + HEADER.format(name="other") + "LAST"),
+    "a source in the heading": _typed_below("FIRST\n\n## Quote (from Pat)\n\nLAST"),
+    "heading over a checkbox below the fields": _typed_below("FIRST\n\n## Todo\n- [ ] LAST"),
     "heading after an answer below the fields": _typed_below("FIRST\n\n## Why\n\nLAST"),
     "the same with a rule": _typed_below("FIRST\n\n---\n\n## Why\n\nLAST"),
     "dated heading below the fields": _typed_below("FIRST\n\n## [2026-12-28] notes\n\nLAST"),
@@ -172,3 +174,29 @@ def test_a_question_added_after_the_answer_is_its_own(divider: str) -> None:
         entities = [q.entity for q in parse_pending_questions_text(text + divider + ZETA)]
         assert entities[-1] == "zeta"
         assert "acme" in entities
+
+
+NEXT = {
+    "no checkbox": HEADER.format(name="beta") + FIELDS,
+    "text above the checkbox": HEADER.format(name="beta")
+    + "typed\n- [x] Is beta right?\n\n"
+    + FIELDS,
+    "a fenced field": HEADER.format(name="beta")
+    + FIELDS
+    + "\n**Conflicting claims**:\n```\none\n```",
+}
+
+
+@pytest.mark.parametrize("divider", ["\n\n---\n\n", "\n\n"], ids=["divider", "none"])
+@pytest.mark.parametrize("typed", [_typed_above, _typed_below], ids=["above", "below"])
+@pytest.mark.parametrize("following", NEXT.values(), ids=NEXT)
+def test_an_open_fence_ends_at_the_next_question(
+    root: Path, following: str, typed, divider: str
+) -> None:
+    text = f"# Pending Questions\n\n{typed('FIRST' + chr(10) + '```' + chr(10) + 'LAST')}"
+    count, queue, archive, note = _ingest(root, f"{text}{divider}{following}\n")
+    assert count == 1
+    assert "LAST" in note
+    assert "beta" not in archive
+    for line in filter(None, following.splitlines()):
+        assert line in queue.splitlines()

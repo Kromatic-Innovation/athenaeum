@@ -687,8 +687,47 @@ _QUESTION_FIELDS = (
 )
 
 
+def _scan_fences(lines: list[str]) -> tuple[list[str], bool]:
+    """The lines not inside a closed fence, and whether a fence is open at the end."""
+    out: list[str] = []
+    fence_len = opened = 0
+    for line in lines:
+        was = fence_len
+        fence_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
+        if fence_len and not was:
+            opened = len(out)
+        out.append(line)
+        if was and not fence_len:
+            del out[opened:]
+    return out, bool(fence_len)
+
+
 def _has_question_field(text: str) -> bool:
-    return any(line.startswith(_QUESTION_FIELDS) for line in outside_fences(text).splitlines())
+    """Whether a field stands in *text*; a fence nobody closed hides none."""
+    lines, _ = _scan_fences(text.split("\n"))
+    return any(line.startswith(_QUESTION_FIELDS) for line in lines)
+
+
+def _is_quoted_in_fence(lines: list[str], index: int, block: list[str]) -> bool:
+    """Whether the question header at *index* is quoted in a fence of the answer *block*.
+
+    Only when that fence closes before a divider, a field, a checkbox or another
+    header: otherwise nobody closed it, and the header starts the next question.
+    """
+    _, is_open = _scan_fences(block)
+    last = next((line.strip() for line in reversed(block) if line.strip()), "")
+    if not is_open or last == "---":
+        return False
+    for at in range(index + 1, len(lines)):
+        if not _scan_fences([*block, *lines[index : at + 1]])[1]:
+            return True
+        if (
+            lines[at].strip() == "---"
+            or lines[at].startswith(("## ", *_QUESTION_FIELDS))
+            or CHECKBOX_RE.match(lines[at])
+        ):
+            return False
+    return False
 
 
 def _opens_with_checkbox(lines: list[str]) -> bool:
@@ -709,8 +748,8 @@ def _is_answer_text(lines: list[str], index: int, block: list[str]) -> bool:
 
     A ``---`` divides questions only when a question follows it, or nothing does.
     A heading typed directly under the checkbox, above the question's own fields,
-    belongs to the answer: no writer puts one there. So does a question's header
-    pasted there, which has no checkbox below it.
+    belongs to the answer: no writer puts one there. A question's header does so
+    only inside a fence.
     """
     at = index
     if lines[index].strip() == "---":
@@ -722,19 +761,22 @@ def _is_answer_text(lines: list[str], index: int, block: list[str]) -> bool:
         if not _ANY_H2_RE.match(lines[at]):
             return True
     parses = _HEADER_RE.match(lines[at]) is not None
-    if parses and at != index:
+    if parses and (at != index or not _is_quoted_in_fence(lines, index, block)):
         return False
     end = next((i for i in range(at + 1, len(lines)) if _ANY_H2_RE.match(lines[i])), len(lines))
     piece = lines[at:end]
     if (
         _HEADER_RE.match(block[0])
         and _opens_with_checkbox(block)
-        and not (_opens_with_checkbox(piece) if parses else _is_damaged_question(piece))
+        and (parses or not _is_damaged_question(piece))
         and not _has_question_field("\n".join(block))
     ):
         return True
     # The rule above a heading that stays below this question is kept with it.
     return at != index and is_quoted_heading("\n".join(piece))
+
+
+_CUT = "cuts this question in two"
 
 
 def cut_answer_reason(pq: PendingQuestion, following: str | None) -> str | None:
@@ -748,16 +790,16 @@ def cut_answer_reason(pq: PendingQuestion, following: str | None) -> str | None:
     piece = following.split("\n")
     if not _has_question_field(pq.raw_block):
         whole = _HEADER_RE.match(piece[0]) and _opens_with_checkbox(piece)
-        if _has_question_field(following) and not whole:
+        # A rewrite gives a question without a checkbox one, so the hold is remembered.
+        if _has_question_field(following) and not (whole and _CUT not in pq.raw_block):
             return (
-                f"the heading {piece[0][:60]!r} cuts this question in two, so it is not clear "
+                f"the heading {piece[0][:60]!r} {_CUT}, so it is not clear "
                 "where the answer ends; start that line with a backslash to keep it in the "
                 "answer"
             )
         return None
     if _HEADER_RE.match(piece[0]) or not (
-        is_quoted_heading(following)
-        or (not _is_damaged_question(piece) and not _has_question_field(following))
+        is_quoted_heading(following) or not _has_question_field(following)
     ):
         return None
     if not answer_body(pq):

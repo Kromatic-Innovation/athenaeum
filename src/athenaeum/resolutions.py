@@ -3178,7 +3178,8 @@ def _annotate_body(body: str, note: str) -> str:
     Never deletes existing content — the disambiguation is recorded as a
     trailing callout so the original passage round-trips untouched. A note that
     already stands among the callouts at the end of the body is not added again: a
-    pass killed after writing it leaves the question to be answered once more.
+    pass killed after writing it leaves the question to be answered once more. If
+    words were added to that answer since, the longer one takes its place.
     """
     note = (note or "").strip()
     if not note:
@@ -3186,6 +3187,11 @@ def _annotate_body(body: str, note: str) -> str:
     callout = f"\n{_ANNOTATION_MARKER}\n> {note}\n"
     if f"{callout}\n{_ANNOTATION_MARKER}\n" in f"{body.rstrip()}\n\n{_ANNOTATION_MARKER}\n":
         return body
+    opening = f"\n{_ANNOTATION_MARKER}\n> "
+    text, *notes = body.split(opening)
+    kept = [old for old in notes if not note.startswith(f"{old.strip()}\n")]
+    if len(kept) < len(notes):
+        body = opening.join([text, *kept])
     sep = "" if body.endswith("\n") else "\n"
     return f"{body}{sep}{callout}"
 

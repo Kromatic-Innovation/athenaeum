@@ -102,10 +102,16 @@ _NOTED_LINE_RE = re.compile(r"^\*\*Noted\*\*: (?P<digest>[0-9a-f]{12})$", re.MUL
 
 #: The last line of an answered block that has been applied and is on its way to the
 #: archive. The digest is of the block above it, so a block edited since is not one.
-_ARCHIVING_RE = re.compile(r"\n\*\*Archiving\*\*: (?P<digest>[0-9a-f]{16})\Z")
+_ARCHIVING_RE = re.compile(r"\n\*\*Archiving\*\*: (?P<digest>[0-9a-f]{16})[ \t]*\Z")
 #: What :func:`render_archive_block` adds below a block.
 _ARCHIVE_TRAILER_RE = re.compile(
     r"\n\n(?:\*\*Write-back\*\*: [^\n]*\n\n)?\*\*Archived\*\*: [0-9T:.Z+-]+\s*\Z"
+)
+
+#: That line with the trailer above it, wherever an edit has left them.
+_STALE_MARK_RE = re.compile(
+    r"(?:(?:\n+\*\*Write-back\*\*: [^\n]*)?\n+\*\*Archived\*\*: [0-9T:.Z+-]+[ \t]*)?"
+    r"\n+\*\*Archiving\*\*: [0-9a-f]{16}[ \t]*(?=\n|\Z)"
 )
 
 _HELD_LINE_RE = re.compile(r"^\*\*Write-back\*\*: held.*$", re.MULTILINE)
@@ -1795,9 +1801,9 @@ def _entry_being_archived(raw_block: str) -> str | None:
 
 def _without_stale_mark(block: str) -> str:
     """*block* without the archiving lines, when it was edited after they were added."""
-    if not _ARCHIVING_RE.search(block) or _entry_being_archived(block) is not None:
+    if _entry_being_archived(block) is not None:
         return block
-    return _ARCHIVE_TRAILER_RE.sub("", _ARCHIVING_RE.sub("", block))
+    return _STALE_MARK_RE.sub("", block)
 
 
 def _written_note(
@@ -1814,7 +1820,9 @@ def _written_note(
     for info in storage.dir_view(answers_dir).files.list(pattern=f"*-{slug}*.md", recursive=False):
         found = read_text(answers_dir / info.key.name)
         found_head, _, found_body = (found or "").partition("\n---\n\n")
-        if wanted <= set(found_head.splitlines()) and found_body.strip() == body.strip():
+        said = set(found_head.splitlines())
+        same_answerer = all(line in wanted for line in said if line.startswith("answered_by: "))
+        if wanted <= said and same_answerer and found_body.strip() == body.strip():
             return info.key.name
     return None
 

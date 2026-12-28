@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import answer_ingest
 from athenaeum.answer_ingest import ingest_answers
-from athenaeum.answers import split_question_blocks
+from athenaeum.answers import parse_pending_questions, resolve_by_id, split_question_blocks
 from tests.store_support import open_test_store
 
 QUEUE = "wiki/_pending_questions.md"
@@ -253,3 +254,52 @@ def test_a_short_answer_is_not_taken_for_the_start_of_a_longer_one(tmp_path: Pat
         (root / QUEUE).write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
         _pass(root)
     assert note.read_text(encoding="utf-8").count("> Yes.") == 2
+
+
+def test_text_typed_below_the_mark_is_applied_without_the_mark(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(answer_ingest, "_add_to_archive", _killed)
+        with pytest.raises(Killed):
+            _pass(root)
+    queue = root / QUEUE
+    text = queue.read_text(encoding="utf-8")
+    mark = next(line for line in text.splitlines() if line.startswith("**Archiving**"))
+    queue.write_text(text.replace(mark, f"{mark}\n\nLATER words."), encoding="utf-8")
+
+    _pass(root)
+
+    note = (root / "raw/notes/one.md").read_text(encoding="utf-8")
+    assert (note.count("RULING one."), note.count("LATER words.")) == (1, 1)
+    archive = (root / ARCHIVE).read_text(encoding="utf-8")
+    assert "LATER words." in archive
+    assert "Archiving" not in note + archive
+    assert split_question_blocks(queue.read_text(encoding="utf-8")) == [OPEN]
+
+
+def _killed(*args: object) -> int:
+    raise Killed
+
+
+def test_a_persons_answer_gets_a_note_beside_an_agents(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    queue = root / QUEUE
+    for agent in ("bot", ""):
+        block = _question("one", " ", "")
+        queue.write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
+        qid = parse_pending_questions(queue)[0].id
+        assert resolve_by_id(queue, qid, "Same words.", agent=agent)["ok"]
+        _pass(root)
+    notes = [p.read_text(encoding="utf-8") for p in (root / "raw/answers").glob("*.md")]
+    assert sorted("answered_by: agent:bot" in note for note in notes) == [False, True]
+
+
+def test_a_held_delete_does_not_take_the_other_file(tmp_path: Path) -> None:
+    root = _delete_case(tmp_path / "k", "notes/b.md")
+    (root / "raw/answers").rename(root / "raw/gone")
+    assert _pass(root) == 0  # both files are missing, so the question is held
+    assert "**Write-back**: held" in (root / QUEUE).read_text(encoding="utf-8")
+    (root / "raw/notes/b.md").write_text("About b.\n", encoding="utf-8")
+    assert _pass(root) == 0
+    assert _left(root) == ["b"]
+    assert not (root / ARCHIVE).exists()
