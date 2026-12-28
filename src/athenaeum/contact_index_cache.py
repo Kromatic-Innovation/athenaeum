@@ -94,7 +94,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii, storage
+from athenaeum import contact_patterns, pii, storage
 from athenaeum.erasure import (
     ErasureKeyError,
     ErasureKeySource,
@@ -375,7 +375,7 @@ def _build_record(fpath: Path, key: bytes | None) -> _CachedRecord:
     digests: list[str] = []
     seen: set[str] = set()
     for identifier in pii.identifiers_on_record(meta) if key is not None else ():
-        normalized = pii.normalize_identifier(identifier)
+        normalized = contact_patterns.normalize_identifier(identifier)
         if not normalized or normalized in seen:
             continue
         seen.add(normalized)
@@ -437,7 +437,7 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         return cached + extra
 
     def all_by_identifier(self, identifier: str) -> list[Path]:
-        key = pii.normalize_identifier(identifier)
+        key = contact_patterns.normalize_identifier(identifier)
         if not key:
             return []
         if self._erasure_key is None:

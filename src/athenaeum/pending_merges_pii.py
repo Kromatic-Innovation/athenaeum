@@ -17,7 +17,7 @@ This module closes that hole from both ends:
 * :func:`scrub_pending_merges` with ``values=None`` — the standalone,
   **zero-LLM** sweep behind ``athenaeum decisions scrub-pii``. It detects
   contact data with the same detectors ``lint-pii`` gates on
-  (:func:`~athenaeum.pii.find_inline_emails` /
+  (:func:`~athenaeum.contact_patterns.find_inline_emails` /
   :func:`~athenaeum.pii.find_inline_phones`), so clearing a backlog here
   actually moves that gate. This is the purge path issue athenaeum#1276 asked
   for: a proposal's stale body can be cleaned **without** approving,
@@ -68,6 +68,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum.contact_patterns import (
+    find_inline_emails,
+)
 from athenaeum.pending_merges import (
     _CAS_ATTEMPTS,
     _file_present,
@@ -78,7 +81,6 @@ from athenaeum.pending_merges import (
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
     PiiAllowlistEntry,
-    find_inline_emails,
     find_inline_phones,
     is_service_address,
     load_pii_allowlist,

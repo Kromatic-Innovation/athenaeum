@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 #: The set of frontmatter field NAMES this module will never report in an
 #: :class:`EntityClassInfo.fields` tuple, even though the corpus may carry
 #: them inline (issue athenaeum#427's "belt-and-suspenders" case — the same fields
-#: :func:`athenaeum.pii.is_pii_flagged`/the contact-surface architecture treat
+#: :func:`athenaeum.contact_patterns.is_pii_flagged`/the contact-surface architecture treat
 #: as off-corpus). Keys only are ever considered elsewhere in this module;
 #: this additionally drops the specific keys that would identify an
 #: excluded-surface field's NAME, so the schema-query tool can never become a

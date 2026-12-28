@@ -22,8 +22,10 @@ from athenaeum.comparator import (
     page_from_path,
     record_comparison,
 )
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.models import parse_frontmatter
-from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import read_supersession_records
 from athenaeum.verdict_effects import apply_verdict_effect, queue_coordinate_batch

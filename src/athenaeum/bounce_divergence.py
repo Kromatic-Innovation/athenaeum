@@ -56,11 +56,13 @@ from athenaeum.bounce_join import (
     read_page_meta,
     wiki_bounced_value,
 )
+from athenaeum.contact_patterns import (
+    normalize_identifier,
+)
 from athenaeum.pii import (
     identifier_validity_entries,
     identifiers_on_record,
     is_bounced_identifier,
-    normalize_identifier,
     read_bounce_record,
 )
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
@@ -121,7 +123,7 @@ class DivergenceEntry:
 def opaque_handle(identifier: str) -> str:
     """A stable, one-way handle for an email identifier.
 
-    Case-normalized first (:func:`athenaeum.pii.normalize_identifier`) so the
+    Case-normalized first (:func:`athenaeum.contact_patterns.normalize_identifier`) so the
     same address always yields the same handle regardless of how it was
     recorded. SHA-256 truncated to :data:`HANDLE_DIGEST_CHARS` — enough to
     correlate lines within one report, and not reversible to the address,

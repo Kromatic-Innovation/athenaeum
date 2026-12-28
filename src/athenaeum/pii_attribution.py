@@ -36,7 +36,7 @@ value that reaches them:**
 - **C1, inline elsewhere** — the value appears as a raw token in another
   uid's wiki page BODY. An inverted index (``value_key`` to uids) is built
   once per :class:`AttributionContext`, from the same token detectors the
-  PII lint uses (:func:`athenaeum.pii.find_inline_emails` /
+  PII lint uses (:func:`athenaeum.contact_patterns.find_inline_emails` /
   :func:`athenaeum.pii.find_inline_phones`), never a per-value search.
 - **C2, local part names someone else** — the local part of an email value
   matches another known person's full name, or their ``flast``/
@@ -104,7 +104,7 @@ from typing import TYPE_CHECKING, Any, cast
 import yaml
 
 from athenaeum import config as config_module
-from athenaeum import pii, storage
+from athenaeum import contact_patterns, pii, storage
 from athenaeum._retry import with_retry
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
@@ -306,7 +306,7 @@ def _local_and_domain(value: str) -> tuple[str, str]:
     it, which is the correct behavior: none of D1's email-specific branches
     apply to a phone number.
     """
-    normalized = pii.normalize_identifier(value)
+    normalized = contact_patterns.normalize_identifier(value)
     if "@" not in normalized:
         return normalized, ""
     local, _, domain = normalized.rpartition("@")
@@ -638,7 +638,7 @@ def value_key_for(context: AttributionContext, value: str) -> str:
     for the lifetime of one deployment's key; never derivable from the
     attribution log alone.
     """
-    normalized = pii.normalize_identifier(value)
+    normalized = contact_patterns.normalize_identifier(value)
     digest = hmac.new(context.value_key_secret, normalized.encode("utf-8"), hashlib.sha256)
     return digest.hexdigest()
 
@@ -802,7 +802,7 @@ def _check_d1(
 ) -> CheckEvidence | None:
     """D1: non-personal identifier, two tiers plus the role-local-part branch."""
     local, domain = _local_and_domain(value)
-    normalized = pii.normalize_identifier(value)
+    normalized = contact_patterns.normalize_identifier(value)
     is_owner_page = (bool(context.owner_uid) and target_uid == context.owner_uid) or (
         target_name is not None
         and target_name.strip().lower() in context.owner_name_aliases
@@ -925,8 +925,8 @@ def _page_scan(
     # frontmatter — a page's own declared contact fields are not an
     # "inline elsewhere" leak).
     value_keys = tuple(
-        _hmac_value_key(value_key_secret, pii.normalize_identifier(token))
-        for token in pii.find_inline_emails(body) + pii.find_inline_phones(body)
+        _hmac_value_key(value_key_secret, contact_patterns.normalize_identifier(token))
+        for token in contact_patterns.find_inline_emails(body) + pii.find_inline_phones(body)
     )
 
     # C2/C3: person-name forms, person pages only.
@@ -1198,18 +1198,18 @@ def _same_file(a: Path, b: Path) -> bool:
 def _value_occurrences(source_text: str, value: str) -> list[tuple[int, int]]:
     """Every ``(start, end)`` span where *value* appears in *source_text*.
 
-    Reuses :func:`athenaeum.pii.find_inline_emails` /
+    Reuses :func:`athenaeum.contact_patterns.find_inline_emails` /
     :func:`athenaeum.pii.find_inline_phones` to decide WHETHER *value*
     appears at all (the same token detectors the PII lint and C1 use, per
     the issue body), then locates every verbatim occurrence of each
     matching token's own exact text for position. An empty result is C3's
     "value is absent from it" branch.
     """
-    normalized_value = pii.normalize_identifier(value)
-    tokens = pii.find_inline_emails(source_text) + pii.find_inline_phones(source_text)
+    normalized_value = contact_patterns.normalize_identifier(value)
+    tokens = contact_patterns.find_inline_emails(source_text) + pii.find_inline_phones(source_text)
     positions: list[tuple[int, int]] = []
     for token in tokens:
-        if pii.normalize_identifier(token) != normalized_value:
+        if contact_patterns.normalize_identifier(token) != normalized_value:
             continue
         for m in re.finditer(re.escape(token), source_text):
             positions.append((m.start(), m.end()))
@@ -1485,7 +1485,7 @@ def scrub_compiled_contact_tokens(
     string), and ``removed_tokens`` is empty.
 
     Finds tokens with the existing detectors
-    (:func:`athenaeum.pii.find_inline_emails` /
+    (:func:`athenaeum.contact_patterns.find_inline_emails` /
     :func:`athenaeum.pii.find_inline_phones`) and removes every occurrence of
     each one, replacing it with nothing (design §10.2's first option — a
     neutral marker is the design's other sanctioned option, not needed here
@@ -1537,7 +1537,7 @@ def scrub_compiled_contact_tokens(
       suspect non-shadow because every class is enforced here by
       construction).
     """
-    email_tokens = pii.find_inline_emails(body)
+    email_tokens = contact_patterns.find_inline_emails(body)
     phone_tokens = pii.find_inline_phones(body)
     tagged_tokens = [(t, "emails") for t in email_tokens] + [
         (t, "phones") for t in phone_tokens

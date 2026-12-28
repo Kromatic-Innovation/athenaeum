@@ -85,7 +85,7 @@ is inferred, defaulted, or guessed at.
 |---|-------|-----------|----------------|
 | 1 | frontmatter | `observed_at` | The note's **own** frontmatter carries a non-empty `observed_at` — the date the bounce was observed. Whitespace-only does not count. Written to the mark, and used as the `valid_until` close. |
 | 2 | frontmatter | `source` | The note's **own** frontmatter carries a non-empty `source` — per-claim provenance. Must be the bare shorthand string or the per-value mapping shape; any other YAML type is not a source the mark can be attributed to. |
-| 3 | body | exactly one identifier | The body names **exactly one** email-shaped token (`pii.find_inline_emails`, deduped). Zero, or several, is ambiguous — Tier 0 does not pick one. |
+| 3 | body | exactly one identifier | The body names **exactly one** email-shaped token (`contact_patterns.find_inline_emails`, deduped). Zero, or several, is ambiguous — Tier 0 does not pick one. |
 | 4 | body | a `5.x.x` code | The body carries an RFC 3463 enhanced-status code of the permanent-failure class, matching `\b5\.\d{1,3}\.\d{1,3}\b`, anywhere in the text. Both `550 5.1.1 user unknown` and a bare `5.1.1` satisfy it. |
 
 Both frontmatter fields are **pre-existing generic per-claim fields**
@@ -197,8 +197,8 @@ document, so agreement is enforced three ways rather than asserted:
    decision and does nothing but write the mark on top of it. The check cannot
    answer differently from the gate, because it *is* the gate's answer.
 2. **The production predicates, called directly.** The body conditions use
-   `pii.find_inline_emails`, `pii.find_hard_bounce_code` and
-   `pii.detect_hard_bounce_fact` — the same functions the mark path uses,
+   `contact_patterns.find_inline_emails`, `contact_patterns.find_hard_bounce_code` and
+   `contact_patterns.detect_hard_bounce_fact` — the same functions the mark path uses,
    never a re-derivation of the email or `5.x.x` shapes.
 3. **Tests that pin both seams.** `tests/test_bounce_contract.py` asserts, for
    a matrix of synthetic notes, that the check's verdict matches
@@ -212,5 +212,5 @@ document, so agreement is enforced three ways rather than asserted:
   implements, in prose.
 - `src/athenaeum/bounce_contract.py` — the check.
 - `src/athenaeum/librarian.py` — `tier0_bounce_mark`, the gate.
-- `src/athenaeum/pii.py` — `detect_hard_bounce_fact`, `mark_bounced`,
-  `is_bounced`.
+- `src/athenaeum/contact_patterns.py` — `detect_hard_bounce_fact`.
+- `src/athenaeum/pii.py` — `mark_bounced`, `is_bounced`.

@@ -46,6 +46,9 @@ from athenaeum.comparator import (
     passages_located,
     ruling_hash,
 )
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.models import (
     aliases_of,
     has_unreadable_frontmatter,
@@ -55,7 +58,6 @@ from athenaeum.models import (
     slugify,
     tombstone_target,
 )
-from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
 from athenaeum.verdict_effects import (
