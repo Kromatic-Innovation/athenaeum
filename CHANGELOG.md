@@ -121,6 +121,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Only one process builds the FTS5 index at a time. Overlapping builds could lose a page, or keep text that had just been removed or made confidential, which the per-turn hook could show. A command that waits 30 seconds for another build changes nothing and `athenaeum reindex` exits 75; `enumerate_entities` returns an error after 5 seconds. Restart a running `athenaeum serve` after the upgrade, since an older process does not take the new lock (athenaeum#4418).
 - `remember` indexes its own note and no other page, and applies `recall.include_globs` and `recall.exclude_globs` (athenaeum#4418).
 - One `athenaeum doctor` run logs the notice for a removed or unknown setting once, not three times (athenaeum#4430).
+- `athenaeum dedupe persons --apply` no longer takes hours on a large wiki. It read every page again for each pair to repoint the links; it now merges all pairs of the report and then repoints the links in one pass. The pages come out the same. A run that is stopped before that pass leaves links to pages it already merged; apply the same report again to finish them, as before. A page that keeps changing during the pass is named as an error and no longer stops the links on the pages after it. A dry run of `dedupe.merge_duplicate_persons` counts the same `references_rewritten` as the real run (athenaeum#4441).
 
 ## [0.38.0] - 2026-12-27
 
