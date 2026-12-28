@@ -1191,6 +1191,46 @@ class TestSessionStartBudgetAndBackgroundBuild:
         step_names = {e["detail"].split(":")[0] for e in events}
         assert "fts5-build" in step_names
 
+    @pytest.mark.parametrize("has_timeout", [True, False])
+    def test_a_busy_index_does_not_hold_the_session(
+        self, hook_env: dict[str, str], tmp_path: Path, has_timeout: bool
+    ) -> None:
+        """Another build holds the FTS5 lock (athenaeum#4447). The default wait is 30
+        seconds, which spent the whole budget, or without ``timeout`` failed the hook."""
+        _require("bash")
+        _require_hook_python(hook_env, "athenaeum.search")
+        from athenaeum import search
+
+        env = {**hook_env, "ATHENAEUM_HOOK_BUDGET_SECONDS": "60"}
+        if not has_timeout:
+            farm = _restricted_path_without_timeout(tmp_path, env["PATH"])
+            env["PATH"] = str(farm)
+        elif shutil.which("timeout") is None and shutil.which("gtimeout") is None:
+            pytest.skip("no timeout command here")
+        cache_dir = Path(env["ATHENAEUM_CACHE_DIR"])
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with search._fts5_build_lock(cache_dir, 0):
+            start = time.monotonic()
+            result = subprocess.run(
+                ["bash", str(SESSION_START)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            elapsed = time.monotonic() - start
+        assert result.returncode == 0, result.stderr
+        # The wait itself, and with room for a slow runner to start Python a few times.
+        assert search.FTS5_HOOK_LOCK_WAIT_SEC <= 1.5
+        assert elapsed < 25
+        assert result.stderr.count("another process is building the FTS5 index") == 1
+        assert "Traceback" not in result.stderr
+        assert not (cache_dir / "wiki-index.db").exists()
+        for written in ("config.env", "stopwords.txt", "recall_overflow_breadcrumb.md"):
+            assert (cache_dir / written).read_text(encoding="utf-8").strip()
+        log = cache_dir / "hook_degradation.jsonl"
+        assert not log.exists() or "step_timeout" not in log.read_text(encoding="utf-8")
+
     def test_vector_never_built_records_index_not_ready(
         self, hook_env: dict[str, str], tmp_path: Path
     ) -> None:
