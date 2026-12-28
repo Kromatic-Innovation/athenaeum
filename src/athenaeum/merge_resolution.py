@@ -927,6 +927,23 @@ def _answered_widen_value(
     return found
 
 
+def _hold_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path, pm: PendingMerge
+) -> dict | None:
+    """Pass a hold on *sources* to *target*, or refuse the merge (athenaeum#4361)."""
+    from athenaeum.triage_settled import follow_fold
+
+    why = follow_fold(store, [Path(s) for s in sources], target, pm.draft_merged_body)
+    if not why:
+        return None
+    return {
+        "ok": False,
+        "error_code": "hold_not_recorded",
+        "message": f"{why}. Nothing was merged; put that right and answer again",
+        "resolved_block": None,
+    }
+
+
 def _apply_fold_into_existing(
     pm: PendingMerge,
     *,
@@ -2512,7 +2529,6 @@ def resolve_merge(
                     "resolved_block": None,
                 }
             from athenaeum.merge_drop_guard import drop_refusal
-            from athenaeum.triage_settled import follow_fold
 
             _fold_sources = [
                 str(resolve_source_path(s, store=store, location=location) or s)
@@ -2543,9 +2559,10 @@ def resolve_merge(
             canonical_uid_for_contacts = str(
                 (canonical_meta or {}).get("uid", "") or ""
             ).strip()
+            # athenaeum#4361: the kept page takes on values that nobody has confirmed.
+            if refusal := _hold_refusal(store, _fold_sources, target_path, target_pm):
+                return refusal
             with storage.undo_operation():  # one undo copy per page the fold replaces
-                # athenaeum#4361: the kept page takes on values that nobody has confirmed.
-                follow_fold(store, [Path(s) for s in _fold_sources], target_path)
                 fold_result = _apply_fold_into_existing(
                     target_pm,
                     target_path=target_path,
@@ -2690,6 +2707,12 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            _sources = [
+                str(resolve_source_path(s, store=store, location=location) or s)
+                for s in target_pm.sources
+            ]
+            if refusal := _hold_refusal(store, _sources, target_path, target_pm):
+                return refusal
             try:
                 write_text(target_path, target_pm.draft_merged_body, expect=None)
             except ConflictError:

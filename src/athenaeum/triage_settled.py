@@ -66,11 +66,18 @@ class Settled:
     confidence: str
     researcher_version: str
     pages: Mapping[str, str]
-    #: The uids of pages that a person has since folded one of ``pages`` into.
-    followed: frozenset[str] = frozenset()
+    #: The names and the uids of the pages that one of ``pages`` was folded into since, and
+    #: the uids of those that were folded.
+    kept_names: frozenset[str] = frozenset()
+    kept_uids: frozenset[str] = frozenset()
+    folded: frozenset[str] = frozenset()
     #: A person has confirmed it at a terminal, without a sample.
     confirmed: bool = False
     at: str = ""
+
+    def is_about(self, uid: str, name: str) -> bool:
+        """Whether it gave the page a value, or a fold passed one on to it."""
+        return uid in self.pages or uid in self.kept_uids or name in self.kept_names
 
 
 _TEXTS = ("id", "kind", "answer_class", "confidence", "researcher_version")
@@ -114,11 +121,18 @@ def _append(store: StorageFacade, row: Mapping[str, Any]) -> None:
     store.ledgers.append(SETTLED_FILENAME, line.encode("utf-8"), whole_lines=True)
 
 
-def _parsed(raw: bytes | None) -> list[dict[str, Any]]:
-    """The rows of a ledger; raises ``ValueError`` on a damaged line."""
-    rows = [json.loads(x) for x in (raw or b"").decode("utf-8").splitlines() if x.strip()]
-    if not all(isinstance(row, dict) for row in rows):
-        raise ValueError("a ledger line is not a record")
+def _parsed(raw: bytes | None, name: str) -> list[dict[str, Any]]:
+    """The rows of the ledger *name*; raises ``ValueError`` on a damaged line."""
+    rows = []
+    for number, line in enumerate((raw or b"").decode("utf-8").splitlines(), start=1):
+        if line.strip():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = None
+            if not isinstance(row, dict):
+                raise ValueError(f"line {number} of {name} is damaged")
+            rows.append(row)
     return rows
 
 
@@ -127,7 +141,7 @@ def _stored(
 ) -> list[dict[str, Any]]:
     if store.ledgers.meta(name, location=location) is None:
         return []
-    return _parsed(store.ledgers.read(name, location=location))
+    return _parsed(store.ledgers.read(name, location=location), name)
 
 
 def read_settled(store: StorageFacade, *, location: str | None = None) -> dict[str, Settled]:
@@ -146,18 +160,27 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
         if row.get("reversed") is True or "wrote" in row:
             continue
         if "followed" in row or "confirmed" in row:
+            into = row.get("followed") or {"page": None, "uids": (), "from": ()}
             if (given := found.get(str(row["id"]))) is not None:
                 found[given.id] = replace(
                     given,
-                    followed=given.followed | {str(row["followed"])}
-                    if "followed" in row
-                    else given.followed,
+                    kept_names=given.kept_names | ({into["page"]} - {None}),
+                    kept_uids=given.kept_uids | set(into["uids"]),
+                    folded=given.folded | set(into["from"]),
                     confirmed=given.confirmed or row.get("confirmed") is True,
                 )
             continue
         texts: dict[str, Any] = {name: str(row[name]) for name in _TEXTS}
         found[texts["id"]] = Settled(**texts, pages=dict(row["pages"]), at=str(row.get("at")))
     return found
+
+
+def anything_settled(store: StorageFacade) -> bool:
+    """Whether an answer can hold a page at all; ``True`` when that cannot be told."""
+    try:
+        return bool(_stored(store))
+    except _UNREADABLE:
+        return True
 
 
 def still_settled(store: StorageFacade, decision_id: str) -> bool:
@@ -231,7 +254,7 @@ def held_answers(store: StorageFacade) -> list[tuple[Settled, str]]:
 
 
 def _in(folder: Path) -> Callable[[str], list[dict[str, Any]]]:
-    return lambda name: _parsed(storage.read_file(folder / name))
+    return lambda name: _parsed(storage.read_file(folder / name), name)
 
 
 def confirmed_count(store: StorageFacade, kind: str, researcher_version: str) -> int:
@@ -255,40 +278,58 @@ def held_by(paths: Iterable[Path | None]) -> str:
     for folder in dict.fromkeys(path.parent for path in pages):
         try:
             held = _held(_in(folder))
-            uids = {_uid(path) for path in pages if path.parent == folder} if held else set()
+            known = [(_uid(p), p.stem) for p in pages if p.parent == folder] if held else []
         except storage.AccessDenied:
             raise
         except (*_UNREADABLE, KeyError, TypeError) as exc:
             return f"a ledger or a page cannot be read ({type(exc).__name__})"
         for answer, _said in held:
-            if uids & (answer.pages.keys() | answer.followed):
+            if any(answer.is_about(uid, name) for uid, name in known):
                 return answer.id
     return ""
 
 
-def follow_fold(store: StorageFacade, sources: Iterable[Path | None], target: Path) -> None:
-    """A person folds *sources* into *target*: what is held on one is held there from now on.
+def follow_fold(
+    store: StorageFacade, sources: Iterable[Path | None], target: Path, draft: str = ""
+) -> str:
+    """Call before *sources* are folded into *target*, whoever decided it: what triage settled
+    about one of them is known of the kept page from then on, by its name and by every uid it
+    can have, its own or that of the *draft*.
 
-    Before the fold writes, so that no value gets ahead of its hold. Never stops the fold.
+    Returns why the fold must not be made, or ``""``. Answers that are confirmed count too:
+    they can still be overturned.
     """
     pages = [Path(path) for path in sources if path is not None and Path(path) != target]
     try:
-        held = _held(_in(target.parent))
-        into = _uid(target) if held else ""
-        uids = {_uid(path) for path in pages} if held else set()
-        for answer, _said in held:
-            if into and uids & (answer.pages.keys() | answer.followed):
-                _append(store, {"at": now_iso(), "id": answer.id, "followed": into})
-    except (*_UNREADABLE, KeyError, TypeError):
-        return  # a ledger that cannot be read holds every page
+        settled = _standing(_in(target.parent)(SETTLED_FILENAME)).values()
+        known = [(_uid(path), path.stem) for path in pages] if settled else []
+        for answer in settled:
+            moved = {uid for uid, name in known if answer.is_about(uid, name)}
+            if moved:
+                into = {_uid(target), _uid_in(draft)} - {""}
+                row = {"from": sorted(moved), "page": target.stem, "uids": sorted(into)}
+                _append(store, {"at": now_iso(), "id": answer.id, "followed": row})
+    except storage.AccessDenied:
+        raise
+    except (*_UNREADABLE, KeyError, TypeError) as exc:
+        return (
+            f"{SETTLED_FILENAME} has to say that the kept page takes on a value nobody has "
+            f"confirmed, and that could not be recorded ({type(exc).__name__}: {exc})"
+        )
+    return ""
 
 
 def _uid(path: Path) -> str:
-    meta, _body = parse_frontmatter((storage.read_file(path) or b"").decode("utf-8"))
+    return _uid_in((storage.read_file(path) or b"").decode("utf-8"))
+
+
+def _uid_in(text: str) -> str:
+    meta, _body = parse_frontmatter(text)
     return str(meta.get("uid") or "") if isinstance(meta, dict) else ""
 
 
 __all__ = [
+    "anything_settled",
     "ERROR_HELD",
     "HELD_MESSAGE",
     "SETTLED_ADAPTER",

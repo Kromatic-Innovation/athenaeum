@@ -689,7 +689,14 @@ def settled_refusal(
             config=config,
         )
         why = why or gate.writes_refusal(plan, gate.read_meta, resolve_dimensions(config))
-        return why or gate.pages_as_judged(plan, states_of(store, given, location=location))
+        states = states_of(store, given, location=location)
+        why = why or gate.pages_as_judged(plan, states)
+        if why and gate.has_written(plan, given.pages, states):
+            why += (
+                "; it had begun to write, so take that back with "
+                f"`athenaeum decisions challenge-coordinate {answer.decision_id}`"
+            )
+        return why
     except (storage.AccessDenied, storage.LeaseLostError):
         raise
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not applied
@@ -1903,9 +1910,11 @@ def _held_question(store: StorageFacade, pq: "PendingQuestion", answer: Decision
     """
     from athenaeum.answers import FOLD_CONFLICT_TYPE, ratify_or_reject
     from athenaeum.comparator_answers import ANSWER_SUPERSEDES, pair_ids, read_answer
-    from athenaeum.triage_settled import held_by
+    from athenaeum.triage_settled import anything_settled, held_by
 
     if not _through_a_tool(answer) or not pq.source.startswith("comparator:"):
+        return ""
+    if not anything_settled(store):  # before a page is looked up
         return ""
     if pq.conflict_type == FOLD_CONFLICT_TYPE:
         retires = ratify_or_reject(answer.verdict) == "ratify"
@@ -4018,7 +4027,7 @@ def _apply_coordinate_answer(
                     if any(step[0] == pair_key for step in plan[1:]):  # one is written
                         mine = answer.decision_id
                         result = challenge_answer(store, mine, lock=lock, config=config)
-                        held, _left = release_settled(store, mine, result)
+                        held, _left = release_settled(store, mine, result, config)
                         done = "; the pairs before it were " + (
                             "NOT all taken back, challenge it" if held else "taken back"
                         )

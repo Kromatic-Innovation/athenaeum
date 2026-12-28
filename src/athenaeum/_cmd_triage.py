@@ -408,10 +408,21 @@ def _held_pages(store: Any) -> list[dict[str, Any]]:
             "kind": answer.kind,
             "since": answer.at,
             "review": said or "not reviewed",
-            "pages": [names.get(uid, f"uid {uid}") for uid in (*answer.pages, *answer.followed)],
+            "pages": sorted(
+                {names[uid] for uid in (*answer.pages, *answer.kept_uids) if uid in names}
+                | {f"{name}.md" for name in answer.kept_names}
+            ),
         }
         for answer, said in held
     ]
+
+
+def _held_or_why(store: Any) -> tuple[list[dict[str, Any]] | None, str]:
+    """:func:`_held_pages`, or ``None`` and why it cannot be told."""
+    try:
+        return _held_pages(store), ""
+    except (ValueError, KeyError, TypeError) as exc:
+        return None, str(exc)
 
 
 def _cmd_confirm_settled(args: argparse.Namespace) -> int:
@@ -429,7 +440,8 @@ def _cmd_confirm_settled(args: argparse.Namespace) -> int:
     if entry["review"] == OVERTURNED:
         return _fail(
             "you found this answer wrong; take it back with "
-            f"`athenaeum decisions challenge-coordinate {args.answer_id}`"
+            f"`athenaeum decisions challenge-coordinate {args.answer_id}`, which also names "
+            "what is left of it and frees the pages once nothing is"
         )
     print(f"answer {entry['id']}, settled {entry['since'][:10]}, about {', '.join(entry['pages'])}")
     for said in settled_verdicts(store, args.answer_id):
@@ -488,7 +500,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     by_kind = triage_summary_by_kind(store)
     try:
         figures = _agreement(store, config)
-        held = _held_pages(store)
+        held, unreadable = _held_or_why(store)
         settling = settling_now(
             store, config, measured=resolve_triage_researcher(config) == RESEARCHER_PAGE_READER
         )
@@ -508,6 +520,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     "agreement": figures,
                     "settling": settling,
                     "held": held,
+                    **({"held_error": unreadable} if unreadable else {}),
                 }
             )
             + "\n"
@@ -532,9 +545,14 @@ def _cmd_report(args: argparse.Namespace) -> int:
     _print_agreement(figures)
     print(f"without a person: {'' if settling else 'nothing, triage.auto_settle is empty'}")
     _print_settling(settling)
+    if unreadable:
+        print(
+            f"held pages: {unreadable}. Until that is repaired every page is held from "
+            "automatic folds"
+        )
     if held:
         print("held from automatic folds until you confirm or take back the answer:")
-    for entry in held:
+    for entry in held or ():
         print(
             f"  answer {entry['id']}, since {entry['since'][:10]}, {entry['review']}: "
             + ", ".join(entry["pages"])

@@ -2387,8 +2387,9 @@ def merge_duplicate_persons(
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
-                if apply and store is not None:
-                    follow_fold(store, [apath], cpath)  # athenaeum#4361
+                if apply and store is not None and (why := follow_fold(store, [apath], cpath)):
+                    report.errors.append(f"{pair.absorbed_uid}: {why}")  # athenaeum#4361
+                    continue
                 outcome = _perform_merge(
                     cpath,
                     apath,

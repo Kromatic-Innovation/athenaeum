@@ -84,7 +84,7 @@ from athenaeum.resolution_claims import (
     REVOCATION_KIND,
     default_resolution_claims_path,
 )
-from athenaeum.triage_settled import append_reversed, still_settled
+from athenaeum.triage_settled import Settled, append_reversed, read_settled, still_settled
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import (
     challenge_coordinate_answer,
@@ -782,27 +782,45 @@ def _follows_the_pages(entry: VerdictEntry) -> bool:
 
 
 def release_settled(
-    store: StorageFacade, answer_id: str, result: Mapping[str, Any]
+    store: StorageFacade,
+    answer_id: str,
+    result: Mapping[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """After a challenge with *result*: whether pages are still held because triage gave
     *answer_id* without a person, and what is left of it. They are free once nothing is
-    (athenaeum#4361)."""
+    (athenaeum#4361).
+
+    A page that was folded is out of use, so there the page that was kept counts: it is free
+    once it has none of the values, because they were removed or replaced.
+    """
     if not still_settled(store, answer_id):
         return False, []
-    left = _fields_left(store, answer_id)
-    if result["ok"] and not result["values"]["kept"] and not left:
+    try:
+        answer = read_settled(store)[answer_id]
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        return True, [str(exc)]
+    rows = [
+        row
+        for row in read_rows(store, None)
+        if row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
+    ]
+    folded = {str(row.get("page")) for row in rows if row.get("uid") in answer.folded}
+    kept = [k for k in result["values"]["kept"] if k.get("page") not in folded]
+    in_use = [row for row in rows if row.get("uid") not in answer.folded]
+    pages = _Pages(store, None)
+    left = _fields_left(pages, in_use) + _passed_on(store, pages, answer, rows, config)
+    if result["values"]["status"] != "not-recorded" and not kept and not left:
         append_reversed(store, answer_id)
     return still_settled(store, answer_id), left
 
 
-def _fields_left(store: StorageFacade, answer_id: str) -> list[str]:
-    """``page: field`` for each field *answer_id* added that its page still has, whoever has
-    set it since; also a page that is not found. An answer triage gave only ever adds, so
-    with none of these left, and nothing in ``kept``, it is taken back (athenaeum#4361)."""
-    pages, left = _Pages(store, None), []
-    for row in read_rows(store, None):
-        if row.get("kind") != WRITE_KIND or row.get("decision_id") != answer_id:
-            continue
+def _fields_left(pages: _Pages, rows: list[dict[str, Any]]) -> list[str]:
+    """``page: field`` for each field an answer added in *rows* that its page still has,
+    whoever has set it since; also a page that is not found. An answer triage gave only ever
+    adds, so with none of these left, and nothing in ``kept``, it is taken back."""
+    left = []
+    for row in rows:
         page_id = str(row.get("page"))
         path, reason = pages.find(page_id, str(row.get("uid") or ""))
         if path is None:
@@ -811,6 +829,39 @@ def _fields_left(store: StorageFacade, answer_id: str) -> list[str]:
         meta = pages.meta(path)
         left += [f"{page_id}: {name}" for name in row.get("absent") or () if name in meta]
     return sorted(set(left))
+
+
+def _passed_on(
+    store: StorageFacade,
+    pages: _Pages,
+    answer: Settled,
+    rows: list[dict[str, Any]],
+    config: dict[str, Any] | None,
+) -> list[str]:
+    """``page: field`` for each value of *rows* that a page kept in a fold has now."""
+    found = [pages.find(name, "")[0] for name in answer.kept_names]
+    found += [pages.find("", uid)[0] for uid in answer.kept_uids]
+    kept = {path for path in found if path is not None}
+    if not kept:
+        return []
+    try:
+        key = key_source_from_config(config, store).load()
+    except (ErasureKeyError, StorageConfigError):
+        key = None
+    registry = resolve_dimensions(config)
+    left = set()
+    for path in kept:
+        meta = pages.meta(path)
+        for row in rows if not is_tombstone(meta) else ():
+            dimension = registry.get(str(row.get("dimension")))
+            value = _json_safe_dates(coordinate_value(dimension, meta)) if dimension else None
+            known = key is not None and row.get("key") == key_name(key)
+            # Without the key nobody can tell whose value it is, so it counts.
+            if value is not None and (
+                not known or key is None or coordinate_digest(value, key, row) == row["coord"]
+            ):
+                left.add(f"{path.stem}: {', '.join(row['fields'])}")
+    return sorted(left)
 
 
 def challenge_answer(

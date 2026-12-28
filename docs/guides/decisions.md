@@ -395,7 +395,8 @@ You change no setting for that.
 sample of an answer, none of its pages is folded or superseded without a person,
 not by an automatic merge and not by an agent's answer. You can always do it
 yourself, and the page you keep is then held as well, because it takes on the
-values. `triage report` lists the held pages, with the answer and since when.
+values. That is recorded before the fold; if it cannot be, nothing is folded and the
+proposal waits. `triage report` lists the held pages, with the answer and since when.
 
 Until you have confirmed 20 answers of a kind, every settled answer comes back to
 you as an audit item; after that, a share does
@@ -406,7 +407,8 @@ and cannot lower it. Confirm an answer that was not sampled with:
 athenaeum triage confirm-settled <answer id>
 ```
 
-It shows what the answer says and needs a terminal. It does not lift an overturn.
+It shows what the answer says and needs a terminal. It does not lift an overturn: take
+such an answer back, as described below.
 Settled answers never count as your own answers in the agreement figures.
 
 **Taking an answer back.**
@@ -419,8 +421,10 @@ Run it on the machine that applied the answer: the record of what was written ca
 be read only there. It is done when the command ends with exit code 0: nothing of the
 answer is left, and its pages may be folded automatically again. If anything is left,
 for example a field somebody has changed since, the command names it, ends with exit
-code 1, and the pages stay protected; run it again once that is settled. Before the
-answer is applied, the command cancels it.
+code 1, and the pages stay protected; run it again once that is settled. If a page of
+the answer was folded, the page that was kept counts instead: the command names each
+value of the answer it still has, and once you have removed or replaced those, run it
+again and the page is free. Before the answer is applied, the command cancels it.
 
 A challenge puts back every field and the text of a page, not the bytes of its
 frontmatter: comments, quotes and the layout may differ, as after any change

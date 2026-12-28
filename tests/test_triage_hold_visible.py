@@ -194,6 +194,17 @@ def test_a_hold_follows_whatever_uid_the_draft_gives_the_kept_page(
         assert held_by([kept.rename(kept.with_name("moved.md"))]) == decision_id
 
 
+def test_pages_without_a_uid_are_told_apart_by_name(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    decision_id = settled(root, live, client)
+    _fold(root, live, None, "---\ntype: concept\nname: canonical\nsubject: one\n---\nx\n")
+    kept, other = path_of(root, "canonical"), root / "wiki" / "other.md"
+    other.write_text("---\nname: other\n---\nx\n", "utf-8")
+    assert held_by([kept, other]) == held_by([other, kept]) == decision_id
+    assert held_by([other]) == ""
+
+
 def test_a_hold_follows_into_a_page_that_a_merge_creates(
     root: Path, live: Any, client: FakeClient, pages: list[Path]
 ) -> None:
