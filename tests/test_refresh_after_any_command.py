@@ -71,6 +71,8 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "cache"
     folder.mkdir()
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(folder))
+    # A compile asks for a model access before it starts; no test here calls a model.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     return folder
 
 
