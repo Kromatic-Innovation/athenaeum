@@ -898,13 +898,13 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="store-durable",
         location="wiki root",
-        source_ref="provenance.py:427 MERGE_PROVENANCE_FILENAME (design note §5.2 table row 3)",
+        source_ref="merge_provenance.py MERGE_PROVENANCE_FILENAME (design note §5.2 table row 3)",
         face="store",
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_merge_provenance.jsonl",
         owners=(
-            "provenance.py:MERGE_PROVENANCE_FILENAME",
+            "merge_provenance.py:MERGE_PROVENANCE_FILENAME",
         ),
     ),
     ArtifactDeclaration(

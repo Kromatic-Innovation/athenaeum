@@ -10,7 +10,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.models import RawFile
-from athenaeum.relevance_policy import load_relevance_policy, report_never_matches
+from athenaeum.relevance_policy_file import load_relevance_policy, report_never_matches
 from athenaeum.tiers import (
     RELEVANCE_ALWAYS_PROMPT,
     render_relevance_always_section,

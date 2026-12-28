@@ -57,6 +57,7 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records,
     uid_prefixed,
 )
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.models import (
     ContentReader,
     EntityIndex,
@@ -67,7 +68,6 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.pending_merges import resolve_target_page
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,

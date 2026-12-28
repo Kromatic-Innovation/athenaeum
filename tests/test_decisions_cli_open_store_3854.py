@@ -117,8 +117,8 @@ def test_decisions_answer_writes_bound(tmp_path: Path) -> None:
 
 
 def test_scan_retractions_ledger_append_bound(tmp_path: Path) -> None:
+    from athenaeum.merge_provenance import record_merge_provenance
     from athenaeum.pii import append_supersession, contacts_surface_root
-    from athenaeum.provenance import record_merge_provenance
     from athenaeum.storage import load_config
 
     wiki = tmp_path / "wiki"

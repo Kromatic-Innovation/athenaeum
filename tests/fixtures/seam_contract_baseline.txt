@@ -121,7 +121,6 @@ batch -> spend : record_reservation
 batch -> spend : record_settlement
 batch -> spend : record_spend
 batch -> spend : resolve_ledger_path
-batch_state -> spend : _migrate_legacy_ledger
 claim_kind -> _retry : with_retry
 claim_kind -> provider : LLMBackend
 claim_kind -> provider : MessageParam

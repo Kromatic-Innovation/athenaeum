@@ -37,6 +37,10 @@ an EMPTY exempt set — discovery behaves exactly as it did before athenaeum#903
 failure mode of a corrupt manifest is "a retained file is offered to the tiers
 again", which is visible and recoverable; refusing to discover anything at all
 would not be.
+
+Layering: tier 4, records. It keeps a per-file ledger under the knowledge root, as
+:mod:`athenaeum.quarantine` and :mod:`athenaeum.stuck_ledger` do; the policy that
+puts a file on it is decided elsewhere.
 """
 
 from __future__ import annotations

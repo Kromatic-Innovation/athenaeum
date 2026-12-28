@@ -118,6 +118,7 @@ __all__ = [
     "raw_hold",
     "note_discard",
     "note_vault_page",
+    "off_page_fields",
     "open_history_store",
     "open_store",
     "deferred_journals",

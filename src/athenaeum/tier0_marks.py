@@ -69,6 +69,7 @@ from athenaeum.storage import (
     DiscardedPlacement,
     ReadOnlySurfaceError,
     note_discard,
+    off_page_fields,
     require_writable_path,
     root_arg,
 )
@@ -305,7 +306,7 @@ def tier0_handle_upsert(
 
     # Schema-gate the merged frontmatter before write — same guarantee tier0
     # passthrough gives. Source-handle keys ride through via extra="allow".
-    validate_wiki_meta(merged_meta, declared_types=valid_types, config=config)
+    validate_wiki_meta(merged_meta, declared_types=valid_types, off_page=off_page_fields(config))
 
     if dry_run:
         return entity, True
@@ -587,7 +588,7 @@ def tier0_bounce_verdict_mark(
     # dry-run short-circuit, so a dry-run preview also catches a schema
     # violation rather than reporting success on a merge that would fail to
     # write.
-    validate_wiki_meta(merged_meta, config=config)
+    validate_wiki_meta(merged_meta, off_page=off_page_fields(config))
 
     if dry_run:
         return entity, True
@@ -766,7 +767,7 @@ def tier0_do_not_email_mark(
     # tier0_handle_upsert gives, and (like that sibling) BEFORE the dry-run
     # short-circuit, so a dry-run preview also catches a schema violation
     # rather than reporting success on a merge that would fail to write.
-    validate_wiki_meta(merged_meta, config=config)
+    validate_wiki_meta(merged_meta, off_page=off_page_fields(config))
 
     if dry_run:
         return entity, True

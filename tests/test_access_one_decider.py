@@ -140,6 +140,11 @@ FACADE_NON_CONTENT_METHODS = frozenset(
     }
 )
 
+#: ``StorageFacade`` methods that move content through a directory view, which asks this
+#: store's authorizer where this scan of the source cannot see it. Each is proved by a
+#: deny-all test in ``tests/storage/test_authorization_point.py`` (athenaeum#3353).
+FACADE_VIEW_GATED_METHODS = frozenset({"migrate_legacy_ledger"})
+
 SYSTEM_BUILDERS = frozenset({"system", "cli", "hook", "hand_edit", "scheduled"})
 
 #: ``(relative path, source text)``.
@@ -920,7 +925,7 @@ def ungated_facade_methods(text: str) -> list[str]:
         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
         and not m.name.startswith("_")
         and m.name not in reached
-        and m.name not in FACADE_NON_CONTENT_METHODS
+        and m.name not in FACADE_NON_CONTENT_METHODS | FACADE_VIEW_GATED_METHODS
     )
 
 
@@ -940,7 +945,8 @@ def test_the_non_content_exemptions_are_real_methods() -> None:
         for m in facade.body
         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("_")
     }
-    assert FACADE_NON_CONTENT_METHODS <= public, sorted(FACADE_NON_CONTENT_METHODS - public)
+    exempt = FACADE_NON_CONTENT_METHODS | FACADE_VIEW_GATED_METHODS
+    assert exempt <= public, sorted(exempt - public)
 
 
 def test_the_facade_scan_catches_an_ungated_content_method() -> None:

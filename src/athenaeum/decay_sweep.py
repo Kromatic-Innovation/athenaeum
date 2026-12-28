@@ -343,7 +343,8 @@ def build_sweep_report(
     """
     off_corpus_configured = storage.off_corpus_configured(config, store.directory())
 
-    from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
+    from athenaeum.relevance_policy import RelevancePolicyError
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     report = SweepReport()
     try:

@@ -13,8 +13,8 @@ from typing import Any
 from athenaeum.clock import now_iso
 from athenaeum.content_hashing import content_hash
 from athenaeum.fold_target_repair import repair_dangling_fold_targets
+from athenaeum.merge_provenance import default_merge_provenance_path, read_merge_provenance
 from athenaeum.models import parse_frontmatter, tombstone_target
-from athenaeum.provenance import default_merge_provenance_path, read_merge_provenance
 from athenaeum.unfold import _path_for_slug, can_unfold_directly, find_fold_record
 
 
@@ -36,7 +36,7 @@ def _write_page(path: Path, *, name: str, uid: str | None = None, body: str = ""
 
 def _append_ledger_record(wiki_root: Path, record: dict) -> None:
     """Append one merge-provenance record directly, the same shape
-    :func:`athenaeum.provenance.record_merge_provenance` writes — used here
+    :func:`athenaeum.merge_provenance.record_merge_provenance` writes — used here
     to fixture a PRE-athenaeum#2545 ledger entry (``canonical_slug`` ==
     the bare slug, matching what the fold write path stamped on
     ``folded_into`` before the fix) without going through a real fold."""

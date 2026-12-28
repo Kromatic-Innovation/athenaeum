@@ -541,12 +541,9 @@ def _record_matching_override(
     location: str | None,
 ) -> str | None:
     """:func:`_audit_relevance_override` as the ambient caller."""
-    from athenaeum.relevance_policy import (
-        RelevancePolicyError,
-        gate_raw_content,
-        load_relevance_policy,
-    )
+    from athenaeum.relevance_policy import RelevancePolicyError, gate_raw_content
     from athenaeum.relevance_policy_edit import record_override
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     try:
         policy = load_relevance_policy(store, location=location)

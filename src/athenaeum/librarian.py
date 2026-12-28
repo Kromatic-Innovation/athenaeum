@@ -202,6 +202,7 @@ from athenaeum.corrections import (
     run_correction_phase,
     store_pending_value,
 )
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.delta import (
     _relpath_for,
     compute_affected_clusters,
@@ -294,7 +295,7 @@ from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.relevance_classify import (
     gate_auto_memory_classes,
 )
-from athenaeum.relevance_policy import (
+from athenaeum.relevance_policy_file import (
     filter_relevance_never,
     load_relevance_policy,
     policy_hash_token,
@@ -356,6 +357,7 @@ from athenaeum.storage import (
     load_config,
     load_entity_index,
     load_schema_list,
+    off_page_fields,
     open_history_store,
     require_writable_path,
     reset_discard_counts,
@@ -5367,7 +5369,7 @@ class RunContext:
             log.debug("run-summary: type_guidance_state skipped: %s", exc)
             type_guidance = None
         try:
-            from athenaeum.relevance_policy import policy_hash_token
+            from athenaeum.relevance_policy_file import policy_hash_token
 
             _hash_wiki = _wiki_res(self)
             relevance_hash: "str | None" = policy_hash_token(
@@ -7983,7 +7985,9 @@ def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
         marked = _with_do_not_email_line(text) if meta else None
         if marked is None:
             raise ValueError("no front matter that one line can mark")
-        validate_wiki_meta({**meta, pii.DO_NOT_EMAIL_FIELD: True}, config=ctx.config)
+        validate_wiki_meta(
+            {**meta, pii.DO_NOT_EMAIL_FIELD: True}, off_page=off_page_fields(ctx.config)
+        )
         require_writable_path(page, ctx.knowledge_root, ctx.config, op="do-not-email mark")
         if ctx.dry_run:
             log.info("do-not-email: would mark the page of uid %s", uid)
@@ -8962,6 +8966,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             with open_store_scope(ctx.knowledge_root, ctx.config):
                 _decided_pairs = propose_wiki_page_merges(
                     _knowledge_store(ctx),
+                    list_pending=list_pending_decisions,
                     config=ctx.config,
                     dry_run=ctx.dry_run,
                     client=_client,
@@ -12157,6 +12162,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     auto_memory_files, never_ingest_refusals = filter_never_ingest(
         auto_memory_files,
         manifest,
+        read_file=_storage.read_file,
         cache_dir=_resolve_cache_dir(None),
         dry_run=ctx.dry_run,
     )

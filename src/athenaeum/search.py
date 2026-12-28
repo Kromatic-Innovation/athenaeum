@@ -1104,7 +1104,7 @@ def _load_intake_relevance_policy(
     """The relevance policy for the index scan, or ``None`` (no-op / fail open)."""
     import logging
 
-    from athenaeum.relevance_policy import load_relevance_policy
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     log = logging.getLogger(__name__)
     if store is None:  # no store reads as an unreadable policy: fail open
