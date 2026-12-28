@@ -361,6 +361,7 @@ def _merge_proposer(
     ``same-entity`` ruling is for — the alias bookkeeping and the source
     tombstone — and leaves the body alone.
     """
+    from athenaeum.audit_on_touch import audit_on_touch
     from athenaeum.pending_merges import resolve_target_page, write_pending_merge
     from athenaeum.storage import content_reader_for, load_entity_index
 
@@ -391,6 +392,7 @@ def _merge_proposer(
         draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
         block = write_pending_merge(
             wiki_dir / "_pending_merges.md",
+            audit=audit_on_touch,
             merge_target_name=owner_name,
             display_name=owner_name,
             sources=sources,
