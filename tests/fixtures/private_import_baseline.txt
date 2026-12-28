@@ -26,6 +26,7 @@ access.audit -> storage.local : _tolerant_row
 access.source -> models : _FM_RE
 answer_ingest -> fingerprint : _member_key_str
 answer_ingest -> fingerprint : _pair_text_from_passages
+answer_ingest -> resolutions : _ENACT_DELETE_INDEX
 answer_ingest -> resolutions : _annotate_body
 answer_ingest -> resolutions : _mark_member_frontmatter
 cluster_comparator -> pending_merges : _make_id
