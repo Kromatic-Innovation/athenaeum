@@ -482,8 +482,8 @@ def _holder_parts(holder: str) -> tuple[str, int, str, str] | None:
     parts = base.split(":")
     if len(parts) < 4 or not parts[-2].isdigit() or int(parts[-2]) <= 0:
         return None
-    marker = re.fullmatch(r"[0-9a-f]{8}([kn])", parts[-1])
-    return ":".join(parts[1:-2]), int(parts[-2]), marker[1] if marker else "", identity
+    marker = parts[-1][len(_PROCESS_TOKEN) :]
+    return ":".join(parts[1:-2]), int(parts[-2]), marker if marker in ("k", "n") else "", identity
 
 
 def _pid_exists(pid: int) -> bool:
