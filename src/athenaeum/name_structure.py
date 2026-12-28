@@ -325,7 +325,7 @@ def _load_candidates(
     applies, so a page an operator archived, superseded, hand-flagged
     ``pii``, or marked a ``pointer_stub`` is never proposed here either.
 
-    :func:`~athenaeum.pii.is_pii_flagged` and
+    :func:`~athenaeum.contact_patterns.is_pii_flagged` and
     :func:`~athenaeum.authority.is_pointer_stub` are IMPORTED from their
     existing homes rather than re-implemented, so a change there applies
     here. The ``archived`` tag and ``superseded_by`` tests have no shared
@@ -350,7 +350,9 @@ def _load_candidates(
     reads names, not bodies.
     """
     from athenaeum.authority import is_pointer_stub
-    from athenaeum.pii import is_pii_flagged
+    from athenaeum.contact_patterns import (
+        is_pii_flagged,
+    )
     from athenaeum.storage import is_merge_eligible
 
     wiki_root = store.directory("wiki", location=location)

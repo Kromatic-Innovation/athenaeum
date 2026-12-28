@@ -80,9 +80,9 @@ path that can select one. "Expired" reuses the EXISTING athenaeum#308
 :func:`athenaeum.models.valid_until_expired` predicate — the same one recall's
 currency ranking uses — never a parallel validity concept.
 
-Layering: L4 domain/pipeline, mirroring :mod:`athenaeum.auto_memory_prune`
-exactly (dry-run-by-default report + separate apply, an undo copy before every
-removal, one labeled commit pair on a git store).
+Layering: L4 domain/pipeline. A dry-run-by-default report and a separate apply,
+with an undo copy before every removal and one labeled commit pair on a git
+store.
 """
 
 from __future__ import annotations
@@ -270,8 +270,7 @@ def discover_daily_bucket_pages(
 ) -> list[Path]:
     """Return sorted wiki pages carrying ``bucket: daily`` in frontmatter.
 
-    Shallow scan (mirrors :mod:`athenaeum.auto_memory_prune`'s ``wiki/*.md``
-    convention) — the underscore-prefixed operational subtree
+    Shallow scan of ``wiki/*.md`` — the underscore-prefixed operational subtree
     (``_pending_questions.md`` etc.) is never a candidate.
     """
     wiki_path = store.directory("wiki", location=location)

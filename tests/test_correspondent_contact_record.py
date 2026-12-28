@@ -50,7 +50,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
@@ -125,8 +125,8 @@ def _write_record(store: object, filename: str, *, uid: str | None, emails: list
 def _classification_for(record: Path, address: str) -> dict[str, object] | None:
     meta = pii.read_bounce_record(record)
     for entry in pii.contact_classification_entries(meta):
-        if pii.normalize_identifier(str(entry.get("identifier", ""))) == (
-            pii.normalize_identifier(address)
+        if contact_patterns.normalize_identifier(str(entry.get("identifier", ""))) == (
+            contact_patterns.normalize_identifier(address)
         ):
             return entry
     return None
@@ -150,7 +150,7 @@ class TestMaskContactAddress:
         """The whole point: a bare ``a@example.org`` mask would be
         re-detected by the very scanner this issue protects the wiki from."""
         masked = pii.mask_contact_address("alex@example.org")
-        assert pii.find_inline_emails(masked) == []
+        assert contact_patterns.find_inline_emails(masked) == []
 
     def test_single_character_local_part(self) -> None:
         assert pii.mask_contact_address("a@example.org") == "a***@example.org"

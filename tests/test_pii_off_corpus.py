@@ -26,21 +26,23 @@ from typing import Any
 
 import pytest
 
-from athenaeum.pii import (
+from athenaeum.contact_patterns import (
     HardBounceFact,
+    detect_hard_bounce_fact,
+    find_inline_emails,
+    is_pii_flagged,
+)
+from athenaeum.pii import (
     Observation,
     Supersession,
     append_observation,
     append_supersession,
     contacts_surface_root,
     default_bounce_record_path,
-    detect_hard_bounce_fact,
-    find_inline_emails,
     find_inline_phones,
     fold_observations,
     is_bounced,
     is_pii_class_excluded,
-    is_pii_flagged,
     mark_bounced,
     read_bounce_record,
     read_observations,
@@ -445,10 +447,10 @@ class TestPhoneDetectorFalsePositives:
 # parenthesized dates in prose and parenthesized page-uid prefixes in
 # `_index.md` produced 911 lint-pii findings across 107 files — slipped every
 # excluded shape back through as a "phone", and `migrate-pii --all` would have
-# rewritten 69 pages on those hits. `_PHONE_RE` folds an optional leading
+# rewritten 69 pages on those hits. `PHONE_RE` folds an optional leading
 # '[+(]' into its capture group, so the fix normalizes that delimiter before
 # the exclusion checks; find_inline_phones and the egress scan_outbound_text
-# share one definition (_is_excluded_phone_shape).
+# share one definition (is_excluded_phone_shape).
 
 
 class TestPhoneDetectorParenthesized:
@@ -649,7 +651,9 @@ class TestPhoneDetectorLabeledIdentifiers:
         # AC1: exclusions are keyed off a DATA list of labels — the same code
         # path retires every label. Assert the shipped label set explicitly so
         # dropping one is a visible diff, not a silent regression.
-        from athenaeum.pii import LABELED_IDENTIFIER_PREFIXES
+        from athenaeum.contact_patterns import (
+            LABELED_IDENTIFIER_PREFIXES,
+        )
 
         assert {"qbo realm", "realm", "stream", "isbn"} <= set(LABELED_IDENTIFIER_PREFIXES)
 
@@ -851,12 +855,14 @@ class TestPhoneDetectorSecondFalsePositiveClass2027:
         # Unit-level: a group that merely starts with a plausible year but
         # carries an invalid month/day (99) is not a date, so the helper
         # must not retire it on that basis alone.
-        from athenaeum.pii import _has_date_group
+        from athenaeum.contact_patterns import (
+            has_date_group,
+        )
 
-        assert _has_date_group("709-20250101") is True
-        assert _has_date_group("20250101-42") is True
-        assert _has_date_group("20259999-55") is False
-        assert _has_date_group("917-231-6130") is False
+        assert has_date_group("709-20250101") is True
+        assert has_date_group("20250101-42") is True
+        assert has_date_group("20259999-55") is False
+        assert has_date_group("917-231-6130") is False
 
 
 # ---------------------------------------------------------------------------
@@ -889,30 +895,36 @@ class TestPhoneDetectorThirdFalsePositiveClass2031:
         assert find_inline_phones(text) == [expected]
 
     def test_decimal_helper_requires_exactly_two_digit_groups(self) -> None:
-        from athenaeum.pii import _is_decimal_number
+        from athenaeum.contact_patterns import (
+            is_decimal_number,
+        )
 
-        assert _is_decimal_number("3.14159265358979") is True
-        assert _is_decimal_number("2018.08.02") is False
-        assert _is_decimal_number("917-231-6130") is False
-        assert _is_decimal_number("5551234567") is False
+        assert is_decimal_number("3.14159265358979") is True
+        assert is_decimal_number("2018.08.02") is False
+        assert is_decimal_number("917-231-6130") is False
+        assert is_decimal_number("5551234567") is False
 
     def test_port_range_helper_requires_both_halves_below_65536(self) -> None:
-        from athenaeum.pii import _is_port_range
+        from athenaeum.contact_patterns import (
+            is_port_range,
+        )
 
-        assert _is_port_range("60000-65000") is True
-        assert _is_port_range("65536-70000") is False
-        assert _is_port_range("917-231-6130") is False
-        assert _is_port_range("5551234567") is False
+        assert is_port_range("60000-65000") is True
+        assert is_port_range("65536-70000") is False
+        assert is_port_range("917-231-6130") is False
+        assert is_port_range("5551234567") is False
 
     def test_run_id_label_prefix_tolerates_intervening_tokens(self) -> None:
-        from athenaeum.pii import _has_bare_run_id_label_prefix
+        from athenaeum.contact_patterns import (
+            has_bare_run_id_label_prefix,
+        )
 
         assert (
-            _has_bare_run_id_label_prefix("the workflow finished and its id, ")
+            has_bare_run_id_label_prefix("the workflow finished and its id, ")
             is True
         )
-        assert _has_bare_run_id_label_prefix("run ") is True
-        assert _has_bare_run_id_label_prefix("cell ") is False
+        assert has_bare_run_id_label_prefix("run ") is True
+        assert has_bare_run_id_label_prefix("cell ") is False
 
     def test_epoch_millis_gated_on_no_plus(self) -> None:
         # A '+'-prefixed 13-digit run is a plausible international number,

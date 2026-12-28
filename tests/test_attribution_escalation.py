@@ -54,7 +54,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     read_calibration_ledger,
@@ -1533,7 +1533,7 @@ class TestRawValueNeverReachesPendingQuestions:
         be detectable as a fresh inline contact token by the very scanner
         the wiki is protected with."""
         text = self._render(tmp_path, monkeypatch)
-        assert pii.find_inline_emails(text) == []
+        assert contact_patterns.find_inline_emails(text) == []
 
     def test_the_block_still_identifies_the_value_to_a_human(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1718,7 +1718,7 @@ class TestPlacementHandoff:
             context.contacts_root
         ).read_text(encoding="utf-8")
         assert _VALUE not in text
-        assert pii.find_inline_emails(text) == []
+        assert contact_patterns.find_inline_emails(text) == []
 
 
 class TestNeverGrantsOutreachEligibility:

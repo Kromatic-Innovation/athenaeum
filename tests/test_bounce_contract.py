@@ -388,10 +388,12 @@ class TestCli:
 class TestNoDirectPiiDetectorImport:
     def test_module_does_not_import_find_inline_emails_by_name(self) -> None:
         import athenaeum.bounce_contract as bc
-        from athenaeum.pii import find_inline_emails
+        from athenaeum.contact_patterns import (
+            find_inline_emails,
+        )
 
         assert not hasattr(bc, "find_inline_emails")
-        # athenaeum.pii's own export is untouched (AC8).
+        # The detector itself still works where it is defined (athenaeum#992 AC8).
         assert find_inline_emails("reach a@example.com") == ["a@example.com"]
 
 
@@ -409,8 +411,10 @@ class TestSensitivityRegistryEquivalence:
         self, name: str, note_text: str
     ) -> None:
         from athenaeum.bounce_contract import _conforming_emails
+        from athenaeum.contact_patterns import (
+            find_inline_emails,
+        )
         from athenaeum.models import parse_frontmatter
-        from athenaeum.pii import find_inline_emails
 
         _, body = parse_frontmatter(note_text or "")
         assert _conforming_emails(body) == find_inline_emails(body), name

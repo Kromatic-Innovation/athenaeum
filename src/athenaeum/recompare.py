@@ -24,7 +24,7 @@ not by this re-run, not by auto-apply, not by agent triage ... If the re-run's
 verdict for either is ``duplicate``, it still routes to a human."
 :func:`identify_pii_hazards` finds them BEFORE any comparison runs, using the
 signals that already exist in this repo rather than a new classifier:
-:func:`athenaeum.pii.is_pii_flagged` on each source's frontmatter, plus
+:func:`athenaeum.contact_patterns.is_pii_flagged` on each source's frontmatter, plus
 inline-contact detection on the body. Every hazardous proposal is routed
 :data:`ROUTE_HUMAN` regardless of its verdict, and is never ledgered — which
 is belt and braces, because :func:`athenaeum.comparator.record_comparison`
@@ -80,6 +80,10 @@ from athenaeum.config import (
     resolve_pii_hazard_classifier_timeout_secs,
     resolve_pii_hazard_classifier_weights_path,
 )
+from athenaeum.contact_patterns import (
+    find_inline_emails,
+    is_pii_flagged,
+)
 from athenaeum.dimensions import DEFAULT_REGISTRY, DimensionRegistry
 from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.pending_merges import (
@@ -93,9 +97,7 @@ from athenaeum.pii import (
     PiiAllowlistEntry,
     allowlist_matches,
     coerce_pii_allowlist,
-    find_inline_emails,
     find_inline_phones,
-    is_pii_flagged,
     load_pii_allowlist,
 )
 from athenaeum.pii_hazard_classifier import (
@@ -238,10 +240,10 @@ def identify_pii_hazards(
     Run BEFORE any comparison, per athenaeum#715 ("Identify them before the
     re-run"). Uses only signals that already exist in this repo:
 
-    - :func:`athenaeum.pii.is_pii_flagged` -- the ``pii:`` frontmatter flag
+    - :func:`athenaeum.contact_patterns.is_pii_flagged` -- the ``pii:`` frontmatter flag
       every corpus consumer already honours, including the verdict ledger's
       own erasure-class refusal.
-    - :func:`athenaeum.pii.find_inline_emails` /
+    - :func:`athenaeum.contact_patterns.find_inline_emails` /
       :func:`athenaeum.pii.find_inline_phones` -- inline contact data in the
       body, which is the shape that makes a fold irreversible in a way a
       later erasure request cannot undo.

@@ -1265,14 +1265,16 @@ def refuse_if_erasure_class(source_path: Path) -> str | None:
     ledger shard + HMAC-keyed erasure-class hashing is a separate, future
     child of athenaeum#709 (not built here); this is the narrow, reversible
     refusal gate using the sensitivity signal that already exists in this
-    repo (:func:`athenaeum.pii.is_pii_flagged` — the same ``pii:``
+    repo (:func:`athenaeum.contact_patterns.is_pii_flagged` — the same ``pii:``
     frontmatter flag the T2 reasoning-tier safe-class check already gates
     auto-apply on), rather than inventing a second classifier.
 
     Returns a human-readable refusal reason, or ``None`` when the page is
     clear to hash/record.
     """
-    from athenaeum.pii import is_pii_flagged
+    from athenaeum.contact_patterns import (
+        is_pii_flagged,
+    )
 
     try:
         text = _read_text(Path(source_path))

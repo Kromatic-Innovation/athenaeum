@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import access, identity_resolution, pii
+from athenaeum import access, contact_patterns, identity_resolution, pii
 from athenaeum.config import resolve_cache_dir as _cache_dir
 from athenaeum.request_context import AccessDenied, acting_as
 from tests.store_support import unopened_store
@@ -107,7 +107,7 @@ def test_a_known_address_is_answered_as_an_unknown_one(
     asked = identity_resolution._detect_email_handle(query)
     assert asked is not None
 
-    assert known.replace(pii.normalize_identifier(asked), UNKNOWN) == unknown
+    assert known.replace(contact_patterns.normalize_identifier(asked), UNKNOWN) == unknown
     assert "p001" not in known and "Person 1" not in known
 
 

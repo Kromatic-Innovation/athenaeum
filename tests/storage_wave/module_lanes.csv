@@ -60,7 +60,6 @@ audit_settings,wa1-config
 authority,wb27-cli-ledgers
 auto_apply,wb29-uncovered-modules
 auto_apply_proposals,wb27-cli-ledgers
-auto_memory_prune,wb05-mcp-memory
 axiom_governance,wb27-cli-ledgers
 backlog_price_sheet,wb24-metrics
 batch,wb23-spend-batch

@@ -39,6 +39,7 @@ from athenaeum.compile_routing import (
     correspondent_from_raw,
     resolve_correspondent_page,
 )
+from athenaeum.contact_patterns import HardBounceFact
 from athenaeum.intake import Tier0Outcome
 from athenaeum.models import (
     EntityIndex,
@@ -56,7 +57,6 @@ from athenaeum.pii import (
     PII_ENTITY_CLASS,
     DoNotEmailFact,
     ExcludedRecordIndex,
-    HardBounceFact,
     detect_do_not_email_fact,
     mark_bounced,
     mask_contact_address,
@@ -349,7 +349,7 @@ def tier0_bounce_mark(
       ``source`` — both PRE-EXISTING generic per-claim fields (athenaeum#424,
       athenaeum#90) every ``remember()`` call can already carry, not a new
       schema; and
-    - the body text is recognized by :func:`athenaeum.pii.detect_hard_bounce_fact`
+    - the body text is recognized by :func:`athenaeum.contact_patterns.detect_hard_bounce_fact`
       — exactly one email-shaped identifier plus a ``5.x.x`` hard-bounce
       diagnostic. A ``4.x`` (transient) diagnostic, or a note naming zero or
       several addresses, never matches and is left for the LLM tiers.

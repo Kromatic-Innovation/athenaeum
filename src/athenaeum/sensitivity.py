@@ -30,7 +30,8 @@
   :func:`phone_matches` and :func:`remove_matches`, for modules that need to
   know what an address or a number looks like without a class decision.
   ``tests/test_single_detector.py`` fails on an address or phone-number
-  pattern written anywhere outside this module and :mod:`athenaeum.pii`.
+  pattern written anywhere outside this module and
+  :mod:`athenaeum.contact_patterns`.
 
 No production module imports this one yet as of S1a/S1b — no caller was
 migrated onto :func:`classify` in those two slices (that was slice S3,
@@ -49,22 +50,22 @@ and says the built-ins "wrap ``find_inline_emails``/``find_inline_phones``" —
 but those functions return ``list[str]``, deduped and order-preserving, with
 no offsets, so a wrapper over them can never populate ``span`` and collapses
 repeated occurrences of one value into a single match. This module picks
-**option (a)**: the built-ins iterate :data:`athenaeum.pii._EMAIL_RE` /
-:data:`athenaeum.pii._PHONE_RE` via ``.finditer`` directly (applying
-:func:`athenaeum.pii._is_excluded_phone_shape` and
-:func:`athenaeum.pii._has_labeled_identifier_prefix` so the existing phone
+**option (a)**: the built-ins iterate :data:`athenaeum.contact_patterns.EMAIL_RE` /
+:data:`athenaeum.contact_patterns.PHONE_RE` via ``.finditer`` directly (applying
+:func:`athenaeum.contact_patterns.is_excluded_phone_shape` and
+:func:`athenaeum.contact_patterns.has_labeled_identifier_prefix` so the existing phone
 false-positive suppression — athenaeum#500 / athenaeum#720 / athenaeum#732 — is preserved
 byte-for-byte), yielding a real ``(start, end)`` offset into the scanned text
 for every match and one match per occurrence rather than a deduped set. This
 is the choice that keeps a future span-consuming caller migratable onto the
-registry; :mod:`athenaeum.pii` itself is untouched — ``find_inline_emails``/
-``find_inline_phones`` and their existing callers keep working byte-identically
-(this module only reads their compiled patterns and private helpers, exactly
-as :mod:`athenaeum.outbound_pii` already does for the same regexes).
+registry; :func:`athenaeum.contact_patterns.find_inline_emails`,
+:func:`athenaeum.pii.find_inline_phones` and their existing callers keep
+working byte-identically (this module only reads the compiled patterns and
+helpers :mod:`athenaeum.contact_patterns` makes public).
 
 **Layering:** L3 service, peer to :mod:`athenaeum.pii` and
-:mod:`athenaeum.screening`. Imports :mod:`athenaeum.pii` (a sibling L3
-module, for its compiled detection patterns and phone false-positive
+:mod:`athenaeum.screening`. Imports :mod:`athenaeum.contact_patterns` (L2,
+for its compiled detection patterns and phone false-positive
 helpers) and :mod:`athenaeum.screening` (a sibling L3 module, for
 ``_ACCESS_RANK`` — the same ``access:`` vocabulary a class's ``read_policy``
 reuses rather than inventing, per design note §4) at module scope; both are
@@ -87,18 +88,18 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from athenaeum.config import CONTACT_DETAILS_CLASS, resolve_sensitivity_classes
-from athenaeum.pii import (
-    _BARE_PHONE_MIN_DIGITS,
-    _EMAIL_RE,
-    _PHONE_RE,
-    _has_account_record_id_label_prefix,
-    _has_bare_run_id_label_prefix,
-    _has_enough_digits,
-    _has_labeled_identifier_prefix,
-    _is_embedded_bare_digit_run,
-    _is_embedded_slug_digit_run,
-    _is_excluded_phone_shape,
-    _normalize_phone_token,
+from athenaeum.contact_patterns import (
+    BARE_PHONE_MIN_DIGITS,
+    EMAIL_RE,
+    PHONE_RE,
+    has_account_record_id_label_prefix,
+    has_bare_run_id_label_prefix,
+    has_enough_digits,
+    has_labeled_identifier_prefix,
+    is_embedded_bare_digit_run,
+    is_embedded_slug_digit_run,
+    is_excluded_phone_shape,
+    normalize_phone_token,
 )
 from athenaeum.screening import _ACCESS_RANK
 
@@ -219,8 +220,8 @@ def available_recognizers(config: dict[str, Any] | None) -> dict[str, Sensitivit
 class _EmailRecognizer:
     """Built-in ``email`` recogniser.
 
-    Iterates :data:`athenaeum.pii._EMAIL_RE` directly rather than calling
-    :func:`athenaeum.pii.find_inline_emails` (see this module's docstring for
+    Iterates :data:`athenaeum.contact_patterns.EMAIL_RE` directly rather than calling
+    :func:`athenaeum.contact_patterns.find_inline_emails` (see this module's docstring for
     why — the span decision) — same compiled pattern, so "what an
     email looks like" still has exactly one definition. Scans ``text`` only;
     ``frontmatter`` is accepted for protocol conformance but not consulted
@@ -237,38 +238,38 @@ class _EmailRecognizer:
             SensitivityMatch(
                 recognizer=self.name, value=m.group(0), span=(m.start(), m.end())
             )
-            for m in _EMAIL_RE.finditer(source)
+            for m in EMAIL_RE.finditer(source)
         ]
 
 
 class _PhoneRecognizer:
     """Built-in ``phone`` recogniser.
 
-    Iterates :data:`athenaeum.pii._PHONE_RE` directly (see this module's
+    Iterates :data:`athenaeum.contact_patterns.PHONE_RE` directly (see this module's
     docstring for the span decision) and applies the same two exclusion
     checks :func:`athenaeum.pii.find_inline_phones` applies — a token below
     the digit floor is skipped, a provably-non-phone shape
-    (:func:`athenaeum.pii._is_excluded_phone_shape` — ISO dates, year
+    (:func:`athenaeum.contact_patterns.is_excluded_phone_shape` — ISO dates, year
     ranges, bare id fragments, bare ISBN-13s; athenaeum#500 / athenaeum#683 / athenaeum#720)
     is skipped, a run the surrounding prose already types as a labeled
-    record id (:func:`athenaeum.pii._has_labeled_identifier_prefix`; athenaeum#732)
+    record id (:func:`athenaeum.contact_patterns.has_labeled_identifier_prefix`; athenaeum#732)
     is skipped, and a bare digit run embedded in a URL/path/filename
-    identifier or inside backticks (:func:`athenaeum.pii._is_embedded_bare_digit_run`;
+    identifier or inside backticks (:func:`athenaeum.contact_patterns.is_embedded_bare_digit_run`;
     athenaeum#2006) is skipped — so migrating a caller onto this registry cannot
     regress any of those fixes. Also skips a hyphen-joined digit-group token
     glued onto a letter-containing slug segment
-    (:func:`athenaeum.pii._is_embedded_slug_digit_run`; athenaeum#2027) and a bare
+    (:func:`athenaeum.contact_patterns.is_embedded_slug_digit_run`; athenaeum#2027) and a bare
     10-11 digit run labeled run/comment/job/id/workflow — for
     run/runs/job/workflow even when the label sits a few tokens away rather
     than directly against the run, comment/id staying directly-adjacent-only
-    (:func:`athenaeum.pii._has_bare_run_id_label_prefix`; athenaeum#2027 /
+    (:func:`athenaeum.contact_patterns.has_bare_run_id_label_prefix`; athenaeum#2027 /
     athenaeum#2031). Also skips a bare decimal number and an
-    ``NNNN-NNNN`` port range (:func:`athenaeum.pii._is_decimal_number` /
-    :func:`athenaeum.pii._is_port_range`, folded into
-    :func:`athenaeum.pii._is_excluded_phone_shape`; athenaeum#2031), and an
+    ``NNNN-NNNN`` port range (:func:`athenaeum.contact_patterns.is_decimal_number` /
+    :func:`athenaeum.contact_patterns.is_port_range`, folded into
+    :func:`athenaeum.contact_patterns.is_excluded_phone_shape`; athenaeum#2031), and an
     UNFORMATTED run (no ``+``/parens/whitespace) labeled
     receipt/invoice/approval/decision/account
-    (:func:`athenaeum.pii._has_account_record_id_label_prefix`;
+    (:func:`athenaeum.contact_patterns.has_account_record_id_label_prefix`;
     athenaeum#2031) — a plus-prefixed, parenthesized, or space-grouped phone
     with one of those labels still matches. Unlike
     :func:`~athenaeum.pii.find_inline_phones` this
@@ -284,31 +285,31 @@ class _PhoneRecognizer:
     ) -> list[SensitivityMatch]:
         source = text or ""
         matches: list[SensitivityMatch] = []
-        for m in _PHONE_RE.finditer(source):
+        for m in PHONE_RE.finditer(source):
             token = m.group(1)
-            if not _has_enough_digits(token):
+            if not has_enough_digits(token):
                 continue
-            if _is_excluded_phone_shape(token):
+            if is_excluded_phone_shape(token):
                 continue
-            if _has_labeled_identifier_prefix(source[: m.start(1)]):
+            if has_labeled_identifier_prefix(source[: m.start(1)]):
                 continue
-            if _is_embedded_bare_digit_run(source, m.start(1), m.end(1)):
+            if is_embedded_bare_digit_run(source, m.start(1), m.end(1)):
                 continue
-            if _is_embedded_slug_digit_run(source, m.start(1), m.end(1)):
+            if is_embedded_slug_digit_run(source, m.start(1), m.end(1)):
                 continue
             if (
                 not token.startswith("+")
                 and "(" not in token
                 and ")" not in token
                 and " " not in token
-                and _has_account_record_id_label_prefix(source[: m.start(1)])
+                and has_account_record_id_label_prefix(source[: m.start(1)])
             ):
                 continue
-            candidate = _normalize_phone_token(token)
+            candidate = normalize_phone_token(token)
             if (
                 candidate.isdigit()
-                and _BARE_PHONE_MIN_DIGITS <= len(candidate) <= 11
-                and _has_bare_run_id_label_prefix(source[: m.start(1)])
+                and BARE_PHONE_MIN_DIGITS <= len(candidate) <= 11
+                and has_bare_run_id_label_prefix(source[: m.start(1)])
             ):
                 continue
             matches.append(
