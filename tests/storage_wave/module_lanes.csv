@@ -50,12 +50,12 @@ _cmd_subject_population,wb22-subjects-owner
 _cmd_viewer,wb17-recall-surfaces
 _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
+access.audit_log,wb26-ops-health
 adapter_provenance,wb05-mcp-memory
 answer_ingest,wb06-answers
 answers,wb06-answers
 attribution_settings,wa1-config
 audit,wb26-ops-health
-audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
 audit_settings,wa1-config
 authority,wb27-cli-ledgers
