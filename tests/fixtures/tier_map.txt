@@ -468,12 +468,14 @@ transcript_verify 0 foundation
 triage 7 orchestration
 triage_agreement 4 records
 triage_evidence 6 routines
+triage_gate 6 routines
 triage_kinds 6 routines
 triage_measure 7 orchestration
 triage_merge_safety 7 orchestration
 triage_recommendations 4 records
 triage_researcher 6 routines
 triage_settings 1 settings
+triage_settled 4 records
 trust_graph 0 foundation
 trust_policy 2 policy
 trust_policy_conformance 2 policy
