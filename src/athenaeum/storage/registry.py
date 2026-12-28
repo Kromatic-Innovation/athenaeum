@@ -179,7 +179,9 @@ def _f(*names: str) -> frozenset[str]:
 #: ``<directory>/``.
 LEDGER_FREE_TEXT: Mapping[str, frozenset[str]] = {
     "_corrections_applied.jsonl": _f("submitter", "source"),
-    "_merge_provenance.jsonl": _f("aliases_added", "links_rewritten", "folded_sources"),
+    "_merge_provenance.jsonl": _f(
+        "aliases_added", "links_rewritten", "folded_sources", "page_uids"
+    ),
     "_rename_provenance.jsonl": _f("old_name", "new_name", "reason", "by"),
     "_answers_closed.jsonl": _f("entity", "reason"),
     "_axiom_governance.jsonl": _f("reason"),

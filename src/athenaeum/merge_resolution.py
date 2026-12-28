@@ -126,6 +126,11 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
+from athenaeum.undone_folds import (
+    ERROR_UNDONE_BEFORE,
+    UNDONE_BEFORE_MESSAGE,
+    undone_between_pages,
+)
 
 log = logging.getLogger(__name__)
 
@@ -2111,7 +2116,8 @@ def resolve_merge(
     ``by_person=False`` says that an agent, or somebody unknown, gave the
     decision. Such an approval, like one with ``auto_applied``, is refused with
     ``settled_without_a_person`` while :func:`athenaeum.triage_settled.held_by`
-    holds one of the pages (athenaeum#4361).
+    holds one of the pages (athenaeum#4361). It is refused with ``merge_undone_before``
+    when it would make pages one again whose merge was undone (athenaeum#4462).
 
     ``answered_at`` (issue athenaeum#1990): the decision-time metric's
     resolution timestamp, forwarded to :func:`_rewrite_block_resolved`.
@@ -2371,13 +2377,18 @@ def resolve_merge(
     if decision == "approve" and (auto_applied or not by_person):
         from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
 
-        if held := held_by(
-            [
-                *(resolve_source_path(s, store=store, location=location) for s in nameable),
-                resolve_target_page(target_pm.merge_target_name, store, location=location),
-            ],
-            apart_from=merge_id,
-        ):
+        touched = [
+            *(resolve_source_path(s, store=store, location=location) for s in nameable),
+            resolve_target_page(target_pm.merge_target_name, store, location=location),
+        ]
+        if undone := undone_between_pages(wiki_path, touched):  # athenaeum#4462
+            return {
+                "ok": False,
+                "error_code": ERROR_UNDONE_BEFORE,
+                "message": f"{UNDONE_BEFORE_MESSAGE} ({', '.join(undone)})",
+                "resolved_block": None,
+            }
+        if held := held_by(touched, apart_from=merge_id):
             return {
                 "ok": False,
                 "error_code": ERROR_HELD,
@@ -2657,26 +2668,26 @@ def resolve_merge(
             }
             # A tombstone keeps its frontmatter, so each folded source's uid
             # is still readable after the fold.
+            page_uids: list[dict[str, str]] = []
             if canonical_uid_for_contacts:
-                for folded in fold_result["folded_sources"]:
-                    try:
-                        folded_meta, _ = parse_frontmatter(
-                            read_file_text(Path(folded))
-                        )
-                    except READ_ERRORS:
-                        continue
-                    absorbed_uid = str(
-                        (folded_meta or {}).get("uid", "") or ""
-                    ).strip()
-                    if absorbed_uid and absorbed_uid != canonical_uid_for_contacts:
-                        contact_fold_pairs.append(
-                            (absorbed_uid, canonical_uid_for_contacts)
-                        )
-                        from athenaeum.models import resolve_page_type
+                page_uids.append({"page": target_path.stem, "uid": canonical_uid_for_contacts})
+            for folded in fold_result["folded_sources"]:
+                try:
+                    folded_meta, _ = parse_frontmatter(read_file_text(Path(folded)))
+                except READ_ERRORS:
+                    continue
+                absorbed_uid = str((folded_meta or {}).get("uid", "") or "").strip()
+                if absorbed_uid:
+                    page_uids.append({"page": Path(folded).stem, "uid": absorbed_uid})
+                if (
+                    canonical_uid_for_contacts
+                    and absorbed_uid
+                    and absorbed_uid != canonical_uid_for_contacts
+                ):
+                    contact_fold_pairs.append((absorbed_uid, canonical_uid_for_contacts))
+                    from athenaeum.models import resolve_page_type
 
-                        contact_fold_types[absorbed_uid] = resolve_page_type(
-                            folded_meta or {}
-                        )
+                    contact_fold_types[absorbed_uid] = resolve_page_type(folded_meta or {})
             fold_ledger_extra = {
                 "folded_sources": fold_result["folded_sources"],
                 "aliases_added": fold_result["aliases_added"],
@@ -2688,6 +2699,7 @@ def resolve_merge(
                 "coordinates_widened": fold_result["coordinates_widened"],
                 "widen_answers": fold_result["widen_answers"],
                 "coordinates_kept": fold_result["coordinates_kept"],
+                "page_uids": page_uids,
             }
         else:
             # ``create-merged`` path — UNCHANGED behavior. A misclassified

@@ -557,7 +557,8 @@ def test_a_held_folds_proposal_still_takes_a_checked_answer(
         verdict="reject",
         shown_fingerprint="sha256:" + "0" * 64 if stale else "",
     )
-    _ingest(kb, capsys)
+    # The held answer's own proposal was rejected: closed, and not reported as a fold.
+    assert ", 0 fold(s) applied" in _ingest(kb, capsys)
 
     assert len(list_pending_decisions_page(storage.facade_for(kb))["items"]) == left
 

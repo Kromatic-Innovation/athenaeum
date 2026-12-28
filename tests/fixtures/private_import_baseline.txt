@@ -15,10 +15,8 @@ _cmd_index -> librarian : _read_state
 _cmd_index -> librarian : _write_state
 _cmd_index -> librarian : _write_timestamp_stamp
 _cmd_merges -> models : _FM_RE
-_cmd_merges -> pending_merges : _make_id
 _cmd_merges -> pending_merges : _universal_newlines
 _cmd_merges -> unfold : _path_for_slug
-_cmd_pending -> pending_merges : _make_id
 _cmd_push_metrics -> push_metrics : _parse_ts
 _cmd_push_metrics -> push_metrics : _shape_tail_reference_record
 _cmd_query -> search : _DB_NAME

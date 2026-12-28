@@ -189,6 +189,7 @@ from athenaeum.models import (
 )
 from athenaeum.tiers import tier4_escalate
 from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
+from athenaeum.undone_folds import page_ref, undone_between
 from athenaeum.verdicts import can_authorize_auto_operation, lookup_pair, make_pair_key
 
 _LOG = logging.getLogger(__name__)
@@ -715,6 +716,13 @@ def _apply_duplicate(
     if earlier_ruling:
         # Issue athenaeum#2101: the reviewer sees the earlier human answer.
         description += f" {earlier_ruling}"
+    wiki_dir = evidence_path.parent.parent
+    refs = [page_ref(page.id, page.meta) for page in (page_a, page_b)]
+    if undone := undone_between(wiki_dir, refs):
+        # athenaeum#4462: a new question, so an answer to the earlier one cannot match it.
+        description += (
+            f" Asked again: an earlier merge of these pages was undone ({', '.join(undone)})."
+        )
     _queue(
         store,
         location=location,
