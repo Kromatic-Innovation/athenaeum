@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +33,7 @@ from athenaeum import (
     doctor,
     index_rebuild_marker,
     index_refresh_owed,
+    repair,
     search,
     storage,
 )
@@ -545,6 +549,100 @@ def test_a_cache_that_serves_another_folder_is_left_alone(
         str(root.resolve())
     ]
     assert (cache / "fts5-manifest.json").read_bytes() == before
+
+
+def _by_repair(monkeypatch: pytest.MonkeyPatch, change: Callable[..., None]) -> list[str]:
+    monkeypatch.setattr(
+        "athenaeum.repair.repair_tag_indent", _changing(change, repair.RepairReport)
+    )
+    return ["repair", "--tag-indent", "--apply"]
+
+
+def _by_reconcile(monkeypatch: pytest.MonkeyPatch, change: Callable[..., None]) -> list[str]:
+    monkeypatch.setattr("athenaeum.reconcile.run_reconcile", _changing(change, _reconciled))
+    return ["reconcile", "--source", "s", "--import-commit", "HEAD", "--apply"]
+
+
+def _by_drain(monkeypatch: pytest.MonkeyPatch, change: Callable[..., None]) -> list[str]:
+    monkeypatch.setattr("athenaeum.drain.check_api_key", lambda: None)
+    monkeypatch.setattr("athenaeum.drain.check_batch_deadline", lambda **_k: None)
+    monkeypatch.setattr("athenaeum.drain.run_drain", _changing(change, int))
+    return ["drain", "--max-usd", "1", "--yes"]
+
+
+def _by_run(monkeypatch: pytest.MonkeyPatch, change: Callable[..., None]) -> list[str]:
+    monkeypatch.setattr("athenaeum.librarian.run", _changing(change, int))
+    return ["run"]
+
+
+def _by_ingest(monkeypatch: pytest.MonkeyPatch, change: Callable[..., None]) -> list[str]:
+    _handler(monkeypatch, change)
+    return ["ingest"]
+
+
+def _changing(change: Callable[..., None], result: Callable[[], Any]) -> Callable[..., Any]:
+    def run(*_a: object, **_k: object) -> Any:
+        change()
+        return result()
+
+    return run
+
+
+def _reconciled() -> Any:
+    lists = ("removed", "retained", "genuinely_new", "errors", "dispositions")
+    return SimpleNamespace(committed=True, **{name: [] for name in lists})
+
+
+@pytest.fixture()
+def default_root(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The store under ``~/knowledge``; the suite gives each test a home of its own."""
+    home = Path.home() / "knowledge"
+    assert home != Path(pwd.getpwuid(os.getuid()).pw_dir) / "knowledge"
+    shutil.move(root, home)
+    # Expanded when the module was imported, so with the home of that moment.
+    monkeypatch.setattr("athenaeum.librarian.DEFAULT_KNOWLEDGE_ROOT", home)
+    note = home / "raw" / "claude-session" / "20260410T120000Z-aaaaaa01.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("waits\n", encoding="utf-8")
+    _commit(home)
+    assert main(["reindex", "--full", "--path", str(home)]) == 0
+    return home
+
+
+@pytest.mark.parametrize("by", [_by_repair, _by_reconcile, _by_drain, _by_run, _by_ingest])
+def test_a_command_on_the_default_folder_is_covered(
+    default_root: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    by: Callable[[pytest.MonkeyPatch, Callable[..., None]], list[str]],
+) -> None:
+    """Called without a folder, as people do; each finds the default its own way."""
+    marks: list[int] = []
+
+    def change(*_a: object) -> None:
+        _write_new(default_root)
+        marks.append(len(index_refresh_owed.seen(cache, default_root)))
+
+    assert main(by(monkeypatch, change)) == 0
+    assert marks == [1]
+    assert _behind(default_root, cache) == 0
+    assert not _owed(cache)
+
+
+def test_dedupe_on_the_default_folder_is_covered(
+    default_root: Path, cache: Path, tmp_path: Path
+) -> None:
+    same = "linkedin_url: linkedin.com/in/janedoe\n"
+    _page(default_root, "aaaa1111", "Jane Doe", "Plays the cello.", same)
+    gone = _page(default_root, "bbbb2222", "Jane B. Doe", "Collects stamps.", same)
+    _commit(default_root)
+    assert main(["reindex", "--path", str(default_root)]) == 0
+    report = str(tmp_path / "report.yaml")
+    assert main(["dedupe", "persons", "--find", "--out", report]) == 0
+    assert main(["dedupe", "persons", "--apply", "--from", report]) == 0
+    assert not gone.exists()
+    assert _behind(default_root, cache) == 0
+    assert not _owed(cache)
 
 
 def test_a_command_without_a_knowledge_folder_touches_no_index(

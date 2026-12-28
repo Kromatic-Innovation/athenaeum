@@ -780,7 +780,7 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
     from athenaeum import index_refresh_owed
 
     root = _command_root(args)
-    if root is None:  # it works on no knowledge folder of the caller's
+    if root is None:
         yield
         return
     given = getattr(args, "cache_dir", None)
@@ -829,7 +829,12 @@ def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
 
 
 def _command_root(args: argparse.Namespace) -> Path | None:
-    """The knowledge folder the command works on, ``None`` when it was given none."""
+    """The knowledge folder the command works on: the one given, else the default.
+
+    ``None`` for ``test-mcp``, which works on a throwaway folder of its own.
+    """
+    if args.command == "test-mcp":
+        return None
     for name in ("knowledge_root", "path"):
         given = getattr(args, name, None)
         if isinstance(given, Path):
@@ -837,7 +842,7 @@ def _command_root(args: argparse.Namespace) -> Path | None:
     wiki = getattr(args, "wiki_root", None)
     if isinstance(wiki, Path):
         return wiki.expanduser().absolute().parent
-    return None
+    return _resolve_knowledge_root(args)
 
 
 def _is_repairing_pass(args: argparse.Namespace, root: Path) -> bool:
