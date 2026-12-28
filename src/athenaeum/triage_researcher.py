@@ -133,6 +133,11 @@ def researcher_version(model: str) -> str:
     return f"page-reader:{digest}:{model}"
 
 
+def configured_version(config: dict[str, Any] | None = None) -> str:
+    """The version of the page reader as it is set up now (athenaeum#4360)."""
+    return researcher_version(_get_triage_model(config))
+
+
 class PageReader:
     """One run's researcher: its client, its limits and what it has used.
 
@@ -151,6 +156,7 @@ class PageReader:
         max_items: int,
         max_usd: float,
         pages: PageMap,
+        spend_store: StorageFacade | None = None,
     ) -> None:
         self._first = first
         self._client = client
@@ -161,7 +167,7 @@ class PageReader:
         self._max_usd = max_usd
         self._pages = pages
         self._indexes: list[EntityIndex] = []
-        self._store: StorageFacade | None = None
+        self._store: StorageFacade | None = spend_store
         self.version = researcher_version(model)
         self.items_read = 0
         self._booked = 0
@@ -186,8 +192,9 @@ class PageReader:
         evidence = collect_evidence(item, store, pages=self._pages, indexes=self._indexes)
         if isinstance(evidence, TriageDecline):
             return evidence  # nothing was read by a model, so no limit applies
-        self._store = store
-        if reason := self._limit_reached(store):
+        if self._store is None:
+            self._store = store
+        if reason := self._limit_reached(self._store):
             raise TriageNotReached(reason)
         self.items_read += 1
         if self._client is None:
@@ -295,12 +302,16 @@ def build_page_reader(
     max_usd: float,
     dry_run: bool = False,
     pages: PageMap | None = None,
+    spend_store: StorageFacade | None = None,
 ) -> PageReader:
     """A :class:`PageReader` for one run over *store*.
 
     *first* is the researcher asked before the model. ``dry_run`` builds no
-    client. Raises :class:`PageReaderUnavailable` when no model can be asked,
-    and when the model has no price, since the dollar limit could not hold.
+    client. *spend_store* is the store whose spending limits apply and that pays,
+    when the items are read from another one (athenaeum#4360).
+
+    Raises :class:`PageReaderUnavailable` when no model can be asked, and when
+    the model has no price, since the dollar limit could not hold.
     """
     model = _get_triage_model(config)
     provider = resolve_provider(config, knob="triage")
@@ -336,6 +347,7 @@ def build_page_reader(
         max_items=max_items,
         max_usd=max_usd,
         pages=pages or PageMap(store),
+        spend_store=spend_store,
     )
 
 
@@ -351,5 +363,6 @@ __all__ = [
     "PageReaderUnavailable",
     "TRIAGE_SYSTEM",
     "build_page_reader",
+    "configured_version",
     "researcher_version",
 ]

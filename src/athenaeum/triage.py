@@ -285,6 +285,7 @@ from athenaeum.decision_framing import (
     ROUTING_COMPETENCE,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     answerable_as,
+    fingerprint_for,
     is_coordinate_dismissal,
     match_widen_candidate,
     response_schema_for_item,
@@ -1082,6 +1083,33 @@ def _answer_waiting(
         return True, "answer_check_failed"
 
 
+def _with_recommendation(
+    stored: dict[str, dict[str, Any]],
+    item: dict[str, Any],
+    recommendation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The presentation entry of the unframed *item* carrying *recommendation*."""
+    digest = state_digest_for(item)
+    record = stored.get(str(item.get("id")))
+    if record is not None and record["state_digest"] == digest:
+        base = record["presentation"]
+    else:
+        base = template_presentation(item)
+    return {"state_digest": digest, "presentation": {**base, "recommendation": recommendation}}
+
+
+def _shown_fingerprint(
+    store: StorageFacade, item: dict[str, Any], recommendation: dict[str, Any]
+) -> str:
+    """The fingerprint *item* is listed with once it shows *recommendation*.
+
+    An answer that names it was given to this item state, with this
+    recommendation on display (athenaeum#4360).
+    """
+    entry = _with_recommendation(load_presentations(store), item, recommendation)
+    return fingerprint_for(item, entry["presentation"], entry["state_digest"])
+
+
 def _set_recommendation(
     store: StorageFacade, item: dict[str, Any], recommendation: dict[str, Any] | None
 ) -> bool:
@@ -1091,14 +1119,8 @@ def _set_recommendation(
     state. ``False`` when the write failed.
     """
     decision_id = str(item.get("id"))
-    digest = state_digest_for(item)
     stored = load_presentations(store)
-    record = stored.get(decision_id)
-    if record is not None and record["state_digest"] == digest:
-        base = record["presentation"]
-    else:
-        base = template_presentation(item)
-    update = {"state_digest": digest, "presentation": {**base, "recommendation": recommendation}}
+    update = _with_recommendation(stored, item, recommendation)
     return save_presentations(
         store,
         stored,
@@ -1329,6 +1351,7 @@ def _run_pass(
                 recommendation, dropped = _recommendation_record(item, store, resolution, pages)
                 stored_fields = {
                     "answer_class": answer_class(source, resolution.value, config=config) or "",
+                    "shown_fingerprint": _shown_fingerprint(store, source, recommendation),
                     **recommendation,
                 }
             elif isinstance(resolution, TriageDecline):
