@@ -306,7 +306,6 @@ from athenaeum.run_bookkeeping import (
     clear_model_waits,
     handle_bound_violation,
     hold_out_unworkable_raw,
-    librarian_run_type,
     load_never_ingest_holdouts,
     load_quarantine_candidates,
     load_stuck_ledger,
@@ -2006,6 +2005,39 @@ def _run_reresolve_pass(
     except Exception as exc:  # noqa: BLE001 — heal pass must not fail the run
         log.warning("reresolve pass failed (%s); leaving questions untouched", exc)
         return 0
+
+
+def librarian_run_type(
+    config: dict[str, object] | None = None, *, default: str | None = None
+) -> str:
+    """Resolve the ``run_type`` ledger-attribution tag from env > default (athenaeum#1136).
+
+    Shape mirrors :func:`librarian_batch_mode` (athenaeum#236) — the CLI
+    ``--run-type`` flag (resolved by the caller, ``_cmd_run.cmd_run``) wins
+    over the ``ATHENAEUM_RUN_TYPE`` env var read here — but with no yaml
+    key: this declares WHICH INVOCATION this is ("a scheduled nightly" vs.
+    "an interactive session"), not a static per-installation setting, so
+    there is no meaningful yaml default to define. The env var exists
+    because athenaeum ships no nightly cron wrapper of its own — the actual
+    wrapper lives in a DIFFERENT repo (``code-workspace-config``, not this
+    one; see docs/reference/configuration.md "Reasoning-tier triggers") — and setting
+    an env var in that external cron/launchd invocation is far less
+    invasive than threading a new CLI flag through it. A blank/whitespace-
+    only env value falls through to the default. Default is
+    :data:`athenaeum.spend.RUN_TYPE_LIBRARIAN` — UNCHANGED from every
+    pre-athenaeum#1136 caller, so an operator who sets neither the flag nor
+    the env var sees byte-identical ledger rows.
+
+    *default* (issue athenaeum#3146) replaces that fallback for a caller that
+    knows which kind of run it is but must still yield to an explicit env
+    override — ``athenaeum ingest --if-triggered`` passes
+    :data:`athenaeum.spend.RUN_TYPE_LIBRARIAN_TRIGGERED` when a trigger fired,
+    so ``ATHENAEUM_RUN_TYPE`` keeps the same precedence it has everywhere else.
+    """
+    env = os.environ.get("ATHENAEUM_RUN_TYPE")
+    if env is not None and env.strip():
+        return env.strip()
+    return default if default is not None else spend.RUN_TYPE_LIBRARIAN
 
 
 def _sweep_pending_batch_leases() -> None:

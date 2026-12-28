@@ -103,7 +103,11 @@ from athenaeum.config import (
     resolve_page_size_threshold_chars,
 )
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
-from athenaeum.intake import Tier0Outcome, tier0_passthrough
+from athenaeum.intake import (
+    Tier0Outcome,
+    is_structured_jsonl_raw_file,
+    tier0_passthrough,
+)
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
@@ -175,6 +179,7 @@ from athenaeum.tiers import (
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     check_page_size_gate,
+    classify_read_end,
     existing_body_needs_full_echo,
     first_names,
     gate_create_name_classifications,
@@ -185,6 +190,7 @@ from athenaeum.tiers import (
     late_person_passages,
     left_out_escalations,
     note_excerpt,
+    note_start,
     parked,
     parse_merge_ops_response,
     parse_tier2_entities,
@@ -206,6 +212,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     tier4_escalate,
     truncated_create_escalation,
+    unread_passages,
     unwritten_claim_escalation,
     unwritten_update_escalation,
 )
@@ -1957,7 +1964,10 @@ def process_batch_run(
                     for c in st.hint_set.candidates
                 ]
                 # A call is made only for a person named past what was read.
-                if late_person_passages(st.raw.content, people)[1] and _defer_live_call(st):
+                read_end = classify_read_end(st.raw.content, config)
+                if late_person_passages(st.raw.content, people, read_end)[1] and (
+                    _defer_live_call(st)
+                ):
                     continue
                 late_stats = Tier2ParseStats()
                 try:
@@ -2177,7 +2187,8 @@ def process_batch_run(
                     tags=c.tags if c.is_new else [],
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
-                    observations=c.observations or st.raw.content[:2000],
+                    observations=c.observations
+                    or note_start(st.raw.content, c.name, config),
                 )
             )
         left_out: dict[str, list[tuple[int, str]]] = {}
@@ -2221,8 +2232,17 @@ def process_batch_run(
             ),
             [c["name"] for c in st.hint_set.candidates],
         )
+        # athenaeum#4308: not for a note that is dropped, or kept to one page, on purpose.
+        unread = (
+            []
+            if is_owner_only_raw(parse_frontmatter(st.raw.content)[0])
+            or is_structured_jsonl_raw_file(st.raw)
+            else unread_passages(st.raw.content, config)
+        )
         st.address_escalations.extend(
-            left_out_escalations(st.actions, left_out, st.raw.ref, late_left, unchecked)
+            left_out_escalations(
+                st.actions, left_out, st.raw.ref, late_left, unchecked, unread
+            )
         )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything

@@ -32,7 +32,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -93,6 +93,9 @@ class TriageRecommendation:
     evidence: tuple[TriageEvidence, ...] = ()
     basis: tuple[str, ...] = ()
     ref: str = ""
+    #: ``{page id: hash}`` of the pages as they were shown, when the researcher says. The
+    #: result is then about those bytes, whatever the page says by now (athenaeum#4361).
+    shown: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -207,7 +210,12 @@ def _read_page(store: StorageFacade, name: str, location: str | None) -> Page | 
         meta = {}
     if is_tombstone(meta):
         return None
-    return Page(str(meta.get("uid") or ""), text, "sha256:" + hashlib.sha256(raw).hexdigest())
+    return Page(str(meta.get("uid") or ""), text, content_hash(raw))
+
+
+def content_hash(raw: bytes) -> str:
+    """The hash a basis page is kept under."""
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
 class PageMap:
@@ -328,6 +336,7 @@ __all__ = [
     "append_recommendation",
     "basis_of",
     "bounded",
+    "content_hash",
     "find_page",
     "printable",
     "read_recommendations",

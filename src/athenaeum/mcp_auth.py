@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """FastMCP wiring for athenaeum's OAuth 2.1 resource-server mode (issue athenaeum#2384).
 
-:mod:`athenaeum.serve_auth` owns the resolved SHAPE of the four
+:mod:`athenaeum.access.serve_auth` owns the resolved SHAPE of the four
 ``serve.auth.*`` pins and every decision that can be made without a web
 framework. This module owns the other half: turning a
-:class:`~athenaeum.serve_auth.ServeAuth` into the live FastMCP objects that
+:class:`~athenaeum.access.serve_auth.ServeAuth` into the live FastMCP objects that
 verify a bearer token and serve RFC 9728 protected resource metadata. The
 split is deliberate and matches :mod:`athenaeum.remote_policy` /
 :mod:`athenaeum.mcp_server` — the policy module stays stdlib-only and
@@ -63,7 +63,7 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.middleware import Middleware
 from pydantic import AnyHttpUrl
 
-from athenaeum.serve_auth import SIGNING_ALGORITHM, ServeAuth
+from athenaeum.access import SIGNING_ALGORITHM, ServeAuth
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from fastmcp.server.auth import AccessToken
@@ -174,7 +174,7 @@ class _IdentityAllowlistVerifier(JWTVerifier):
         """
         if self._audit_log_path is None:
             return
-        from athenaeum.audit_log import record_tool_call
+        from athenaeum.access import record_tool_call
         from athenaeum.storage.local import LocalRefusal
 
         try:

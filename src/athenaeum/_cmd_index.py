@@ -847,8 +847,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         EXIT_GRACEFUL_PARTIAL,
         RawTargetError,
         ingest,
+        librarian_run_type,
     )
-    from athenaeum.run_bookkeeping import librarian_run_type
     from athenaeum.spend import RUN_TYPE_LIBRARIAN_TRIGGERED
     from athenaeum.storage import load_config
 

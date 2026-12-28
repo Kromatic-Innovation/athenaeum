@@ -28,10 +28,11 @@ from athenaeum.dimensions import resolve_dimensions
 from athenaeum.pending_merges import parse_pending_merges_text
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config
-from athenaeum.triage import run_triage
+from athenaeum.triage import coordinate_request_researcher, run_triage
 from athenaeum.triage_agreement import (
     AGREEMENT_FILENAME,
     Evidence,
+    acceptance_row,
     agreement,
     agreement_report,
     agreement_row,
@@ -1085,7 +1086,7 @@ def test_an_unusable_reader_is_an_error_and_not_another_researcher(
 def recommend(root: Path, live: Any, client: FakeClient) -> None:
     """One pass of the page reader over the live queue."""
     reader = triage_researcher.build_page_reader(
-        live, first=lambda *a, **k: None, config=None, max_items=50, max_usd=1.0
+        live, first=coordinate_request_researcher, config=None, max_items=50, max_usd=1.0
     )
     assert run_triage(live, researcher=reader).competence_recommended
 
@@ -1727,9 +1728,16 @@ def test_the_report_shows_the_figures_as_text_and_json(
             "counted": 42,
             "agreed": 40,
             "met": True,
+            "agreed_but_measured_before": 0,
+            "withdrawn": {},
             "seen_before_answering": 1,
             "names_no_person": 1,
-            "small_and_safe": {"counted": 42, "agreed": 40, "met": True},
+            "small_and_safe": {
+                "counted": 42,
+                "agreed": 40,
+                "met": True,
+                "agreed_but_measured_before": 0,
+            },
         }
     ]
     assert found["kinds"] == {
@@ -1759,3 +1767,206 @@ def test_a_new_labels_file_is_private_whatever_the_umask(
     finally:
         os.umask(old)
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+# -- Measuring again cannot improve a figure (athenaeum#4361) ----
+
+OLDER = "page-reader:invented:older"
+
+
+def of_two_versions(live: Any, version: str = VERSION) -> None:
+    """The older version missed the bar on 40 answers; the new one agrees on all of them."""
+    for one in rows(30, 10, researcher_version=OLDER):
+        append_agreement(live, one)
+    for one in rows(40, researcher_version=version):
+        append_agreement(live, one)
+
+
+def test_answers_an_earlier_version_was_measured_on_do_not_count_until_it_is_accepted(
+    live: Any,
+) -> None:
+    of_two_versions(live)
+    got = agreement(read_evidence(live), **FIGURE)
+    assert (got.counted, got.agreed, got.met, got.held_back) == (0, 0, False, 40)
+    # What was measured first keeps counting for the version it was measured with.
+    old = agreement(read_evidence(live), **{**FIGURE, "researcher_version": OLDER})
+    assert (old.counted, old.agreed, old.held_back) == (40, 30, 0)
+    append_agreement(live, acceptance_row("page-reader:invented:third"))
+    assert not agreement(read_evidence(live), **FIGURE).met
+    append_agreement(live, acceptance_row(VERSION))
+    got = agreement(read_evidence(live), **FIGURE)
+    assert (got.counted, got.agreed, got.met, got.held_back) == (40, 40, True, 0)
+    # An acceptance covers what was there to see, and nothing measured later.
+    append_agreement(live, row(50, researcher_version=OLDER))
+    append_agreement(live, row(50))
+    got = agreement(read_evidence(live), **FIGURE)
+    assert (got.agreed, got.held_back) == (40, 1)
+
+
+@pytest.mark.parametrize("before", ["agree", "disagree", "declined", "not-measurable"])
+def test_whatever_an_earlier_version_said_the_answer_is_used_up(live: Any, before: str) -> None:
+    append_agreement(live, row(1, before, researcher_version=OLDER))
+    append_agreement(live, row(1))
+    assert agreement(read_evidence(live), **FIGURE).agreed == 0
+
+
+def test_a_disagreement_counts_whoever_was_measured_first(live: Any) -> None:
+    of_two_versions(live)
+    append_agreement(live, row(2, "disagree"))
+    got = agreement(read_evidence(live), **FIGURE)
+    assert (got.counted, got.agreed) == (1, 0)
+
+
+def test_an_answer_that_was_only_listed_is_not_used_up(live: Any) -> None:
+    for state in ("unmeasured", "left-out"):
+        append_agreement(live, row(1, state, researcher_version=OLDER))
+    append_agreement(live, row(1))
+    assert agreement(read_evidence(live), **FIGURE).agreed == 1
+
+
+@pytest.fixture
+def terminal(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A person at a terminal; what is put in the list is typed."""
+    typed: list[str] = []
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a: typed.pop(0))
+    monkeypatch.setattr(triage_measure, "live_comparison", lambda *a, **k: [])
+    return typed
+
+
+def present(root: Path) -> str:
+    return triage_researcher.configured_version(load_config(root))
+
+
+def test_the_operator_accepts_a_version_by_name_after_seeing_both_results(
+    root: Path, live: Any, terminal: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    version = present(root)
+    of_two_versions(live, version)
+    argv = ["triage", "accept-version", version, "--path", str(root)]
+    figure_now = {**FIGURE, "researcher_version": version}
+    for wrong in ("", "yes", OLDER):
+        terminal.append(wrong)
+        assert cli.main(argv) == 1
+        assert not agreement(read_evidence(live), **figure_now).met
+    capsys.readouterr()
+    terminal.append(version)
+    assert cli.main(argv) == 0
+    said = capsys.readouterr().out
+    assert "0 of 0 agree, bar not met (40 more agree, but another version" in said
+    assert f"another version, {OLDER}:" in said and "30 of 40 agree, bar not met" in said
+    assert agreement(read_evidence(live), **figure_now).met
+
+
+def test_an_acceptance_needs_a_terminal_the_present_name_and_unchanged_figures(
+    root: Path, live: Any, terminal: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = present(root)
+    argv = ["triage", "accept-version", version, "--path", str(root)]
+    assert cli.main(argv) == 1  # nothing measured
+    of_two_versions(live, version)
+    assert cli.main([*argv[:2], OLDER, *argv[3:]]) == 1
+
+    def meanwhile(*args: Any) -> str:
+        append_agreement(live, row(60, "disagree", researcher_version=version))
+        return version
+
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.input", meanwhile)
+        assert cli.main(argv) == 1
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    assert cli.main(argv) == 2
+    assert read_evidence(live).accepted == {}
+
+
+def test_the_report_shows_the_results_of_every_other_version(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(triage_measure, "live_comparison", lambda *a, **k: [])
+    of_two_versions(live, present(root))
+    audit(live, 1, "overturn", researcher_version="a-third")
+    found = report_cli(root, capsys)
+    others = {o["researcher_version"]: o["figures"] for o in found["other_versions"]}
+    assert others.keys() == {OLDER, "a-third"}
+    [old] = others[OLDER]
+    assert (old["kind"], old["answer_class"]) == ("merge", "reject")
+    assert (old["counted"], old["agreed"], old["met"]) == (40, 30, False)
+    assert found["figures"][0]["agreed_but_measured_before"] == 40
+
+
+def test_the_report_says_how_many_agreements_were_withdrawn_and_why(
+    root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contradiction(root, live)
+    copy = snap(root)
+    item = items(live)["question-contradiction"]
+    answer(root, item)
+    client.replies = [reply("no conflict")]
+    measure_cli(root, copy, labels_cli(root, copy, capsys), capsys)
+    queue = root / "wiki" / "_pending_questions.md"
+    archive = root / "wiki" / "_pending_questions_archive.md"
+    for path in (queue, archive):
+        if path.exists():
+            path.unlink()
+    for one in rows(1, researcher_version=present(root)):
+        append_agreement(live, {**one, "outcome": "agree"})
+    append_agreement(live, row(0, "withdrawn", researcher_version=present(root)))
+    found = {f["kind"]: f["withdrawn"] for f in report_cli(root, capsys)["figures"]}
+    assert found == {
+        "question-contradiction": {"no_applied_answer": 1},
+        "merge": {"not_recorded": 1},
+    }
+    assert cli.main(["triage", "report", "--path", str(root)]) == 0
+    assert "1 agreement(s) withdrawn: no applied answer" in capsys.readouterr().out
+
+
+def test_an_overturned_audit_without_a_version_is_named_and_can_be_settled(
+    root: Path, live: Any, terminal: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    version = present(root)
+    mine = {**FIGURE, "researcher_version": version}
+    for one in rows(40, researcher_version=version):
+        append_agreement(live, one)
+    audit(live, 1, "overturn", item_kind="", researcher_version="")
+    [audit_id] = report_cli(root, capsys)["audits_to_place"]
+    assert cli.main(["triage", "report", "--path", str(root)]) == 0
+    assert f"athenaeum triage place-audit {audit_id}" in capsys.readouterr().out
+
+    argv = ["triage", "place-audit", audit_id, "--path", str(root)]
+    assert cli.main(argv) == 1  # it does not say what it was
+    assert cli.main([*argv, "--kind", "merge", "--researcher", "a-typo"]) == 1
+    full = [*argv, "--kind", "merge", "--researcher", version]
+    terminal.append("no")
+    assert cli.main(full) == 1
+    assert not agreement(read_evidence(live), **mine).met
+    terminal.append("yes")
+    assert cli.main(full) == 0
+    # It does not go away: it counts against the researcher it is placed with.
+    got = agreement(read_evidence(live), **mine)
+    assert (got.counted, got.agreed, got.met) == (41, 40, True)
+    assert report_cli(root, capsys)["audits_to_place"] == []
+    assert cli.main(full) == 1  # nothing left to place
+
+
+def test_what_a_sample_says_cannot_be_replaced(
+    root: Path, live: Any, terminal: list[str]
+) -> None:
+    record = sample_triage_decision(
+        live,
+        proposal_id="old",
+        verdict="v",
+        reason="decided_by: agent:coordinate-resupply; r",
+        item_kind="coordinate",
+        config={"librarian": {"audit_sample_rate_agent_triage": 1.0}},
+    )
+    assert record is not None
+    record_audit_review(live, audit_id=record["id"], human_verdict="overturn")
+    argv = ["triage", "place-audit", record["id"], "--path", str(root)]
+    assert cli.main([*argv, "--researcher", present(root)]) == 1
+    terminal.append("yes")
+    assert cli.main([*argv, "--kind", "merge"]) == 0
+    [placed] = read_evidence(live).overturned
+    assert (placed["item_kind"], placed["researcher_version"]) == (
+        "coordinate",
+        "coordinate-resupply",
+    )

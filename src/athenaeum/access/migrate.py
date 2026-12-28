@@ -3,7 +3,7 @@
 
 Layering: L3 (access). Imports the standard library, the access package's own
 modules, :mod:`athenaeum.models`, :mod:`athenaeum.config`,
-:mod:`athenaeum.store_access`, :mod:`athenaeum.serve_auth` and the storage facade.
+:mod:`athenaeum.store_access`, :mod:`athenaeum.access.serve_auth` and the storage facade.
 
 An install that predates the ``access:`` block decides reads in several places:
 the process-wide ``serve.audience`` pin, a page's ``access:`` level and
@@ -70,6 +70,7 @@ from athenaeum.access.principals import (
     PrincipalsError,
     load_configured_principals,
 )
+from athenaeum.access.serve_auth import ServeAuthError, normalize_clients, normalize_identities
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
 from athenaeum.config import resolve_principals_path, resolve_serve_profile
 from athenaeum.models import (
@@ -78,7 +79,6 @@ from athenaeum.models import (
     parse_access,
     parse_frontmatter,
 )
-from athenaeum.serve_auth import ServeAuthError, normalize_clients, normalize_identities
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     BackendKeyError,

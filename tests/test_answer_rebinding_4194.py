@@ -572,7 +572,7 @@ def test_an_enacting_verdict_on_a_source_names_who_ratified_it(
     rationales: list[str] = []
     monkeypatch.setattr(
         "athenaeum.resolutions.enact_resolution",
-        lambda proposal, paths: rationales.append(proposal.rationale),
+        lambda proposal, paths, **who: rationales.append(proposal.rationale),
     )
     _pending(kb).write_text(
         "# Pending Questions\n\n"

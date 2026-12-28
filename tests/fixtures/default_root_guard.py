@@ -123,12 +123,23 @@ def _reads_live_knowledge_tree_opt_in(request: pytest.FixtureRequest) -> Iterato
             _opt_in_depth -= 1
 
 
-def _is_under(candidate: Path, root: Path) -> bool:
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        return False
-    return True
+_FORBIDDEN_TEXTS = tuple(str(root) for root in _FORBIDDEN_ROOTS)
+
+
+def _forbidden_root_of(path: str) -> Path | None:
+    """The forbidden root that the absolute *path* is, or is lexically under.
+
+    The answer is ``Path(path).relative_to(root)``'s, worked out on the text: this runs
+    on every open in the suite, millions of times, and building a ``Path`` for each took
+    a large part of the time of every test that reads many files. Only a path spelled
+    with an empty or ``.`` segment, which ``Path`` drops, still goes through one.
+    """
+    if "//" in path or "/./" in path or path.endswith("/."):
+        path = str(Path(path))
+    for root, text in zip(_FORBIDDEN_ROOTS, _FORBIDDEN_TEXTS):
+        if path.startswith(text) and (len(path) == len(text) or path[len(text)] == "/"):
+            return root
+    return None
 
 
 def _fail_on_forbidden_open(event: str, args: tuple[Any, ...]) -> None:
@@ -149,19 +160,19 @@ def _fail_on_forbidden_open(event: str, args: tuple[Any, ...]) -> None:
     raw_path = args[0]
     if not isinstance(raw_path, (str, bytes, os.PathLike)):
         return
-    candidate = Path(os.fsdecode(raw_path))
-    if not candidate.is_absolute():
+    candidate = os.fsdecode(raw_path)
+    if not candidate.startswith("/"):
         return  # a relative path cannot be under either absolute forbidden root
-    for root in _FORBIDDEN_ROOTS:
-        if _is_under(candidate, root):
-            raise AssertionError(
-                "athenaeum#2183 guard (tests/fixtures/default_root_guard.py): "
-                f"a test opened a path under the REAL default ({root}) "
-                f"instead of a tmp override -- attempted path: {candidate}. "
-                "Pass an explicit --knowledge-root/--cache-dir (or "
-                "knowledge_root=/cache_dir=) tmp override, or redirect the "
-                "specific module's bound DEFAULT_KNOWLEDGE_ROOT."
-            )
+    root = _forbidden_root_of(candidate)
+    if root is not None:
+        raise AssertionError(
+            "athenaeum#2183 guard (tests/fixtures/default_root_guard.py): "
+            f"a test opened a path under the REAL default ({root}) "
+            f"instead of a tmp override -- attempted path: {Path(candidate)}. "
+            "Pass an explicit --knowledge-root/--cache-dir (or "
+            "knowledge_root=/cache_dir=) tmp override, or redirect the "
+            "specific module's bound DEFAULT_KNOWLEDGE_ROOT."
+        )
 
 
 _hook_installed = False
