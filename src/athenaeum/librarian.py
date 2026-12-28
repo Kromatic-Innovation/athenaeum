@@ -132,7 +132,7 @@ from athenaeum.compile_io import (
     resolved_path,
     run_knowledge_store,
     run_raw,
-    run_raw_folder,
+    run_subdir,
     run_wiki,
     write_page_text,
     write_text,
@@ -2631,7 +2631,7 @@ class RunContext:
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
-    #: The folder under the raw intake a run is limited to (see :func:`run_raw_folder`).
+    #: The folder under the raw intake a run is limited to (see :func:`run_subdir`).
     raw_folder: str | None = None
 
     def content_reader(self) -> ContentReader:
@@ -4337,7 +4337,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             reader=ctx.content_reader(),
             store=_shape_knowledge,
             raw_location=_unclaimed_raw.location,
-            raw_folder=run_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = run_wiki(ctx)
@@ -4348,7 +4348,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
             raw_location=_shape_raw.location,
-            raw_folder=run_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -4421,7 +4421,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         summary = run_intake_audit(
             raw_store=_audit_raw.store,
             raw_location=_audit_raw.location,
-            raw_folder=run_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             wiki_store=_audit_wiki.store,
             wiki_location=_audit_wiki.location,
             knowledge_store=_audit_knowledge,
@@ -4484,7 +4484,7 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
             _retention_raw.store,
             ctx.config,
             location=_retention_raw.location,
-            raw_folder=run_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
         )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
@@ -5978,7 +5978,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         summary = run_correction_phase(
             raw_store=_corr_raw.store,
             raw_location=_corr_raw.location,
-            raw_folder=run_raw_folder(ctx),
+            raw_folder=run_subdir(ctx),
             wiki_store=_corr_wiki.store,
             wiki_location=_corr_wiki.location,
             knowledge_store=run_knowledge_store(ctx),
@@ -6844,7 +6844,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
         _w, _l = run_wiki(ctx)
-        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_raw_folder(ctx))
+        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         run_knowledge_store(ctx),
@@ -7300,7 +7300,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         _rstore, _rloc = run_raw(ctx)
-        _where: dict[str, Any] = {"location": _rloc, "raw_folder": run_raw_folder(ctx)}
+        _where: dict[str, Any] = {"location": _rloc, "raw_folder": run_subdir(ctx)}
         ctx.raw_files = discover_raw_files(
             _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, **_where
         )
@@ -7384,9 +7384,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
                 _w, _l = run_wiki(ctx)
-                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_raw_folder(ctx))
+                _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
                 _sweep_pending_batch_leases()
-            _under = "" if run_raw_folder(ctx) is None else f" under raw/{run_raw_folder(ctx)}"
+            _under = "" if run_subdir(ctx) is None else f" under raw/{run_subdir(ctx)}"
             if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
@@ -8873,7 +8873,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # ``file_outcomes`` instead.
                     manifest_path = (
                         None
-                        if ctx.targeted or run_raw_folder(ctx) is not None
+                        if ctx.targeted or run_subdir(ctx) is not None
                         else _write_deferred_manifest(
                             run_wiki(ctx).store,
                             ctx.deferred_refs,
@@ -8913,9 +8913,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 else:
                     if not ctx.dry_run and not ctx.targeted:
                         _w, _l = run_wiki(ctx)
-                        _clear_stale_deferred_manifest(
-                            _w, location=_l, raw_folder=run_raw_folder(ctx)
-                        )
+                        _clear_stale_deferred_manifest(_w, location=_l, raw_folder=run_subdir(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -10668,7 +10666,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                         ctx.config,
                         reader=ctx.content_reader(),
                         location=_advisory_raw.location,
-                        raw_folder=run_raw_folder(ctx),
+                        raw_folder=run_subdir(ctx),
                     )
                 ),
                 ledger_records=spend.read_ledger(

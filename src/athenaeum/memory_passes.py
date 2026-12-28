@@ -30,7 +30,7 @@ from athenaeum.clusters import (
     resolve_rotation_retention,
     write_cluster_report,
 )
-from athenaeum.compile_io import path_exists, run_knowledge_store, run_raw_folder, run_wiki
+from athenaeum.compile_io import path_exists, run_knowledge_store, run_subdir, run_wiki
 from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.config import (
     resolve_extra_intake_roots,
@@ -761,10 +761,7 @@ def run_owner_memory_bridge(
         return 0
     try:
         # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
-        if (
-            run_raw_folder(ctx) is not None
-            or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw"
-        ):
+        if run_subdir(ctx) is not None or Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = run_knowledge_store(ctx)
         _bridge_wiki = run_wiki(ctx)

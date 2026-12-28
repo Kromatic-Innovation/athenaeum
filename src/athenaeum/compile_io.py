@@ -9,7 +9,7 @@ directory view. Every refusal a storage door can raise is an ``OSError`` here, s
 
 :func:`run_wiki` and :func:`run_raw` read a run context's wiki and raw directory as a store
 and a location in it, :func:`run_knowledge_store` its knowledge root and
-:func:`run_raw_folder` the folder of raw intake it is limited to (athenaeum#3919).
+:func:`run_subdir` the folder of raw intake it is limited to (athenaeum#3919).
 
 Layering: tier 4 records.
 """
@@ -137,7 +137,7 @@ def remove_path(path: Path) -> None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
 
 
-def run_raw_folder(ctx: Any) -> str | None:
+def run_subdir(ctx: Any) -> str | None:
     """The folder of the run's raw intake the run is limited to, ``None`` for all of it.
 
     athenaeum#3919: the walks for entity intake, shape rules, the intake audit,
