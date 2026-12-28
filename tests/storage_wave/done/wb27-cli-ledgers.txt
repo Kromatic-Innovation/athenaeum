@@ -8,6 +8,7 @@ _cmd_dimensions
 _cmd_lifecycle
 _cmd_outbound
 authority
+authority_pages
 auto_apply_proposals
 axiom_governance
 calibration

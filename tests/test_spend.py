@@ -3118,7 +3118,7 @@ class TestDurableLedgerPath:
 # wiki_root. Unlike durable_ledger_path (issue athenaeum#1601), which simply
 # abandons a leftover wiki_root file, this resolver actively moves every
 # record into the cache-dir file and removes the old one, via
-# spend._migrate_legacy_ledger.
+# StorageFacade.migrate_legacy_ledger.
 # ---------------------------------------------------------------------------
 
 
@@ -3251,6 +3251,9 @@ class TestReservationLedgerPathMigration:
         once — never duplicated, never lost."""
         import threading
 
+        from athenaeum.storage import facade_for
+        from athenaeum.storage.legacy_ledger import migrate_legacy_ledger
+
         wiki_root, cache_dir = self._roots(tmp_path)
         legacy = wiki_root / spend.RESERVATION_LEDGER_FILENAME
         legacy.write_text('{"v":1,"state":"reserved","batch_id":"a"}\n', encoding="utf-8")
@@ -3262,7 +3265,7 @@ class TestReservationLedgerPathMigration:
         def attempt() -> None:
             barrier.wait()
             try:
-                spend._migrate_legacy_ledger(legacy, new_path)
+                migrate_legacy_ledger(legacy, new_path, open_store=facade_for)
             except BaseException as exc:  # noqa: BLE001 - captured for the assertion below
                 errors.append(exc)
 

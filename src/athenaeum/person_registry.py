@@ -67,11 +67,11 @@ exactly where it already lives today. Once athenaeum#1247 physically moves
 person pages elsewhere, pointing ``person_registry.root`` at the new location
 is a config change, not a code change.
 
-Layering: L2 (data-model consult service, peer to
-:mod:`athenaeum.identity_resolution`). Imports only :mod:`athenaeum.models`
-(L1) for ``parse_frontmatter``/``resolve_page_type`` — this module never
-writes to disk itself. Deliberately does NOT import any LLM client/provider
-module — nothing in this module can make an LLM call even by accident.
+Layering: tier 4, records. It is an index over stored person pages, as
+:mod:`athenaeum.contact_index_cache` is over contacts. It reads pages through
+:mod:`athenaeum.storage` and never writes to disk itself. Deliberately
+does NOT import any LLM client/provider module — nothing in this module can make
+an LLM call even by accident.
 """
 
 from __future__ import annotations

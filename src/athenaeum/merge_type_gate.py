@@ -40,8 +40,7 @@ merge may reach a write path without first calling
 :func:`build_cite_proposal` instead of a fold). Bypassing this module for a
 merge decision would silently reintroduce the pre-athenaeum#433 gap.
 
-Layering: L0/L1-boundary primitive. Imports only :mod:`athenaeum.models` (the
-L1 hub, for :func:`~athenaeum.models.parse_frontmatter`) and the
+Layering: L0/L1-boundary primitive. Imports only the
 :mod:`athenaeum.config` leaf (for the ``librarian.*`` merge-guardrail knobs read
 by :func:`_merge_proposal_suppression_reason`) plus stdlib — no LLM client, no
 merge-engine imports. Factoring rule: this module owns ONLY merge GATING —
@@ -67,40 +66,8 @@ from athenaeum.config import (
     resolve_max_merge_sources,
     resolve_min_merge_confidence,
 )
-from athenaeum.models import parse_frontmatter
-from athenaeum.storage import AccessDenied, BackendKeyError, local, read_file
 
 log = logging.getLogger(__name__)
-
-
-def read_memory_class(path: Path) -> str | None:
-    """Read a page's ``memory_class:`` frontmatter value, or ``None``.
-
-    ``None`` covers both "file unreadable" and "no (non-empty)
-    ``memory_class``" — both are the untyped/unknown case for precheck
-    purposes (see module docstring's untyped-page policy). Mirrors
-    :func:`athenaeum.schemas.is_untyped_memory_class`'s predicate but reads
-    straight off disk (the precheck runs on member *paths*, before/without
-    a validated :class:`~athenaeum.schemas.WikiBase` instance).
-    """
-    try:
-        raw = read_file(path)
-        if raw is None:
-            return None
-        # Universal newlines, as ``Path.read_text`` returned the text.
-        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except (local.LocalRefusal, AccessDenied, BackendKeyError):
-        # The verdict decides a merge proposal's fate: a refusal is not "untyped".
-        raise
-    except (OSError, UnicodeDecodeError):
-        return None
-    meta, _ = parse_frontmatter(text)
-    if not isinstance(meta, dict):
-        return None
-    value = meta.get("memory_class")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return value.strip()
 
 
 @dataclass
@@ -108,7 +75,7 @@ class CrossClassRejection:
     """Machine-readable reason record for a precheck rejection (athenaeum#433).
 
     Mirrors the field shape of
-    :func:`athenaeum.provenance.build_merge_provenance_record` (a flat,
+    :func:`athenaeum.merge_provenance.build_merge_provenance_record` (a flat,
     JSON-serializable dict of primitives) so a caller logging or persisting
     a rejection can treat it uniformly with the existing provenance
     records. ``reason`` is a short machine-readable code (stable, greppable
@@ -137,16 +104,16 @@ CROSS_CLASS_REJECTED = "cross_class_incompatible"
 def cross_class_precheck(
     member_paths: Sequence[str | Path],
     *,
-    read_class: Callable[[Path], str | None] | None = None,
+    read_class: Callable[[Path], str | None],
 ) -> CrossClassRejection | None:
     """Return a rejection record when *member_paths* span >1 ``memory_class``.
 
-    Issue athenaeum#433, part 1. Reads each member's ``memory_class:`` frontmatter
-    (:func:`read_memory_class`). Members with NO (or unreadable/empty)
-    ``memory_class`` are treated as compatible with everything (the
-    conservative untyped policy — see module docstring) and do not
-    themselves trigger a rejection, nor do they widen the "classes seen"
-    set used to decide compatibility.
+    Issue athenaeum#433, part 1. Asks *read_class* for each member's
+    ``memory_class:`` (:func:`athenaeum.wiki_dedupe.read_memory_class` reads it
+    from the page). Members with NO (or unreadable/empty) ``memory_class``
+    are treated as compatible with everything (the conservative
+    untyped policy — see module docstring) and do not themselves
+    trigger a rejection, nor do they widen the "classes seen" set used to decide compatibility.
 
     Returns ``None`` (precheck PASSES) when:
     - fewer than 2 members, or
@@ -163,7 +130,7 @@ def cross_class_precheck(
     classes_seen: dict[str, list[str]] = {}
     for raw_path in member_paths:
         path = Path(raw_path)
-        cls = (read_class or read_memory_class)(path)
+        cls = read_class(path)
         if cls is None:
             continue
         classes_seen.setdefault(cls, []).append(str(path))
@@ -225,6 +192,8 @@ class CiteProposal:
 def build_cite_proposal(
     member_paths: Sequence[str | Path],
     rejection: CrossClassRejection,
+    *,
+    read_class: Callable[[Path], str | None],
 ) -> CiteProposal:
     """Build the cite-proposal shape for a cross-class cluster (athenaeum#433 part 2).
 
@@ -242,7 +211,7 @@ def build_cite_proposal(
     untyped: list[str] = []
     for raw_path in member_paths:
         path_str = str(raw_path)
-        cls = read_memory_class(Path(raw_path))
+        cls = read_class(Path(raw_path))
         if cls is None:
             untyped.append(path_str)
         else:
@@ -327,7 +296,6 @@ __all__ = [
     "CROSS_CLASS_REJECTED",
     "CrossClassRejection",
     "CiteProposal",
-    "read_memory_class",
     "cross_class_precheck",
     "build_cite_proposal",
     "_merge_proposal_suppression_reason",

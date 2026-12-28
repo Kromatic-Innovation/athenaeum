@@ -6738,6 +6738,21 @@ through a rule without being moved.
 
 ## `triage`
 
+### `resolve_triage_auto_settle`
+
+- **YAML path:** `triage.auto_settle`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `()`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.auto_settle``: the kinds of item triage may settle by itself.
+
+A list, empty by default. A kind in it is settled only while the page
+reader's measured agreement with you meets the bar. Only ``coordinate`` can
+be listed: every other answer lacks a tested way back. Any other entry, or a
+value that is not a list, raises ``ValueError``.
+
 ### `resolve_triage_max_items_per_run`
 
 - **YAML path:** `triage.max_items_per_run`

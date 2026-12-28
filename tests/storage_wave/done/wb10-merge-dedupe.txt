@@ -6,6 +6,7 @@ dedupe
 delta
 entity_rename
 merge
+merge_provenance
 merge_type_gate
 provenance
 wiki_dedupe

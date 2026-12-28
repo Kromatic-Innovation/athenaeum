@@ -24,15 +24,14 @@ from athenaeum.authority import (
     AuthorityManifest,
     AuthorityManifestError,
     AuthoritySource,
-    convert_page_to_pointer_stub,
     convert_to_pointer_stub,
     find_duplicate_source,
-    find_duplicates_in_wiki,
     is_pointer_stub,
     load_authority_manifest,
     parse_authority_manifest,
     pointer_stub_line,
 )
+from athenaeum.authority_pages import convert_page_to_pointer_stub, find_duplicates_in_wiki
 from athenaeum.config import resolve_authority_manifest_path
 from athenaeum.models import parse_frontmatter
 

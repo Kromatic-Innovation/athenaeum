@@ -230,6 +230,7 @@ LEDGERS_WITHOUT_FREE_TEXT: frozenset[str] = frozenset(
         "_decision_budget_events.jsonl",
         "_decision_budget_shapes.jsonl",
         "_triage_agreement.jsonl",
+        "_triage_settled.jsonl",
         "_raise_ledger.jsonl",
         "_raise_acceptance.jsonl",
         "_decay_sweep_records.jsonl",
@@ -897,13 +898,13 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="store-durable",
         location="wiki root",
-        source_ref="provenance.py:427 MERGE_PROVENANCE_FILENAME (design note §5.2 table row 3)",
+        source_ref="merge_provenance.py MERGE_PROVENANCE_FILENAME (design note §5.2 table row 3)",
         face="store",
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_merge_provenance.jsonl",
         owners=(
-            "provenance.py:MERGE_PROVENANCE_FILENAME",
+            "merge_provenance.py:MERGE_PROVENANCE_FILENAME",
         ),
     ),
     ArtifactDeclaration(
@@ -1560,6 +1561,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_triage_agreement.jsonl",
         owners=(
             "triage_agreement.py:AGREEMENT_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="triage-settled-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="triage_settled.py SETTLED_FILENAME (athenaeum#4361)",
+        face="store",
+        namespace="ledgers",
+        anchor="knowledge-root",
+        path="wiki/_triage_settled.jsonl",
+        owners=(
+            "triage_settled.py:SETTLED_FILENAME",
         ),
     ),
     ArtifactDeclaration(

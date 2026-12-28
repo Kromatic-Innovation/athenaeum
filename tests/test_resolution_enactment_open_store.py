@@ -213,8 +213,8 @@ def _seed_relevance_edit(kb: Path) -> str:
 
 
 def _assert_edit_applied(kb: Path) -> None:
-    from athenaeum.relevance_policy import load_relevance_policy
     from athenaeum.relevance_policy_edit import read_audit
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     with _store_over(kb) as kstore:
         assert load_relevance_policy(kstore).resolve(tags=["personal/travel"]) == "always"
@@ -261,8 +261,8 @@ def test_decisions_answer_approves_a_relevance_edit_bound(tmp_path: Path) -> Non
 def test_mcp_set_capture_rule_applies_bound(tmp_path: Path) -> None:
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
-    from athenaeum.relevance_policy import load_relevance_policy
     from athenaeum.relevance_policy_edit import read_audit
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     kb = _policy_kb(tmp_path)
     # The server holds its store for its lifetime: it IS the entry point's store here.

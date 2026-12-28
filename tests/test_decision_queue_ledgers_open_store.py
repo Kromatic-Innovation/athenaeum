@@ -47,9 +47,9 @@ _GROUP = (
     "decisions.py",
     "entity_rename.py",
     "fingerprint.py",
+    "merge_provenance.py",
     "merge_resolution.py",
     "pending_merges.py",
-    "provenance.py",
     "resolution_claims.py",
     "verdicts.py",
 )

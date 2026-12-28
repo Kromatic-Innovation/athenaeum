@@ -71,6 +71,7 @@ from athenaeum.fold_bodies import (
 from athenaeum.fold_bodies import (
     stub_meta as _fold_stub_meta,
 )
+from athenaeum.merge_provenance import record_merge_provenance
 from athenaeum.models import (
     UnreadableFrontmatterError,
     alias_key,
@@ -110,7 +111,6 @@ from athenaeum.pending_merges import (
     write_or_replan,
     write_text,
 )
-from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -2087,8 +2087,14 @@ def resolve_merge(
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     answered_at: str | None = None,
     rejection_cooldown_lapsed: bool = False,
+    by_person: bool = True,
 ) -> dict:
     """Mark a pending-merge block as resolved.
+
+    ``by_person=False`` says that an agent, or somebody unknown, gave the
+    decision. Such an approval, like one with ``auto_applied``, is refused with
+    ``settled_without_a_person`` while :func:`athenaeum.triage_settled.held_by`
+    holds one of the pages (athenaeum#4361).
 
     ``answered_at`` (issue athenaeum#1990): the decision-time metric's
     resolution timestamp, forwarded to :func:`_rewrite_block_resolved`.
@@ -2165,7 +2171,7 @@ def resolve_merge(
               touches nothing else and is unaffected.
 
             Either way, on success a provenance record is appended (see
-            :func:`athenaeum.provenance.record_merge_provenance`) naming
+            :func:`athenaeum.merge_provenance.record_merge_provenance`) naming
             the canonical slug, source paths, merge id, and write_kind.
             The source memories are NOT archived/deleted for
             ``create-merged`` — the human reviews the wiki write before any
@@ -2344,6 +2350,22 @@ def resolve_merge(
                 "resolved_block": None,
             }
         recordable.append(src)
+
+    if decision == "approve" and (auto_applied or not by_person):
+        from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
+
+        if held := held_by(
+            [
+                *(resolve_source_path(s, store=store, location=location) for s in nameable),
+                resolve_target_page(target_pm.merge_target_name, store, location=location),
+            ]
+        ):
+            return {
+                "ok": False,
+                "error_code": ERROR_HELD,
+                "message": f"{HELD_MESSAGE} ({held})",
+                "resolved_block": None,
+            }
 
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.

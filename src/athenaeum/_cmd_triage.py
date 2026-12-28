@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum triage {run,report,labels,measure}`` — agent triage lane CLI (issue athenaeum#1995).
+"""``athenaeum triage {run,report,...}`` — agent triage lane CLI (issue athenaeum#1995).
 
 - ``run``     one pass over the unified decision queue
               (:func:`athenaeum.triage.run_triage`): authority items are
@@ -20,6 +20,10 @@
               (:func:`athenaeum.triage_agreement.agreement_report`).
 - ``labels``  the items open in an earlier copy of the store that a person has
               answered since, for the operator to read and prune (athenaeum#4360).
+- ``accept-version`` and ``place-audit`` record a person's word on the figures:
+              that a new researcher version may count answers an earlier one was
+              measured on, and what an overturned audit was about
+              (athenaeum#4361).
 - ``measure`` runs the page reader on those items against that copy and stores
               how its answers compare (:mod:`athenaeum.triage_measure`).
 
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -51,12 +56,25 @@ from athenaeum.calibration import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_model_rates
 from athenaeum.storage import facade_for, load_config, local
-from athenaeum.triage import coordinate_request_researcher, run_triage
-from athenaeum.triage_agreement import agreement_report, read_evidence
+from athenaeum.triage import (
+    DETERMINISTIC_REF,
+    coordinate_request_researcher,
+    run_triage,
+    settling_now,
+)
+from athenaeum.triage_agreement import (
+    acceptance_row,
+    agreement_report,
+    append_agreement,
+    placement_row,
+    read_evidence,
+)
+from athenaeum.triage_kinds import KINDS
 from athenaeum.triage_recommendations import PageMap
 from athenaeum.triage_settings import (
     RESEARCHER_PAGE_READER,
     TRIAGE_RESEARCHERS,
+    resolve_triage_auto_settle,
     resolve_triage_max_items_per_run,
     resolve_triage_max_usd_per_run,
     resolve_triage_researcher,
@@ -113,6 +131,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     # athenaeum#3855: the queue, answer and budget ledger writes run under the store.
     store = facade_for(knowledge_root, config)
     try:
+        resolve_triage_auto_settle(config)
         researcher = _page_reader(args, store, config)
     except ValueError as exc:  # an unusable setting, or an unknown provider
         print(f"error: {exc}", file=sys.stderr)
@@ -143,9 +162,28 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"{report.competence_not_reached} not reached, "
         f"cost ${report.cost_usd:.4f}{notional}"
     )
-    if not args.dry_run and report.competence_absorbed:
+    if report.settling:
+        would = "would be settled" if args.dry_run else "settled"
+        print(f"without a person: {report.competence_settled} {would}")
+        _print_settling([entry for entry in report.settling if entry["why_not"]])
+        for reason, count in sorted(report.not_settled.items()):
+            print(f"  left to you, {_words(reason)}: {count}")
+    if not args.dry_run and (report.competence_absorbed or report.competence_settled):
         print("Run `athenaeum ingest-answers` to apply the absorbed answer(s).")
     return 0
+
+
+def _print_settling(entries: list[dict[str, Any]]) -> None:
+    for entry in entries:
+        why = f"is not settled now: {_words(entry['why_not'])}" if entry["why_not"] else "may be"
+        print(
+            f"  {entry['kind']} {entry['answer_class']} {why}; {entry['agreed']} of "
+            f"{entry['counted']} answers agree"
+        )
+
+
+def _words(code: str) -> str:
+    return code.replace("_", " ")
 
 
 def _fail(message: object) -> int:
@@ -260,9 +298,31 @@ def _print_agreement(figures: dict[str, Any]) -> None:
     if not figures["figures"] and not figures["kinds"]:
         print("  nothing measured")
 
+    _print_version(figures)
+    for other in figures["other_versions"]:
+        accepted = ", accepted" if other["accepted"] else ""
+        print(f"another version, {other['researcher_version'] or 'unknown'}{accepted}:")
+        _print_version(other)
+    for audit_id in figures["audits_to_place"]:
+        print(
+            f"  overturned audit {audit_id} does not say what it was about, so no bar is met; "
+            f"settle it with `athenaeum triage place-audit {audit_id}`"
+        )
+    if figures["damaged_lines"]:
+        print(
+            f"  {figures['damaged_lines']} ledger line(s) cannot be read; no bar is met "
+            "until they are repaired or removed"
+        )
+
+
+def _print_version(figures: dict[str, Any]) -> None:
+    """The figures of one researcher version."""
+
     def bar(entry: dict[str, Any]) -> str:
         met = "bar met" if entry["met"] else "bar not met"
-        return f"{entry['agreed']} of {entry['counted']} agree, {met}"
+        held = entry["agreed_but_measured_before"]
+        more = f" ({held} more agree, but another version was measured on them first)"
+        return f"{entry['agreed']} of {entry['counted']} agree, {met}{more if held else ''}"
 
     for entry in figures["figures"]:
         name = " ".join(
@@ -274,6 +334,8 @@ def _print_agreement(figures: dict[str, Any]) -> None:
         )
         if "small_and_safe" in entry:
             print(f"    small and safe: {bar(entry['small_and_safe'])}")
+        for reason, count in entry["withdrawn"].items():
+            print(f"    {count} agreement(s) withdrawn: {_words(reason)}")
     for kind, counts in figures["kinds"].items():
         print(
             f"  {kind}: {counts['declined']} declined, "
@@ -281,18 +343,86 @@ def _print_agreement(figures: dict[str, Any]) -> None:
             f"{counts['unmeasured']} not measured yet, "
             f"{counts['left_out']} left out of the labels file"
         )
-    if figures["audits_overturned_unattributed"]:
-        print(
-            f"  {figures['audits_overturned_unattributed']} overturned audit(s) "
-            "cannot be traced to a kind, so no bar is met"
-        )
-    if figures["rows_of_other_versions"]:
-        print(f"  {figures['rows_of_other_versions']} row(s) of another version")
-    if figures["damaged_lines"]:
-        print(
-            f"  {figures['damaged_lines']} ledger line(s) cannot be read; no bar is met "
-            "until they are repaired or removed"
-        )
+
+
+def _typed(prompt: str) -> str:
+    """What a person types at a terminal, or ``""``."""
+    print(prompt, end="", flush=True)
+    try:
+        return input().strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+
+
+def _needs_a_terminal() -> int:
+    print("error: this takes a person's word, so it needs a terminal on stdin", file=sys.stderr)
+    return 2
+
+
+def _cmd_accept_version(args: argparse.Namespace) -> int:
+    """Show the results of the present version and of every other, then take its name."""
+    if not sys.stdin.isatty():
+        return _needs_a_terminal()
+    knowledge_root = _resolve_knowledge_root(args)
+    config = load_config(knowledge_root)
+    store = facade_for(knowledge_root, config)
+    try:
+        figures = _agreement(store, config)
+    except ValueError as exc:
+        return _fail(exc)
+    version = figures["researcher_version"]
+    if args.version != version:
+        return _fail(f"{args.version!r} is not the version set up now, which is {version!r}")
+    if not figures["figures"]:
+        return _fail("nothing was measured with this version; run `triage measure` first")
+    _print_agreement(figures)
+    print(
+        "Accepting this version lets it count the answers above that another version was "
+        "measured on first. It covers what is measured so far, and nothing measured later."
+    )
+    if _typed(f"Type {version} to accept it: ") != version:
+        return _fail("not accepted")
+    if _agreement(store, config) != figures:
+        return _fail("the figures changed in the meantime; look at them again")
+    append_agreement(store, acceptance_row(version))
+    print("accepted")
+    return 0
+
+
+def _cmd_place_audit(args: argparse.Namespace) -> int:
+    """Record what an overturned audit was about, when its sample does not say."""
+    if not sys.stdin.isatty():
+        return _needs_a_terminal()
+    knowledge_root = _resolve_knowledge_root(args)
+    config = load_config(knowledge_root)
+    store = facade_for(knowledge_root, config)
+    evidence = read_evidence(store)
+    sample = evidence.unplaced.get(args.audit_id)
+    if sample is None:
+        return _fail(f"{args.audit_id!r} is not an overturned audit that waits to be placed")
+    named = re.match(r"decided_by: agent:([^;\s]+)", str(sample.get("reason") or ""))
+    kind = str(sample.get("item_kind") or args.kind or "")
+    version = str(
+        sample.get("researcher_version") or args.researcher or (named.group(1) if named else "")
+    )
+    if not kind or not version:
+        return _fail("the sample does not say it; give --kind and --researcher")
+    known = {str(r["researcher_version"]) for r in evidence.rows} | {
+        _agreement(store, config)["researcher_version"],
+        DETERMINISTIC_REF,
+    }
+    if version not in known:
+        return _fail(f"{version!r} is no known researcher; known: {', '.join(sorted(known))}")
+    if named and named.group(1) in known and named.group(1) != version:
+        return _fail(f"the sample says that {named.group(1)!r} gave the answer")
+    print(f"overturned audit {args.audit_id}, about item {sample.get('proposal_id', 'unknown')}")
+    print(f"  it will count as a disagreement of {version} on {kind}, in every class")
+    if _typed("Type yes to record that: ") != "yes":
+        return _fail("nothing was recorded")
+    append_agreement(store, placement_row(args.audit_id, kind=kind, researcher_version=version))
+    print("recorded")
+    return 0
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -307,6 +437,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
     by_kind = triage_summary_by_kind(store)
     try:
         figures = _agreement(store, config)
+        settling = settling_now(
+            store, config, measured=resolve_triage_researcher(config) == RESEARCHER_PAGE_READER
+        )
     except ValueError as exc:  # an unusable setting
         return _fail(exc)
 
@@ -321,6 +454,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     "confirmed_wrong_threshold": CONFIRMED_WRONG_QUARTER_THRESHOLD,
                     "confirmed_wrong_threshold_breached": breached,
                     "agreement": figures,
+                    "settling": settling,
                 }
             )
             + "\n"
@@ -343,6 +477,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"{CONFIRMED_WRONG_QUARTER_THRESHOLD}{flag}"
     )
     _print_agreement(figures)
+    print(f"without a person: {'' if settling else 'nothing, triage.auto_settle is empty'}")
+    _print_settling(settling)
     return 0
 
 
@@ -356,7 +492,14 @@ def _cmd_triage_dispatch(args: argparse.Namespace) -> int:
         return _cmd_labels(args)
     if target == "measure":
         return _cmd_measure(args)
-    print("usage: athenaeum triage {run,report,labels,measure} [...]", file=sys.stderr)
+    if target == "accept-version":
+        return _cmd_accept_version(args)
+    if target == "place-audit":
+        return _cmd_place_audit(args)
+    print(
+        "usage: athenaeum triage {run,report,labels,measure,accept-version,place-audit} [...]",
+        file=sys.stderr,
+    )
     return 2
 
 
@@ -375,7 +518,8 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Agent triage lane over the unified decision queue: prepares authority items for the "
             "human, absorbs research-resolvable competence items through the same `decisions "
-            "answer` interface. Modes: run, report, labels, measure."
+            "answer` interface. Modes: run, report, labels, measure, accept-version, "
+            "place-audit."
         ),
     )
     t_parser.set_defaults(func=_cmd_triage_dispatch)
@@ -511,6 +655,42 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Most items the page reader reads, in place of triage.max_items_per_run.",
     )
     measure_p.set_defaults(func=_cmd_measure)
+
+    accept_p = t_sub.add_parser(
+        "accept-version",
+        help=(
+            "Accept the page reader's present version after seeing its results next to those "
+            "of every other version. Until then, answers that another version was measured on "
+            "first do not count for it. Needs a terminal, and asks for the version by name."
+        ),
+    )
+    accept_p.add_argument(
+        "version", help="The version set up now, as `triage report` names it."
+    )
+    accept_p.set_defaults(func=_cmd_accept_version)
+    place_p = t_sub.add_parser(
+        "place-audit",
+        help=(
+            "Say what an overturned triage audit was about when its sample does not. While "
+            "one is open, no bar is met; `triage report` names it. It then counts as a "
+            "disagreement for that kind and researcher. Needs a terminal."
+        ),
+    )
+    place_p.add_argument("audit_id", help="The audit, as `triage report` names it.")
+    place_p.add_argument("--kind", choices=KINDS, help="The kind of item it was about.")
+    place_p.add_argument(
+        "--researcher",
+        metavar="VERSION",
+        help="Who gave the answer, when the sample does not say.",
+    )
+    place_p.set_defaults(func=_cmd_place_audit)
+    for parser in (accept_p, place_p):
+        parser.add_argument(
+            "--path",
+            type=Path,
+            default=DEFAULT_KNOWLEDGE_ROOT,
+            help="Knowledge directory (default: ~/knowledge)",
+        )
 
 
 __all__ = ["add_triage_subparser"]

@@ -22,11 +22,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.merge_provenance import read_merge_provenance, record_merge_provenance
 from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.pii import append_supersession
-from athenaeum.provenance import read_merge_provenance, record_merge_provenance
 from athenaeum.retraction_cascade import (
     build_retraction_review_record,
     read_retraction_reviews,

@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import ENTITY_FILE_FAILURE_PREFIX, run
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.models import EscalationItem
@@ -241,6 +242,7 @@ class TestWikiDedupeHeartbeat:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -263,6 +265,7 @@ class TestWikiDedupeHeartbeat:
 
         results = propose_wiki_page_merges(
             store,
+            list_pending=list_pending_decisions,
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
