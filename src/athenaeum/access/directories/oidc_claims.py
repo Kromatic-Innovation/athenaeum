@@ -3,7 +3,7 @@
 
 Layering: tier 3, access group.
 
-This REVERSES the no-groups-claim rule. :func:`athenaeum.serve_auth.verified_asserter`
+This REVERSES the no-groups-claim rule. :func:`athenaeum.access.serve_auth.verified_asserter`
 deliberately reads no ``groups`` claim, because a claim in a long-lived token
 can outlive a membership change by the token's whole lifetime. The reversal
 holds ONLY under a staleness bound: a token's groups are used only when its
@@ -30,8 +30,8 @@ from athenaeum.access.directories.base import (
     IdentityKey,
     as_group_set,
 )
+from athenaeum.access.serve_auth import verified_asserter
 from athenaeum.models import asserter_identity_key
-from athenaeum.serve_auth import verified_asserter
 
 __all__ = ["OidcClaimsDirectory", "TokenLifetimeError", "check_token_lifetime", "token_lifetime"]
 

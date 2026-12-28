@@ -52,10 +52,10 @@ removes a scope, and nothing here can add one a token lacks.
 raw token. The identity-rejection path logs the ``sub`` it rejected, never the
 credential that carried it.
 
-Layering: stdlib (``dataclasses``/``collections.abc``/``urllib``/``json``)
-plus :mod:`athenaeum.serve_settings`, a tier 1 settings module, and nothing
-else from ``athenaeum``, so the MCP server can depend on it without reaching
-through the config layer.
+Layering: tier 3, access group. Stdlib (``dataclasses``/``collections.abc``/
+``urllib``/``json``) plus :mod:`athenaeum.serve_settings`, a tier 1 settings
+module, and nothing else from ``athenaeum``. Code outside the access package
+takes what it needs from the :mod:`athenaeum.access` facade.
 """
 
 from __future__ import annotations
