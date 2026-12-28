@@ -98,7 +98,9 @@ from athenaeum import entity_resolution, storage
 from athenaeum._retry import with_retry
 from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
+    DEFAULT_CLASSIFY_NOTE_CHARS,
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
+    resolve_classify_note_chars,
     resolve_create_name_escalate_max_chars,
     resolve_heartbeat_interval,
     resolve_model,
@@ -2546,7 +2548,7 @@ def gate_create_name_classifications(
                 variant_candidate_builder(
                     c.name,
                     tier1_matched_entities,
-                    c.observations or raw_content[:2000],
+                    c.observations or note_start(raw_content, c.name, config),
                     config,
                 )
             )
@@ -2571,7 +2573,7 @@ def gate_create_name_classifications(
         decision, decided_uid, reason = _decide_create_name_fold_or_mint(
             c.name,
             variant_candidates,
-            c.observations or raw_content[:2000],
+            c.observations or note_start(raw_content, c.name, config),
             client=effective_variant_client,
             config=config,
             usage=usage,
@@ -2759,8 +2761,9 @@ Rules:
   with no entity-worthy content, return an empty array."""
 )
 
-#: How much of a note the classifier reads.
-CLASSIFY_CONTENT_CHARS = 4000
+#: How much of a note the classifier reads, unless ``librarian.classify_note_chars``
+#: says more (athenaeum#4308).
+CLASSIFY_CONTENT_CHARS = DEFAULT_CLASSIFY_NOTE_CHARS
 #: The most of a note the second call for hinted people is given (athenaeum#4303).
 LATE_PEOPLE_CHARS = 8000
 
@@ -3009,7 +3012,7 @@ def tier2_request_params(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
-    content_chars: int = CLASSIFY_CONTENT_CHARS,
+    content_chars: int | None = None,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for one Tier-2 classification call.
 
@@ -3025,6 +3028,9 @@ def tier2_request_params(
     site before this issue, and every ordinary file with no hint) renders
     an empty section, so the prompt stays byte-identical to before this
     issue for the overwhelming majority of calls.
+
+    *content_chars* is how much of the note is sent; ``None`` is what the
+    classifier reads of it (:func:`classify_read_end`).
     """
     obs_filter = ""
     if store is not None:
@@ -3033,7 +3039,13 @@ def tier2_request_params(
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
     user_msg = CLASSIFY_USER_TEMPLATE.format(
-        content=fence_untrusted(raw.content, tag="user_document", max_chars=content_chars),
+        content=fence_untrusted(
+            raw.content,
+            tag="user_document",
+            max_chars=classify_read_end(raw.content, config)
+            if content_chars is None
+            else content_chars,
+        ),
         matched_names=", ".join(matched_names) if matched_names else "(none)",
         valid_types=", ".join(valid_types),
         valid_tags=", ".join(valid_tags),
@@ -3095,7 +3107,7 @@ def tier2_classify(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
-    content_chars: int = CLASSIFY_CONTENT_CHARS,
+    content_chars: int | None = None,
 ) -> list[ClassifiedEntity]:
     """Use a fast LLM to classify entities in the raw text.
 
@@ -3685,7 +3697,7 @@ def tier2_reclassify_larger_budget(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
-    content_chars: int = CLASSIFY_CONTENT_CHARS,
+    content_chars: int | None = None,
 ) -> tuple[list[ClassifiedEntity], Tier2ParseStats]:
     """Re-run one Tier-2 classify with the LARGER retry budget (issue athenaeum#476).
 
@@ -4380,6 +4392,42 @@ def note_excerpt(
     return "".join(parts), left
 
 
+def classify_read_end(content: str, config: dict[str, Any] | None) -> int:
+    """Where the classifier stops reading *content* (athenaeum#4308).
+
+    At the default setting that is :data:`CLASSIFY_CONTENT_CHARS`, wherever it
+    falls. At a higher one it is the end of the last whole piece that fits, so
+    that what is left over starts with a whole passage.
+    """
+    limit = resolve_classify_note_chars(config)
+    if limit <= CLASSIFY_CONTENT_CHARS or len(content) <= limit:
+        return limit
+    return max(end for _start, end in _note_pieces(content) if end <= limit)
+
+
+def unread_passages(content: str, config: dict[str, Any] | None) -> list[str]:
+    """The passages of *content* past what the classifier reads (athenaeum#4308).
+
+    Always empty at the default setting, where nothing is asked about them.
+    """
+    if resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS:
+        return []
+    rest = unicodedata.normalize("NFC", content[classify_read_end(content, config) :])
+    return [rest[start:end] for start, end in _note_pieces(rest) if rest[start:end].strip()]
+
+
+def note_start(content: str, name: str, config: dict[str, Any] | None) -> str:
+    """What stands in for an entity the classifier named and said nothing about.
+
+    The first 2,000 characters of the note. When the classifier reads further
+    than the default those need not name it: then the passages that do.
+    """
+    start = content[:2000]
+    if resolve_classify_note_chars(config) <= CLASSIFY_CONTENT_CHARS or name in start:
+        return start
+    return note_excerpt(content, name)[0]
+
+
 def _cut_after(content: str, at: int) -> int:
     """The first position at or after *at* where a cut falls between words."""
     space = re.compile(r"\s").search(content, at)
@@ -4528,16 +4576,19 @@ class UnreadableClassificationError(RuntimeError):
 
 
 def late_person_passages(
-    content: str, people: Sequence[tuple[str, str, Sequence[str]]]
+    content: str,
+    people: Sequence[tuple[str, str, Sequence[str]]],
+    read_end: int = CLASSIFY_CONTENT_CHARS,
 ) -> tuple[str, list[str], dict[str, list[tuple[int, str]]]]:
     """``(passages, uids they are about, passages left out by name)`` (athenaeum#4303).
 
     *people* is ``(uid, name, aliases)`` of the hinted people. A passage counts
-    when it names one of them and reaches past what the classifier reads. People
+    when it names one of them and reaches past *read_end*, where the classifier
+    stopped. People
     take turns, one passage each with the one after it, so that one person named
     everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
     """
-    if len(content) <= CLASSIFY_CONTENT_CHARS:
+    if len(content) <= read_end:
         return "", [], {}
     content = unicodedata.normalize("NFC", content)
     pieces = _note_pieces(content)
@@ -4552,7 +4603,7 @@ def late_person_passages(
                 content, pieces, called, first if called == name else ""
             )
             found |= mentions | sections
-        late = sorted(i for i in found if pieces[i][1] > CLASSIFY_CONTENT_CHARS)
+        late = sorted(i for i in found if pieces[i][1] > read_end)
         if late:
             wanted[uid] = (name, late)
     taken: set[int] = set()
@@ -4632,7 +4683,9 @@ def late_person_claims(
     created. Also returns the passages that did not fit, by name.
     """
     people = [(c["uid"], c["name"], aliases.get(c["uid"], ())) for c in candidates]
-    passages, uids, left = late_person_passages(raw.content, people)
+    passages, uids, left = late_person_passages(
+        raw.content, people, classify_read_end(raw.content, config)
+    )
     if not uids:
         return [], left
     late = copy.copy(raw)
@@ -4779,14 +4832,21 @@ def left_out_escalations(
     source_ref: str,
     people: Mapping[str, list[tuple[int, str]]] | None = None,
     unchecked: Mapping[str, list[tuple[int, str]]] | None = None,
+    unread: Sequence[str] = (),
 ) -> list[EscalationItem]:
     """At most one question for a note, when passages naming its pages did not fit.
 
     It lists the pages and carries each left-out passage once. *unchecked* is the
     passages about people past the hint cap (athenaeum#4307): nothing of them was
     written, so they are asked about in full, in more than one question if one
-    cannot hold them.
+    cannot hold them. *unread* is what the classifier did not read
+    (athenaeum#4308), after the rest. A note that no page gets anything from and
+    that raises nothing else is dropped on purpose, so its unread text is counted
+    and not asked about.
     """
+    if unread and not actions and not unchecked:
+        note_discard("unread_text_of_a_dropped_note")
+        unread = ()
     pages: list[str] = []
     passages: dict[int, str] = {}
     for action in actions:
@@ -4801,10 +4861,16 @@ def left_out_escalations(
         passages.update(rest)
     for rest in (unchecked or {}).values():
         passages.update(rest)
-    if not pages and not unchecked:
+    if not pages and not unchecked and not unread:
         return []
     note_discard("long_note_passages_left_out")
-    text = "\n\n".join(passages[at].strip() for at in sorted(passages))
+    asked_already = set(passages.values())
+    text = "\n\n".join(
+        [
+            *(passages[at].strip() for at in sorted(passages)),
+            *(p.strip() for p in unread if p not in asked_already),
+        ]
+    )
     asked = []
     if unchecked:
         asked.append(
@@ -4817,12 +4883,17 @@ def left_out_escalations(
             f"{', '.join(pages)}. Each got the rest; the passages below did not all "
             "reach them."
         )
+    if unread:
+        asked.append(
+            "A note is longer than what is read for new things. Something new that is "
+            "first named in the text below has no page."
+        )
     asked.append(
         "Answering this question writes nothing to a page: a person must add what "
         "matters by hand."
     )
     parts = _in_parts(text) if unchecked else [parked(text, source_ref)]
-    entity = pages[0] if pages else next(iter(unchecked or {}))
+    entity = next(iter([*pages, *(unchecked or {}), actions[0].name if actions else ""]))
     return [
         EscalationItem(
             raw_ref=source_ref,
