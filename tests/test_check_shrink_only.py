@@ -126,12 +126,13 @@ def test_an_unknown_commit_is_an_error(repo: Path) -> None:
     assert _check(repo, "0" * 40) == 2
 
 
-def test_ci_runs_the_script_for_both_layering_files() -> None:
+def test_ci_runs_the_script_for_every_layering_file() -> None:
     workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     step = workflow.split("- name: Layering baselines only shrink", 1)[1].split("\n\n", 1)[0]
     assert "scripts/check_shrink_only.py" in step
     assert '--allow-additions "$HAS_EXCEPTION_LABEL"' in step
     assert "contains(github.event.pull_request.labels.*.name, 'layering-exception')" in step
-    for path in ("tests/fixtures/tier_exceptions.txt", "tests/fixtures/seam_contract_baseline.txt"):
+    for name in ("tier_exceptions", "seam_contract_baseline", "private_import_baseline"):
+        path = f"tests/fixtures/{name}.txt"
         assert path in step
         assert (REPO / path).is_file()
