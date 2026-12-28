@@ -436,9 +436,11 @@ class TestYamlKeySelection:
 
     def test_declared_paths_are_real_resolvers(self) -> None:
         import athenaeum.config as config_mod
+        import athenaeum.dimensions as dimensions_mod
 
         for name in gen_config_reference._YAML_PATH_DECLARED:
-            assert callable(getattr(config_mod, name, None)), name
+            fn = getattr(config_mod, name, None) or getattr(dimensions_mod, name, None)
+            assert callable(fn), name
 
     def test_exact_leaf_beats_partial_token_match(self) -> None:
         doc = "Cites ``librarian.delta`` then ``librarian.delta.max_affected_clusters``."

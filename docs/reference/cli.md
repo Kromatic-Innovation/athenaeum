@@ -389,7 +389,7 @@ Read-and-reason audit pass over wiki pages: stamps last_audited/audit_version, f
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Write last_audited/audit_version and any determinable coordinate fills/undeterminable markers. Without this flag the command is a dry-run. |
-| `--batch` | off (flag absent) | — | Route audit calls through the Batch API transport (athenaeum.batch.execute_batch) instead of one synchronous call per page. |
+| `--batch` | off (flag absent) | — | Route audit calls through the Batch API transport (athenaeum.batch_transport.execute_batch) instead of one synchronous call per page. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | — | — | Audit at most N pages this pass. |

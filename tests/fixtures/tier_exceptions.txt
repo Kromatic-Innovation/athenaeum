@@ -18,9 +18,7 @@
 # that no longer matches one.
 
 [upward]
-audit -> batch
 bounce_contract -> pii
-config -> dimensions
 fingerprint -> search
 outbound_pii -> pii
 pending_merges -> audit_on_touch

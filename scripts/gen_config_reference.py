@@ -75,18 +75,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 CONFIG_PY = SRC_DIR / "athenaeum" / "config.py"
 CONFIG_CORE_PY = SRC_DIR / "athenaeum" / "config_core.py"
+#: Defines ``resolve_dimensions``, which builds a policy object (athenaeum#3343).
+DIMENSIONS_PY = SRC_DIR / "athenaeum" / "dimensions.py"
 
 
 def settings_sources() -> list[Path]:
-    """Every file that defines resolvers: ``config.py``, ``config_core.py`` and
-    each ``*_settings.py`` next to them (athenaeum#3335).
+    """Every file that defines resolvers: ``config.py``, ``config_core.py``,
+    ``dimensions.py`` and each ``*_settings.py`` next to them (athenaeum#3335).
 
     Found by glob, not a hand-kept list, so a new settings module is documented
     the moment it lands. :mod:`athenaeum.config` re-exports the names of most of
     these, so a live-object lookup tries ``athenaeum.config`` first and falls
     back to the defining module (:func:`_live_resolver`).
     """
-    found = [CONFIG_PY, CONFIG_CORE_PY]
+    found = [CONFIG_PY, CONFIG_CORE_PY, DIMENSIONS_PY]
     found.extend(sorted(CONFIG_PY.parent.glob("*_settings.py")))
     return [p for p in found if p.exists()]
 

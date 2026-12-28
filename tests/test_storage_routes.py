@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
-from athenaeum.config import write_default_config
+from athenaeum.init import write_default_config
 from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
     StorageConfigError,

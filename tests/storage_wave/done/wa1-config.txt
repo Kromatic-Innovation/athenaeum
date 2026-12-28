@@ -6,6 +6,7 @@ config
 config_core
 corrections_settings
 decision_settings
+dimension_admin
 entity_schema
 init
 intake_settings

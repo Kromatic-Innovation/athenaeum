@@ -21,7 +21,8 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_dimensions
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.dimensions import resolve_dimensions
 from athenaeum.storage import BackendKeyError, load_config, read_file
 from athenaeum.storage import local as _local_storage
 

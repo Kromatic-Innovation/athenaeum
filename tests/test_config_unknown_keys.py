@@ -19,8 +19,8 @@ from athenaeum.config import (
     KNOWN_CONFIG_SECTIONS,
     find_refusing_removed_config_keys,
     find_unknown_config_keys,
-    write_default_config,
 )
+from athenaeum.init import write_default_config
 
 _REPO = Path(__file__).resolve().parent.parent
 
