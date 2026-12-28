@@ -1327,15 +1327,25 @@ class TestCommandWiring:
         assert (root / runlock.LOCKFILE_NAME).exists()
 
     @pytest.mark.parametrize(
-        "command", [["ingest"], ["session-end"], ["run", "--wait", "0"], ["ingest-merges"]]
+        "command",
+        [
+            ["ingest"],
+            ["session-end"],
+            ["run", "--wait", "0"],
+            ["ingest-merges"],
+            ["dedupe", "persons", "--apply", "--from", "pairs.yaml"],
+        ],
+        ids=lambda command: command[0],
     )
     def test_a_command_starting_after_a_7h_sleep_leaves_the_sleeping_run_its_lock(
-        self, tmp_path: Path, command: list[str]
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
     ) -> None:
         """A laptop slept 7 h during a run; on waking, a scheduled command starts before
         the run's next heartbeat. The run is another, stopped process with aged records,
         and the commands use the shipped thresholds (the old break was at 6 h)."""
         root = self._make_knowledge_dir(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "pairs.yaml").write_text("[]\n")
         script = (
             "import sys; from athenaeum.storage.runlock import RunLock; "
             "RunLock(sys.argv[1]).acquire(); print('held', flush=True); sys.stdin.read()"
