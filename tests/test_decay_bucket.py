@@ -14,8 +14,7 @@ Organized by acceptance criterion:
   ``history=True``.
 
 AC6/AC7 (the deterministic sweep) are covered separately in
-``tests/test_decay_sweep.py``, mirroring ``test_auto_memory_prune.py``'s own
-split.
+``tests/test_decay_sweep.py``.
 
 Issue athenaeum#1840 (transient decay 2 of 3) extends the same file with its
 own AC-keyed classes at the bottom, following the organisation above:

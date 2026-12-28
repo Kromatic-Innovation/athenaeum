@@ -127,9 +127,8 @@ def init_git_repo(root: Path, *, branch: str = "develop") -> None:
     ``test_pending_merges_resolve.py`` / ``test_retraction_cascade.py`` /
     ``test_merges_propose_fold_cli.py`` / ``test_merge_proposal_gates.py`` /
     ``test_t2_merge_wiring.py`` / ``test_merge_write_kind_validation.py``
-    (pre-existing standalone copies in ``test_auto_memory_prune.py`` /
-    ``test_corrections.py`` predate this issue and are left as-is — not
-    this change's concern).
+    (a pre-existing standalone copy in ``test_corrections.py`` predates this
+    issue and is left as-is — not this change's concern).
 
     Call AFTER writing whatever fixture files (target page, source pages,
     ...) should exist BEFORE the operation under test runs, so they land
