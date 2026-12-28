@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -64,6 +64,7 @@ from athenaeum.verdict_effects import (
     CONTRADICTION_STATUS_FLAGGED,
     _enact_applied_supersession,
     _rewrite_frontmatter,
+    passages_of,
     write_refines_declaration,
 )
 from athenaeum.verdicts import (
@@ -82,10 +83,6 @@ _SIDE_RE = re.compile(r"^Side (?P<side>[AB]): (?P<id>\S+)\s*$", re.MULTILINE)
 # The variant raised when the specific side is known but its path was not.
 _NAMED_SPECIFIC_RE = re.compile(
     r"Side [ab] is the more specific claim \(general: (?P<general>[^)\s]+)\)"
-)
-_PASSAGES_RE = re.compile(
-    r"^Located conflicting passages:\n(?P<items>.*?)(?=^Blocked by:|^Answer with|\Z)",
-    re.MULTILINE | re.DOTALL,
 )
 
 # The first line of an answer, normalised by :func:`_first_line`. Closed on
@@ -288,19 +285,6 @@ def _find_sides(
                 found[page_id] = (path, page)
                 break
     return [_Side(i, *found.get(i, (None, None))) for i in page_ids]
-
-
-def _passages(description: str) -> list[str]:
-    block = _PASSAGES_RE.search(description)
-    if block is None:
-        return []
-    items: list[str] = []
-    for line in block.group("items").splitlines():
-        if line.startswith("- "):
-            items.append(line[2:].strip())
-        elif line.strip() and items:
-            items[-1] = f"{items[-1]} {line.strip()}"
-    return items
 
 
 def _is_direction_write(description: str) -> bool:
@@ -554,7 +538,7 @@ def _guard(
     if any(is_pii_flagged(page.meta) for page in pages if page is not None):
         return "erasure-class (pii-flagged) page: nothing is written to the in-git ledgers"
     # The answer was given about the passages shown, so both must still be there.
-    passages = _passages(pq.description)
+    passages = passages_of(pq.description)
     if passages and not passages_located(passages, pages[0].body, pages[1].body):
         return "page changed since the question was raised"
     return _state_guard(pq, sides, store, location, pending_path, listing)
@@ -606,30 +590,69 @@ def lift_contested_flag(
 ) -> None:
     """Lift the contested flag from each ``(page id, path)`` that no open question names,
     apart from the question *except_for*."""
-    open_blocks = [
-        other.raw_block
-        for other in parse_pending_questions(pending_path)
-        if not other.answered and other.id != except_for and other.conflict_type != "duplicate"
-        and not other.source.startswith("coordinate-batch:")
-    ]
 
     def _clear(meta: dict[str, Any]) -> None:
         meta.pop("contradictions_detected", None)
         if meta.get("status") == CONTRADICTION_STATUS_FLAGGED:
             del meta["status"]
 
+    for _page_id, path in _flags_to_lift(pages, pending_path, except_for=except_for):
+        _rewrite_frontmatter(path, _clear)
+
+
+def contested_flag_of(meta: Mapping[str, Any]) -> list[str]:
+    """The fields of *meta* that say the page is contested, in the order they are in."""
+    return [
+        name
+        for name, value in meta.items()
+        if name == "contradictions_detected"
+        or (name == "status" and value == CONTRADICTION_STATUS_FLAGGED)
+    ]
+
+
+def _flags_to_lift(
+    pages: list[tuple[str, Path | None]], pending_path: Path, *, except_for: str
+) -> list[tuple[str, Path]]:
+    """Those of *pages* that :func:`lift_contested_flag` has something to do on."""
+    open_blocks = [
+        other.raw_block
+        for other in parse_pending_questions(pending_path)
+        if not other.answered and other.id != except_for and other.conflict_type != "duplicate"
+        and not other.source.startswith("coordinate-batch:")
+    ]
+    found: list[tuple[str, Path]] = []
     for page_id, path in pages:
         if path is None:
             continue
         named = re.compile(rf"(?<![\w-]){re.escape(page_id)}(?![\w-])")
         if any(named.search(block) for block in open_blocks):
             continue
+        if contested_flag_of(page_from_path(path).meta):
+            found.append((page_id, path))
+    return found
+
+
+def _lifted_with(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> dict[str, Any]:
+    """What applying *pq* is about to lift, for the supersession ledger.
+
+    Per page the fields of the contested flag and the field each comes after, so that
+    ``decisions unfold`` can put them back where they were. The value of ``status`` is
+    always the same; the other one is a yes or no, and any other value is left out.
+    """
+    lifted: dict[str, Any] = {}
+    pages = [(side.page_id, side.path) for side in sides]
+    for page_id, path in _flags_to_lift(pages, pending_path, except_for=pq.id):
         meta = page_from_path(path).meta
-        if (
-            "contradictions_detected" in meta
-            or meta.get("status") == CONTRADICTION_STATUS_FLAGGED
-        ):
-            _rewrite_frontmatter(path, _clear)
+        names = list(meta)
+        lifted[page_id] = [
+            {
+                "field": name,
+                "value": meta[name] if name == "status" or meta[name] in (True, False) else None,
+                "after": names[names.index(name) - 1] if names.index(name) else "",
+            }
+            for name in contested_flag_of(meta)
+        ]
+    return lifted
 
 
 def _record(
@@ -797,7 +820,7 @@ def _apply(
         return "applied", f"{target.page_id} now refines {general_side.page_id}"
 
     assert winner is not None
-    passages = _passages(pq.description)
+    passages = passages_of(pq.description)
     loser = sides[1 - winner]
     assert loser.page is not None and sides[winner].page is not None
     decision = SupersessionDecision(
@@ -826,6 +849,7 @@ def _apply(
         store=store,
         location=location,
         now=None,
+        undo={"question": pq.id, "lifted": _lifted_with(pq, sides, pending_path)},
     )
     if failure is not None and not unrecorded:
         return "held", f"supersession of {loser.page_id} failed: {failure}"

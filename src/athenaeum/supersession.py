@@ -120,6 +120,11 @@ once a write has actually landed on the loser's frontmatter -- an ``applied``
 ledger row is proof a retirement genuinely happened, never a projection of
 one that might not.
 
+**A supersession that somebody took back is not decided again.** ``athenaeum decisions
+unfold`` adds a ``reversed`` record (:mod:`athenaeum.supersession_undo`). Its pair is
+compared again, and without the ``not_taken_back`` condition the same decision would
+retire the same page. The pair goes to the queue instead.
+
 **A known gap, called out rather than hidden.** :func:`enact_supersession`'s
 signature takes ``winner_id`` (a bare page-id string), matching the AC's
 API -- it never reads or writes the winner's file ("never touch the
@@ -188,17 +193,22 @@ __all__ = [
     "SUPERSESSION_APPLIED",
     "SUPERSESSION_LEDGER_NAME",
     "SUPERSESSION_QUEUE",
+    "SUPERSESSION_REVERSED",
     "SupersessionDecision",
     "SupersessionNotEnactable",
     "append_supersession_record",
     "decide_supersession",
     "enact_supersession",
     "read_supersession_records",
+    "reversals_of",
 ]
 
 #: The two values :attr:`SupersessionDecision.action` can take.
 SUPERSESSION_APPLIED = "applied"
 SUPERSESSION_QUEUE = "queue"
+
+#: The ``action`` of a ledger record that takes an applied supersession back.
+SUPERSESSION_REVERSED = "reversed"
 
 #: The audit ledger filename, under the store's wiki -- append-only JSONL, one
 #: record per successfully ENACTED supersession (see the module docstring's
@@ -221,6 +231,7 @@ _DRIVING_CONDITIONS: tuple[str, ...] = (
     "recorded_time_not_earlier",
     "asserter_route",
     "no_third_conflicting_live_claim",
+    "not_taken_back",
 )
 
 #: Every condition name eligible to appear in ``blocked_by`` -- the driving
@@ -571,12 +582,19 @@ def decide_supersession(
         "recorded_time_not_earlier": cond_recorded_not_earlier,
         "asserter_route": cond_asserter_route,
         "no_third_conflicting_live_claim": cond_no_third_conflicting,
+        "not_taken_back": True,
         "rate_limit_per_claim": rate_limit_per_claim,
         "rate_limit_per_asserter": rate_limit_per_asserter,
         "route_a_same_asserter": route_a_same_asserter,
         "route_c_corroborated": route_c_corroborated,
     }
 
+    # Somebody took a supersession of this pair back with `decisions unfold`: the engine does
+    # not decide it again. Read last, so that a decision that is queued anyway reads nothing.
+    if all(conditions[name] for name in _DRIVING_CONDITIONS):
+        conditions["not_taken_back"] = not reversals_of(
+            store, (page_a.id, page_b.id), location=location
+        )
     all_pass = all(conditions[name] for name in _DRIVING_CONDITIONS)
     action = SUPERSESSION_APPLIED if all_pass else SUPERSESSION_QUEUE
     blocked_by = sorted(name for name in _BLOCKABLE_CONDITIONS if not conditions[name])
@@ -622,8 +640,12 @@ def enact_supersession(
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
     location: str | None = None,
+    undo: dict[str, Any] | None = None,
 ) -> Path:
     """Enact *decision* by retiring the loser's page. Never returns ``None``.
+
+    *undo* is added to the ledger record: what
+    :func:`athenaeum.supersession_undo.take_back` needs besides the page itself.
 
     Writes, atomically (a page ``put`` through :func:`athenaeum.storage.dir_view`), on
     the LOSER page's frontmatter ONLY -- ``superseded_by``,
@@ -705,6 +727,7 @@ def enact_supersession(
         "located_passages": list(decision.located_passages),
         "reason": decision.reason,
         "at": stamped_at,
+        **(undo or {}),
     }
     append_supersession_record(store, record, location=location)
     return loser_path
@@ -777,3 +800,15 @@ def read_supersession_records(
         if isinstance(parsed, dict):
             records.append(parsed)
     return records
+
+
+def reversals_of(
+    store: storage.StorageFacade, page_ids: tuple[str, str], *, location: str | None = None
+) -> list[dict[str, Any]]:
+    """The records that say a supersession between *page_ids* was taken back, oldest first."""
+    return [
+        record
+        for record in read_supersession_records(store, location=location)
+        if record.get("action") == SUPERSESSION_REVERSED
+        and {record.get("winner_id"), record.get("loser_id")} == set(page_ids)
+    ]

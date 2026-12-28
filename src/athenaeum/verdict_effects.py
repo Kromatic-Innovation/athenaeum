@@ -1289,6 +1289,27 @@ def write_contested_flag(path: Path) -> Path:
     return path
 
 
+_PASSAGES_RE = re.compile(
+    r"^Located conflicting passages:\n(?P<items>.*?)(?=^Blocked by:|^Answer with|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def passages_of(description: str) -> list[str]:
+    """The passages a contradiction question shows, as :func:`_queue_contradiction` wrote
+    them."""
+    block = _PASSAGES_RE.search(description)
+    if block is None:
+        return []
+    items: list[str] = []
+    for line in block.group("items").splitlines():
+        if line.startswith("- "):
+            items.append(line[2:].strip())
+        elif line.strip() and items:
+            items[-1] = f"{items[-1]} {line.strip()}"
+    return items
+
+
 def _queue_contradiction(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
@@ -1318,15 +1339,22 @@ def _queue_contradiction(
     if blocked_by:
         lines.append(f"Blocked by: {', '.join(str(b) for b in blocked_by)}")
     lines.append('Answer with "no conflict", "A supersedes B" or "B supersedes A".')
-    _queue(
-        store,
-        location=location,
-        config=config,
-        entity_name=f'"{_title(page_a)}" / "{_title(page_b)}"',
-        conflict_type=outcome.conflict_type or "principled",
-        raw_ref=f"comparator:{pair_key}",
-        description="\n".join(lines),
-    )
+    # Somebody took an earlier answer back with `decisions unfold`. The new question names
+    # it, which also gives it an id of its own: under the old id, the old answer file would
+    # be applied to it. And a question that unfold itself opened again is not asked twice.
+    taken_back = _answers_taken_back(store, page_a, page_b, location=location)
+    if taken_back:
+        lines.append(f"Asked again: an earlier answer was taken back ({', '.join(taken_back)}).")
+    if not (taken_back and _asked_and_answerable(store, page_a, page_b, location=location)):
+        _queue(
+            store,
+            location=location,
+            config=config,
+            entity_name=f'"{_title(page_a)}" / "{_title(page_b)}"',
+            conflict_type=outcome.conflict_type or "principled",
+            raw_ref=f"comparator:{pair_key}",
+            description="\n".join(lines),
+        )
     # Issue athenaeum#1679 (§3.3): flag BOTH real files this pair identifies,
     # when their paths are known -- an unresolved contradiction implicates
     # either side equally, so a caller that later reads EITHER page alone
@@ -1344,6 +1372,47 @@ def _queue_contradiction(
     )
 
 
+def _answers_taken_back(
+    store: storage.StorageFacade | None,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    location: str | None,
+) -> list[str]:
+    """The ids of the questions whose "supersedes" answer about this pair was taken back."""
+    if store is None:
+        return []  # `_queue` refuses it, by name
+    from athenaeum.supersession import reversals_of
+
+    found = reversals_of(store, (page_a.id, page_b.id), location=location)
+    return sorted({str(row["question"]) for row in found if row.get("question")})
+
+
+def _asked_and_answerable(
+    store: storage.StorageFacade | None,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    location: str | None,
+) -> bool:
+    """Whether an open question already asks which of these pages supersedes the other, and
+    shows passages that are still on them. One that does not can only be held."""
+    if store is None:
+        return False
+    try:
+        text = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+    except storage.NotFoundError:
+        return False
+    source = f"comparator:{make_pair_key(page_a.id, page_b.id)}"
+    return any(
+        pq.source.strip() == source
+        and not pq.answered
+        and pq.conflict_type != "duplicate"
+        and passages_located(passages_of(pq.description), page_a.body, page_b.body)
+        for pq in parse_pending_questions_text(text)
+    )
+
+
 def _enact_applied_supersession(
     decision: Any,
     page_a: ComparatorPage,
@@ -1354,8 +1423,12 @@ def _enact_applied_supersession(
     store: storage.StorageFacade | None,
     now: datetime | None,
     location: str | None = None,
+    undo: dict[str, Any] | None = None,
 ) -> tuple[Path | None, str | None, bool]:
     """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
+
+    The ledger record also says which pages the pair is, by uid, and holds *undo*: what the
+    caller is about to change besides, so that ``decisions unfold`` can put it back.
 
     - success: ``(path, None, False)``;
     - not enacted (the page is exactly as before): ``(None, reason, False)`` --
@@ -1398,6 +1471,10 @@ def _enact_applied_supersession(
             location=location,
             now=now,
             winner_meta=winner_meta,
+            undo={
+                "uids": {page.id: str(page.meta.get("uid") or "") for page in (page_a, page_b)},
+                **(undo or {}),
+            },
         )
     except Exception as exc:  # noqa: BLE001 - any failure must fall back to the queue
         reason = f"{type(exc).__name__}: {exc}"

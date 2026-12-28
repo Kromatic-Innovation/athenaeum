@@ -1777,10 +1777,16 @@ def _with_pages_as_asked(raw_block: str, value: str, *, note: str = "") -> str:
     return "\n".join([*lines[:at], *added, *lines[at:]])
 
 
-def _asked_again(
-    pq: PendingQuestion, pages_line: str, answer_files: list[str], why: str = ""
+def asked_again(
+    pq: PendingQuestion,
+    pages_line: str,
+    answer_files: list[str],
+    why: str = "",
+    *,
+    became: str = "not applied",
 ) -> str:
-    """*pq* as an open question again, its answer kept as superseded.
+    """*pq* as an open question again, its answer kept as superseded. *became* says what
+    became of that answer.
 
     *answer_files* are the answers on disk for it now: each was given before
     this, so none of them is applied again.
@@ -1810,7 +1816,7 @@ def _asked_again(
         "the pages could not be shown to read as they did when this was asked, "
         "so please answer again"
     )
-    note = f"{SUPERSEDED_ANSWER_PREFIX} {answer} -- not applied: {why}"
+    note = f"{SUPERSEDED_ANSWER_PREFIX} {answer} -- {became}: {why}"
     reopened = f"{REOPENED_PREFIX} {now_iso()}"
     if refused := sorted({*pq.refused_answers, *answer_files}):
         reopened += f" refused: {', '.join(refused)}"
@@ -2341,7 +2347,7 @@ def ingest_answers(
                 if REWORD_MARK in pq.raw_block:
                     fold_outcome = ("held", fold_outcome[1])
                 else:
-                    asked = _asked_again(
+                    asked = asked_again(
                         pq,
                         pq.pages_as_asked,
                         answer_files(pq.id) if answer_files else [],
@@ -2369,7 +2375,7 @@ def ingest_answers(
                 if REWORD_MARK in pq.raw_block:
                     ruling_outcome = ("held", ruling_outcome[1])
                 else:
-                    asked = _asked_again(
+                    asked = asked_again(
                         pq,
                         pq.pages_as_asked,
                         answer_files(pq.id) if answer_files else [],
@@ -2384,7 +2390,7 @@ def ingest_answers(
                         report.could_not_apply.append(f"{pq.id}: asked again in accepted words")
                     continue
             if ruling_outcome[0] == "reask":
-                asked = _asked_again(
+                asked = asked_again(
                     pq, ruling_outcome[1], answer_files(pq.id) if answer_files else []
                 )
                 held_rewrites[pq.raw_block] = asked
