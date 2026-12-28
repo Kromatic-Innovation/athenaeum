@@ -249,7 +249,6 @@ from athenaeum.models import (
     TokenUsage,
     blank_identity_pages,
     configure_model_rates,
-    decode_text,
     parse_frontmatter,
     reset_blank_identity_pages,
 )
@@ -570,17 +569,6 @@ def _remove_raw_with_undo(
             f"no undo copy of {path} ({type(exc).__name__}: {exc}); not removed"
         ) from exc
     _remove_path(path)
-
-
-def _changed_since_read(raw: RawFile) -> bool:
-    """Whether the raw file holds other text now than the text that was compiled.
-
-    Compiling takes a model call or more, and a note can be added to meanwhile.
-    """
-    try:
-        return decode_text(raw.reader.read(raw.path)) != raw.content
-    except FileNotFoundError:
-        return False  # its removal reports that
 
 
 # Defaults — can be overridden via CLI args or the run() API.
@@ -11068,7 +11056,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # after its rows are written (below); a refused row
                             # leaves the raw in place for the next run.
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
-                            _edited = _changed_since_read(raw)
+                            _edited = raw.changed_on_disk()
                             if _edited:
                                 log.warning(
                                     "  Kept: %s changed while it was compiled; "
@@ -11115,7 +11103,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and ctx.drop_log_enabled:
+                            if _is_drop and ctx.drop_log_enabled and not _edited:
                                 _drop_stage = (
                                     drops_mod.DROP_STAGE_OTHER
                                     if result.skipped

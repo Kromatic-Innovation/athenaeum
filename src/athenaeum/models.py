@@ -1764,6 +1764,16 @@ class RawFile:
             self._content = decode_text(data)
         return self._content
 
+    def changed_on_disk(self) -> bool:
+        """Whether the file holds other text now than :attr:`content`.
+
+        Compiling takes a model call or more, and a note can be added to meanwhile.
+        """
+        try:
+            return decode_text(self.reader.read(self.path)) != self.content
+        except FileNotFoundError:
+            return False
+
     @property
     def ref(self) -> str:
         """Short reference for footnotes."""

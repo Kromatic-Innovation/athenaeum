@@ -106,8 +106,6 @@ _ARCHIVING_RE = re.compile(r"\n\*\*Archiving\*\*: (?P<digest>[0-9a-f]{16})\Z")
 _ARCHIVE_TRAILER_RE = re.compile(
     r"\n\n(?:\*\*Write-back\*\*: [^\n]*\n\n)?\*\*Archived\*\*: [0-9T:.Z+-]+\s*\Z"
 )
-#: The answers that delete a file. Done twice, one would take the other file.
-_DELETING_VERDICTS = frozenset(("correct_a", "correct_b", "forget_a", "forget_b"))
 
 _HELD_LINE_RE = re.compile(r"^\*\*Write-back\*\*: held.*$", re.MULTILINE)
 
@@ -1801,6 +1799,35 @@ def _written_note(
     return None
 
 
+def _deleted_before(
+    pq: PendingQuestion, roots: list[Path], noted: Callable[[], bool]
+) -> tuple[bool, str | None]:
+    """``(done, why held)`` for an answer that deletes one file of a pair.
+
+    The files are told apart by their order among those that are there, so once a
+    killed pass has deleted one, the same answer would delete the next. *noted* says
+    whether an earlier pass got as far as writing the answer note.
+    """
+    from athenaeum.resolutions import _ENACT_DELETE_INDEX
+
+    target = _ENACT_DELETE_INDEX.get(_parse_verdict(answer_body(pq))[0] or "")
+    if target is None or pq.compiled_page:
+        return False, None
+    refs = list(dict.fromkeys(ref for r in _block_source_refs(pq) if (ref := r.strip())))
+    missing = [ref for ref in refs if not _resolve_source_files([ref], roots)]
+    if len(refs) > 1 and refs[0] in missing and refs[0].startswith("wiki/"):
+        # The page a detector names; it is no side of the pair and never resolves here.
+        missing.remove(refs.pop(0))
+    if not missing or not noted():
+        return False, None
+    if len(refs) <= 2:
+        return target < len(refs) and refs[target] in missing, None
+    return False, (
+        f"an earlier pass may have deleted a file for this answer already; missing: "
+        f"{', '.join(missing)}"
+    )
+
+
 def _write_new_answer_note(
     store: storage.StorageFacade,
     filename_ts: str,
@@ -2315,20 +2342,16 @@ def ingest_answers(
         stranded = existing_state != "waived" and cut_answer_reason(
             pq, blocks[block_index] if block_index < len(blocks) else None
         )
-        # A killed pass wrote the note and deleted the file this answer names.
-        deleted_before = (
-            writeback_class == "source"
-            and existing_state is None
-            and not stranded
-            and _parse_verdict(answer_body(pq))[0] in _DELETING_VERDICTS
-            and not pq.compiled_page
-            and len(_resolve_source_files(_block_source_refs(pq), source_roots))
-            < min(2, len({ref for ref in _block_source_refs(pq) if ref.strip()}))
-            and _written_note(
-                store, _slugify(pq.entity), _render_answer_raw_file(pq, iso_ts), location
+        deleted_before, unsure = False, None
+        if writeback_class == "source" and existing_state != "waived" and not stranded:
+            note = _render_answer_raw_file(pq, iso_ts)
+            deleted_before, unsure = _deleted_before(
+                pq,
+                source_roots,
+                lambda: _written_note(store, _slugify(pq.entity), note, location) is not None,
             )
-            is not None
-        )
+            if deleted_before and existing_state == "held":
+                deleted_before, unsure = False, "the file this answer deletes is missing"
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and answer_body(pq):
             refs = _block_source_refs(pq)
@@ -2368,6 +2391,8 @@ def ingest_answers(
             will_hold, dead_hold = True, stranded
         elif deleted_before:
             pass
+        elif unsure:
+            will_hold, dead_hold = True, unsure
         elif foreign is not None:
             will_hold, dead_hold = True, foreign
         elif writeback_class == "source" and existing_state != "waived":

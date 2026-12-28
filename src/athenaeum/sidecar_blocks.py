@@ -227,7 +227,7 @@ def split_blocks(
                     line[:80],
                 )
                 fence_len = 0
-                while current and current[-1].strip() in ("", "---"):
+                while is_body and current and current[-1].strip() in ("", "---"):
                     current.pop()  # the divider before this header, not body text
                 if current:
                     blocks.append("\n".join(current).rstrip())

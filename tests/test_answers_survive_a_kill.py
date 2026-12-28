@@ -21,9 +21,9 @@ class Killed(BaseException):
     """The process is gone: nothing catches it."""
 
 
-def _question(name: str, box: str, answer: str, members: str = "") -> str:
+def _question(name: str, box: str, answer: str, members: str = "", note: str = "") -> str:
     return (
-        f'## [2026-04-20] Entity: "{name}" (from notes/{name}.md)\n'
+        f'## [2026-04-20] Entity: "{name}" (from notes/{note or name}.md)\n'
         f"- [{box}] Is {name} right?\n\n{answer}\n\n"
         "**Conflict type**: principled\n"
         f"**Description**: they disagree\n{members}"
@@ -42,6 +42,7 @@ def _store(root: Path) -> Path:
         _question("one", "x", "RULING one."),
         OPEN,
         _question("two", "x", "RULING two.\n\n---\n\nand more."),
+        _question("again", "x", "More for one.", note="one"),
         _question("a", "x", "forget_a", "**Member paths**: notes/b.md\n"),
     ]
     (root / QUEUE).write_text(
@@ -91,6 +92,7 @@ def _state(root: Path) -> dict[str, object]:
             name: (notes / f"{name}.md").read_text(encoding="utf-8").count("RULING")
             for name in ("one", "two")
         },
+        "second ruling": (notes / "one.md").read_text(encoding="utf-8").count("More for one."),
         "members": sorted(p.name for p in notes.glob("[ab].md")),
         "answer notes": len(list((root / "raw/answers").glob("*.md"))),
     }
@@ -98,10 +100,11 @@ def _state(root: Path) -> dict[str, object]:
 
 DONE = {
     "queue": [OPEN],
-    "archived": ["a", "one", "two"],
+    "archived": ["a", "again", "one", "two"],
     "rulings": {"one": 1, "two": 1},
+    "second ruling": 1,
     "members": ["b.md"],
-    "answer notes": 3,
+    "answer notes": 4,
 }
 
 
@@ -109,7 +112,7 @@ def test_a_kill_at_every_write_is_finished_by_the_next_pass(tmp_path: Path) -> N
     with pytest.MonkeyPatch.context() as patch:
         whole = _store(tmp_path / "whole")
         writes = _Writes(patch, tmp_path)
-        assert _pass(whole) == 3
+        assert _pass(whole) == 4
         steps = list(writes.seen)
     assert _state(whole) == DONE
     touched = " ".join(steps)
@@ -152,7 +155,7 @@ def test_a_full_disk_keeps_every_question(
     left = [b.split('"')[1] for b in split_question_blocks((root / QUEUE).read_text())]
     assert left == before
 
-    assert _pass(root) == 3
+    assert _pass(root) == 4
     assert _state(root) == DONE
 
 
@@ -180,13 +183,14 @@ def test_an_answer_changed_after_a_kill_is_applied(tmp_path: Path) -> None:
             _pass(root)
     queue = root / QUEUE
     text = queue.read_text(encoding="utf-8")
-    assert text.count("**Archiving**: ") == 3
+    assert text.count("**Archiving**: ") == 4
     queue.write_text(text.replace("RULING one.", "RULING one, changed."), encoding="utf-8")
 
     _pass(root)
 
     note = (root / "raw/notes/one.md").read_text(encoding="utf-8")
-    assert note.rstrip().endswith("> RULING one, changed.")
+    assert "> RULING one, changed.\n" in note
+    assert "Archiv" not in note
     assert split_question_blocks(queue.read_text(encoding="utf-8")) == [OPEN]
 
 
@@ -201,4 +205,51 @@ def test_a_note_the_store_signed_is_not_written_again(tmp_path: Path) -> None:
         note.write_text(signed, encoding="utf-8")
     (root / QUEUE).write_text(text, encoding="utf-8")
     _pass(root)
-    assert _state(root)["answer notes"] == 3
+    assert _state(root)["answer notes"] == 4
+
+
+def _delete_case(root: Path, members: str, *files: str) -> Path:
+    """An answered `forget_a` whose note an earlier pass has written."""
+    _store(root)
+    for name in ("a", "b", "c"):
+        path = root / f"raw/notes/{name}.md"
+        path.write_text(f"About {name}.\n", encoding="utf-8")
+    block = _question("a", "x", "forget_a", f"**Member paths**: {members}\n")
+    (root / QUEUE).write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
+    _pass(root)
+    (root / ARCHIVE).unlink()
+    (root / QUEUE).write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
+    for name in ("a", "b", "c"):
+        path = root / f"raw/notes/{name}.md"
+        path.unlink(missing_ok=True)
+        if name in files:
+            path.write_text(f"About {name}.\n", encoding="utf-8")
+    return root
+
+
+def _left(root: Path) -> list[str]:
+    return sorted(p.stem for p in (root / "raw/notes").glob("[abc].md"))
+
+
+def test_one_of_three_files_gone_is_held_and_stays_held(tmp_path: Path) -> None:
+    root = _delete_case(tmp_path / "k", "notes/b.md, notes/c.md", "b", "c")
+    for _ in range(2):
+        assert _pass(root) == 0
+        assert _left(root) == ["b", "c"]
+    assert "missing: notes/a.md" in (root / QUEUE).read_text(encoding="utf-8")
+
+
+def test_a_file_that_is_still_there_is_deleted_though_the_other_is_gone(tmp_path: Path) -> None:
+    root = _delete_case(tmp_path / "k", "notes/b.md", "a")
+    assert _pass(root) == 1
+    assert _left(root) == []
+
+
+def test_a_short_answer_is_not_taken_for_the_start_of_a_longer_one(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    note = root / "raw/notes/one.md"
+    for answer in ("Yes.\n\nBut only in May.", "Yes."):
+        block = _question("one", "x", answer)
+        (root / QUEUE).write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
+        _pass(root)
+    assert note.read_text(encoding="utf-8").count("> Yes.") == 2

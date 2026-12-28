@@ -38,6 +38,9 @@ def test_a_note_added_to_while_compiled_is_kept_for_the_next_run(
     run(_store_over(root), max_api_calls=100, max_runtime=0)
     assert edited.exists() and not plain.exists()
     assert not any("LATE" in text for text in seen)
+    drops = root / "wiki/_drops.jsonl"
+    if action:  # only the note that is gone is recorded as dropped
+        assert plain.name in drops.read_text() and edited.name not in drops.read_text()
 
     run(_store_over(root), max_api_calls=100, max_runtime=0)
     assert "LATE" in seen[-1]
