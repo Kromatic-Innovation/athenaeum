@@ -59,7 +59,13 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.storage import RunLock
-from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision, records_between
+from athenaeum.supersession import (
+    SUPERSESSION_APPLIED,
+    SUPERSESSION_LEDGER_NAME,
+    SupersessionDecision,
+    claim_for,
+    records_between,
+)
 from athenaeum.verdict_effects import (
     CONTRADICTION_STATUS_FLAGGED,
     TEXT_HIDDEN,
@@ -827,17 +833,18 @@ def _apply(
     assert loser.page is not None and winning is not None
     if TEXT_HIDDEN in pq.description:
         # Asked again without its passages: they are in the record of the first time.
-        made = records_between(
-            store, loser.page, winning, action=SUPERSESSION_APPLIED, location=location
-        )
+        made = records_between(store, loser.page, winning, action=None, location=location)
+        known = [
+            found
+            for row in reversed(made)
+            if isinstance(found := row.get("located_passages"), list)
+            and found
+            and all(isinstance(p, str) for p in found)
+        ]
+        if not known:
+            return "held", f"its passages are missing from {SUPERSESSION_LEDGER_NAME}"
         passages = next(
-            (
-                found
-                for row in reversed(made)
-                if isinstance(found := row.get("located_passages"), list)
-                and passages_located(found, loser.page.body, winning.body)
-            ),
-            [],
+            (p for p in known if passages_located(p, loser.page.body, winning.body)), []
         )
         if not passages:
             return "held", "page changed since the question was raised"
@@ -884,4 +891,9 @@ def _apply(
     detail = f"{sides[winner].page_id} supersedes {loser.page_id}"
     if unrecorded:
         detail += f" (the supersession ledger row was not written: {failure})"
+    if claim_for(loser.page.meta, loser.page.body, winning.meta, passages) != passages:
+        detail += (
+            f"; the passage of {sides[winner].page_id} is not stored on {loser.page_id}, "
+            "which more people may read"
+        )
     return "applied", detail

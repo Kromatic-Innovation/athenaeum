@@ -1501,6 +1501,8 @@ def _enact_applied_supersession(
         if page.id == decision.loser_id:
             loser_path = path
             if page.meta.get("superseded_by"):
+                from athenaeum.supersession import is_claim_of
+
                 marks = ("superseded_by", "superseded_claim", "superseded_at")
                 replaced = {
                     "by": str(page.meta["superseded_by"]),
@@ -1508,7 +1510,7 @@ def _enact_applied_supersession(
                 }
                 if (
                     slugify(replaced["by"]) == slugify(str(decision.winner_id))
-                    and page.meta.get("superseded_claim") == decision.located_passages
+                    and is_claim_of(page.meta.get("superseded_claim"), decision.located_passages)
                 ):
                     # This very mark, from a run that was stopped before it wrote the ledger.
                     replaced = None

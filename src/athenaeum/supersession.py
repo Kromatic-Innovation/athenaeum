@@ -158,6 +158,7 @@ from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     ComparatorPage,
     CompareOutcome,
+    _quote_in,
     gate1_separator_relations,
 )
 from athenaeum.config import (
@@ -167,6 +168,7 @@ from athenaeum.config import (
     resolve_supersession_claim_window_max,
     resolve_supersession_self_revision_window_days,
 )
+from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
     DimensionRegistry,
@@ -177,9 +179,12 @@ from athenaeum.dimensions import (
     dimension_applies,
 )
 from athenaeum.models import (
+    ACCESS_LEVELS,
     asserter_identity_key,
     compare_asserters,
+    parse_access,
     parse_asserter,
+    parse_audience,
     parse_claim_kind,
     parse_frontmatter,
     parse_observed_at,
@@ -190,6 +195,7 @@ from athenaeum.models import (
 log = logging.getLogger(__name__)
 
 __all__ = [
+    "CLAIM_WITHHELD",
     "SUPERSESSION_APPLIED",
     "SUPERSESSION_LEDGER_NAME",
     "SUPERSESSION_QUEUE",
@@ -197,9 +203,12 @@ __all__ = [
     "SupersessionDecision",
     "SupersessionNotEnactable",
     "append_supersession_record",
+    "claim_for",
     "decide_supersession",
     "enact_supersession",
+    "is_claim_of",
     "names_page",
+    "read_by_more",
     "read_supersession_records",
     "records_between",
     "uids_of",
@@ -630,6 +639,52 @@ def decide_supersession(
 # ---------------------------------------------------------------------------
 
 
+#: What ``superseded_claim`` says instead of a passage that the page may not show.
+CLAIM_WITHHELD = "(not stored here: fewer people may read the other page)"
+
+
+def read_by_more(then: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether the page may be read by more people *now* than *then*; ``True`` when the two
+    cannot be compared."""
+    then_meta, now_meta = dict(then), dict(now)
+    order = [ACCESS_LEVELS[0], "", *ACCESS_LEVELS[1:]]
+    before, after = parse_access(then_meta), parse_access(now_meta)
+    if then_meta.get("access") != now_meta.get("access"):
+        if before not in order or after not in order:
+            return True
+        if order.index(after) < order.index(before):
+            return True
+    if is_pii_flagged(then_meta) and not is_pii_flagged(now_meta):
+        return True
+    if then_meta.get("embedded") is False and now_meta.get("embedded") is not False:
+        return True
+    public = before == ACCESS_LEVELS[0]
+    return not public and not set(parse_audience(now_meta)) <= set(parse_audience(then_meta))
+
+
+def claim_for(
+    loser_meta: Mapping[str, Any],
+    loser_body: str,
+    winner_meta: Mapping[str, Any] | None,
+    passages: Sequence[str],
+) -> list[str]:
+    """*passages* as the retired page may hold them. A passage of the other page is not
+    written onto a page that more people may read; :data:`CLAIM_WITHHELD` stands for it."""
+    if winner_meta is None or not read_by_more(winner_meta, loser_meta):
+        return list(passages)
+    return [p if _quote_in(p, loser_body) else CLAIM_WITHHELD for p in passages]
+
+
+def is_claim_of(claim: object, passages: object) -> bool:
+    """Whether *claim* is what :func:`claim_for` made of *passages*."""
+    return (
+        isinstance(claim, list)
+        and isinstance(passages, list)
+        and len(claim) == len(passages)
+        and all(c in (p, CLAIM_WITHHELD) for c, p in zip(claim, passages))
+    )
+
+
 #: Bounded retries for the read-modify-write in :func:`enact_supersession`.
 _ENACT_ATTEMPTS = 5
 
@@ -649,6 +704,9 @@ def enact_supersession(
 
     *undo* is added to the ledger record: what
     :func:`athenaeum.supersession_undo.take_back` needs besides the page itself.
+
+    With ``winner_meta``, a passage of the winner is left out of the page when more people
+    may read the loser than the winner (:func:`claim_for`).
 
     Writes, atomically (a page ``put`` through :func:`athenaeum.storage.dir_view`), on
     the LOSER page's frontmatter ONLY -- ``superseded_by``,
@@ -705,7 +763,9 @@ def enact_supersession(
         meta, body = parse_frontmatter(raw.decode("utf-8"))
         meta = dict(meta) if meta else {}
         meta["superseded_by"] = winner_id
-        meta["superseded_claim"] = list(decision.located_passages)
+        meta["superseded_claim"] = claim_for(
+            meta, body, winner_meta, decision.located_passages
+        )
         meta["superseded_at"] = stamped_at
         rendered = render_frontmatter(meta) + body
         try:
@@ -826,16 +886,16 @@ def records_between(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
-    action: str = SUPERSESSION_REVERSED,
+    action: str | None = SUPERSESSION_REVERSED,
     location: str | None = None,
 ) -> list[dict[str, Any]]:
     """The records that say a supersession between two pages was taken back, oldest first;
-    or, with another *action*, that it was made."""
+    or those with another *action*, or all of them."""
     pages = [(page.id, str(page.meta.get("uid") or "")) for page in (page_a, page_b)]
     return [
         record
         for record in read_supersession_records(store, location=location)
-        if record.get("action") == action
+        if (action is None or record.get("action") == action)
         and any(
             names_page(record, record.get("winner_id"), *one)
             and names_page(record, record.get("loser_id"), *other)

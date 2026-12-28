@@ -1308,6 +1308,7 @@ class TestAppendReadSupersessionRecords:
 class TestPublicAPIShape:
     def test_exported_names(self) -> None:
         assert set(supersession_mod.__all__) == {
+            "CLAIM_WITHHELD",
             "SUPERSESSION_APPLIED",
             "SUPERSESSION_LEDGER_NAME",
             "SUPERSESSION_QUEUE",
@@ -1315,9 +1316,12 @@ class TestPublicAPIShape:
             "SupersessionDecision",
             "SupersessionNotEnactable",
             "append_supersession_record",
+            "claim_for",
             "decide_supersession",
             "enact_supersession",
+            "is_claim_of",
             "names_page",
+            "read_by_more",
             "read_supersession_records",
             "records_between",
             "uids_of",

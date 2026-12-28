@@ -47,7 +47,6 @@ from athenaeum.clock import now_iso
 from athenaeum.comparator import DECIDED_BY, VERDICT_DISTINCT, _json_safe_dates
 from athenaeum.comparator_answers import lift_contested_flag
 from athenaeum.config import StorageConfigError
-from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.coordinate_record import (
     DERIVED_KIND,
     WRITE_KIND,
@@ -67,10 +66,7 @@ from athenaeum.decision_framing import is_coordinate_dismissal
 from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.erasure import ErasureKeyError, key_source_from_config
 from athenaeum.models import (
-    ACCESS_LEVELS,
     is_tombstone,
-    parse_access,
-    parse_audience,
     parse_frontmatter,
     parse_superseded_by,
     render_frontmatter,
@@ -84,6 +80,7 @@ from athenaeum.resolution_claims import (
     REVOCATION_KIND,
     default_resolution_claims_path,
 )
+from athenaeum.supersession import read_by_more
 from athenaeum.triage_settled import append_reversed, still_settled
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import (
@@ -171,25 +168,6 @@ class _Pages:
         if len(found) == 1:
             return found[0], ""
         return None, _AMBIGUOUS if found else _NO_PAGE
-
-
-def _wider(then: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
-    """Whether the page may be read by more people *now* than *then*; ``True`` when the two
-    cannot be compared."""
-    then_meta, now_meta = dict(then), dict(now)
-    order = [ACCESS_LEVELS[0], "", *ACCESS_LEVELS[1:]]
-    before, after = parse_access(then_meta), parse_access(now_meta)
-    if then_meta.get("access") != now_meta.get("access"):
-        if before not in order or after not in order:
-            return True
-        if order.index(after) < order.index(before):
-            return True
-    if is_pii_flagged(then_meta) and not is_pii_flagged(now_meta):
-        return True
-    if then_meta.get("embedded") is False and now_meta.get("embedded") is not False:
-        return True
-    public = before == ACCESS_LEVELS[0]
-    return not public and not set(parse_audience(now_meta)) <= set(parse_audience(then_meta))
 
 
 @dataclass(frozen=True)
@@ -333,7 +311,7 @@ def _undo_page(
                     _NO_UID
                     if not earlier.get("uid") or earlier.get("uid") != meta.get("uid")
                     else _WIDER
-                    if _wider(earlier, meta)
+                    if read_by_more(earlier, meta)
                     else ""
                 )
                 if refused:
