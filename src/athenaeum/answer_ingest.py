@@ -56,8 +56,8 @@ from athenaeum.answers import (
     answer_body,
     answer_digest,
     block_digest,
+    cut_answer_reason,
     first_answer_token,
-    is_quoted_heading,
     join_question_blocks,
     parse_block,
     parse_pending_questions,
@@ -98,6 +98,16 @@ _NOTED_LINE_RE = re.compile(r"^\*\*Noted\*\*: (?P<digest>[0-9a-f]{12})$", re.MUL
 # Ingest pipeline
 # ---------------------------------------------------------------------------
 
+
+#: The last line of an answered block that has been applied and is on its way to the
+#: archive. The digest is of the block above it, so a block edited since is not one.
+_ARCHIVING_RE = re.compile(r"\n\*\*Archiving\*\*: (?P<digest>[0-9a-f]{16})\Z")
+#: What :func:`render_archive_block` adds below a block.
+_ARCHIVE_TRAILER_RE = re.compile(
+    r"\n\n(?:\*\*Write-back\*\*: [^\n]*\n\n)?\*\*Archived\*\*: [0-9T:.Z+-]+\s*\Z"
+)
+#: The answers that delete a file. Done twice, one would take the other file.
+_DELETING_VERDICTS = frozenset(("correct_a", "correct_b", "forget_a", "forget_b"))
 
 _HELD_LINE_RE = re.compile(r"^\*\*Write-back\*\*: held.*$", re.MULTILINE)
 
@@ -1742,6 +1752,40 @@ def _free_answer_name(
     return name
 
 
+def _mark_archiving(rendered: str) -> str:
+    """The archive entry *rendered*, as it stands in the queue until it is archived."""
+    entry = rendered.rstrip()
+    return f"{entry}\n**Archiving**: {block_digest(entry)}"
+
+
+def _entry_being_archived(raw_block: str) -> str | None:
+    """The archive entry an earlier pass left in the queue as *raw_block*, if it is one."""
+    match = _ARCHIVING_RE.search(raw_block)
+    if match is None:
+        return None
+    entry = raw_block[: match.start()]
+    return entry + "\n" if block_digest(entry) == match.group("digest") else None
+
+
+def _written_note(
+    store: storage.StorageFacade, slug: str, text: str, location: str | None = None
+) -> str | None:
+    """The name of the answer note that already says *text*, whenever it was written.
+
+    A pass that was killed after writing the note left the question in the queue.
+    """
+    answers_dir = _answers_dir_of(store, location)
+
+    def said(note: str) -> str:
+        return re.sub(r"^resolved_at: .*\n", "", note, count=1, flags=re.MULTILINE)
+
+    for info in storage.dir_view(answers_dir).files.list(pattern=f"*-{slug}*.md", recursive=False):
+        found = read_text(answers_dir / info.key.name)
+        if found is not None and said(found) == said(text):
+            return info.key.name
+    return None
+
+
 def _write_new_answer_note(
     store: storage.StorageFacade,
     filename_ts: str,
@@ -1849,6 +1893,44 @@ def _rewrite_primary_after_conflict(
             continue
         return
     raise storage.ConflictError(f"{pending_path} kept changing; the rewrite was not applied")
+
+
+def _add_to_archive(archive_path: Path, entries: list[tuple[str, str]]) -> int:
+    """Put *entries* (``(entity, archive entry)``) at the top of the archive.
+
+    A block the archive already holds is not added again: a person may have pasted
+    it back, or an earlier pass was killed after this step. Returns how many were added.
+    """
+    for _attempt in range(RMW_ATTEMPTS):
+        archive_text, archive_version = read_versioned(archive_path)
+        existing = archive_text or ""
+        added: list[str] = []
+        for entity, rendered in entries:
+            block = _ARCHIVE_TRAILER_RE.sub("", rendered).rstrip()
+            ends = (f"{block}\n\n**Write-back**:", f"{block}\n\n**Archived**:")
+            if any(end in text for end in ends for text in (existing, *added)):
+                print(
+                    f"[warn] skipping duplicate archive entry for entity={entity}",
+                    file=sys.stderr,
+                )
+                log.info("Skipping duplicate archive entry for entity=%s", entity)
+                continue
+            added.append(rendered)
+        if not added:
+            return 0
+
+        # Newest first, under the header.
+        combined = "# Answered Questions\n\n" + "\n\n---\n\n".join(added)
+        rest = existing
+        if existing.startswith("# Answered Questions"):
+            _, _, rest = existing.partition("\n")
+        combined += "\n\n---\n\n" + rest.lstrip() if existing.strip() else "\n"
+        try:
+            write_text(archive_path, combined, expect=archive_version)
+        except storage.ConflictError:
+            continue  # the archive changed since it was read: re-read and re-plan
+        return len(added)
+    raise storage.ConflictError(f"the archive {archive_path} kept changing; not updated")
 
 
 def ingest_answers(
@@ -2038,11 +2120,10 @@ def ingest_answers(
     usage = TokenUsage()
 
     unanswered: list[PendingQuestion] = []
-    archived_new: list[str] = []
-    # Parallel arrays used only for dedup-skip logging and for matching each
-    # rendered archive block back to the raw block text that originated it.
-    _archived_entities: list[str] = []
-    _archived_raw_blocks: list[str] = []
+    # ``(entity, archive entry)`` of every block that leaves the queue on this run.
+    archived_new: list[tuple[str, str]] = []
+    # Their blocks as the queue holds them once each is marked as applied.
+    marked: set[str] = set()
     ingested = 0
     # Issue athenaeum#1804: a run whose only change is a newly-held block still
     # rewrites `pending_path` even though nothing was archived (`ingested`
@@ -2126,6 +2207,13 @@ def ingest_answers(
             )
             continue
 
+        if pq.answered and (entry := _entry_being_archived(pq.raw_block)) is not None:
+            # An earlier pass applied this answer and was cut short before the
+            # question had left the queue: only the move is left to finish.
+            archived_new.append((pq.entity, entry))
+            marked.add(pq.raw_block)
+            ingested += 1
+            continue
         if pq.answered and block_digest(pq.raw_block) in skip_blocks:
             unanswered.append(pq)  # athenaeum#4242: an earlier pass dealt with it
             continue
@@ -2204,14 +2292,24 @@ def ingest_answers(
         gone_reason = ""
         foreign: str | None = None
         checked: dict[str, str] = {}
-        # A heading in an old question's unfenced text cuts the block there, so an
-        # answer written below it is not part of this block. With no answer above
-        # it, archiving would leave that answer behind in the queue file.
-        stranded = (
-            existing_state != "waived"
-            and not answer_body(pq)
-            and block_index < len(blocks)
-            and is_quoted_heading(blocks[block_index])
+        # A heading cuts the block there, so an answer written below it is not part
+        # of this block, and archiving would leave that text behind in the queue.
+        stranded = existing_state != "waived" and cut_answer_reason(
+            pq, blocks[block_index] if block_index < len(blocks) else None
+        )
+        # A killed pass wrote the note and deleted the file this answer names.
+        deleted_before = (
+            writeback_class == "source"
+            and existing_state is None
+            and not stranded
+            and _parse_verdict(answer_body(pq))[0] in _DELETING_VERDICTS
+            and not pq.compiled_page
+            and len(_resolve_source_files(_block_source_refs(pq), source_roots))
+            < min(2, len({ref for ref in _block_source_refs(pq) if ref.strip()}))
+            and _written_note(
+                store, _slugify(pq.entity), _render_answer_raw_file(pq, iso_ts), location
+            )
+            is not None
         )
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and answer_body(pq):
@@ -2249,10 +2347,9 @@ def ingest_answers(
                     reingest_outcome[1],
                 )
         if stranded:
-            will_hold, dead_hold = True, (
-                "no answer stands above a heading inside the question's text, and one "
-                "written below it would be left behind; write the answer above that heading"
-            )
+            will_hold, dead_hold = True, stranded
+        elif deleted_before:
+            pass
         elif foreign is not None:
             will_hold, dead_hold = True, foreign
         elif writeback_class == "source" and existing_state != "waived":
@@ -2527,9 +2624,9 @@ def ingest_answers(
                     pq.source,
                 )
             else:
-                _write_new_answer_note(
-                    store, filename_ts, slug, _render_answer_raw_file(pq, iso_ts), location
-                )
+                raw_text = _render_answer_raw_file(pq, iso_ts)
+                if _written_note(store, slug, raw_text, location) is None:
+                    _write_new_answer_note(store, filename_ts, slug, raw_text, location)
 
         # Issue athenaeum#1804/#1850: schema-amendment blocks never call
         # _writeback_source — the batch is retired by git rm once the
@@ -2656,6 +2753,12 @@ def ingest_answers(
                 report.archived_no_writeback[writeback_class] = (
                     report.archived_no_writeback.get(writeback_class, 0) + 1
                 )
+        elif deleted_before:
+            skip_writeback = True
+            archive_status_line = (
+                "**Write-back**: applied — an earlier pass was cut short after it had "
+                "deleted the file this answer names; nothing more was deleted"
+            )
         elif lost_outcome is not None:
             skip_writeback = True
             outcome, detail = lost_outcome
@@ -2675,7 +2778,12 @@ def ingest_answers(
         if will_hold:
             # First transition into hold this run (existing_state is None —
             # the still-held/still-unresolved case returned above).
-            if writeback_class == "field-correction":
+            if stranded:
+                held_line = (
+                    f"**Write-back**: held — {stranded} as of {iso_ts}; "
+                    'change "held" to "waived" to archive without a write'
+                )
+            elif writeback_class == "field-correction":
                 assert field_correction_outcome is not None
                 _, hold_detail = field_correction_outcome
                 held_line = (
@@ -2853,11 +2961,10 @@ def ingest_answers(
             )
             if report is not None:
                 report.closed.append(f"{pq.id} ({pq.entity}): {closed_reason}")
-        archived_new.append(
-            render_archive_block(archived_pq, iso_ts, status_line=archive_status_line)
-        )
-        _archived_entities.append(pq.entity)
-        _archived_raw_blocks.append(pq.raw_block)
+        entry = render_archive_block(archived_pq, iso_ts, status_line=archive_status_line)
+        archived_new.append((pq.entity, entry))
+        held_rewrites[pq.raw_block] = _mark_archiving(entry)
+        marked.add(held_rewrites[pq.raw_block])
         ingested += 1
 
     if report is not None:
@@ -2913,82 +3020,25 @@ def ingest_answers(
     if ingested == 0 and not primary_dirty:
         return 0
 
-    # Rewrite the primary file — keep the header, keep unanswered blocks.
-    primary_parts = ["# Pending Questions"]
-    for pq in unanswered:
-        primary_parts.append(pq.raw_block)
-    primary_body = join_question_blocks(primary_parts)
-    try:
-        write_text(pending_path, primary_body, expect=pending_version)
-    except storage.ConflictError:
-        _rewrite_primary_after_conflict(
-            pending_path, set(_archived_raw_blocks), held_rewrites
-        )
-
     if ingested == 0:
-        # Only a newly-held block changed this run — the primary file was
-        # rewritten above to persist its stamp, but there is nothing new to
-        # archive.
+        # Nothing to archive: only a hold or a question asked again is recorded.
+        primary_parts = ["# Pending Questions", *(pq.raw_block for pq in unanswered)]
+        try:
+            write_text(
+                pending_path, join_question_blocks(primary_parts), expect=pending_version
+            )
+        except storage.ConflictError:
+            _rewrite_primary_after_conflict(pending_path, set(), held_rewrites)
         return 0
 
-    # Append to archive, newest-first.
-    archive_path = pending_path.parent / "_pending_questions_archive.md"
-    for _attempt in range(RMW_ATTEMPTS):
-        archive_text, archive_version = read_versioned(archive_path)
-        existing_archive = archive_text or ""
-
-        # Dedup guard — if the raw block text of an answered item already appears
-        # in the existing archive, skip re-appending it. Protects against the
-        # "user re-pasted an already-answered block into the primary file"
-        # failure mode noted in Quine Q5.
-        filtered_archived: list[str] = []
-        for rendered, raw_block, entity in zip(
-            archived_new, _archived_raw_blocks, _archived_entities
-        ):
-            if raw_block.strip() and raw_block in existing_archive:
-                print(
-                    f"[warn] skipping duplicate archive entry for entity={entity}",
-                    file=sys.stderr,
-                )
-                log.info("Skipping duplicate archive entry for entity=%s", entity)
-                continue
-            filtered_archived.append(rendered)
-
-        if not filtered_archived:
-            # Nothing new to archive — we still ingested raw intake files above.
-            log.info(
-                "Ingested %d answer(s) but archive already contained all of them; "
-                "no archive update.",
-                ingested,
-            )
-            return ingested
-
-        new_section = "\n\n---\n\n".join(filtered_archived)
-        if existing_archive.strip():
-            # newest-first: new answers go at the top, under the header.
-            if existing_archive.startswith("# Answered Questions"):
-                # Split off the header so we can prepend under it.
-                _, _, rest = existing_archive.partition("\n")
-                combined = (
-                    "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-                )
-            else:
-                combined = (
-                    "# Answered Questions\n\n"
-                    + new_section
-                    + "\n\n---\n\n"
-                    + existing_archive.lstrip()
-                )
-        else:
-            combined = "# Answered Questions\n\n" + new_section + "\n"
-
-        try:
-            write_text(archive_path, combined, expect=archive_version)
-        except storage.ConflictError:
-            continue  # the archive changed since it was read: re-read and re-plan
-        break
-    else:
-        raise storage.ConflictError(f"the archive {archive_path} kept changing; not updated")
+    # Three writes, so that a run killed or refused after any of them loses nothing
+    # and applies nothing twice: each applied block is marked in the queue, then
+    # archived, and only then taken out of the queue. A later pass that finds a
+    # marked block does the last two steps for it.
+    if held_rewrites:
+        _rewrite_primary_after_conflict(pending_path, set(), held_rewrites)
+    _add_to_archive(archive_path, archived_new)
+    _rewrite_primary_after_conflict(pending_path, marked, {})
 
     log.info("Ingested %d pending-question answer(s) from %s", ingested, pending_path)
     return ingested

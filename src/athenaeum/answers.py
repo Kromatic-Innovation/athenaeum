@@ -674,6 +674,110 @@ def _report_quoted_headings(blocks: list[str]) -> None:
     )
 
 
+#: The lines a question's writer puts below its checkbox. Text above the first of
+#: them was typed there as the answer.
+_QUESTION_FIELDS = (
+    "**Conflict type**:",
+    "**Description**:",
+    _COMPILED_PAGE_PREFIX,
+    _CONFLICTING_CLAIMS_PREFIX,
+    ID_SALT_PREFIX,
+    "**Fingerprint**:",
+    _RAISED_BY_PREFIX,
+)
+
+
+def _has_question_field(text: str) -> bool:
+    return any(line.startswith(_QUESTION_FIELDS) for line in outside_fences(text).splitlines())
+
+
+def _opens_with_checkbox(lines: list[str]) -> bool:
+    """Whether the first line below the header in *lines* is a checkbox."""
+    first = next((line for line in lines[1:] if line.strip()), "")
+    return CHECKBOX_RE.match(first) is not None
+
+
+def _is_damaged_question(lines: list[str]) -> bool:
+    """Whether *lines*, under a header that does not parse, still look like a question."""
+    return (
+        "Entity:" in lines[0] or "(from " in lines[0] or _opens_with_checkbox(lines)
+    )
+
+
+def _is_answer_text(lines: list[str], index: int, block: list[str]) -> bool:
+    """Whether the ``---`` or ``## `` line at *index* is text of the question *block*.
+
+    A ``---`` divides questions only when a question follows it, or nothing does.
+    A heading typed directly under the checkbox, above the question's own fields,
+    belongs to the answer: no writer puts one there.
+    """
+    at = index
+    if lines[index].strip() == "---":
+        at = next(
+            (i for i in range(index, len(lines)) if lines[i].strip() not in ("", "---")), -1
+        )
+        if at < 0:
+            return False
+        if not _ANY_H2_RE.match(lines[at]):
+            return True
+    if _HEADER_RE.match(lines[at]):
+        return False
+    end = next((i for i in range(at + 1, len(lines)) if _ANY_H2_RE.match(lines[i])), len(lines))
+    piece = lines[at:end]
+    if (
+        _HEADER_RE.match(block[0])
+        and _opens_with_checkbox(block)
+        and not _is_damaged_question(piece)
+        and not _has_question_field("\n".join(block))
+    ):
+        return True
+    # The rule above a heading that stays below this question is kept with it.
+    return at != index and is_quoted_heading("\n".join(piece))
+
+
+def cut_answer_reason(pq: PendingQuestion, following: str | None) -> str | None:
+    """Why it is unsure that *pq* holds the whole answer typed for it, or ``None``.
+
+    *following* is the block after it. A heading ends a block, so an answer with a
+    heading in it can go on in the next one (athenaeum#4248).
+    """
+    if following is None:
+        return None
+    piece = following.split("\n")
+    if not _has_question_field(pq.raw_block):
+        whole = _HEADER_RE.match(piece[0]) and _opens_with_checkbox(piece)
+        if _has_question_field(following) and not whole:
+            return (
+                f"the heading {piece[0][:60]!r} cuts this question in two, so it is not clear "
+                "where the answer ends; start that line with a backslash to keep it in the "
+                "answer"
+            )
+        return None
+    if _HEADER_RE.match(piece[0]) or not (
+        is_quoted_heading(following)
+        or (not _is_damaged_question(piece) and not _has_question_field(following))
+    ):
+        return None
+    if not answer_body(pq):
+        return (
+            "no answer stands above a heading inside the question's text, and one "
+            "written below it would be left behind; write the answer above that heading"
+        )
+    notes = (PAGES_AS_ASKED_PREFIX, REOPENED_PREFIX, ASKED_FROM_PREFIX, SUPERSEDED_ANSWER_PREFIX)
+    below = [
+        line
+        for line in pq.raw_block.split("\n")
+        if line.strip() and not line.startswith(notes)
+    ][2:]
+    if below and not below[0].startswith(_QUESTION_FIELDS):
+        return None  # the answer stands under the checkbox, above the fields
+    return (
+        f"the heading {piece[0][:60]!r} follows the answer, and it is not clear whether the "
+        "text below it belongs to the answer; write the whole answer directly under the "
+        "checkbox line, or start the heading with a backslash"
+    )
+
+
 def split_question_blocks(text: str) -> list[str]:
     """:func:`_split_blocks_text`, once for each text an answer pass still holds."""
     return list(latest("question blocks", text, lambda: _split_blocks_text(text)))
@@ -706,6 +810,7 @@ def _split_blocks_text(text: str) -> list[str]:
         fence_open_re=GENERIC_FENCE_OPEN_RE,
         recovery_header_re=_HEADER_RE,
         context="pending_questions",
+        is_body=_is_answer_text,
     )
     _report_quoted_headings(blocks)
     return blocks
@@ -1147,10 +1252,10 @@ def _parse_block_text(
         # Otherwise: treat as part of the user's answer body.
         answer_lines.append(raw_line)
 
-    # Trim leading/trailing blank lines from the answer body.
-    while answer_lines and not answer_lines[0].strip():
+    # Trim leading/trailing blank lines and rules from the answer body.
+    while answer_lines and answer_lines[0].strip() in ("", "---"):
         answer_lines.pop(0)
-    while answer_lines and not answer_lines[-1].strip():
+    while answer_lines and answer_lines[-1].strip() in ("", "---"):
         answer_lines.pop()
 
     parsed = PendingQuestion(

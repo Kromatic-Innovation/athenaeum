@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A pass killed at any write loses no answered question and applies none twice."""
+
+from __future__ import annotations
+
+import errno
+import os
+from pathlib import Path
+
+import pytest
+
+from athenaeum.answer_ingest import ingest_answers
+from athenaeum.answers import split_question_blocks
+from tests.store_support import open_test_store
+
+QUEUE = "wiki/_pending_questions.md"
+ARCHIVE = "wiki/_pending_questions_archive.md"
+
+
+class Killed(BaseException):
+    """The process is gone: nothing catches it."""
+
+
+def _question(name: str, box: str, answer: str, members: str = "") -> str:
+    return (
+        f'## [2026-04-20] Entity: "{name}" (from notes/{name}.md)\n'
+        f"- [{box}] Is {name} right?\n\n{answer}\n\n"
+        "**Conflict type**: principled\n"
+        f"**Description**: they disagree\n{members}"
+    ).rstrip()
+
+
+OPEN = _question("open", " ", "")
+
+
+def _store(root: Path) -> Path:
+    for name in ("wiki", "raw/notes"):
+        (root / name).mkdir(parents=True)
+    for name in ("one", "two", "a", "b"):
+        (root / f"raw/notes/{name}.md").write_text(f"About {name}.\n", encoding="utf-8")
+    blocks = [
+        _question("one", "x", "RULING one."),
+        OPEN,
+        _question("two", "x", "RULING two.\n\n---\n\nand more."),
+        _question("a", "x", "forget_a", "**Member paths**: notes/b.md\n"),
+    ]
+    (root / QUEUE).write_text(
+        "# Pending Questions\n\n" + "\n\n---\n\n".join(blocks) + "\n", encoding="utf-8"
+    )
+    return root
+
+
+def _pass(root: Path) -> int:
+    return ingest_answers(root / QUEUE, open_test_store(root), config={})
+
+
+class _Writes:
+    """Counts the steps that change a file under *root*; stops the pass at one of them."""
+
+    def __init__(self, patch: pytest.MonkeyPatch, root: Path) -> None:
+        self.seen: list[str] = []
+        self.at, self.after = 0, False
+        for name in ("replace", "rename", "link", "unlink", "remove"):
+            patch.setattr(os, name, self._wrap(getattr(os, name), name, str(root)))
+
+    def _wrap(self, real, name: str, root: str):
+        def step(*args, **kwargs):
+            target = str(args[0] if name in ("unlink", "remove") else args[1])
+            if self.at and len(self.seen) >= self.at:
+                raise Killed  # already dead: no clean-up runs either
+            if os.path.isabs(target) and not target.startswith(root):
+                return real(*args, **kwargs)
+            self.seen.append(f"{name} {target}")
+            if len(self.seen) == self.at and not self.after:
+                raise Killed
+            result = real(*args, **kwargs)
+            if len(self.seen) == self.at:
+                raise Killed
+            return result
+
+        return step
+
+
+def _state(root: Path) -> dict[str, object]:
+    notes = root / "raw/notes"
+    archive = (root / ARCHIVE).read_text(encoding="utf-8")
+    return {
+        "queue": split_question_blocks((root / QUEUE).read_text(encoding="utf-8")),
+        "archived": sorted(block.split('"')[1] for block in split_question_blocks(archive)),
+        "rulings": {
+            name: (notes / f"{name}.md").read_text(encoding="utf-8").count("RULING")
+            for name in ("one", "two")
+        },
+        "members": sorted(p.name for p in notes.glob("[ab].md")),
+        "answer notes": len(list((root / "raw/answers").glob("*.md"))),
+    }
+
+
+DONE = {
+    "queue": [OPEN],
+    "archived": ["a", "one", "two"],
+    "rulings": {"one": 1, "two": 1},
+    "members": ["b.md"],
+    "answer notes": 3,
+}
+
+
+def test_a_kill_at_every_write_is_finished_by_the_next_pass(tmp_path: Path) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        whole = _store(tmp_path / "whole")
+        writes = _Writes(patch, tmp_path)
+        assert _pass(whole) == 3
+        steps = list(writes.seen)
+    assert _state(whole) == DONE
+    touched = " ".join(steps)
+    for name in ("_pending_questions.md", "_pending_questions_archive.md", "one.md", "a.md"):
+        assert name in touched
+
+    wrong = {}
+    for at in range(1, len(steps) + 1):
+        for after in (False, True):
+            root = _store(tmp_path / f"{at}-{after}")
+            with pytest.MonkeyPatch.context() as patch:
+                writes = _Writes(patch, tmp_path)
+                writes.at, writes.after = at, after
+                with pytest.raises(Killed):
+                    _pass(root)
+            _pass(root)
+            if (found := _state(root)) != DONE:
+                wrong[(steps[at - 1].rsplit("/", 1)[-1], after)] = found
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("full", [ARCHIVE, QUEUE])
+def test_a_full_disk_keeps_every_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full: str
+) -> None:
+    root = _store(tmp_path / "k")
+    before = [b.split('"')[1] for b in split_question_blocks((root / QUEUE).read_text())]
+    with monkeypatch.context() as patch:
+        for name in ("replace", "rename", "link"):
+            real = getattr(os, name)
+
+            def refuse(src, dst, *args, _real=real, **kwargs):
+                if str(dst).endswith(Path(full).name):
+                    raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+                return _real(src, dst, *args, **kwargs)
+
+            patch.setattr(os, name, refuse)
+        with pytest.raises(OSError):
+            _pass(root)
+    left = [b.split('"')[1] for b in split_question_blocks((root / QUEUE).read_text())]
+    assert left == before
+
+    assert _pass(root) == 3
+    assert _state(root) == DONE
+
+
+def test_the_same_answer_to_a_question_raised_again_is_applied(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    text = (root / QUEUE).read_text(encoding="utf-8")
+    _pass(root)
+    note = root / "raw/notes/one.md"
+    note.write_text("About one, changed.\n", encoding="utf-8")
+    (root / QUEUE).write_text(text, encoding="utf-8")
+    _pass(root)
+    assert "RULING one." in note.read_text(encoding="utf-8")
+
+
+def test_an_answer_changed_after_a_kill_is_applied(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    with pytest.MonkeyPatch.context() as patch:
+        writes = _Writes(patch, tmp_path)
+        _pass(_store(tmp_path / "count"))
+        at = next(i for i, step in enumerate(writes.seen, 1) if ARCHIVE in step)
+    with pytest.MonkeyPatch.context() as patch:
+        writes = _Writes(patch, tmp_path)
+        writes.at = at
+        with pytest.raises(Killed):
+            _pass(root)
+    queue = root / QUEUE
+    text = queue.read_text(encoding="utf-8")
+    assert text.count("**Archiving**: ") == 3
+    queue.write_text(text.replace("RULING one.", "RULING one, changed."), encoding="utf-8")
+
+    _pass(root)
+
+    note = (root / "raw/notes/one.md").read_text(encoding="utf-8")
+    assert note.rstrip().endswith("> RULING one, changed.")
+    assert split_question_blocks(queue.read_text(encoding="utf-8")) == [OPEN]

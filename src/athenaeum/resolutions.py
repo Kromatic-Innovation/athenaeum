@@ -3165,13 +3165,18 @@ def _annotate_body(body: str, note: str) -> str:
     """Append a non-destructive annotation footnote to a memory body.
 
     Never deletes existing content — the disambiguation is recorded as a
-    trailing callout so the original passage round-trips untouched.
+    trailing callout so the original passage round-trips untouched. A note that
+    already closes the body is not added again: a pass killed after writing it
+    leaves the question to be answered once more.
     """
     note = (note or "").strip()
     if not note:
         return body
+    callout = f"\n{_ANNOTATION_MARKER}\n> {note}\n"
+    if f"{body.rstrip()}\n".endswith(callout):
+        return body
     sep = "" if body.endswith("\n") else "\n"
-    return f"{body}{sep}\n{_ANNOTATION_MARKER}\n> {note}\n"
+    return f"{body}{sep}{callout}"
 
 
 # ---------------------------------------------------------------------------

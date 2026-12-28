@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Text added to a raw note while it is compiled is not deleted with the note."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from athenaeum.librarian import run
+from athenaeum.models import ProcessingResult
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
+from tests.test_librarian_deadline import _seed_knowledge_root
+
+
+@pytest.mark.parametrize("action", ["", "quarantine", "delete"], ids=["compiled", "moved", "drop"])
+def test_a_note_added_to_while_compiled_is_kept_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    root = _seed_knowledge_root(tmp_path, n_files=2)
+    if action:  # nothing is made of either note, so both are drops
+        (root / "athenaeum.yaml").write_text(f"librarian:\n  drop_action: {action}\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    edited, plain = sorted((root / "raw/sessions").glob("*.md"))
+    seen: list[str] = []
+
+    def compile_one(raw, *args, **kwargs):
+        seen.append(raw.content)
+        if raw.path.name == edited.name and "LATE" not in raw.content:
+            raw.path.write_text(raw.content + "LATE\n", encoding="utf-8")
+        return ProcessingResult(raw_file=raw, handled_no_op=not action)
+
+    monkeypatch.setattr("athenaeum.librarian.process_one", compile_one)
+
+    run(_store_over(root), max_api_calls=100, max_runtime=0)
+    assert edited.exists() and not plain.exists()
+    assert not any("LATE" in text for text in seen)
+
+    run(_store_over(root), max_api_calls=100, max_runtime=0)
+    assert "LATE" in seen[-1]
+    assert not edited.exists()
