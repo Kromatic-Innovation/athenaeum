@@ -1481,8 +1481,8 @@ def _fts5_build_lock(cache_dir: Path, wait: float) -> Iterator[None]:
                 return
         if time.monotonic() >= deadline:
             raise IndexBusy(
-                f"another process is building the FTS5 index under {cache_dir}; "
-                "nothing was changed, try again"
+                # No path: a tool returns this text to a remote caller too.
+                "another process is building the FTS5 index; nothing was changed, try again"
             )
         time.sleep(0.05)
 
