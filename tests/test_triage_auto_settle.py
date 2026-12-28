@@ -735,6 +735,8 @@ def test_what_an_answer_may_write() -> None:
         {**subject(a="one", b="one"), "scope": {"a": "launch/alpha", "b": "launch/beta"}},
         {**subject(a="one", b="two"), "scope": {"a": "launch", "b": "launch"}},
         {"scope": {"a": "launch", "b": "launch/beta"}},
+        {"scope": {"a": "launch/alpha", "b": "Launch/Alpha"}},
+        {"scope": {"a": "launch/alpha-one", "b": "launch/alpha_one"}},
     ],
 )
 def test_a_value_that_does_not_keep_the_pages_apart_is_never_settled(
@@ -1246,7 +1248,9 @@ def test_agreements_without_a_standing_answer_do_not_open_the_gate(
     root: Path, live: Any, client: FakeClient
 ) -> None:
     ready(root, live, client)
-    assert dict(run(live).not_settled) == {"bar_not_met": 1}
+    report = run(live)
+    assert dict(report.not_settled) == {"bar_not_met": 1}
+    assert (report.settling[0]["counted"], report.settling[0]["why_not"]) == (0, "bar_not_met")
 
 
 def test_the_ledger_holds_ids_and_hashes_and_no_value(
