@@ -4584,9 +4584,8 @@ def late_person_passages(
 
     *people* is ``(uid, name, aliases)`` of the hinted people. A passage counts
     when it names one of them and reaches past *read_end*, where the classifier
-    stopped. People
-    take turns, one passage each with the one after it, so that one person named
-    everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
+    stopped. People take turns, one passage each with the one after it, so that one
+    person named everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
     """
     if len(content) <= read_end:
         return "", [], {}
