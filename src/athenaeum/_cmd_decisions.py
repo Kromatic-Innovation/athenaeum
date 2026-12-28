@@ -419,10 +419,7 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        try:
-            settled = was_settled(store, args.answer_id)
-        except (ValueError, OSError):
-            settled = True  # it may have been
+        settled = was_settled(store, args.answer_id)
         result = challenge_answer(store, args.answer_id, lock=lock, config=cfg)
         mark_proposals_stale_for_decision(
             store, args.answer_id, reason="coordinate answer challenged"

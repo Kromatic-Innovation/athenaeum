@@ -1242,6 +1242,20 @@ def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) 
     return list(dict.fromkeys(found))
 
 
+def _is_the_reader(researcher: Any) -> bool:
+    """Whether *researcher* is the page reader itself, asking the built-in one first.
+
+    Any object can say that it is of some version, and what the first one returns, the
+    reader passes on.
+    """
+    if type(researcher) is not PageReader:
+        return False
+    first: Any = researcher._first
+    while type(first) is partial:
+        first = first.func
+    return first is coordinate_request_researcher
+
+
 class _Settling:
     """Gives a recommended answer without a person, where that is allowed (athenaeum#4361).
 
@@ -1268,8 +1282,8 @@ class _Settling:
         #: The version that was measured, and whether it is the one that is asked now. The
         #: type is checked, since any object can say that it is of some version.
         self._version = configured_version(config) if self.kinds else ""
-        self._measured = (
-            type(researcher) is PageReader and researcher.version == self._version
+        self._measured = _is_the_reader(researcher) and (
+            getattr(researcher, "version", "") == self._version
         )
 
     def _check(
@@ -1541,7 +1555,11 @@ def _run_pass(
     report = TriageReport()
     settling = _Settling(store, config, researcher, pages, report, dry_run=dry_run)
     active_researcher: TriageResearcher = researcher or coordinate_request_researcher
-    version = bounded(str(getattr(active_researcher, "version", "") or ""), MAX_REF_CHARS)
+    version = str(getattr(active_researcher, "version", "") or "")
+    if version.startswith("page-reader:") and not _is_the_reader(researcher):
+        # What it recommends must not pass for the page reader's later (athenaeum#4361).
+        version = f"not-the-{version}"
+    version = bounded(version, MAX_REF_CHARS)
     deterministic = active_researcher is coordinate_request_researcher
     if deterministic:
         active_researcher = partial(coordinate_request_researcher, pages=pages)
@@ -1760,6 +1778,11 @@ def _run_pass(
                 record(ACTION_REFUSED, error_code=why)
             continue
         resolution = own
+        if was_settled(store, decision_id):
+            # The values may be those of a settled answer that was then stopped, and the
+            # bar would not have been asked about them (athenaeum#4361).
+            record(ACTION_ESCALATED)
+            continue
 
         decided_by = f"{TRIAGE_DECIDED_BY_PREFIX}{resolution.ref}"
         verdict_to_submit = _verdict_text_for_submission(item, resolution, decided_by)

@@ -57,7 +57,6 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decision_answers import (
-    ANSWERER_HUMAN,
     DecisionAnswer,
     MalformedDecisionAnswer,
     _answer_md_files,
@@ -66,7 +65,8 @@ from athenaeum.decision_answers import (
     _from_a_person,
     _given_since,
     _load_decision_answer,
-    answer_file_names,
+    _names_a_person,
+    _through_a_tool,
 )
 from athenaeum.decision_framing import (
     DISMISS_VERDICT,
@@ -147,15 +147,6 @@ _NOT_APPLIED = frozenset({"held", "waived", "refused", "unrecoverable"})
 _AGENT_TAG = re.compile(r"\(decided_by:\s*agent:")
 _ARCHIVED_LINE = re.compile(r"^\s*\*\*Archived\*\*:")
 _NAME_TIME = re.compile(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z")
-#: What a record says in place of a name.
-_NO_NAME = frozenset({"", "unattributed"})
-
-#: The surfaces a person can answer at without a name being recorded: the
-#: terminal, the question window of a chat host, and a file written by hand. Any
-#: other one is a tool's, so an answer from it needs a recorded person.
-_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
-_MCP_ADAPTER = "athenaeum-mcp"
-
 # Why an item that is open in the snapshot is not listed.
 SKIP_OPEN = "still_open"
 SKIP_NOT_ANSWERED = "no_applied_answer"
@@ -339,20 +330,6 @@ def _by_a_person(answer: DecisionAnswer) -> bool:
         and answer.acted_by.get("kind", "person") == "person"
         and answer.channel.get("surface") != "triage"
         and _AGENT_TAG.search(f"{answer.verdict}\n{answer.note}") is None
-    )
-
-
-def _names_a_person(answer: DecisionAnswer) -> bool:
-    who = answer.answerer.get("id", "") if answer.answerer_kind == ANSWERER_HUMAN else ""
-    return any(name.strip().lower() not in _NO_NAME for name in (who, answer.actor))
-
-
-def _through_a_tool(answer: DecisionAnswer) -> bool:
-    """Whether *answer* came through a tool and records no person."""
-    channel = answer.channel
-    return not _names_a_person(answer) and (
-        channel.get("surface", "") not in _PERSONS_SURFACES
-        or channel.get("adapter") == _MCP_ADAPTER
     )
 
 
@@ -787,30 +764,23 @@ def save_live_comparison(live: StorageFacade, *, config: dict[str, Any] | None =
     return len(rows)
 
 
-def save_before_settled(
-    live: StorageFacade, *, config: dict[str, Any] | None = None
-) -> frozenset[str]:
+def save_before_settled(live: StorageFacade, *, config: dict[str, Any] | None = None) -> bool:
     """:func:`save_live_comparison`, when an answer settled without a person is waiting.
 
     Such an answer is applied only while the bar is met (athenaeum#4361), so a person's
-    answer that lowers the figure has to be on record before the answer files are walked.
-    Returns the answer files to leave for another pass: those of the waiting ones when
-    the comparison could not be made.
+    answer that lowers the figure has to be on record first. ``False`` when that could
+    not be done; the settled answers then wait.
     """
     try:
         settled = read_settled(live)
-    except (ValueError, KeyError, TypeError, OSError):
-        return frozenset()  # the applier refuses each of them
-    waiting = settled.keys() & _Queue.of(live).open.keys() if settled else set()
-    try:
-        if waiting:
+        if settled and settled.keys() & _Queue.of(live).open.keys():
             save_live_comparison(live, config=config)
+        return True
     except _PASS_FATAL:
         raise
     except Exception as exc:  # noqa: BLE001 - every other answer is applied all the same
         log.warning("triage: settled answers wait, no comparison (%s)", type(exc).__name__)
-        return frozenset(name for i in waiting for name in answer_file_names(live, i))
-    return frozenset()
+        return False
 
 
 # -- Measuring -----------------------------------------------------------------------------

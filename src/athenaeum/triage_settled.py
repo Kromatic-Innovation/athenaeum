@@ -119,8 +119,12 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
 
 
 def was_settled(store: StorageFacade, decision_id: str) -> bool:
-    """Whether *decision_id* was ever settled, also when that was taken back since."""
-    return any(str(row.get("id")) == decision_id for row in _stored(store))
+    """Whether *decision_id* was ever settled, also when that was taken back since, and
+    ``True`` when that cannot be told."""
+    try:
+        return any(str(row.get("id")) == decision_id for row in _stored(store))
+    except (ValueError, storage.local.LocalRefusal):
+        return True
 
 
 def _confirmed(folder: Path) -> set[tuple[str, ...]]:
@@ -138,7 +142,9 @@ def _confirmed(folder: Path) -> set[tuple[str, ...]]:
                 for name in ("proposal_id", "researcher_version", "confidence")
             )
         elif row.get("kind") == REVIEW_KIND:
-            right = row.get("human_verdict") == TRIAGE_REVIEW_CONFIRM and not row.get("overturned")
+            right = row.get("human_verdict") == TRIAGE_REVIEW_CONFIRM and not (
+                row.get("overturned") or row.get("names_nobody")
+            )
             said[audit_id] = said.get(audit_id, True) and right
     return {samples[i] for i, right in said.items() if right and i in samples}
 

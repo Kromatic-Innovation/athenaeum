@@ -797,7 +797,6 @@ def run_answer_pass(
         # flips the checkbox here; ingest_answers below completes it. The classify
         # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
         # and the lock lets a merge decision record a verdict entry (athenaeum#712).
-        skip_files |= save_before_settled(store, config=cfg)  # athenaeum#4361
         with holding_paid_calls() if hold_paid else nullcontext():
             decision_report = apply_decision_answers(
                 store,
@@ -807,6 +806,7 @@ def run_answer_pass(
                 should_stop=should_stop_files or should_stop,
                 skip=skip_files,
                 settled=settled,
+                before_settled=lambda: save_before_settled(store, config=cfg),
             )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
         # Reading a block and carrying it out log from one module each.

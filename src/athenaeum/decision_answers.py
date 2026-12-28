@@ -589,6 +589,35 @@ def _persons_answers(
     ]
 
 
+#: What a record says in place of a name.
+_NO_NAME = frozenset({"", "unattributed"})
+
+#: The surfaces a person can answer at without a name being recorded: the
+#: terminal, the question window of a chat host, and a file written by hand. Any
+#: other one is a tool's, so an answer from it needs a recorded person.
+_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
+_MCP_ADAPTER = "athenaeum-mcp"
+
+
+def _names_a_person(answer: DecisionAnswer) -> bool:
+    who = answer.answerer.get("id", "") if answer.answerer_kind == ANSWERER_HUMAN else ""
+    return any(name.strip().lower() not in _NO_NAME for name in (who, answer.actor))
+
+
+def _through_a_tool(answer: DecisionAnswer) -> bool:
+    """Whether *answer* came through a tool and records no person."""
+    channel = answer.channel
+    return not _names_a_person(answer) and (
+        channel.get("surface", "") not in _PERSONS_SURFACES
+        or channel.get("adapter") == _MCP_ADAPTER
+    )
+
+
+def _known_person(answer: DecisionAnswer) -> bool:
+    """Whether a person gave *answer*, as far as its record can show (athenaeum#4361)."""
+    return _from_a_person(answer) and not _through_a_tool(answer)
+
+
 def is_settled_answer(answer: DecisionAnswer) -> bool:
     """Whether triage gave *answer* without a person (athenaeum#4361)."""
     from athenaeum.triage_settled import SETTLED_ADAPTER
@@ -1856,6 +1885,29 @@ def _evidence_for_read(raw: Any, has_fingerprint: bool) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _held_question(store: StorageFacade, pq: "PendingQuestion", answer: DecisionAnswer) -> str:
+    """What holds a page that *answer* would fold or supersede, when it names nobody.
+
+    The question's block records an agent, or somebody unknown, but not a tool that gave no
+    name, so that case is refused here, before the block is answered (athenaeum#4361).
+    """
+    from athenaeum.answers import FOLD_CONFLICT_TYPE, ratify_or_reject
+    from athenaeum.comparator_answers import ANSWER_SUPERSEDES, pair_ids, read_answer
+    from athenaeum.triage_settled import held_by
+
+    if not _through_a_tool(answer) or not pq.source.startswith("comparator:"):
+        return ""
+    if pq.conflict_type == FOLD_CONFLICT_TYPE:
+        retires = ratify_or_reject(answer.verdict) == "ratify"
+    else:
+        reading = read_answer(pq.source, pq.description, answer.verdict)
+        retires = reading.verdict == ANSWER_SUPERSEDES
+    if not retires:
+        return ""
+    ids = pair_ids(pq.source, pq.description)
+    return held_by([_find_page_path_by_id(store, page_id) for page_id in ids])
+
+
 def _apply_question_answer(
     pending_path: Path, answer: DecisionAnswer, *, store: StorageFacade
 ) -> DecisionAnswerOutcome:
@@ -1918,6 +1970,18 @@ def _apply_question_answer(
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
+
+    if matched_pq is not None and (held := _held_question(store, matched_pq, answer)):
+        from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE
+
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code=ERROR_HELD,
+            message=f"{HELD_MESSAGE}, and this answer names nobody ({held})",
+        )
 
     result = resolve_by_id(
         pending_path,
@@ -2212,7 +2276,7 @@ def _apply_merge_answer(
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
         accept_loss=accept_loss,
-        by_person=_from_a_person(answer),
+        by_person=_known_person(answer),
     )
 
     # Issue athenaeum#712: record this decision — approve/reject on a proposed
@@ -2307,6 +2371,7 @@ def _apply_audit_answer(
             note=answer.note,
             reviewed_by=recommender,
             answer_file=answer.path.name,
+            names_nobody=_through_a_tool(answer),
         )
     except ValueError as exc:
         msg = str(exc)
@@ -5028,6 +5093,7 @@ def apply_decision_answers(
     should_stop: "Callable[[], bool] | None" = None,
     skip: frozenset[str] = frozenset(),
     settled: "Mapping[str, str] | None" = None,
+    before_settled: "Callable[[], bool] | None" = None,
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -5137,6 +5203,10 @@ def apply_decision_answers(
         usage: Issue athenaeum#2515 — an optional :class:`athenaeum.models.TokenUsage`
             accumulator, forwarded the same way as *client*. ``None`` (the
             default) simply records no spend for the scope-sameness call.
+        before_settled: athenaeum#4361 — asked once, before the first answer that
+            triage gave without a person. Those come last, so that they are judged on
+            what everybody else's answers in this pass have changed. ``False`` leaves
+            them for another pass.
 
     Returns:
         An :class:`ApplyReport` with per-file outcomes.
@@ -5252,7 +5322,14 @@ def apply_decision_answers(
             _count(report, outcome, live)
     person_applied: set[str] = set()
 
-    for path, answer, load_error in loaded:
+    settled_reached = False
+    for path, answer, load_error in sorted(
+        loaded, key=lambda entry: entry[1] is not None and is_settled_answer(entry[1])
+    ):
+        if answer is not None and is_settled_answer(answer) and not settled_reached:
+            settled_reached = True
+            if before_settled is not None and not before_settled():
+                break
         if load_error is not None:
             log.warning("decision_answers: %s", load_error)
             outcome = DecisionAnswerOutcome(
