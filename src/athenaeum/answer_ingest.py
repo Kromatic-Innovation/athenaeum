@@ -82,6 +82,7 @@ from athenaeum.sidecar_blocks import (
     outside_fences,
 )
 from athenaeum.storage import local
+from athenaeum.triage_settled import HELD_MESSAGE, held_by
 
 log = logging.getLogger(__name__)
 
@@ -844,6 +845,7 @@ def _writeback_source(
             )
 
         verdict, remainder = _parse_verdict(answer_text)
+        by_person = not (pq.answered_by_agent or pq.answerer_unknown)
 
         # --- Enacting verdicts: reuse develop's canonical enact machinery. ---
         # correct_*/forget_* DELETE the wrong/transient member file;
@@ -861,7 +863,7 @@ def _writeback_source(
                 ),
                 confidence=1.0,
             )
-            result = enact_resolution(proposal, member_paths)
+            result = enact_resolution(proposal, member_paths, by_person=by_person)
             return 1 if result is not None else 0
 
         # --- Historical / archive a single named source (athenaeum#197). ---
@@ -869,6 +871,9 @@ def _writeback_source(
         # ``deprecated: true`` (whole-file inactive) — reuse the existing
         # frontmatter marker rather than a new editor.
         if verdict in _HISTORICAL_VERDICTS:
+            if not by_person and (held := held_by(member_paths)):
+                log.warning("answers: %s not carried out: %s (%s)", verdict, HELD_MESSAGE, held)
+                return 0
             edited = 0
             for path in member_paths:
                 if _mark_member_frontmatter(path, "deprecated", True):

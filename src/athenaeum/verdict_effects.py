@@ -186,6 +186,7 @@ from athenaeum.models import (
     slugify,
 )
 from athenaeum.tiers import tier4_escalate
+from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
 from athenaeum.verdicts import can_authorize_auto_operation, lookup_pair, make_pair_key
 
 _LOG = logging.getLogger(__name__)
@@ -1354,8 +1355,12 @@ def _enact_applied_supersession(
     store: storage.StorageFacade | None,
     now: datetime | None,
     location: str | None = None,
+    by_person: bool = False,
 ) -> tuple[Path | None, str | None, bool]:
     """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
+
+    Not enacted while one of the pages is held by an answer that triage settled
+    without a person (athenaeum#4361), unless *by_person* says that one decided.
 
     - success: ``(path, None, False)``;
     - not enacted (the page is exactly as before): ``(None, reason, False)`` --
@@ -1379,6 +1384,8 @@ def _enact_applied_supersession(
         reason = "no_on_disk_path_known_for_superseded_page"
         _LOG.warning("supersession not enacted (%s); queueing: loser=%s", reason, decision.loser_id)
         return None, reason, False
+    if not by_person and (held := held_by([path_a, path_b])):
+        return None, f"{ERROR_HELD}: {HELD_MESSAGE} ({held})", False
     loser_path = Path(loser_path)
     pages = storage.dir_view(loser_path.parent).pages
     try:

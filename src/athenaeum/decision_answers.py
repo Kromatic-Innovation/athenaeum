@@ -114,6 +114,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
         ThinkingConfigParam,
     )
     from athenaeum.storage import RunLock, StorageFacade
+    from athenaeum.triage_gate import Plan
 
 log = logging.getLogger(__name__)
 
@@ -586,6 +587,72 @@ def _persons_answers(
         and answer.decision_id == decision_id
         and _from_a_person(answer)
     ]
+
+
+def is_settled_answer(answer: DecisionAnswer) -> bool:
+    """Whether triage gave *answer* without a person (athenaeum#4361)."""
+    from athenaeum.triage_settled import SETTLED_ADAPTER
+
+    return answer.channel.get("adapter") == SETTLED_ADAPTER
+
+
+def persons_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
+    """Whether a person's answer to *decision_id* is on disk, whatever its state.
+
+    One that cannot be read counts: it may be a person's.
+    """
+    for path in _answer_md_files(store) if _answers_present(store) else []:
+        try:
+            answer = _load_decision_answer(path)
+        except MalformedDecisionAnswer:
+            if decision_id in path.name:
+                return True
+            continue
+        if answer is not None and answer.decision_id == decision_id and _from_a_person(answer):
+            return True
+    return False
+
+
+def settled_refusal(
+    store: StorageFacade,
+    answer: DecisionAnswer,
+    plan: "Plan",
+    config: dict | None,
+    *,
+    location: str | None = None,
+) -> str:
+    """Why *answer*, given by triage without a person, may not be applied now, or ``""``.
+
+    Everything that let triage give it has to hold still (:mod:`athenaeum.triage_gate`),
+    and a person's answer goes first, whichever is newer. An error is a refusal.
+    """
+    from athenaeum import triage_gate as gate
+    from athenaeum.dimensions import resolve_dimensions
+    from athenaeum.triage_settled import read_settled
+
+    try:
+        given = read_settled(store.directory("wiki", location=location)).get(answer.decision_id)
+        if given is None or _from_a_person(answer):
+            return "nothing records that it was settled"
+        if persons_answer_on_disk(store, answer.decision_id):
+            return "a person has answered the item"
+        why, _figure = gate.standing(
+            store,
+            kind=given.kind,
+            answer_class=given.answer_class,
+            confidence=given.confidence,
+            researcher_version=given.researcher_version,
+            config=config,
+        )
+        why = why or gate.writes_refusal(plan, gate.read_meta, resolve_dimensions(config))
+        # An apply that was cut short has changed its pages itself.
+        if not why and not gate.has_begun(store, answer.path.name, location=location):
+            why = gate.pages_as_judged(plan, given.pages)
+        return why
+    except (storage.AccessDenied, storage.LeaseLostError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - what cannot be checked is not applied
+        return f"it cannot be checked ({type(exc).__name__})"
 
 
 def _agent_of(answer: DecisionAnswer) -> str:
@@ -2143,6 +2210,7 @@ def _apply_merge_answer(
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
         accept_loss=accept_loss,
+        by_person=_from_a_person(answer),
     )
 
     # Issue athenaeum#712: record this decision — approve/reject on a proposed
@@ -3764,6 +3832,7 @@ def _apply_coordinate_answer(
     )
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.pending_merges import _write_coordinate
+    from athenaeum.triage_gate import writes_refusal
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
     from athenaeum.verdicts import mark_pairs_stale
 
@@ -3829,6 +3898,12 @@ def _apply_coordinate_answer(
     if is_challenged_file(store, answer.decision_id, answer.path.name, location=location):
         return _refuse("answer_challenged", "this answer was challenged; answer the item again")
 
+    settled = is_settled_answer(answer)
+    if settled and (why := settled_refusal(store, answer, plan, config, location=location)):
+        return _refuse(
+            "settled_answer_refused", f"given without a person, and not applied: {why}"
+        )
+
     recompared: list[str] = []
     # A spending limit: each pair is written as it is reached, so whether any of
     # them may ask the judge is settled before the first write. A pair whose scope
@@ -3856,6 +3931,16 @@ def _apply_coordinate_answer(
             dims_for_pair = dict(planned_dims)
             meta_a = dict(meta_a) if isinstance(meta_a, dict) else {}
             meta_b = dict(meta_b) if isinstance(meta_b, dict) else {}
+            if settled:
+                # What this very write replaces, read together with the version it expects.
+                step = [(pair_key, path_a, path_b, id_a, id_b, planned_dims)]
+                if why := writes_refusal(
+                    step, {path_a: meta_a, path_b: meta_b}.__getitem__, registry
+                ):
+                    return _refuse(
+                        "settled_answer_refused",
+                        f"given without a person, and pair {pair_key!r} not written: {why}",
+                    )
             for dim_name, values in dims_for_pair.items():
                 dimension = registry.get(dim_name)
                 if dimension is None:  # pragma: no cover - already refused above
@@ -5078,7 +5163,14 @@ def apply_decision_answers(
     # "oldest-first" in this function's contract is now actually true.
     loaded.sort(key=lambda entry: _answer_order_key(entry[0], entry[1]))
     newest_answer_for: dict[str, Path] = {}
+    by_persons = {
+        parsed.decision_id
+        for _path, parsed, _load_exc in loaded
+        if parsed is not None and _from_a_person(parsed)
+    }
     for path, parsed, _load_exc in loaded:
+        if parsed is not None and parsed.decision_id in by_persons and is_settled_answer(parsed):
+            continue  # athenaeum#4361: it never goes before a person's answer
         if parsed is not None:
             # The walk is oldest-first, so the last writer wins.
             newest_answer_for[parsed.decision_id] = path
@@ -5264,6 +5356,9 @@ __all__ = [
     "render_decision_answer",
     "write_decision_answer",
     "validate_coordinate_answer",
+    "is_settled_answer",
+    "persons_answer_on_disk",
+    "settled_refusal",
     "preflight_question",
     "preflight_merge",
     "preflight_audit",

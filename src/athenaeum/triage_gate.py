@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What has to hold before an answer may be given without a person (athenaeum#4361).
+
+:mod:`athenaeum.triage` asks here before it submits such an answer, and
+:mod:`athenaeum.decision_answers` asks again under the run lock before it writes one, because
+the pages, the ledgers and the settings can change in between. Both get their word from the
+ledgers as they are at that moment; nothing here is kept between two items.
+
+- :func:`standing`: the kind is switched on, the answer can be taken back, the confidence is
+  ``high``, no confirmed-wrong review is raised, and the measured agreement meets the bar.
+- :func:`writes_refusal`: the answer only adds values, to pages that have a ``uid``, and every
+  value in it keeps the pages apart.
+- :func:`pages_as_judged`: the pages still read as they did when they were judged.
+
+Each returns ``""``, or a short code that says why the answer is not given. Doubt is a
+reason: an error in one of these checks must be taken as a refusal by the caller.
+
+Layering: tier 6 (routines). Reads only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from athenaeum import storage
+from athenaeum.calibration import triage_confirmed_wrong_threshold_breached
+from athenaeum.contact_patterns import is_pii_flagged
+from athenaeum.coordinate_record import WRITE_KIND, _fields_of, page_meta, read_rows, state_of
+from athenaeum.dimensions import (
+    DimensionRegistry,
+    LifecycleState,
+    can_separate,
+    compare,
+    parsed_coordinate,
+)
+from athenaeum.pending_merges import _write_coordinate
+from athenaeum.triage_agreement import Agreement, agreement, read_evidence
+from athenaeum.triage_kinds import REVERSIBLE_ANSWERS
+from athenaeum.triage_recommendations import CONFIDENCE_HIGH
+from athenaeum.triage_settings import resolve_triage_auto_settle
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
+
+# Why an answer is not given without a person.
+NOT_LISTED = "kind_not_listed"
+NOT_REVERSIBLE = "answer_not_reversible"
+NOT_HIGH = "confidence_not_high"
+NOT_THE_READER = "not_the_measured_researcher"
+WRONG_REVIEW = "confirmed_wrong_review_raised"
+BAR_NOT_MET = "bar_not_met"
+REPEATS_A_PAIR = "answer_repeats_a_pair"
+ONE_SIDED = "value_for_one_page_only"
+SAME_VALUE = "value_does_not_separate"
+REPLACES = "would_replace_a_value"
+NO_UID = "page_without_a_uid"
+PRIVATE_PAGE = "page_marked_as_personal_data"
+PAGE_CHANGED = "page_changed_since_it_was_judged"
+
+_WORDS = re.compile(r"[^\W_]+")
+
+#: ``(pair, path_a, path_b, id_a, id_b, {dimension: {page id: value}})``: the plan that
+#: ``decision_answers.validate_coordinate_answer`` makes of an answer.
+Plan = list[tuple[str, Path, Path, str, str, dict[str, dict[str, Any]]]]
+
+
+def standing(
+    store: StorageFacade,
+    *,
+    kind: str,
+    answer_class: str,
+    confidence: str,
+    researcher_version: str,
+    config: Mapping[str, Any] | None,
+    unsaved: Callable[[], Iterable[Mapping[str, Any]]] = tuple,
+) -> tuple[str, Agreement | None]:
+    """``(why not, the figure)``. *unsaved* gives agreement rows not in the ledger yet."""
+    if kind not in resolve_triage_auto_settle(config):
+        return NOT_LISTED, None
+    if (kind, answer_class) not in REVERSIBLE_ANSWERS:
+        return NOT_REVERSIBLE, None
+    if confidence != CONFIDENCE_HIGH:
+        return NOT_HIGH, None
+    # First, since it raises when a ledger cannot be read: the count below would read none.
+    evidence = read_evidence(store, unsaved=unsaved())
+    if triage_confirmed_wrong_threshold_breached(store):
+        return WRONG_REVIEW, None
+    found = agreement(
+        evidence,
+        researcher_version=researcher_version,
+        kind=kind,
+        answer_class=answer_class,
+        confidence=confidence,
+        config=config,
+    )
+    return ("" if found.met else BAR_NOT_MET), found
+
+
+def _alike(a: Any, b: Any) -> bool:
+    """Whether two values differ in case, spacing or punctuation at most."""
+    return _WORDS.findall(str(a).casefold()) == _WORDS.findall(str(b).casefold())
+
+
+def writes_refusal(
+    plan: Plan, meta_of: Callable[[Path], Mapping[str, Any]], registry: DimensionRegistry
+) -> str:
+    """Why *plan* may not be written without a person, or ``""``.
+
+    The whole answer is played through in order, so a second pair that writes to a page
+    of the first is judged on what the first one left. A field may be absent before, or be
+    left exactly as it is; anything else could not be put back for good.
+    """
+    now: dict[Path, dict[str, Any]] = {}
+    subjects: dict[Path, Any] = {}
+    seen: set[str] = set()
+    for pair, path_a, path_b, id_a, id_b, dimensions in plan:
+        if pair in seen or path_a == path_b:
+            return REPEATS_A_PAIR
+        seen.add(pair)
+        for path in (path_a, path_b):
+            meta = now.setdefault(path, dict(meta_of(path)))
+            if not str(meta.get("uid") or "").strip():
+                return NO_UID
+            if is_pii_flagged(meta):
+                return PRIVATE_PAGE
+        for name, values in dimensions.items():
+            dimension = registry.get(name)
+            if dimension is None or values.keys() != {id_a, id_b}:
+                return ONE_SIDED
+            for page_id, path in ((id_a, path_a), (id_b, path_b)):
+                before = now[path]
+                after = dict(before)
+                _write_coordinate(after, dimension, values[page_id])
+                fields = _fields_of(dimension)
+                if state_of(before, fields) != state_of(after, fields) and any(
+                    field in before for field in fields
+                ):
+                    return REPLACES
+                now[path] = after
+            relation = compare(
+                dimension,
+                parsed_coordinate(dimension, now[path_a]),
+                parsed_coordinate(dimension, now[path_b]),
+                ratified=True,
+            )
+            if (
+                dimension.state != LifecycleState.ENFORCED
+                or not can_separate(dimension, relation)
+                or _alike(values[id_a], values[id_b])
+            ):
+                return SAME_VALUE
+            if name == "subject":
+                subjects |= {path_a: values[id_a], path_b: values[id_b]}
+    # Two pages of different pairs can be given one subject as well.
+    given = list(subjects.values())
+    if any(_alike(a, b) for i, a in enumerate(given) for b in given[i + 1 :]):
+        return SAME_VALUE
+    return "" if plan else ONE_SIDED
+
+
+def read_meta(path: Path) -> dict[str, Any]:
+    return page_meta((storage.read_file(path) or b"").decode("utf-8"))
+
+
+def pages_as_judged(plan: Plan, judged: Mapping[str, str]) -> str:
+    """Whether every page of *plan* is one of *judged*, ``{uid: hash}``, and unchanged."""
+    for path in dict.fromkeys(p for step in plan for p in step[1:3]):
+        raw = storage.read_file(path) or b""
+        uid = str(page_meta(raw.decode("utf-8")).get("uid") or "")
+        if not uid or judged.get(uid) != "sha256:" + hashlib.sha256(raw).hexdigest():
+            return PAGE_CHANGED
+    return ""
+
+
+def has_begun(store: StorageFacade, answer_file: str, *, location: str | None = None) -> bool:
+    """Whether *answer_file* has written to a page before: an apply that was interrupted."""
+    return any(
+        row.get("kind") == WRITE_KIND and row.get("answer_file") == answer_file
+        for row in read_rows(store, location)
+    )
+
+
+__all__ = [
+    "BAR_NOT_MET",
+    "NOT_HIGH",
+    "NOT_LISTED",
+    "NOT_REVERSIBLE",
+    "NOT_THE_READER",
+    "NO_UID",
+    "ONE_SIDED",
+    "PAGE_CHANGED",
+    "PRIVATE_PAGE",
+    "Plan",
+    "REPEATS_A_PAIR",
+    "REPLACES",
+    "SAME_VALUE",
+    "WRONG_REVIEW",
+    "has_begun",
+    "pages_as_judged",
+    "read_meta",
+    "standing",
+    "writes_refusal",
+]

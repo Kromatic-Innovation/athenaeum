@@ -66,6 +66,7 @@ from athenaeum.decision_answers import (
     _from_a_person,
     _given_since,
     _load_decision_answer,
+    answer_file_names,
 )
 from athenaeum.decision_framing import (
     DISMISS_VERDICT,
@@ -124,6 +125,7 @@ from athenaeum.triage_recommendations import (
     TriageReadFailed,
     TriageRecommendation,
 )
+from athenaeum.triage_settled import read_settled
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -162,6 +164,9 @@ SKIP_TOOL_CHANNEL = "came_through_a_tool_and_names_no_person"
 SKIP_UNCLEAR = "unclear_which_answer"
 SKIP_CHANGED = "item_changed_since_snapshot"
 SKIP_BEFORE = "answered_before_snapshot"
+
+#: Why an agreement is withdrawn whose item was answered again.
+REPLACED = "replaced_by_a_later_answer"
 
 
 class SnapshotRefused(ValueError):
@@ -756,22 +761,22 @@ def live_comparison(
             )
     for old in agreed:
         key = (old["id"], old["answered_at"])
-        if key in gone or not _superseded(answers, old):
+        if key in gone or not (reason := _superseded(answers, old)):
             continue
         gone.add(key)
-        rows.append({**old, "at": now_iso(), "outcome": WITHDRAWN})
+        rows.append({**old, "at": now_iso(), "outcome": WITHDRAWN, "reason": reason})
     return rows
 
 
-def _superseded(answers: AppliedAnswers, row: Mapping[str, Any]) -> bool:
-    """Whether the answer behind *row* no longer counts.
+def _superseded(answers: AppliedAnswers, row: Mapping[str, Any]) -> str:
+    """Why the answer behind *row* no longer counts, or ``""``.
 
     Any reason to skip the item will do, so a reason added later does too.
     """
     found = answers.of(row["id"])
     if found.skipped or found.answer is None:
-        return True
-    return _given_at(found.answer) != row["answered_at"]
+        return found.skipped or SKIP_NOT_ANSWERED
+    return "" if _given_at(found.answer) == row["answered_at"] else REPLACED
 
 
 def save_live_comparison(live: StorageFacade, *, config: dict[str, Any] | None = None) -> int:
@@ -780,6 +785,32 @@ def save_live_comparison(live: StorageFacade, *, config: dict[str, Any] | None =
     for row in rows:
         append_agreement(live, row)
     return len(rows)
+
+
+def save_before_settled(
+    live: StorageFacade, *, config: dict[str, Any] | None = None
+) -> frozenset[str]:
+    """:func:`save_live_comparison`, when an answer settled without a person is waiting.
+
+    Such an answer is applied only while the bar is met (athenaeum#4361), so a person's
+    answer that lowers the figure has to be on record before the answer files are walked.
+    Returns the answer files to leave for another pass: those of the waiting ones when
+    the comparison could not be made.
+    """
+    try:
+        settled = read_settled(live.directory("wiki"))
+    except (ValueError, KeyError, TypeError, OSError):
+        return frozenset()  # the applier refuses each of them
+    waiting = settled.keys() & _Queue.of(live).open.keys() if settled else set()
+    try:
+        if waiting:
+            save_live_comparison(live, config=config)
+    except _PASS_FATAL:
+        raise
+    except Exception as exc:  # noqa: BLE001 - every other answer is applied all the same
+        log.warning("triage: settled answers wait, no comparison (%s)", type(exc).__name__)
+        return frozenset(name for i in waiting for name in answer_file_names(live, i))
+    return frozenset()
 
 
 # -- Measuring -----------------------------------------------------------------------------
@@ -1034,5 +1065,6 @@ __all__ = [
     "live_comparison",
     "measure",
     "open_snapshot",
+    "save_before_settled",
     "save_live_comparison",
 ]

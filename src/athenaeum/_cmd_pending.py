@@ -294,6 +294,7 @@ def _resolve_fold_question(
         write_pending_merge,
     )
     from athenaeum.prior_rulings import rejection_still_binds
+    from athenaeum.triage_settled import HELD_MESSAGE, held_by
     from athenaeum.verdict_effects import fold_canonical_id
 
     def _retire_refused_fold_proposal(
@@ -483,6 +484,12 @@ def _resolve_fold_question(
             display_name = str(name)
             merge_target_name = key
 
+        by_person = not (pq.answered_by_agent or pq.answerer_unknown)
+        if answer_token == "ratify" and not by_person:
+            # athenaeum#4361: before anything is queued, so that the question stays open.
+            if held := held_by([canonical_path, other_path]):
+                return "held", f"{HELD_MESSAGE} ({held})"
+
         sources = [str(canonical_path), str(other_path)]
         merge_id = _make_id(sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
@@ -531,6 +538,7 @@ def _resolve_fold_question(
             ),
             store=res.store,
             location=res.location,
+            by_person=by_person,
             # Issue athenaeum#2546 review finding: consistent with every
             # other resolve_merge("approve") call site that has a config
             # in scope. Always exactly two pages here (canonical_path,
@@ -772,6 +780,7 @@ def run_answer_pass(
     )
     from athenaeum.pass_memo import one_pass
     from athenaeum.pii_attribution import deciding_enforced_classes_once
+    from athenaeum.triage_measure import save_before_settled
 
     anthropic_client, classify_client = clients
     pending_path = target / "wiki" / "_pending_questions.md"
@@ -788,6 +797,7 @@ def run_answer_pass(
         # flips the checkbox here; ingest_answers below completes it. The classify
         # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
         # and the lock lets a merge decision record a verdict entry (athenaeum#712).
+        skip_files |= save_before_settled(store, config=cfg)  # athenaeum#4361
         with holding_paid_calls() if hold_paid else nullcontext():
             decision_report = apply_decision_answers(
                 store,

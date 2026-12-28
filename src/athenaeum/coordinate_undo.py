@@ -97,7 +97,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from athenaeum.storage import RunLock, StorageFacade
     from athenaeum.verdicts import VerdictEntry
 
-__all__ = ["ChallengeNotPossible", "challenge_answer"]
+__all__ = ["ChallengeNotPossible", "challenge_answer", "reversal_is_done"]
 
 #: Bound on the re-plan loop when a page keeps changing under the write.
 _ATTEMPTS = 5
@@ -778,6 +778,16 @@ def _pairs_in(answers: list[str]) -> set[str]:
 def _follows_the_pages(entry: VerdictEntry) -> bool:
     """Whether the verdict was read from the pages, and not ruled by a person."""
     return bool(entry.basis.coord_origins) or entry.decided_by == DECIDED_BY
+
+
+def reversal_is_done(result: Mapping[str, Any]) -> bool:
+    """Whether *result* of :func:`challenge_answer` says that nothing of the answer is left.
+
+    ``ok`` alone does not: it is also ``True`` with a field in ``kept`` that somebody
+    changed since, and for an answer that was challenged before (athenaeum#4361).
+    """
+    values = result["values"]
+    return result["ok"] is True and values["kept"] == [] and values["status"] == "taken-back"
 
 
 def challenge_answer(

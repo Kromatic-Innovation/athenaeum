@@ -35,6 +35,10 @@ DEFAULT_TRIAGE_MAX_USD_PER_RUN = 1.00
 DEFAULT_TRIAGE_MIN_AGREEMENT = 0.95
 DEFAULT_TRIAGE_MIN_ANSWERS = 40
 
+#: The kinds ``triage.auto_settle`` accepts: those with an entry in the table of
+#: reversible answers, :data:`athenaeum.triage_kinds.REVERSIBLE_ANSWERS`.
+TRIAGE_SETTLEABLE_KINDS = ("coordinate",)
+
 log = logging.getLogger(__name__)
 
 
@@ -139,6 +143,28 @@ def resolve_triage_min_answers(config: Mapping[str, Any] | None) -> int:
     return value
 
 
+def resolve_triage_auto_settle(config: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Resolve ``triage.auto_settle``: the kinds of item triage may settle by itself.
+
+    A list, empty by default. A kind in it is settled only while the page
+    reader's measured agreement with you meets the bar. Only ``coordinate`` can
+    be listed: every other answer lacks a tested way back. Any other entry, or a
+    value that is not a list, raises ``ValueError``.
+    """
+    value = _triage_value(config, "auto_settle")
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"triage.auto_settle must be a list of kinds, not {value!r}")
+    for kind in value:
+        if kind not in TRIAGE_SETTLEABLE_KINDS:
+            raise ValueError(
+                f"triage.auto_settle: {kind!r} cannot be settled without a person; "
+                f"allowed: {', '.join(TRIAGE_SETTLEABLE_KINDS)}"
+            )
+    return tuple(dict.fromkeys(str(kind) for kind in value))
+
+
 __all__ = [
     "DEFAULT_TRIAGE_MAX_ITEMS_PER_RUN",
     "DEFAULT_TRIAGE_MAX_USD_PER_RUN",
@@ -147,6 +173,8 @@ __all__ = [
     "RESEARCHER_DETERMINISTIC",
     "RESEARCHER_PAGE_READER",
     "TRIAGE_RESEARCHERS",
+    "TRIAGE_SETTLEABLE_KINDS",
+    "resolve_triage_auto_settle",
     "resolve_triage_max_items_per_run",
     "resolve_triage_max_usd_per_run",
     "resolve_triage_min_agreement",
