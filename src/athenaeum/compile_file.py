@@ -54,6 +54,7 @@ from athenaeum.relevance_classify import gate_classified_entities, gate_update_a
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.screening import keep_note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.storage import (
     MISSING,
@@ -78,6 +79,7 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
     UnreadableClassificationError,
+    access_is_stricter_than_default,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     first_names,
@@ -1219,14 +1221,9 @@ def process_one(
 
         # Enforce the sticky intake access (issue athenaeum#320 §5) on every NEW entity the
         # LLM created from this raw: the screener's label is authoritative and is
-        # never downgraded — take the more restrictive of (raw label, LLM guess).
-        # Scoped to new entities only; a merge into a pre-existing page (below) does
-        # not relabel that page from this one raw file.
-        if sticky_access:
-            from athenaeum.screening import more_restrictive
-
-            for c in classified:
-                c.access = more_restrictive(c.access, sticky_access)
+        # never downgraded. Scoped to new entities only; a merge into a pre-existing
+        # page (below) does not relabel that page from this one raw file.
+        keep_note_access(classified, sticky_access)
 
         # Issue athenaeum#680: a candidate whose name is a filename/path (a code artifact)
         # must NOT become a wiki entity — the repo is the source of truth for its own
@@ -1443,7 +1440,15 @@ def process_one(
             else unread_passages(raw.content, config)
         )
         address_escalations.extend(
-            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked, unread)
+            left_out_escalations(
+                actions,
+                left_out,
+                raw.ref,
+                late_left,
+                unchecked,
+                unread,
+                withhold_unread=access_is_stricter_than_default(raw.content),
+            )
         )
 
         if not actions:
