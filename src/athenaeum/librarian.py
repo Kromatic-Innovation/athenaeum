@@ -4302,7 +4302,7 @@ def _resolve_run_config(ctx: RunContext) -> int | None:
         log.error(
             "librarian.batch.%s: true — that knob is not batchable. Only %s "
             "are submitted through the Messages Batch API (see "
-            "athenaeum.run_settings.BATCHABLE_KNOBS); enabling batching for any "
+            "athenaeum.librarian.BATCHABLE_KNOBS); enabling batching for any "
             "other knob would be silently ignored, so it is refused instead. "
             "Remove the key, or set it to false.",
             ", librarian.batch.".join(_unbatchable),
