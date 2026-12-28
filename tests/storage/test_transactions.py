@@ -169,8 +169,8 @@ def test_a_crash_at_any_step_is_completed_by_the_next_lease_acquisition(
     assert len(env.journals()) == 1
     if how == "released":
         handle.release()
-    else:  # the process died holding it; the record runs out
-        lease_mod._TABLE.clear()
+    else:  # the process died holding it (the kernel drops its lock); the record runs out
+        lease_mod._forget_holds_after_fork()
         env.clock.t += 120
     fresh = env.take()  # recovery runs on acquisition
     settle(env)

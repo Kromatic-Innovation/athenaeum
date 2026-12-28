@@ -45,21 +45,38 @@ root is a repository, so the two agree on one record).
   and every sweep take, so a joined thread's commit starts after the replay ends. Code that
   needs mutual exclusion *between threads* takes its own :class:`threading.Lock`; a lease
   excludes other processes (and other kinds of holder), not other threads.
-* **Dead holders.** A holder whose process died on this machine is taken over at once; one
-  on another machine, in another container, or that merely stopped, is held until its record
-  expires. "On this machine" means the holder name carries this host's *identity*
-  (:func:`local_identity`: the boot id and, on Linux, the pid namespace) as well as its
-  hostname and pid. Two containers sharing a hostname (host networking) and a bind-mounted
-  root have different pid namespaces, so neither can take the other's live pid for a dead
-  one; a holder written without an identity (an older version, or a platform that cannot
-  name one) is never proven gone and is held until its record expires.
+* **Live holders.** A hold keeps a kernel ``flock`` for its whole life on a small empty
+  file beside the journal (``lease-locks/<name>.lock``, never deleted), and an acquisition
+  takes it *before* it reads the record. A contended lock means a process of this kernel
+  holds the lease, however old its record is (it is stopped, or the machine slept), so the
+  ask raises :class:`LeaseHeldError`. The holder name says whether its hold has that lock:
+  the token ends in ``k`` (it has) or ``n`` (no ``fcntl``, a filesystem that refuses
+  ``flock``, a backend that is not on files, or a forced break of a held lock). The record
+  is replaced only by compare-and-swap on the version the decision was made on. A renewal
+  that finds its record expired reports the hold ``lost`` and does not revive it: another
+  machine sharing the folder may have passed the fence in its own copy, and this one cannot
+  know. A lost hold keeps its lock until it is released, so no other process on this machine
+  starts while it winds down. ``force`` proceeds without the lock; the process it broke keeps
+  holding the lock, so later asks that are not forced are refused until that process ends.
+* **Dead holders.** A holder whose process died on this machine is taken over at once: the
+  kernel dropped its lock, so an unexpired record of a ``k`` holder of this machine counts
+  as let go (the same for a release whose write failed). A holder on another machine, in
+  another container, or written by an older version is held until its record expires, or
+  taken earlier only when its pid is proven gone. "On this machine" means the holder name
+  carries this host's *identity* (:func:`local_identity`: the boot id and, on Linux, the pid
+  namespace) as well as its hostname and pid. Two containers sharing a hostname (host
+  networking) and a bind-mounted root have different pid namespaces, so neither can take the
+  other's live pid for a dead one.
+* **When it cannot be looked up.** If the holder or the asker has no kernel lock, an expired
+  record that names this host, an equal or unreadable identity and an existing pid is
+  refused until :data:`UNPROVEN_GRACE_SECONDS` (one hour) past its expiry, then taken.
 
 Layering: the storage seam (tier 3).
 """
 
 from __future__ import annotations
 
-import functools
+import hashlib
 import json
 import logging
 import os
@@ -128,6 +145,13 @@ GUARDED_PREFIX = "guarded"
 _FILES_JOURNAL_DIRECTORY = ".athenaeum/journal"
 _GIT_JOURNAL_DIRECTORY = "athenaeum/journal"
 _PROCESS_TOKEN = uuid.uuid4().hex[:8]
+#: How long past its expiry a record is refused to an asker that cannot find out whether
+#: the holder still runs (module docstring, "When it cannot be looked up").
+UNPROVEN_GRACE_SECONDS = 3600.0
+_LOCK_DIRECTORY = "lease-locks"
+_BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+#: Every open lease lock of this process, so a forked child can close its copies.
+_LOCK_FDS: set[int] = set()
 
 
 def lease_key(name: str) -> Key:
@@ -331,11 +355,16 @@ def _move_journal(root: Path, git: Path, legacy: Path, target: Path) -> None:
         if rel.parts[0] != "lease":
             continue
         dest = target / rel
-        held_legacy = _lease_file_expires(source) > when
-        if held_legacy or (
-            dest.is_file()
-            and _lease_file_expires(dest) > when
-            and _lease_file_fence(source) > _lease_file_fence(dest)
+        name = rel.relative_to("lease").as_posix()
+        held_legacy = _lease_file_expires(source) > when or _lock_is_held(_lock_file(legacy, name))
+        if (
+            held_legacy
+            or _lock_is_held(_lock_file(target, name))
+            or (
+                dest.is_file()
+                and _lease_file_expires(dest) > when
+                and _lease_file_fence(source) > _lease_file_fence(dest)
+            )
         ):
             raise JournalTransitionRefused(
                 f"{root} became a git repository while the lease {rel.name!r} is still held "
@@ -394,7 +423,9 @@ def backend_for_git_dir(git_dir: Path | str) -> Backend:
     return FilesBackend(Path(git_dir), {JOURNAL: NamespaceLayout(_GIT_JOURNAL_DIRECTORY)})
 
 
-@functools.lru_cache(maxsize=1)
+_identity: str | None = None
+
+
 def local_identity() -> str | None:
     """A name for this host *and* pid namespace, or ``None`` when none can be read.
 
@@ -404,23 +435,30 @@ def local_identity() -> str | None:
     inode (``/proc/self/ns/pid``) additionally tells two containers of one kernel apart. A pid
     proves nothing across any of those boundaries.
     """
+    global _identity
+    if _identity is not None:  # only an answer is kept: a failed read is asked again
+        return _identity
     boot = None
     try:
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        boot = _BOOT_ID.read_text(encoding="ascii").strip()
     except OSError:
+        # By absolute path first: cron, launchd and systemd give a short PATH.
         for name in ("kern.bootsessionuuid", "kern.boottime"):
-            try:
-                out = subprocess.run(
-                    ["sysctl", "-n", name],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=True,
-                ).stdout.strip()
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if out:
-                boot = out
+            for program in ("/usr/sbin/sysctl", "/sbin/sysctl", "sysctl"):
+                try:
+                    boot = subprocess.run(
+                        ["sysctl", "-n", name],
+                        executable=program,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=True,
+                    ).stdout.strip()
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if boot:
+                    break
+            if boot:
                 break
     if not boot:
         return None
@@ -429,7 +467,33 @@ def local_identity() -> str | None:
         namespace = os.readlink("/proc/self/ns/pid")
     except OSError:
         pass
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", f"{boot}.{namespace}".strip("."))
+    _identity = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{boot}.{namespace}".strip("."))
+    return _identity
+
+
+def _holder_parts(holder: str) -> tuple[str, int, str, str] | None:
+    """``(host, pid, marker, identity)`` of a holder this module wrote, else ``None``.
+
+    The marker is ``k``, ``n`` or empty (an older version); identity may be empty.
+    """
+    base, at, identity = holder.rpartition("@")
+    if not at:
+        base, identity = holder, ""
+    parts = base.split(":")
+    if len(parts) < 4 or not parts[-2].isdigit() or int(parts[-2]) <= 0:
+        return None
+    marker = parts[-1][len(_PROCESS_TOKEN) :]
+    return ":".join(parts[1:-2]), int(parts[-2]), marker if marker in ("k", "n") else "", identity
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError and the rest: it exists
+        return True
+    return True
 
 
 def _holder_is_dead(holder: str) -> bool:
@@ -440,26 +504,120 @@ def _holder_is_dead(holder: str) -> bool:
     be proven gone; anything else (another machine, another container, a holder written
     without an identity) counts as alive until its record runs out.
     """
-    base, at, identity = holder.rpartition("@")
+    parts = _holder_parts(holder)
+    if parts is None:
+        return False
+    host, pid, _, identity = parts
     mine = local_identity()
-    if not at or mine is None or identity != mine:
+    if not identity or identity != mine or host != socket.gethostname():
         return False
-    parts = base.split(":")
-    if len(parts) < 4 or parts[-3] != socket.gethostname() or not parts[-2].isdigit():
-        return False
-    try:
-        os.kill(int(parts[-2]), 0)
-    except ProcessLookupError:
+    return not _pid_exists(pid)
+
+
+def _may_take(holder: str, expires: float, when: float, locked: bool) -> bool:
+    """Whether the record of another *holder* may be replaced by an asker whose own kernel
+    lock is *locked* (module docstring, "Live holders" to "When it cannot be looked up")."""
+    parts = _holder_parts(holder)
+    if expires > when:
+        if locked and parts is not None and parts[2] == "k":
+            host, _, _, identity = parts
+            if host == socket.gethostname() and identity and identity == local_identity():
+                return True  # we have the lock it kept: it let go, or died
+        return _holder_is_dead(holder)
+    if parts is None or expires <= 0.0:  # released
         return True
-    except OSError:  # PermissionError and the rest: it exists
-        return False
-    return False
+    host, pid, marker, identity = parts
+    if not marker or (marker == "k" and locked) or host != socket.gethostname():
+        return True
+    mine = local_identity()
+    if identity and mine and identity != mine:
+        return True
+    return not _pid_exists(pid) or when >= expires + UNPROVEN_GRACE_SECONDS
 
 
-def _holder_id(prefix: str) -> str:
-    base = f"{prefix}:{socket.gethostname()}:{os.getpid()}:{_PROCESS_TOKEN}"
+def _holder_id(prefix: str, marker: str = "") -> str:
+    base = f"{prefix}:{socket.gethostname()}:{os.getpid()}:{_PROCESS_TOKEN}{marker}"
     identity = local_identity()
     return base if identity is None else f"{base}@{identity}"
+
+
+def _lock_file(journal: Path, name: str) -> Path:
+    """The lock file of the lease *name* whose record is in the *journal* directory.
+
+    Outside the journal (the backend lists that). The letters stay as they are, so a
+    case-folding volume folds the lock as it folds the record.
+    """
+    leaf = name.replace("%", "%25").replace("/", "%2F")
+    if len(leaf.encode("utf-8")) > 200:
+        leaf = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
+    return journal.parent / _LOCK_DIRECTORY / f"{leaf}.lock"
+
+
+def _lock_path(backend: Backend, name: str) -> Path | None:
+    """The lock file of the lease *name* of *backend*; ``None`` when it is not on files."""
+    if not isinstance(backend, FilesBackend):
+        return None
+    key = lease_key(name)
+    _, _, base, relative = backend._place(key)
+    record = os.path.join(base, relative)
+    return _lock_file(Path(record[: -len(key.name)]), name)
+
+
+def _try_lock(path: Path | None) -> tuple[int | None, bool]:
+    """``(descriptor holding the flock, contended)``; ``(None, False)``: there is no lock."""
+    if fcntl is None or path is None:
+        return None, False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(8):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked, current = os.fstat(fd), os.stat(path)
+            except BlockingIOError:
+                os.close(fd)
+                return None, True
+            except BaseException:
+                os.close(fd)
+                raise
+            if (locked.st_dev, locked.st_ino) == (current.st_dev, current.st_ino):
+                _LOCK_FDS.add(fd)
+                return fd, False
+            os.close(fd)  # the file was replaced under us: lock the one there now
+    except OSError as exc:
+        log.warning("lease lock %s: unavailable: %s", path.name, type(exc).__name__)
+    return None, False
+
+
+def _close_lock(fd: int | None) -> None:
+    """Close a lock descriptor, which drops its flock (never ``LOCK_UN``: a forked child
+    shares the lock with its parent)."""
+    if fd is None or fd not in _LOCK_FDS:
+        return
+    _LOCK_FDS.discard(fd)
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _lock_is_held(path: Path) -> bool:
+    """Whether some process holds the lock at *path* (nothing is created)."""
+    if fcntl is None:
+        return False
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
 
 
 @dataclass
@@ -473,6 +631,7 @@ class _Hold:
     clock: Callable[[], float]
     guard: Any
     depth: int = 1
+    lock_fd: int | None = None
     lost: bool = False
     last_renewed: float = field(default_factory=time.monotonic)
     joiners: dict[str, int] = field(default_factory=dict)
@@ -543,9 +702,11 @@ class LeaseHandle:
         if hold.lost:
             raise LeaseLostError(f"lease {hold.name} was lost while held")
         with _TABLE_LOCK:
-            hold.lease = _b.renew_lease(
-                hold.backend, hold.lease, ttl_seconds or hold.ttl, now=hold.clock()
-            )
+            try:
+                _renew(hold, ttl_seconds or hold.ttl)
+            except LeaseLostError:
+                hold.lost = True
+                raise
 
     def fenced_put(
         self,
@@ -584,10 +745,16 @@ class LeaseHandle:
             hold.stop.set()
             if _TABLE.get((hold.scope, hold.name)) is hold:
                 del _TABLE[(hold.scope, hold.name)]
-        try:
-            _b.release_lease(hold.backend, hold.lease)
-        except Exception as exc:  # noqa: BLE001 - releasing must never raise past the guard
-            log.warning("lease %s: could not release the record: %s", hold.name, type(exc).__name__)
+            # Under the table lock: another thread must not meet our own flock.
+            try:
+                _b.release_lease(hold.backend, hold.lease)
+            except Exception as exc:  # noqa: BLE001 - releasing must never raise past the guard
+                log.warning(
+                    "lease %s: could not release the record: %s", hold.name, type(exc).__name__
+                )
+            finally:  # whatever the record says now, this process lets go
+                fd, hold.lock_fd = hold.lock_fd, None
+                _close_lock(fd)
         guard = hold.guard
         if guard is not None:
             guard.__exit__(None, None, None)
@@ -599,22 +766,47 @@ class LeaseHandle:
         self.release()
 
 
-def _takeover(backend: Backend, key: Key, holder: str, ttl: float, when: float) -> Lease:
-    """Overwrite another holder's record, fence plus one (the guard proved it gone)."""
-    for _ in range(8):
+def _claim(
+    backend: Backend,
+    key: Key,
+    holder: str,
+    ttl: float,
+    when: float,
+    may_take: Callable[[str, float], bool],
+    *,
+    bump: bool,
+) -> Lease:
+    """Write *holder* into the record, replacing exactly the version it decided on.
+
+    Another holder's record is replaced only when *may_take* says so about that version; a
+    conflict reads again and decides again. The fence goes up by one unless the record is
+    this holder's own live one and *bump* is false.
+    """
+    for _ in range(16):
         found = _b._read_lease(backend, key)
-        if found is None:
-            return _b.acquire_lease(backend, key, holder, ttl, now=when)
-        version, record = found
-        _, fence, _ = _b._lease_fields(record)
+        version, fence = None, 1
+        if found is not None:
+            version, record = found
+            current, fence, expires = _b._lease_fields(record)
+            if current != holder and not may_take(current, expires):
+                raise LeaseHeldError(key, current, expires)
+            if bump or current != holder or expires <= when:
+                fence += 1
         try:
             new_version = backend.put(
-                key, _b._lease_body(holder, fence + 1, when + ttl), expect=version
+                key, _b._lease_body(holder, fence, when + ttl), expect=version
             )
         except ConflictError:
             continue
-        return Lease(key, holder, fence + 1, when + ttl, new_version)
-    raise ConflictError(f"lease {key} is too contended to take over")
+        return Lease(key, holder, fence, when + ttl, new_version)
+    raise ConflictError(f"lease {key} is too contended to acquire")
+
+
+def _held_elsewhere(backend: Backend, key: Key) -> LeaseHeldError:
+    """The refusal for a lock another process holds, naming what the record says."""
+    found = _b._read_lease(backend, key)
+    holder, _, expires = _b._lease_fields(found[1]) if found else ("", 0, 0.0)
+    return LeaseHeldError(key, holder or "unknown", expires)
 
 
 def acquire(
@@ -635,12 +827,15 @@ def acquire(
 ) -> LeaseHandle:
     """Take, or join, the lease *name* of the location *scope*.
 
+    A process that holds the lease's kernel lock excludes every ask on this machine,
+    whatever its record's expiry says (module docstring, "Live holders").
     *kind* names who asks (``"lease"``, ``"runlock"``, ``"sync"``): a hold of a
     different kind, or any plain ``"lease"`` hold, is joined; a second ask of the
     same other kind raises :class:`LeaseHeldError`. *guard* is an object with
     ``__exit__`` for a kernel lock the caller already holds; it is released with the
     lease. *force* lets a guarded caller take a record from any holder. *holder*
-    overrides the process's holder name (a test standing in for another process).
+    overrides the process's holder name (a test standing in for another process): it is
+    recorded as given and takes no kernel lock.
     While held the record is renewed from a daemon thread every third of the TTL
     (*renew*), so exclusion lasts as long as the holder lives and ends only some TTL
     after it dies. Of the plain holds, one ``"runlock"`` (and one ``"sync"``) may join,
@@ -703,21 +898,36 @@ def _acquire_once(
                     existing.joiners[joined_as] = existing.joiners.get(joined_as, 0) + 1
                 return LeaseHandle(existing, joined_as)
         key = lease_key(name)
-        holder = holder or _holder_id(GUARDED_PREFIX if guard is not None else "lease")
+        stand_in = holder is not None
+        forced = force and guard is not None
         when = clock()
-        if superseding:
-            lease = _takeover(backend, key, holder, ttl, when)
-        else:
-            try:
-                lease = _b.acquire_lease(backend, key, holder, ttl, now=when)
-            except LeaseHeldError as exc:
-                guarded = guard is not None and (
-                    force or exc.holder.startswith(GUARDED_PREFIX + ":")
-                )
-                if not (guarded or _holder_is_dead(exc.holder)):
-                    raise
-                lease = _takeover(backend, key, holder, ttl, when)
-        hold = _Hold(scope, name, kind, backend, lease, ttl, clock, guard)
+        inherited = existing.lock_fd if superseding and existing is not None else None
+        lock_fd = inherited
+        if holder is None:
+            if lock_fd is None:
+                lock_fd, contended = _try_lock(_lock_path(backend, name))
+                if contended and not forced:
+                    raise _held_elsewhere(backend, key)
+            prefix = GUARDED_PREFIX if guard is not None else "lease"
+            holder = _holder_id(prefix, "k" if lock_fd is not None else "n")
+
+        def may_take(current: str, expires: float) -> bool:
+            # The caller's guard is the authority over another guarded holder's record.
+            if forced or (guard is not None and current.startswith(GUARDED_PREFIX + ":")):
+                return True
+            if stand_in:
+                return expires <= when or _holder_is_dead(current)
+            return _may_take(current, expires, when, lock_fd is not None)
+
+        try:
+            lease = _claim(backend, key, holder, ttl, when, may_take, bump=superseding)
+        except BaseException:
+            if lock_fd != inherited:
+                _close_lock(lock_fd)
+            raise
+        if superseding and existing is not None:
+            existing.lock_fd = None  # the new hold has it now
+        hold = _Hold(scope, name, kind, backend, lease, ttl, clock, guard, lock_fd=lock_fd)
         _TABLE[table_key] = hold
     handle = LeaseHandle(hold)
     if renew:
@@ -733,6 +943,16 @@ def _acquire_once(
     return handle
 
 
+def _renew(hold: _Hold, ttl: float) -> None:
+    """One renewal of *hold* (the table lock is the caller's).
+
+    :func:`athenaeum.storage.backend.renew_lease` reads the record first and raises
+    :class:`LeaseLostError` when it expired, or names another holder or fence.
+    """
+    hold.lease = _b.renew_lease(hold.backend, hold.lease, ttl, now=hold.clock())
+    hold.last_renewed = time.monotonic()
+
+
 def _renew_loop(hold: _Hold) -> None:
     """Keep the record alive while the hold lasts; stop when it ends or is lost."""
     interval = max(hold.ttl / 3.0, 0.05)
@@ -741,10 +961,12 @@ def _renew_loop(hold: _Hold) -> None:
             with _TABLE_LOCK:
                 if hold.stop.is_set():
                     return
-                hold.lease = _b.renew_lease(hold.backend, hold.lease, hold.ttl, now=hold.clock())
+                _renew(hold, hold.ttl)
         except LeaseLostError:
             hold.lost = True
-            log.warning("lease %s: LOST while held (taken over); no longer renewing", hold.name)
+            log.warning(
+                "lease %s: LOST while held (taken over or expired); no longer renewing", hold.name
+            )
             return
         except Exception as exc:  # noqa: BLE001 - try again next interval, until it ran out
             log.warning("lease %s: could not renew: %s", hold.name, type(exc).__name__)
@@ -777,7 +999,10 @@ def _forget_holds_after_fork() -> None:
     _TABLE_LOCK = threading.RLock()
     for hold in _TABLE.values():
         hold.stop.set()
+        hold.lock_fd = None
     _TABLE.clear()
+    for fd in list(_LOCK_FDS):  # or the child would keep its parent's locks alive
+        _close_lock(fd)
 
 
 os.register_at_fork(after_in_child=_forget_holds_after_fork)
