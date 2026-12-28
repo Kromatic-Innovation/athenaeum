@@ -1611,7 +1611,7 @@ def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResul
 # ---------------------------------------------------------------------------
 
 
-def check_run_lock(knowledge_dir: Path, config: dict) -> CheckResult:
+def check_run_lock(knowledge_dir: Path, config: dict | None) -> CheckResult:
     """WARN when a live process holds the run lock but its heartbeat is old.
 
     Such a holder is never broken automatically, so every writing command is refused
