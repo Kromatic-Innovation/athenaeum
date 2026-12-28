@@ -1459,10 +1459,19 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
     the warning says so, so a rebuild that can never finish is not silent.
     Read-only.
     """
-    from athenaeum import index_rebuild_marker
+    from athenaeum import index_rebuild_marker, index_refresh_owed
 
     marker = index_rebuild_marker.read_marker(cache_dir)
     if marker is None:
+        left = index_refresh_owed.vector_left(cache_dir)
+        if left is not None:
+            return CheckResult(
+                name="index_rebuild",
+                status="warn",
+                detail=f"the vector index is behind since {left[0]}: {left[1]}",
+                fix="run `athenaeum reindex --path <knowledge-root>`, or let the nightly "
+                "`athenaeum run` catch it up",
+            )
         return CheckResult(
             name="index_rebuild", status="ok", detail="no full index rebuild pending"
         )

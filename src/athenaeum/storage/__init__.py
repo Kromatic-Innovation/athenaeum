@@ -343,6 +343,7 @@ __all__ = [
     "holding_ledger_lock",
     "is_own_read",
     "page_changes",
+    "pid_alive",
 ]
 
 
@@ -405,6 +406,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "countable_read": ("athenaeum.storage.ledger_bounds", "countable"),
     "defer_archive": ("athenaeum.storage.ledger_bounds", "defer_archive"),
     "flush_on_sigterm": ("athenaeum.storage.ledger_bounds", "flush_on_sigterm"),
+    "pid_alive": ("athenaeum.storage.filestore", "_pid_alive"),
     "held_lock": ("athenaeum.storage.ledger_bounds", "held"),
     "holds_lock": ("athenaeum.storage.ledger_bounds", "holds"),
     "flush_counts": ("athenaeum.storage.ledger_bounds", "flush"),

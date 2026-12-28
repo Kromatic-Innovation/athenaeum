@@ -600,9 +600,11 @@ def refresh_index_after_run(
     other than the store's default one is the one indexed. ``None`` means the
     store's own wiki.
 
-    With *only_update* the vector index is never rebuilt in full, however it was left:
-    embedding every page can take an hour, which only ``run`` and ``reindex`` may
-    spend. The FTS5 index is refreshed all the same, and stderr says what is missing.
+    With *only_update* the vector index is never rebuilt in full, however it was left,
+    and no more than :data:`~athenaeum.search.ONLY_UPDATE_PAGES` pages are embedded: more
+    can take an hour, which only ``run`` and ``reindex`` may spend. Past that the FTS5
+    index is refreshed and pages that are gone leave the vector index; stderr and
+    ``athenaeum doctor`` say that the rest waits.
     """
     from athenaeum import index_refresh_owed
     from athenaeum.search import (
@@ -616,7 +618,8 @@ def refresh_index_after_run(
 
     resolved = resolve_cache_dir(cache_dir)
     try:
-        seen = index_refresh_owed.current(resolved)
+        root = store.directory()
+        seen = index_refresh_owed.seen(resolved, root)
         config = load_config(store.directory())
         location = None if wiki is None else location_of(store, wiki, "wiki")
         if only_update and index_is_of_another_wiki(store, resolved, location):
@@ -627,7 +630,10 @@ def refresh_index_after_run(
                 "to another wiki folder. `athenaeum reindex` replaces it.",
                 file=sys.stderr,
             )
-            index_refresh_owed.settle(resolved, seen)
+            left = index_refresh_owed.vector_left(resolved)  # the other folder's
+            index_refresh_owed.settle(
+                resolved, root, seen, vector_left=None if left is None else left[1]
+            )
             return
         # Else an index that only a killed commit made unreadable reads as unusable.
         undo_killed_commit(resolved)
@@ -635,14 +641,20 @@ def refresh_index_after_run(
             store, wiki_location=location, cache_dir=cache_dir, config=config, backend=None
         )
         if not pending:
-            index_refresh_owed.settle(resolved, seen)
+            index_refresh_owed.settle(resolved, root, seen)
             return
         if getattr(pending, "only_fts5", False):
             if not isinstance(
-                refresh_exact_name_index(store, resolved, config=config, wiki_location=location),
+                refresh_exact_name_index(
+                    store,
+                    resolved,
+                    config=config,
+                    wiki_location=location,
+                    lock_wait=INDEX_LOCK_WAIT_SEC,
+                ),
                 Exception,
             ):
-                index_refresh_owed.settle(resolved, seen)
+                index_refresh_owed.settle(resolved, root, seen)
             return
         if only_update:
             _update_index(store, resolved, config, location, seen, command)
@@ -685,13 +697,14 @@ def _update_index(
     cache_dir: Path,
     config: dict[str, Any],
     location: str | None,
-    seen: str | None,
+    seen: frozenset[str],
     command: str,
 ) -> None:
     """The refresh of :func:`refresh_index_after_run` that never embeds the whole corpus."""
     from athenaeum import index_rebuild_marker, index_refresh_owed
     from athenaeum.search import (
         FullRebuildNeeded,
+        drop_gone_vectors,
         index_reuse_state,
         refresh_exact_name_index,
         refresh_search_indexes,
@@ -708,7 +721,11 @@ def _update_index(
                 reason = "an earlier full rebuild did not finish"
         if reason is not None:
             built = refresh_exact_name_index(
-                store, cache_dir, config=config, wiki_location=location
+                store,
+                cache_dir,
+                config=config,
+                wiki_location=location,
+                lock_wait=INDEX_LOCK_WAIT_SEC,
             )
             if isinstance(built, Exception):
                 return  # logged there; the mark stays
@@ -725,13 +742,15 @@ def _update_index(
             return
         except FullRebuildNeeded as exc:
             reason = str(exc)
+    if stored is not None:
+        drop_gone_vectors(cache_dir, lock_wait=INDEX_LOCK_WAIT_SEC)
     print(
-        f"note: {command} did not refresh the vector index: it needs a full build "
-        f"({reason}). `athenaeum run` or `athenaeum reindex` does one; until then searches "
-        "by meaning use what is there.",
+        f"note: {command} left the vector index behind: {reason}. `athenaeum run` or "
+        "`athenaeum reindex` catches it up; until then searches by meaning use what is "
+        "there.",
         file=sys.stderr,
     )
-    index_refresh_owed.settle(cache_dir, seen)
+    index_refresh_owed.settle(cache_dir, store.directory(), seen, vector_left=reason)
 
 
 #: Seconds a refresh waits for another build of the same index before it leaves the work
@@ -750,36 +769,43 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
     Wraps every command in ``cli.main``, so none needs a call of its own, and one that
     returns early or fails half way is covered too. The storage engines say whether a
     page changed (``storage.page_changes``); a command that changed none
-    costs nothing. ``ingest`` is also the pass that repairs: it looks, with one
-    ``stat``, whether an earlier refresh is still owed.
+    costs nothing. ``ingest`` is also the pass that repairs: it looks, in one
+    small file, whether an earlier refresh is still owed.
 
     The command has released the run lock by now, so nothing waits for the refresh.
     """
     from athenaeum import index_refresh_owed
 
+    root = _command_root(args)
+    if root is None:  # it works on no knowledge folder of the caller's
+        yield
+        return
     given = getattr(args, "cache_dir", None)
     cache_dir = resolve_cache_dir(Path(given) if given else None)
     serves = args.command in _SERVERS
-    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir), every=serves):
+
+    def mark() -> None:
+        index_refresh_owed.record(cache_dir, root, every=serves)
+
+    with page_changes.recording(mark, every=serves):
         try:
             yield
         except KeyboardInterrupt:
             raise  # the mark is left for the next pass
         except BaseException:
             if not serves:
-                _refresh_if_owed(args, cache_dir)
+                _refresh_if_owed(args, root, cache_dir)
             raise
         if serves:
             return
-        _refresh_if_owed(args, cache_dir)
+        _refresh_if_owed(args, root, cache_dir)
 
 
-def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
+def _refresh_if_owed(args: argparse.Namespace, root: Path, cache_dir: Path) -> None:
     from athenaeum import index_refresh_owed
 
-    root = _command_root(args)
     if not page_changes.pending() and not (
-        _is_repairing_pass(args, root) and index_refresh_owed.owed(cache_dir)
+        _is_repairing_pass(args, root) and index_refresh_owed.seen(cache_dir, root)
     ):
         return
     if not local.probe(root / "wiki").is_dir:
@@ -796,8 +822,8 @@ def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
     refresh_index_after_run(store, cache_dir, command=args.command, only_update=True)
 
 
-def _command_root(args: argparse.Namespace) -> Path:
-    """The knowledge folder the command worked on."""
+def _command_root(args: argparse.Namespace) -> Path | None:
+    """The knowledge folder the command works on, ``None`` when it was given none."""
     for name in ("knowledge_root", "path"):
         given = getattr(args, name, None)
         if isinstance(given, Path):
@@ -805,7 +831,7 @@ def _command_root(args: argparse.Namespace) -> Path:
     wiki = getattr(args, "wiki_root", None)
     if isinstance(wiki, Path):
         return wiki.expanduser().absolute().parent
-    return DEFAULT_KNOWLEDGE_ROOT
+    return None
 
 
 def _is_repairing_pass(args: argparse.Namespace, root: Path) -> bool:

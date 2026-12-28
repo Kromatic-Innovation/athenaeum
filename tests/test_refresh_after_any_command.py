@@ -26,6 +26,9 @@ import pytest
 from athenaeum import (
     _cli_shared,
     _cmd_index,
+    _cmd_query,
+    doctor,
+    index_rebuild_marker,
     index_refresh_owed,
     search,
     storage,
@@ -94,6 +97,19 @@ def _behind(root: Path, cache: Path) -> int:
     return int(found)
 
 
+def _owed(cache: Path) -> int:
+    """How many marks are left, whichever folder they name."""
+    return len(index_refresh_owed._read(cache)[0]["marks"])
+
+
+def _mark_of_a_dead_command(cache: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    with monkeypatch.context() as patched:
+        patched.setattr(index_refresh_owed.os, "getpid", lambda: ended.pid)
+        index_refresh_owed.record(cache, root)
+
+
 def _found(root: Path, query: str, capsys: pytest.CaptureFixture[str]) -> str:
     capsys.readouterr()
     main(["recall", "--path", str(root), query])
@@ -149,7 +165,7 @@ def test_ingest_makes_the_page_it_wrote_findable(
     out = _found(root, "zanzibar stamps", capsys)
     assert "ingrid-solano.md" in out and note.name not in out
     assert _behind(root, cache) == 0
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
 def test_dedupe_makes_the_merged_page_findable(
@@ -198,9 +214,46 @@ def _git_restore(root: Path) -> None:
     storage.repository(root).restore("HEAD~1")
 
 
+def _git_origin(root: Path) -> str:
+    """Make *root* one commit behind a remote that added a page; the remote's tip."""
+    origin = root.parent / "origin.git"
+    _git(root, "clone", "-q", "--bare", str(root), str(origin))
+    _git(root, "remote", "add", "origin", str(origin))
+    other = root.parent / "other-clone"
+    _git(root, "clone", "-q", str(origin), str(other))
+    (other / "wiki" / "dddd4444-ingrid-solano.md").write_bytes(_NEW)
+    _git(other, "add", "-A")
+    _git(other, "commit", "-qm", "a page")
+    _git(other, "push", "-q", "origin", "HEAD")
+    _git(root, "fetch", "-q", "origin")
+    tip = subprocess.run(
+        ["git", "-C", str(other), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    )
+    return tip.stdout.strip()
+
+
+def _git_pull(root: Path) -> None:
+    tip = _git_origin(root)
+    assert storage.repository(root).pull(rev=tip).ok
+
+
+def _git_fast_forward(root: Path) -> None:
+    storage.repository(root).fast_forward(_git_origin(root))
+
+
 @pytest.mark.parametrize(
     "change",
-    [_write_new, _append, _delete, _move, _through_the_store, _git_remove, _git_restore],
+    [
+        _git_pull,
+        _git_fast_forward,
+        _write_new,
+        _append,
+        _delete,
+        _move,
+        _through_the_store,
+        _git_remove,
+        _git_restore,
+    ],
 )
 def test_every_way_a_page_changes_reaches_the_index(
     root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, change: Callable[[Path], None]
@@ -213,7 +266,7 @@ def test_every_way_a_page_changes_reaches_the_index(
     assert _ingest(root) == 0
     assert search._load_manifest(cache / "fts5-manifest.json") != before
     assert _behind(root, cache) == 0
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
 @pytest.mark.parametrize("code", [0, 1, 3, 75])
@@ -283,7 +336,7 @@ def test_a_command_that_refreshed_by_itself_is_not_refreshed_again(
 
     _handler(monkeypatch, change_and_refresh)
     assert _ingest(root) == 0
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
 def test_a_server_leaves_the_refresh_to_the_next_tick(
@@ -296,9 +349,10 @@ def test_a_server_leaves_the_refresh_to_the_next_tick(
         store = storage.facade_for(root)
         search.refresh_search_indexes(store, cache)
         _write_new(root)
-        first = index_refresh_owed.current(cache)
+        first = index_refresh_owed.seen(cache, root)
         _append(root)
-        assert index_refresh_owed.current(cache) not in (None, first)
+        # A refresh may have begun between the two: the second must outlive it.
+        assert first and index_refresh_owed.seen(cache, root) - first
         return 0
 
     monkeypatch.setattr(_cmd_serve, "cmd_serve", serve)
@@ -322,11 +376,11 @@ def test_a_busy_index_is_reported_and_the_next_idle_tick_repairs_it(
         with search._fts5_build_lock(cache, 0):
             assert _ingest(root) == 0
     assert "was not refreshed: another process is building" in capsys.readouterr().err
-    assert index_refresh_owed.owed(cache)
+    assert _owed(cache)
     assert _behind(root, cache) == 1
     assert _ingest(root, "--if-triggered") == 0
     assert "zanzibar" in _found(root, "zanzibar stamps", capsys)
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
 def test_a_failed_refresh_is_reported_and_repaired(
@@ -345,22 +399,77 @@ def test_a_failed_refresh_is_reported_and_repaired(
 
 
 @pytest.mark.parametrize("more", [["--dry-run"], ["--evaluate-only"]])
-def test_a_preview_repairs_nothing(root: Path, cache: Path, more: list[str]) -> None:
-    index_refresh_owed.record(cache)
+def test_a_preview_repairs_nothing(
+    root: Path, cache: Path, more: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mark_of_a_dead_command(cache, root, monkeypatch)
     _page(root, "dddd4444", "Ingrid Solano", "Collects zanzibar stamps.")
     _ingest(root, *more)
-    assert index_refresh_owed.owed(cache)
+    assert _owed(cache)
     assert _behind(root, cache) == 1
 
 
-def test_a_change_made_during_a_refresh_stays_owed(cache: Path) -> None:
-    index_refresh_owed.record(cache)
-    seen = index_refresh_owed.current(cache)
-    index_refresh_owed.record(cache)  # another command
-    index_refresh_owed.settle(cache, seen)
-    assert index_refresh_owed.owed(cache)
-    index_refresh_owed.settle(cache, index_refresh_owed.current(cache))
-    assert not index_refresh_owed.owed(cache)
+def test_a_change_made_during_a_refresh_stays_owed(root: Path, cache: Path) -> None:
+    index_refresh_owed.record(cache, root)
+    seen = index_refresh_owed.seen(cache, root)
+    index_refresh_owed.record(cache, root, every=True)  # a server
+    index_refresh_owed.settle(cache, root, seen)
+    assert _owed(cache) == 1
+    index_refresh_owed.settle(cache, root, index_refresh_owed.seen(cache, root))
+    assert not _owed(cache)
+
+
+_LONG = """
+import sys
+from athenaeum import _cmd_index, storage
+from athenaeum.cli import main
+
+PAGE = "---\\nuid: {0}\\ntype: person\\nname: {1}\\n---\\n\\n{1} collects stamps.\\n"
+
+def handler(args):
+    storage.facade_for(args.path)
+    files = storage.dir_view(args.path / "wiki").files
+    files.put("dddd4444-ingrid-solano.md", PAGE.format("dddd4444", "Ingrid Solano").encode())
+    print("one", flush=True)
+    sys.stdin.readline()
+    files.put("eeee5555-tomas-verga.md", PAGE.format("eeee5555", "Tomas Verga").encode())
+    print("two", flush=True)
+    sys.stdin.readline()
+    return 0
+
+_cmd_index.cmd_ingest = handler
+main(["ingest", "--path", sys.argv[1]])
+"""
+
+
+def test_a_tick_during_a_long_command_does_not_hide_its_later_pages(
+    root: Path, cache: Path
+) -> None:
+    """The command marks once. The tick between its two pages must leave that mark, or
+    nothing says that the second page waits once the command is killed."""
+    command = subprocess.Popen(
+        [sys.executable, "-c", _LONG, str(root)],
+        env={**os.environ, "PYTHONPATH": str(_SRC)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert command.stdin is not None and command.stdout is not None
+    try:
+        assert command.stdout.readline() == "one\n"
+        assert _ingest(root, "--if-triggered") == 0
+        assert _behind(root, cache) == 0
+        assert _owed(cache) == 1
+        command.stdin.write("\n")
+        command.stdin.flush()
+        assert command.stdout.readline() == "two\n"
+    finally:
+        command.kill()
+        command.communicate()
+    assert _behind(root, cache) == 1
+    assert _ingest(root, "--if-triggered") == 0
+    assert _behind(root, cache) == 0
+    assert not _owed(cache)
 
 
 _KILLED = """
@@ -408,12 +517,12 @@ def test_an_idle_tick_repairs_what_a_killed_command_left(
         timeout=120,
     )
     assert killed.returncode == -signal.SIGKILL, killed.stderr
-    assert index_refresh_owed.owed(cache)
+    assert _owed(cache)
     assert _behind(root, cache) == 1
     assert _ingest(root, "--if-triggered") == 0
     assert _behind(root, cache) == 0
     assert "zanzibar" in _found(root, "zanzibar stamps", capsys)
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
 def test_a_cache_that_serves_another_folder_is_left_alone(
@@ -427,11 +536,31 @@ def test_a_cache_that_serves_another_folder_is_left_alone(
     assert main(["init", "--path", str(other)]) == 0
     _configure(other, "fts5")
     before = (cache / "fts5-manifest.json").read_bytes()
+    _mark_of_a_dead_command(cache, root, monkeypatch)
     _handler(monkeypatch, _write_new)
     capsys.readouterr()
     assert _ingest(other) == 0
     assert "belongs to another wiki folder" in capsys.readouterr().err
+    assert [m["root"] for m in index_refresh_owed._read(cache)[0]["marks"].values()] == [
+        str(root.resolve())
+    ]
     assert (cache / "fts5-manifest.json").read_bytes() == before
+
+
+def test_a_command_without_a_knowledge_folder_touches_no_index(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``test-mcp`` writes a note into a folder of its own; the default one is not its."""
+    monkeypatch.setattr(_cli_shared, "DEFAULT_KNOWLEDGE_ROOT", root)
+    monkeypatch.setattr(search, "reindex_would_change", lambda *a, **k: pytest.fail("index work"))
+
+    def handler(args: Any) -> int:
+        _write_new(root)
+        return 0
+
+    monkeypatch.setattr(_cmd_query, "cmd_test_mcp", handler)
+    assert main(["test-mcp"]) == 0
+    assert not _owed(cache)
 
 
 # ---------------------------------------------------------------------------
@@ -471,6 +600,10 @@ def _never_built(root: Path, cache: Path) -> None:
     pass
 
 
+def _built(root: Path, cache: Path) -> None:
+    main(["reindex", "--path", str(root)])
+
+
 def _other_model(root: Path, cache: Path) -> None:
     main(["reindex", "--path", str(root)])
     manifest = cache / "vector-manifest.json"
@@ -486,7 +619,13 @@ def _unreadable(root: Path, cache: Path) -> None:
             path.write_bytes(b"")
 
 
-@pytest.mark.parametrize("left", [_never_built, _other_model, _unreadable])
+def _unfinished(root: Path, cache: Path) -> None:
+    """A full rebuild was killed: its manifest can read as complete over a partial index."""
+    main(["reindex", "--path", str(root)])
+    index_rebuild_marker.record_attempt_started(cache, reason="r", backend="vector")
+
+
+@pytest.mark.parametrize("left", [_never_built, _other_model, _unreadable, _unfinished])
 def test_an_index_that_needs_a_full_build_does_not_get_one(
     root: Path,
     cache: Path,
@@ -501,37 +640,93 @@ def test_an_index_that_needs_a_full_build_does_not_get_one(
     capsys.readouterr()
     assert _ingest(root) == 0
     assert embedded == []
-    assert "needs a full build" in capsys.readouterr().err
+    assert "left the vector index behind" in capsys.readouterr().err
     # Names and words are current all the same.
     assert "dddd4444-ingrid-solano.md" in (
         search._load_manifest(cache / "fts5-manifest.json") or {}
     ).get("hashes", {})
     # `reindex` owns the rest; no idle tick tries again.
-    assert not index_refresh_owed.owed(cache)
+    assert not _owed(cache)
 
 
-def test_a_command_that_rewrote_most_pages_embeds_none(
+def test_past_the_limit_nothing_is_embedded_and_doctor_says_so(
     root: Path,
     cache: Path,
     embedded: list[list[str]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A backfill over the whole wiki would embed all of it."""
+    """A backfill over the wiki, which also removed a page."""
+    for n in range(4):
+        _page(root, f"ffff000{n}", f"Person {n}", "Keeps goats.")
     assert main(["reindex", "--path", str(root)]) == 0
-    monkeypatch.setattr(search, "_ONLY_UPDATE_PAGES", 1)
+    monkeypatch.setattr(search, "ONLY_UPDATE_PAGES", 1)
     embedded.clear()
 
     def backfill(path: Path) -> None:
         _append(path)
         _files(path).append("cccc3333-quentin-abara.md", b"\nAlso plays chess.\n")
+        _files(path).delete("ffff0000-person-0.md")
 
     _handler(monkeypatch, backfill)
     assert _ingest(root) == 0
     assert embedded == []
-    assert "2 of 2 pages changed" in capsys.readouterr().err
+    assert "2 pages wait to be embedded" in capsys.readouterr().err
+    collection = search.VectorBackend()._open_collection(cache)
+    assert collection is not None
+    names = set(collection.get(include=[])["ids"])
+    assert "ffff0000-person-0.md" not in names and "aaaa1111-jane-doe.md" in names
+
+    row = doctor.check_index_rebuild(cache)
+    assert row.status == "warn" and "2 pages wait" in row.detail
+    # The page may come back as it was: the index must not think it still holds it.
+    _page(root, "ffff0000", "Person 0", "Keeps goats.")
     assert main(["reindex", "--path", str(root)]) == 0
+    assert "ffff0000-person-0.md" in embedded[-1]
     assert _behind(root, cache) == 0
+    assert doctor.check_index_rebuild(cache).status == "ok"
+
+
+def test_the_limit_is_two_hundred_pages() -> None:
+    """Whatever the size of the wiki: about a minute at the end of a command."""
+    assert search.ONLY_UPDATE_PAGES == 200
+
+
+def _only_fts5_behind(root: Path, cache: Path) -> None:
+    main(["reindex", "--path", str(root)])
+    _page(root, "eeee5555", "Tomas Verga", "Repairs clocks.")
+    main(["reindex", "--path", str(root)])
+    manifest = cache / "fts5-manifest.json"
+    held = json.loads(manifest.read_text(encoding="utf-8"))
+    held["hashes"].pop("eeee5555-tomas-verga.md")
+    held["stats"].pop("eeee5555-tomas-verga.md")
+    manifest.write_text(json.dumps(held), encoding="utf-8")
+
+
+@pytest.mark.parametrize("left", [_only_fts5_behind, _never_built, _built])
+def test_an_fts5_refresh_waits_ten_seconds_and_its_failure_stays_owed(
+    root: Path,
+    cache: Path,
+    embedded: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    left: Callable[[Path, Path], None],
+) -> None:
+    left(root, cache)
+    waits: list[float | None] = []
+
+    def fails(*_a: object, lock_wait: float | None = None, **_k: object) -> int:
+        waits.append(lock_wait)
+        raise OSError("disk full")
+
+    if left is _only_fts5_behind:
+        _mark_of_a_dead_command(cache, root, monkeypatch)
+    else:
+        _handler(monkeypatch, _write_new)
+    with monkeypatch.context() as patched:
+        patched.setattr(search, "build_fts5_index", fails)
+        assert _ingest(root, "--if-triggered") == 0
+    assert waits == [10.0]
+    assert _owed(cache)
 
 
 def test_the_fts5_lock_is_free_while_a_page_is_embedded(
@@ -576,6 +771,12 @@ def test_a_vector_build_elsewhere_is_not_waited_for_without_end(
 # ---------------------------------------------------------------------------
 # the signal
 # ---------------------------------------------------------------------------
+
+
+def test_a_note_written_where_no_store_is_open_is_signalled(tmp_path: Path) -> None:
+    with page_changes.recording(lambda: None):
+        storage.write_raw_intake(tmp_path / "loose", "zanzibar\n")
+        assert page_changes.pending()
 
 
 def test_the_signal_fires_once_until_it_is_settled() -> None:

@@ -1470,16 +1470,16 @@ class IndexBusy(RuntimeError):
     """Another process is building an index this build needs; nothing was changed in it."""
 
 
-#: A build that may only update embeds this many pages at most, or half of all pages when
-#: that is more: past it, an update is a full rebuild in all but name.
-_ONLY_UPDATE_PAGES = 200
+#: A build that may only update embeds this many pages at most: about a minute of work
+#: at the end of a command.
+ONLY_UPDATE_PAGES = 200
 
 
 class FullRebuildNeeded(RuntimeError):
-    """A vector build that may only update found an index it cannot update.
+    """A vector build that may only update found more work than that.
 
-    Nothing was changed. The full rebuild, which embeds every page, belongs to
-    ``athenaeum run`` and ``athenaeum reindex``.
+    Nothing was changed. A build of that size belongs to ``athenaeum run`` and
+    ``athenaeum reindex``.
     """
 
 
@@ -3362,7 +3362,7 @@ class VectorBackend:
         many seconds to wait for it before :class:`IndexBusy`; ``None`` waits.
 
         With *only_update* the build never embeds the whole corpus: where it would
-        rebuild in full, or embed most of the pages, it raises
+        rebuild in full, or embed more than :data:`ONLY_UPDATE_PAGES`, it raises
         :class:`FullRebuildNeeded` and changes nothing.
         """
         try:
@@ -3606,8 +3606,8 @@ class VectorBackend:
         # it says these ids are not indexed before anything is touched, so a
         # failure or a kill from here on leaves exactly them to redo.
         reindex = set(added) | set(changed)
-        if only_update and len(reindex) > max(_ONLY_UPDATE_PAGES, len(current) // 2):
-            raise FullRebuildNeeded(f"{len(reindex)} of {len(current)} pages changed")
+        if only_update and len(reindex) > ONLY_UPDATE_PAGES:
+            raise FullRebuildNeeded(f"{len(reindex)} pages wait to be embedded")
         _mark_unindexed(manifest_path, [*removed, *changed, *added])
         to_delete = removed + changed
         if added:
@@ -4727,6 +4727,32 @@ def remove_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str
 # ---------------------------------------------------------------------------
 
 
+def drop_gone_vectors(cache_dir: Path, *, lock_wait: float | None = None) -> int:
+    """Remove the embeddings of pages that are gone, when the rest is left to a later build.
+
+    Costs no embedding. "Gone" is read from the FTS5 manifest beside it, which the caller
+    has just brought up to date. The number of pages removed; an index that cannot be
+    opened keeps them and is reported by the build that replaces it.
+    """
+    with _vector_write_lock(cache_dir, lock_wait):
+        manifest_path = cache_dir / _VECTOR_MANIFEST
+        fts5 = _load_manifest(cache_dir / _FTS5_MANIFEST)
+        if fts5 is None or not _vector_dir_present(cache_dir):
+            return 0
+        held = _manifest_hashes(_load_manifest(manifest_path))
+        gone = sorted(held.keys() - _manifest_hashes(fts5).keys())
+        if not gone:
+            return 0
+        collection = VectorBackend()._open_collection(cache_dir)
+        if collection is None:
+            return 0
+        # First the manifest: it must not vouch for a page that comes back unchanged.
+        _mark_unindexed(manifest_path, gone)
+        collection.delete(ids=gone)
+        _write_generation(cache_dir / _VECTOR_DIR)
+        return len(gone)
+
+
 def index_is_of_another_wiki(
     store: storage.StorageFacade, cache_dir: Path, wiki_location: str | None = None
 ) -> bool:
@@ -5150,8 +5176,8 @@ def refresh_search_indexes(
     from athenaeum.config import resolve_embedding_model, resolve_search_backend
 
     cache_dir = Path(cache_dir)
-    seen = index_refresh_owed.current(cache_dir)
     wiki_at, _wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)
+    seen = index_refresh_owed.seen(cache_dir, knowledge_root)
     if config is None:
         config = storage.load_config(knowledge_root)
     settings = _build_settings(store, config)
@@ -5168,7 +5194,7 @@ def refresh_search_indexes(
             **settings,
         )
         if as_of is None and configured != "vector":
-            index_refresh_owed.settle(cache_dir, seen)
+            index_refresh_owed.settle(cache_dir, knowledge_root, seen)
         return IndexRefresh("fts5", pages, extra_roots)
     manifests = [_load_manifest(cache_dir / name) for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)]
     if _any_rehash_due(manifests, settings["full_rehash_max_age_days"]):
@@ -5206,7 +5232,7 @@ def refresh_search_indexes(
             raise exact from exc
         built = IndexRefresh("fts5", exact, extra_roots, vector_unavailable=exc)
     if as_of is None and not isinstance(exact, Exception):
-        index_refresh_owed.settle(cache_dir, seen)
+        index_refresh_owed.settle(cache_dir, knowledge_root, seen)
     return built
 
 

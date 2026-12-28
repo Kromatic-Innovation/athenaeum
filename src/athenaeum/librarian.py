@@ -16222,9 +16222,9 @@ def session_end(
             # command that changed a page owes.
             from athenaeum import index_refresh_owed
 
+            at = _resolve_cache_dir(cache_dir), knowledge_root
             index_refresh_owed.settle(
-                _resolve_cache_dir(cache_dir),
-                index_refresh_owed.current(_resolve_cache_dir(cache_dir)),
+                *at, index_refresh_owed.seen(*at), vector_left=full_rebuild_deferred
             )
             if _search.index_reuse_state(cache_dir, config=config, backend=backend)[1] == "vector":
                 # Only the vector rebuild is too slow for a session end. Outside
