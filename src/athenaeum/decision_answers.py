@@ -3756,7 +3756,12 @@ def _apply_coordinate_answer(
         page_from_path,
         record_comparison,
     )
-    from athenaeum.coordinate_undo import PageWrite, WriteNotRecorded, record_answer_writes
+    from athenaeum.coordinate_undo import (
+        PageWrite,
+        WriteNotRecorded,
+        is_challenged_file,
+        record_answer_writes,
+    )
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.pending_merges import _write_coordinate
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
@@ -3820,6 +3825,9 @@ def _apply_coordinate_answer(
             "coordinate answers require an active run lock to stale-mark and "
             "re-compare the affected pair(s)",
         )
+
+    if is_challenged_file(store, answer.decision_id, answer.path.name, location=location):
+        return _refuse("answer_challenged", "this answer was challenged; answer the item again")
 
     recompared: list[str] = []
     # A spending limit: each pair is written as it is reached, so whether any of

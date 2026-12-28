@@ -444,6 +444,49 @@ def test_an_answer_that_stopped_between_two_pages_and_ran_again_is_undone_whole(
     assert "claimed_scope" not in meta_of(b)
 
 
+def test_a_challenged_answer_that_never_finished_is_not_applied_again(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted after its page writes, its question is still open and its file on disk."""
+    a, b = two_pages(store)
+
+    def stop(*_args: Any, **_kwargs: Any) -> int:
+        raise KeyboardInterrupt
+
+    with RunLock(tmp_path) as lock:
+        decision_id = ask(store, a, b)
+        give(store, decision_id, APART)
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr("athenaeum.verdicts.mark_pairs_stale", stop)
+            apply_decision_answers(store, lock=lock)
+        assert _challenge(store, lock, decision_id)["status"] == "taken-back"
+        (outcome,) = apply_decision_answers(store, lock=lock).outcomes
+        assert outcome.error_code == "answer_challenged"
+        assert "claimed_scope" not in meta_of(a)
+        # The item is still open, and a new answer to it is applied.
+        give(store, decision_id, scope("launch/gamma", "launch/delta"))
+        assert apply_decision_answers(store, lock=lock).applied == 1
+    assert meta_of(a)["claimed_scope"] == "launch/gamma"
+
+
+def test_a_follow_up_that_the_answer_raised_is_replaced_not_doubled(
+    store: Any, tmp_path: Path
+) -> None:
+    """A same-subject answer with no model to judge the scope queues a scope item at once."""
+    a, b = two_pages(
+        store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
+    )
+    with RunLock(tmp_path) as lock:
+        decision_id = ask(store, a, b)
+        give(store, decision_id, {"subject": {ID_A: "launch", ID_B: "launch"}})
+        assert apply_decision_answers(store, lock=lock).applied == 1
+        (follow_up,) = open_questions(store)
+        _challenge(store, lock, decision_id)
+        assert _compare(store, a, b, lock)["verdict"] == VERDICT_UNDERDETERMINED
+    (asked,) = open_questions(store)
+    assert asked.id != follow_up.id and decision_id in asked.description
+
+
 # -- what cannot be undone --------------------------------------------------------------
 
 

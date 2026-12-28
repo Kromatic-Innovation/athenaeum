@@ -87,7 +87,8 @@ __all__ = [
     "PageWrite",
     "WriteNotRecorded",
     "challenge_answer",
-    "last_challenge_of",
+    "challenged_pairs",
+    "is_challenged_file",
     "record_answer_writes",
 ]
 
@@ -273,20 +274,37 @@ def _challenge_row(row: Mapping[str, Any]) -> bool:
     return row.get("kind") == REVOCATION_KIND and row.get("challenged_pairs") is not None
 
 
-def last_challenge_of(
+def challenged_pairs(
     store: StorageFacade, pairs: Iterable[str], *, location: str | None = None
-) -> str:
-    """The id of the last challenged answer about any of *pairs*, or ``""``.
+) -> dict[str, str]:
+    """Those of *pairs* that a challenged answer was about, each with the id of the last one.
 
-    A question that is asked again names it, which also gives it an id of its own: with the
-    old id, the challenged answer file would be applied to it (athenaeum#4359).
+    A question that is asked again names that answer, which also gives it an id of its own:
+    under the old id, the challenged answer file would be applied to it (athenaeum#4359).
     """
     wanted = set(pairs)
-    found = ""
-    for row in _rows(store, location):
-        if _challenge_row(row) and wanted & {str(p) for p in row["challenged_pairs"] or ()}:
-            found = str(row.get("decision_id") or "")
-    return found
+    return {
+        str(pair): str(row.get("decision_id") or "")
+        for row in _rows(store, location)
+        if _challenge_row(row)
+        for pair in row["challenged_pairs"] or ()
+        if pair in wanted
+    }
+
+
+def is_challenged_file(
+    store: StorageFacade, decision_id: str, answer_file: str, *, location: str | None = None
+) -> bool:
+    """Whether the answer in *answer_file* has been challenged.
+
+    An answer that was interrupted after its page writes leaves its question open, so a
+    challenge of it would otherwise be undone by the next pass over the answer files.
+    """
+    return any(
+        row.get("decision_id") == decision_id and answer_file in (row.get("answer_files") or ())
+        for row in _rows(store, location)
+        if _challenge_row(row)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +424,7 @@ def _walk_back(
             reached = entry.at
         if wrote and not confirmed:
             step = _earlier(row, fields, current)
-            if step is None:
+            if step is None or _digest(_state(step, fields), key) != row["before"]:
                 return {}, _COPY_GONE
             current = step
     return (current, "") if reached is not None else ({}, _CHANGED)
@@ -643,6 +661,7 @@ def challenge_answer(
                     "decision_id": answer_id,
                     "reason": "coordinate answer challenged",
                     "challenged_pairs": sorted(pairs - {""}),
+                    "answer_files": sorted({str(e.row.get("answer_file")) for e in mine}),
                     "revoked_at": now_iso(),
                 }
             ],

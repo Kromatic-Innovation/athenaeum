@@ -154,6 +154,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
+from athenaeum.answers import parse_pending_questions
 from athenaeum.comparator import (
     COEXIST_SEPARATOR,
     VERDICT_CONTRADICTION,
@@ -169,7 +170,7 @@ from athenaeum.config import (
     resolve_auto_supersession_enabled,
     resolve_reversible_verdict_auto_apply_enabled,
 )
-from athenaeum.coordinate_undo import last_challenge_of
+from athenaeum.coordinate_undo import challenged_pairs
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
 from athenaeum.models import (
     TOMBSTONE_STATUS,
@@ -180,7 +181,7 @@ from athenaeum.models import (
     render_frontmatter,
     slugify,
 )
-from athenaeum.tiers import tier4_escalate
+from athenaeum.tiers import archive_pending_blocks, tier4_escalate
 from athenaeum.verdicts import can_authorize_auto_operation, lookup_pair, make_pair_key
 
 _LOG = logging.getLogger(__name__)
@@ -378,6 +379,7 @@ def _queue(
     decision_kind: str = "question",
     location: str | None = None,
     pages: tuple[ComparatorPage, ComparatorPage] | None = None,
+    asked_again: set[str] | None = None,
 ) -> None:
     """Append one framed item to ``<wiki_root>/_pending_questions.md``.
 
@@ -393,6 +395,9 @@ def _queue(
     ``type`` other than the generic ``"question"`` in the unified queue.
     Every OTHER caller in this module omits it and keeps writing a plain
     question item, unchanged.
+
+    *asked_again* names the pairs this item asks about again after a challenge
+    (athenaeum#4359): open coordinate items about nothing else are archived.
     """
     item = EscalationItem(
         raw_ref=raw_ref,
@@ -415,8 +420,15 @@ def _queue(
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_dir = store.directory("wiki", location=location)
-    tier4_escalate(
-        [item], wiki_dir / "_pending_questions.md", config=config, store=store
+    pending = wiki_dir / "_pending_questions.md"
+    replaced = _open_items_about(pending, asked_again or set())
+    tier4_escalate([item], pending, config=config, store=store)
+    archive_pending_blocks(
+        pending,
+        [],
+        replaced,
+        reason="asked again after an answer about the same pages was challenged "
+        "(issue athenaeum#4359)",
     )
 
 
@@ -1091,11 +1103,12 @@ def queue_coordinate_batch(
             f'(A: {req["sides"]["a"]["id"]} "{req["sides"]["a"]["title"]}", '
             f'B: {req["sides"]["b"]["id"]} "{req["sides"]["b"]["title"]}")'
         )
-    # athenaeum#4359: a question asked again names the challenged answer. It also gives the
-    # item an id of its own, so the challenged answer file is not applied to it.
-    challenged = last_challenge_of(store, pair_keys, location=location)
+    # athenaeum#4359: a question asked again names the challenged answers. That also gives
+    # the item an id of its own, so a challenged answer file is not applied to it.
+    challenged = challenged_pairs(store, pair_keys, location=location)
     if challenged:
-        lines.append(f"Asked again: the earlier answer {challenged} was challenged.")
+        ids = ", ".join(sorted(set(challenged.values())))
+        lines.append(f"Asked again: an earlier answer was challenged ({ids}).")
     # Machine-parseable mirror of the bullet list above, so a caller that
     # only has the on-disk ``_pending_questions.md`` block (the inbound
     # coordinate-answer loop, issue athenaeum#1993, which runs in a later
@@ -1125,6 +1138,7 @@ def queue_coordinate_batch(
         # `decision_framing.answerable_as("coordinate")` to route an answer
         # to the dedicated applier instead of the free-text question path.
         decision_kind="coordinate",
+        asked_again=set(challenged),
     )
     return EffectResult(
         verdict=VERDICT_UNDERDETERMINED,
@@ -1138,6 +1152,22 @@ def queue_coordinate_batch(
             ],
         },
     )
+
+
+def _open_items_about(pending: Path, pairs: set[str]) -> set[str]:
+    """The blocks of the open coordinate items that are only about *pairs*.
+
+    An answer about the subject can raise a follow-up about the scope. When that answer is
+    challenged and the pair is asked about again, the follow-up rests on nothing any more
+    and would leave the pair in the queue twice (athenaeum#4359).
+    """
+    blocks = set()
+    for pq in parse_pending_questions(pending) if pairs else ():
+        if not pq.answered and pq.decision_kind == "coordinate":
+            about = {str(m["pair"]) for m in parse_coordinate_batch_members(pq.description)}
+            if about and about <= pairs:
+                blocks.add(pq.raw_block)
+    return blocks
 
 
 def parse_coordinate_batch_members(description: str) -> list[dict[str, Any]]:
