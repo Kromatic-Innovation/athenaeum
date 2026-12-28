@@ -102,8 +102,8 @@ GitHub permalinks below all anchor on `b0ee25c`.
 
 - **File:** [`src/athenaeum/tiers.py:tier3_derive_actions`](https://github.com/Kromatic-Innovation/athenaeum/blob/b0ee25c/src/athenaeum/tiers.py)
   (the LLM-call phase, writes nothing) and
-  `src/athenaeum/librarian.py:_apply_tier3_results` (the flush). The
-  production caller, `librarian.py:process_one`, calls
+  `src/athenaeum/compile_file.py:_apply_tier3_results` (the flush). The
+  production caller, `compile_file.py:process_one`, calls
   `tier3_derive_actions` directly and owns the flush itself — it does
   **not** call `tiers.py:tier3_write`. `tier3_write` still exists as a thin
   wrapper (calls `tier3_derive_actions` then flushes unconditionally) but
@@ -895,7 +895,7 @@ and any new gating decision.
 
 \* `tier3_write`'s per-field behavior above is accurate for the function
 itself, but it has no production caller today — see §4 for the live path
-(`tiers.py:tier3_derive_actions` + `librarian.py:_apply_tier3_results`),
+(`tiers.py:tier3_derive_actions` + `compile_file.py:_apply_tier3_results`),
 which applies the same per-field rules.
 
 **Lock semantics:** every cell above MUST stay accurate. A future PR that

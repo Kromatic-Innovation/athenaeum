@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import compile_file, librarian, structured_upsert
 from athenaeum.cli import main as cli_main
 from athenaeum.contact_record_fold import fold_duplicate_record
 from athenaeum.contact_record_repair import ContactRepairPlan, apply_contact_record_repair
@@ -207,7 +207,7 @@ class TestEveryWritePathRefuses:
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
         with caplog.at_level("WARNING"):
-            librarian._apply_tier3_results(
+            compile_file._apply_tier3_results(
                 result,
                 new_entities=[],
                 pending_updates=[
@@ -248,7 +248,7 @@ class TestEveryWritePathRefuses:
             tags=[],
             body="# New Loaf\n\nbody\n",
         )
-        librarian._apply_tier3_results(
+        compile_file._apply_tier3_results(
             result,
             new_entities=[entity],
             pending_updates=[],
@@ -276,7 +276,7 @@ class TestEveryWritePathRefuses:
             encoding="utf-8",
         )
         raw = RawFile(path=raw_path, source="seed", timestamp="", uuid8="", reader=content_reader)
-        result = librarian.process_one(
+        result = compile_file.process_one(
             raw,
             wiki_index(
                 kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
@@ -337,7 +337,7 @@ class TestEveryWritePathRefuses:
         index = wiki_index(
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
-        out = librarian.tier0_structured_upsert(
+        out = structured_upsert.tier0_structured_upsert(
             raw, index, facade_for(kb),
             ["recipe", "concept"], config=cfg,
         )
@@ -698,7 +698,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             access="open",
             body="# Plain Idea\n\nbody\n",
         )
-        librarian._apply_tier3_results(
+        compile_file._apply_tier3_results(
             result,
             new_entities=[mapped, plain],
             pending_updates=[],

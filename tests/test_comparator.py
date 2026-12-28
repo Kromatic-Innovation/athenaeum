@@ -159,18 +159,20 @@ class TestAC1LandedDark:
         assert not hasattr(config_module, "resolve_comparator_enabled")
 
     def test_comparator_module_not_imported_by_pipeline_entry_points(self) -> None:
-        """``librarian.py`` never imports this module, DIRECTLY or
-        otherwise. Issue athenaeum#715's cut-over does wire the comparator
-        into the pipeline — but through ``athenaeum.wiki_dedupe`` (see
+        """Neither ``librarian.py`` nor the per-file compile it calls
+        (``compile_file.py``) imports this module, DIRECTLY or otherwise.
+        Issue athenaeum#715's cut-over does wire the comparator into the
+        pipeline — but through ``athenaeum.wiki_dedupe`` (see
         ``tests/test_comparator_phase2_integration.py::TestPhase2StaysDark``
         for the full, up-to-date map of who is and is not authorized to
         import it), never a direct import here. ``merge.py``'s own C1-C4
         contradiction detector is separately unaffected and still does not
         reach this module at all."""
         repo_root = Path(__file__).resolve().parents[1]
-        src = (repo_root / "src/athenaeum/librarian.py").read_text(encoding="utf-8")
-        assert "athenaeum.comparator" not in src
-        assert "import comparator" not in src
+        for module in ("librarian.py", "compile_file.py"):
+            src = (repo_root / "src/athenaeum" / module).read_text(encoding="utf-8")
+            assert "athenaeum.comparator" not in src
+            assert "import comparator" not in src
 
     def test_decision_answers_imports_comparator_only_lazily_for_coordinate(
         self,

@@ -42,11 +42,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.contradictions import ContradictionResult
-from athenaeum.librarian import (
-    _stamp_unclassified_claim_kinds,
-    discover_auto_memory_files,
-    tier0_passthrough,
-)
+from athenaeum.intake import tier0_passthrough
+from athenaeum.librarian import _stamp_unclassified_claim_kinds, discover_auto_memory_files
 from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
 from tests.store_support import run_roots, wiki_index

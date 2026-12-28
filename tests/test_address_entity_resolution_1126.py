@@ -23,7 +23,7 @@ One test class per group:
   (non-address) classification.
 - ``TestAC4NoAddressNamedNewEntity`` — no ``kept`` member with ``is_new`` true
   ever carries an email-shaped name.
-- ``TestSyncTransportWiring`` — through ``librarian.process_one``: resolved
+- ``TestSyncTransportWiring`` — through ``compile_file.process_one``: resolved
   addresses become ``update`` actions, declined addresses escalate (even as
   the file's only classification, the empty-``actions`` early-return case).
 - ``TestBatchTransportParity`` — the same two outcomes through
@@ -42,8 +42,8 @@ import pytest
 
 from athenaeum import identity_resolution, pii
 from athenaeum.batch import process_batch_run
+from athenaeum.compile_file import process_one
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
-from athenaeum.librarian import process_one
 from athenaeum.models import (
     ClassifiedEntity,
     EntityIndex,
@@ -374,7 +374,7 @@ class TestAC4NoAddressNamedNewEntity:
 
 
 # ---------------------------------------------------------------------------
-# Sync-transport wiring — librarian.process_one
+# Sync-transport wiring — compile_file.process_one
 # ---------------------------------------------------------------------------
 
 
@@ -405,7 +405,7 @@ class TestSyncTransportWiring:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         write_client = FakeLLMClient(
             text=json.dumps(
@@ -459,7 +459,7 @@ class TestSyncTransportWiring:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(
@@ -526,7 +526,7 @@ class TestOverBudgetInterleave:
                 ),
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         def _fake_tier3_derive_actions(*_args: Any, **_kwargs: Any) -> Any:
             # Simulates the budget tripping before Widget Alpha's create
@@ -537,7 +537,9 @@ class TestOverBudgetInterleave:
                 raw.ref, bound="llm_calls", detail="1 call(s) > 1-call limit"
             )
 
-        monkeypatch.setattr("athenaeum.librarian.tier3_derive_actions", _fake_tier3_derive_actions)
+        monkeypatch.setattr(
+            "athenaeum.compile_file.tier3_derive_actions", _fake_tier3_derive_actions
+        )
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(
@@ -968,7 +970,7 @@ class TestEntityIndexCoherence2180:
             fields="emails:\n  - dave@example.org\n",
         )
 
-        # The run's own starting index: exactly what `librarian.process_one`
+        # The run's own starting index: exactly what `compile_file.process_one`
         # / `batch.process_batch_run` hold as `index` at compile start.
         run_index = wiki_index(wiki, reader=content_reader)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
@@ -1078,7 +1080,7 @@ class TestEntityIndexCoherence2180:
             ) -> list[ClassifiedEntity]:
                 return [_classified(_addr)]
 
-            monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+            monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
             raw = _raw(
                 knowledge / "raw" / "producer",

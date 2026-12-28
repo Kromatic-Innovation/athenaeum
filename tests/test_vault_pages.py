@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.intake_destination import destination_for_entity, vault_page_exists
-from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.recall_service import entity_read
 from athenaeum.search import FTS5Backend, query_fts5_index

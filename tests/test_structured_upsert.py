@@ -17,10 +17,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.compile_file import process_one
 from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
-from athenaeum.librarian import process_one, tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.structured_upsert import _detect_field_group_misfits
+from athenaeum.structured_upsert import _detect_field_group_misfits, tier0_structured_upsert
 from tests.store_support import scratch_store, wiki_index
 
 if TYPE_CHECKING:
@@ -462,7 +462,7 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
     def reached(*_a: object, **_k: object) -> None:
         raise _ReachedNextTier
 
-    monkeypatch.setattr("athenaeum.librarian.tier3_derive_actions", reached)
+    monkeypatch.setattr("athenaeum.compile_file.tier3_derive_actions", reached)
     raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
     with pytest.raises(_ReachedNextTier):
         process_one(

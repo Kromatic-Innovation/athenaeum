@@ -10,7 +10,7 @@ It is deliberately thin. Every decision -- what counts as a neighbour, the
 mutuality test, the floor, the cap, the role -- lives in
 :mod:`athenaeum.relatedness` and is reached through
 :func:`athenaeum.relatedness.stamp_related_edges`, the same entry point
-``librarian._apply_tier3_results`` calls at the wiki's write boundary. If
+``compile_file._apply_tier3_results`` calls at the wiki's write boundary. If
 this module reimplemented the scoring, AC1 would be verified against a copy
 of the writer and production would be free to diverge from it.
 

@@ -2121,13 +2121,13 @@ def tier0_passthrough(
 #: excerpt straight to a person page's ``## Notes`` with no reasoning tier
 #: in the loop at all. athenaeum#1866 deleted that path entirely: a tier-0
 #: person-registry hit is now a CANDIDATE passed to the tier-2 classifier
-#: (see ``athenaeum.librarian.process_one``'s tier-0 block, which builds and
+#: (see ``athenaeum.compile_file.process_one``'s tier-0 block, which builds and
 #: caps the candidate list itself against a separate, larger
 #: ``PERSON_HINT_MAX_CANDIDATES``), and only a candidate the classifier
 #: affirms with a claim becomes an action at all. This constant's JOB
 #: carries over unchanged even though its call site moved: still the same
 #: "one memo can name a whole team" fan-out bound (issue athenaeum#1716),
-#: now applied to the built ACTIONS (``athenaeum.librarian.process_one``'s
+#: now applied to the built ACTIONS (``athenaeum.compile_file.process_one``'s
 #: action-building loop) rather than to raw excerpt writes, and logging
 #: anything over the cap instead of dropping it silently, exactly as
 #: before.
@@ -2142,7 +2142,7 @@ def is_structured_jsonl_raw_file(raw: RawFile) -> bool:
     that pasted 1,072 blocks across 950 person pages) from ever reaching
     :func:`athenaeum.identity_resolution.match_person_mentions` /
     :func:`attribute_person_observation` at all. Called from
-    :func:`athenaeum.librarian.process_one`, ahead of the
+    :func:`athenaeum.compile_file.process_one`, ahead of the
     ``match_person_mentions`` call.
 
     The test: extension must be ``.jsonl`` (a ``.md`` file is always prose

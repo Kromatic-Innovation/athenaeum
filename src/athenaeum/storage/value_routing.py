@@ -371,7 +371,7 @@ def screen_raw_for_read(
 ) -> tuple[dict[str, Any], str]:
     """The compile run's first read of a raw: route free-text values, drop discarded fields.
 
-    The one call both transports (``librarian.process_one`` and the batch transport)
+    The one call both transports (``compile_file.process_one`` and the batch transport)
     make before any tier reads ``raw.content`` (athenaeum#3168). It changes only the
     in-memory ``raw``, never the file, so a raw an outside program dropped and nobody
     adopted reaches the model with its values pointered (athenaeum#3523):

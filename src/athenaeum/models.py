@@ -1672,7 +1672,7 @@ class RawFileOverBudgetError(Exception):
     (athenaeum#994) carry every action that completed BEFORE the bound
     tripped, in exactly the shape :func:`athenaeum.tiers.tier3_derive_actions`
     itself returns them on a clean run. The catching caller
-    (:func:`athenaeum.librarian.process_one`) writes these to disk — durable
+    (:func:`athenaeum.compile_file.process_one`) writes these to disk — durable
     partial progress — before propagating the error, rather than discarding
     them. This supersedes the athenaeum#898-era contract (preserved verbatim
     in git history) under which NOTHING from an over-bound file was ever
@@ -2123,7 +2123,7 @@ class ClassifiedEntity:
     # Issue athenaeum#1866: True when this classification came from a
     # tier-0 person-registry hint candidate the tier-2 classifier affirmed
     # (a ``candidate_uid`` response item), rather than an ordinary
-    # freshly-classified entity. Downstream (``librarian.process_one``'s
+    # freshly-classified entity. Downstream (``compile_file.process_one``'s
     # action-building loop) this both selects the ``EntityAction`` that
     # inherits it (see :attr:`EntityAction.from_person_hint`) and gates the
     # ``raw.content[:2000]`` fallback: a hint-derived item's ``observations``
@@ -3528,7 +3528,7 @@ class ProcessingResult:
     matched: int = 0
     #: Count of merges this file bound onto an existing page via its own
     #: top-level ``uid:`` frontmatter, bypassing name resolution entirely
-    #: (issue athenaeum#1982). Set by ``athenaeum.librarian.process_one``'s
+    #: (issue athenaeum#1982). Set by ``athenaeum.compile_file.process_one``'s
     #: uid-bind step, BEFORE Tier 1/2 ever run, whenever the declared uid
     #: resolves to an existing page. Surfaced as ``uid_bound=N`` in the run
     #: summary, beside ``created``/``updated``/``escalated``.
@@ -3549,7 +3549,7 @@ class ProcessingResult:
     #: actually moved into the preserved-log area this run (issue
     #: athenaeum#1248 — ``EscalationItem.conflict_type ==
     #: "oversize_log_demote"``). Derived from ``escalated`` by conflict_type
-    #: — see ``athenaeum.librarian._apply_tier3_results`` — rather than
+    #: — see ``athenaeum.compile_file._apply_tier3_results`` — rather than
     #: tracked as an independent counter, so it can never drift out of sync
     #: with what was actually escalated. Surfaced as
     #: ``oversize_log_demoted=N`` in the run summary, mirroring the
@@ -3629,7 +3629,7 @@ class ProcessingResult:
     #: :func:`athenaeum.tiers.tier3_merge`. ``verdict`` is one of
     #: ``not_asserted`` / ``merged`` / ``citation_only`` /
     #: ``subject_mismatch`` / ``dropped``. Built by
-    #: ``athenaeum.librarian.process_one`` from the hint candidate set plus
+    #: ``athenaeum.compile_file.process_one`` from the hint candidate set plus
     #: ``usage.person_hint_decisions`` (the write-merge stage's own
     #: out-param) — never a pass/fail signal for grading (see
     #: ``tests/evals/person_hint.py``, which reports it purely as

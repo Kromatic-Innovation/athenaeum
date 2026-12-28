@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.librarian import _apply_tier3_results, tier0_structured_upsert
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.models import (
     EntityIndex,
     ProcessingResult,
@@ -36,6 +36,7 @@ from athenaeum.storage import (
     page_write_root_for_class,
     resolve_indexed_surfaces,
 )
+from athenaeum.structured_upsert import tier0_structured_upsert
 from tests.store_support import wiki_index, wiki_store
 
 

@@ -654,7 +654,8 @@ answers and for an agent's. The command:
   `refines:` it wrote is removed, a question it asked is withdrawn, and the
   contested mark that came with the question is lifted. A batch keeps its other
   pairs. A verdict that somebody gave by answering a question stands, and so does
-  an answer that keeps a pair apart by itself;
+  an answer that keeps a pair apart by itself, also when a `refines:` between the
+  two pages is removed;
 - lets the next comparison decide afresh. If it still has to ask, it does so once,
   in an item that names the challenged answer, unless an open item already asks
   about the pair.

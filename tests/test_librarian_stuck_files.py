@@ -4,7 +4,7 @@
 ``tier3_derive_actions`` makes every Tier-3 LLM call and defers a raw file's
 disk writes until *every* action for that file has succeeded — it writes
 NOTHING itself; the caller (the librarian's own flush,
-``librarian._apply_tier3_results``) only flushes ``pending_updates`` after
+``compile_file._apply_tier3_results``) only flushes ``pending_updates`` after
 this function returns cleanly (the all-or-nothing boundary, deliberately
 preserved here — see the invariant argued in ``tier3_derive_actions``'s
 docstring). A single reliably-failing LLM call (e.g. an entity page large

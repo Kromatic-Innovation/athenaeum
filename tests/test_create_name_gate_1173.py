@@ -25,7 +25,7 @@ One test class per rejection class (issue athenaeum#1173 AC6):
   bad sibling is skipped as a single action while a good sibling in the
   SAME call still survives.
 - ``TestSyncTransportWiring`` — end to end through
-  :func:`athenaeum.librarian.process_one`: an escalated name never becomes
+  :func:`athenaeum.compile_file.process_one`: an escalated name never becomes
   a page, its sibling create still lands, and the raw file's run completes
   normally (not wedged — no exception, no stuck-file retry). Also covers
   athenaeum#1170's create-path collision outcomes (disambiguate / escalate)
@@ -47,7 +47,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import process_one
+from athenaeum.compile_file import process_one
 from athenaeum.models import (
     ClassifiedEntity,
     RawFile,
@@ -721,7 +721,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
 
 
 # ---------------------------------------------------------------------------
-# Sync-transport wiring — athenaeum.librarian.process_one
+# Sync-transport wiring — athenaeum.compile_file.process_one
 # ---------------------------------------------------------------------------
 
 
@@ -744,7 +744,7 @@ class TestSyncTransportWiring:
                 _classified("WidgetGood", observations="WidgetGood shipped today."),
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(
@@ -805,7 +805,7 @@ class TestSyncTransportWiring:
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
             return [_classified("#453", observations="Citing #453 with no other subject.")]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(
@@ -856,7 +856,7 @@ class TestSyncTransportWiring:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         def _fake_tier3_merge(action, existing_body, source_ref, client, **_kwargs):
             return existing_body + "\n\nNew product line announced.\n", None
@@ -915,7 +915,7 @@ class TestSyncTransportWiring:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(

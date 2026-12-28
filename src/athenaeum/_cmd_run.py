@@ -329,10 +329,10 @@ def _refresh_status_figures(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    from athenaeum.clock import phase_clock
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
         log_phase_done,
-        phase_clock,
         run,
     )
 

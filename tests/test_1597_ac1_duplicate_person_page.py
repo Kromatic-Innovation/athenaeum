@@ -27,7 +27,7 @@ pipeline:
    all. Restoring tier1 got ZERO credit for this case. athenaeum#1866
    removed that deterministic write: the tier-0 consult now only builds a
    HINT candidate, and tier1's own match on the same uid is dropped in
-   favor of it (see ``librarian.process_one``'s tier-0 block) — so tier1
+   favor of it (see ``compile_file.process_one``'s tier-0 block) — so tier1
    still gets no credit here, but for a different reason, and the file now
    genuinely reaches tier 2/3 (this test drives both calls with canned
    responses).

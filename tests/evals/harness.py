@@ -84,7 +84,7 @@ LAYER_WRITE_TIER_COMPARE = "write_tier_compare"
 LAYER_UNDERDETERMINED = "underdetermined"
 # Issue athenaeum#1580: the INTAKE-ROUTING layer. Every layer above grades one
 # tier's output in isolation; this one grades where a whole raw source LANDS
-# once ``librarian.process_one`` has run it against a materialized wiki --
+# once ``compile_file.process_one`` has run it against a materialized wiki --
 # attached to the page for an entity that already exists, or minted as a new
 # page. Neither ``LAYER_CLASSIFY`` (which never sees a wiki tree) nor
 # ``LAYER_MERGE`` (which grades merge SHAPE once a merge is already decided)
@@ -100,7 +100,7 @@ LAYER_ATTACHMENT = "attachment"
 # existing sub-page already covers.
 LAYER_DECOMPOSITION = "decomposition"
 # Issue athenaeum#1867: the PERSON-HINT layer. ``LAYER_ATTACHMENT`` above runs
-# the same entry point (``librarian.process_one``) but passes no
+# the same entry point (``compile_file.process_one``) but passes no
 # ``person_registry=``, so tier 0's person-registry consult never engages and
 # that layer cannot see this decision at all. This layer passes one, which is
 # what puts the consult on the path: given a raw file that NAMES a known

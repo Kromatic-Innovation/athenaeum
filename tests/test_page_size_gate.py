@@ -39,7 +39,7 @@ This suite covers:
     retired-``split`` instead let the merge (and its LLM call) proceed,
     flagged;
   - the run-summary counter (``ProcessingResult.oversize_log_demoted``,
-    via ``athenaeum.librarian._apply_tier3_results``) -- the sibling
+    via ``athenaeum.compile_file._apply_tier3_results``) -- the sibling
     ``oversize_suppressed``/``oversize_split`` counters were removed by
     issue athenaeum#2550 along with the escalation types they counted.
 
@@ -62,8 +62,8 @@ import yaml
 
 from athenaeum import pii
 from athenaeum.answer_ingest import ingest_answers
+from athenaeum.compile_file import _apply_tier3_results, process_one
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
-from athenaeum.librarian import _apply_tier3_results, process_one
 from athenaeum.models import (
     ClassifiedEntity,
     EntityAction,
@@ -1252,7 +1252,7 @@ class TestArchivedOversizeBlocksStillParse:
 # already proves the guard at the validate_create_name()/
 # gate_create_name_classifications() unit level (TestValidateCreateNameRetiredGuard,
 # TestGateCreateNameClassificationsDemoted). This class closes the same
-# claim one layer up, through athenaeum.librarian.process_one end to end,
+# claim one layer up, through athenaeum.compile_file.process_one end to end,
 # exactly matching athenaeum#1488 AC3's literal wording: a demoted name
 # followed by a fresh raw file mentioning it must not produce a new
 # ``type: person`` entity page, and (AC4) an unrelated, never-demoted name
@@ -1300,7 +1300,7 @@ class TestDemotedNameFullPipelineReMint:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(
@@ -1384,7 +1384,7 @@ class TestDemotedNameFullPipelineReMint:
                 )
             ]
 
-        monkeypatch.setattr("athenaeum.librarian.tier2_classify", _fake_tier2_classify)
+        monkeypatch.setattr("athenaeum.compile_file.tier2_classify", _fake_tier2_classify)
 
         classify_client = MagicMock()
         classify_client.messages.create.side_effect = AssertionError(

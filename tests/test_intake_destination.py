@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
+from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.intake_decision import (
     PERSONAL,
     REASON_EXPLICIT,
@@ -25,7 +26,6 @@ from athenaeum.intake_destination import (
     decide_destination,
     destination_for_entity,
 )
-from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
@@ -202,12 +202,12 @@ class TestBothTransports:
     def test_both_transports_use_the_decision_helper(self) -> None:
         import inspect
 
-        from athenaeum import batch, librarian
+        from athenaeum import batch, compile_file, librarian
 
-        for mod in (batch, librarian):
-            src = inspect.getsource(mod)
-            assert "destination_for_new_entity(" in src, mod.__name__
-            assert "page_write_root_for_class(" not in src, mod.__name__
+        for mod in (batch, compile_file):
+            assert "destination_for_new_entity(" in inspect.getsource(mod), mod.__name__
+        for mod in (batch, compile_file, librarian):
+            assert "page_write_root_for_class(" not in inspect.getsource(mod), mod.__name__
 
     def test_sync_transport_pages_land_where_the_mapping_says(
         self, tmp_path: Path, content_reader,

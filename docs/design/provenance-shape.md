@@ -1325,7 +1325,7 @@ changed underneath it.
 | §10 channel split + model + asserter | athenaeum#326 | Extend `SOURCE_TYPES` with `agent-observed` and `model-prior`; add `model:` / `on_behalf_of:` / `asserter:` claim-level frontmatter fields; extend `remember(sources=...)` with `_source_type` / `_source_ref` / `_model` / `_on_behalf_of` / `_asserter` wrapper keys; drop `model-prior:<model-id>` into the resolver's precedence taxonomy below `script:`. |
 | §10.6 model + session on the `claude:inferred` default | athenaeum#2148 | `remember.remember_write`'s `DEFAULT_INFERRED_SOURCE` branch stamps `model`/`originSessionId` extras; `intake.py`'s `coerce_source_type` block fills `AutoMemoryFile.model`/`.source_ref` in memory for AI-attributed defaults via `SessionRecoverer.model_for_write`/`.model_for_session`. Neither touches the `claude:inferred` scalar. |
 | §12 claim kind + opinion attribution | athenaeum#327 | Add `claim_kind:` (`fact`/`observation`/`opinion`/`decision`/`policy`/`definition`) classified once at intake (`claim_kind.classify_claim_kind`, tier2-style), round-tripped by tier0; add `compare_asserters` (`same`/`different`/`unknown`) over the §10.3 identity key; add the `attribute_both` resolver action + `_stance_attribution_verdict` short-circuit + detector `stance` conflict type. An opinion is NEVER resolved by precedence; unknown asserter → keep-both fallback. |
-| §13 adapter frontmatter provenance ledger | athenaeum#1462 | New `src/athenaeum/adapter_provenance.py`: bounded `SOURCE_OBJECT_ID_KEYS`/`ADAPTER_PROVENANCE_VALUE_KEYS`, `record_adapter_provenance_for_pages` wired into `librarian._apply_tier3_results`, `resolve_source_for_page` for the raw-file-independent join. Mechanism (b) chosen over (a); rejected-alternative reasoning in the module docstring. **CLI read surface (athenaeum#2468): `athenaeum provenance adapter --uid <uid>`.** |
+| §13 adapter frontmatter provenance ledger | athenaeum#1462 | New `src/athenaeum/adapter_provenance.py`: bounded `SOURCE_OBJECT_ID_KEYS`/`ADAPTER_PROVENANCE_VALUE_KEYS`, `record_adapter_provenance_for_pages` wired into `compile_file._apply_tier3_results`, `resolve_source_for_page` for the raw-file-independent join. Mechanism (b) chosen over (a); rejected-alternative reasoning in the module docstring. **CLI read surface (athenaeum#2468): `athenaeum provenance adapter --uid <uid>`.** |
 
 ## 12. Claim kind + opinion attribution (`claim_kind:`, `attribute_both`)
 
@@ -1413,7 +1413,7 @@ descriptive keys captured alongside the id) are the two bounded
 collections — AC2's "a named key list, not whatever the adapter sent."
 Widening either is an in-repo code change; an adapter cannot opt itself in,
 or widen its own captured set, by emitting a new frontmatter key.
-`athenaeum.librarian._apply_tier3_results` is the wiring point: it is the
+`athenaeum.compile_file._apply_tier3_results` is the wiring point: it is the
 one place in the compile pipeline where a raw record's frontmatter and the
 uid(s) it just produced are both known at once, so it calls
 `adapter_provenance.record_adapter_provenance_for_pages(raw.source,
@@ -1427,7 +1427,7 @@ it reads ONLY the ledger, never `raw/`, so it still answers correctly after
 the raw record backing a page has been unlinked.
 
 Pinned by `tests/test_adapter_provenance_1462.py`, including an end-to-end
-test that compiles a fixture record through `athenaeum.librarian.process_one`,
+test that compiles a fixture record through `athenaeum.compile_file.process_one`,
 deletes the raw file, and resolves page → source object from the ledger
 alone.
 

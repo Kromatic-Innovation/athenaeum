@@ -1344,7 +1344,7 @@ def resolve_person_mention(
     cost paid once per run, mirroring *entity_index* itself). ``None`` (the
     default) builds one from :func:`athenaeum.config.resolve_person_registry_root`
     — the root is the parent of the store's wiki (at *location*), matching the convention
-    :func:`athenaeum.librarian.process_one` already uses for
+    :func:`athenaeum.compile_file.process_one` already uses for
     ``screen_raw_for_read``.
 
     Returns the matched :class:`~athenaeum.person_registry.PersonRegistryEntry`,
