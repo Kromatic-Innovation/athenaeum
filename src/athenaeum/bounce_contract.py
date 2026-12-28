@@ -35,8 +35,8 @@ for its whole recognition decision and does nothing but write the mark on top
 of it, so the check cannot answer differently from the gate — they are the
 same code path. The body predicates are the production ones
 (:func:`athenaeum.sensitivity.classify`,
-:func:`athenaeum.pii.find_hard_bounce_code`,
-:func:`athenaeum.pii.detect_hard_bounce_fact`) called directly, never
+:func:`athenaeum.contact_patterns.find_hard_bounce_code`,
+:func:`athenaeum.contact_patterns.detect_hard_bounce_fact`) called directly, never
 re-derived here. The prose contract in ``docs/extending/tier0-bounce-note-contract.md``
 is pinned to :data:`DECLINE_REASONS` by a test, so the documented reason list
 cannot silently fall behind this module either.
@@ -53,7 +53,7 @@ text", per this docstring's opening line), so only the shipped ``pii`` class's
 ``email`` recogniser is ever consulted; a deployment's own
 ``sensitivity:`` config block is out of reach here, matching this module's
 pre-existing no-config-surface contract. :func:`_conforming_emails` preserves
-:func:`~athenaeum.pii.find_inline_emails`'s order-preserving dedup exactly, so
+:func:`~athenaeum.contact_patterns.find_inline_emails`'s order-preserving dedup exactly, so
 a body repeating the same address is still counted once — behaviour is
 unchanged on every existing fixture.
 
@@ -61,7 +61,7 @@ This module adds **no** rejection path and changes no runtime behaviour on the
 intake path: it makes the existing boundary legible and checkable in advance.
 
 Layering: L2-ish — depends on the L1 :mod:`athenaeum.models` frontmatter
-parser, the L2 :mod:`athenaeum.pii` predicates, and the L3
+parser, the L2 :mod:`athenaeum.contact_patterns` predicates, and the L3
 :mod:`athenaeum.sensitivity` registry, and on nothing above it, so the L5
 librarian gate and the L5 CLI can both call it.
 """
@@ -71,8 +71,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from athenaeum.models import parse_frontmatter
-from athenaeum.pii import (
+from athenaeum.contact_patterns import (
     BounceVerdictFact,
     HardBounceFact,
     detect_bounce_verdict_fact,
@@ -81,6 +80,7 @@ from athenaeum.pii import (
     find_hard_bounce_code,
     find_verified_bounce_verdict_token,
 )
+from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity import classify
 
 
@@ -93,7 +93,7 @@ def _conforming_emails(body: str) -> list[str]:
     this module has no config surface of its own, so only the shipped
     ``email`` recogniser (bound to the built-in ``pii`` class) is ever
     consulted, exactly as the direct import always was. Dedup is
-    order-preserving, matching :func:`~athenaeum.pii.find_inline_emails`'s
+    order-preserving, matching :func:`~athenaeum.contact_patterns.find_inline_emails`'s
     contract byte-for-byte (``classify`` itself reports one match per
     occurrence with no dedup — this wrapper is what keeps this module's
     caller-visible behaviour unchanged).
@@ -352,7 +352,7 @@ def check_tier0_bounce_conformance(note_text: str) -> Tier0BounceConformance:
 RFC_CODE_ALREADY_PRESENT = "rfc_code_already_present"
 
 #: Neither a bare 550-559 SMTP reply code nor a
-#: :data:`~athenaeum.pii.VERIFIED_NON_RFC_BOUNCE_VERDICTS` token appears in
+#: :data:`~athenaeum.contact_patterns.VERIFIED_NON_RFC_BOUNCE_VERDICTS` token appears in
 #: the body. This is also the decline an unrecognized or transient diagnostic
 #: (e.g. ``SmtpConnectionTimeout``) gets: it is not a verified permanent
 #: failure, and marking it would be wrong.
@@ -378,7 +378,7 @@ class Tier0BounceVerdictConformance:
     """Whether the verdict Tier-0 branch would recognize a candidate note.
 
     Mirrors :class:`Tier0BounceConformance` exactly, but ``fact`` is a
-    :class:`~athenaeum.pii.BounceVerdictFact` and this contract's
+    :class:`~athenaeum.contact_patterns.BounceVerdictFact` and this contract's
     :attr:`fact` is written to the WIKI ``bounced:`` field only — never the
     PII/contacts surface.
     """
@@ -413,7 +413,7 @@ def check_tier0_bounce_verdict_conformance(
     Same frontmatter and single-email-identifier checks as
     :func:`check_tier0_bounce_conformance`; the body predicate differs — it
     recognizes a bare 550-559 SMTP reply code or a
-    :data:`~athenaeum.pii.VERIFIED_NON_RFC_BOUNCE_VERDICTS` token instead of
+    :data:`~athenaeum.contact_patterns.VERIFIED_NON_RFC_BOUNCE_VERDICTS` token instead of
     an RFC 3463 ``5.x.x`` code, and explicitly DECLINES when an RFC code is
     already present (that note belongs to the ``5.x.x`` contract above,
     checked here directly rather than assumed from dispatch order).
@@ -518,7 +518,7 @@ def check_tier0_bounce_verdict_conformance(
                 WHERE_BODY,
                 "The body must carry a bare SMTP reply code in the 550-559 "
                 "range, or one of the verified non-RFC verdict tokens "
-                "(`athenaeum.pii.VERIFIED_NON_RFC_BOUNCE_VERDICTS`). A "
+                "(`athenaeum.contact_patterns.VERIFIED_NON_RFC_BOUNCE_VERDICTS`). A "
                 "transient or unrecognized diagnostic (e.g. "
                 "`SmtpConnectionTimeout`) is deliberately out of scope.",
             )

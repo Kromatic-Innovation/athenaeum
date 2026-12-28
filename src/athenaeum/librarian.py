@@ -200,6 +200,9 @@ from athenaeum.config import (
 )
 from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.config import resolve_non_intake_sources as _resolve_non_intake_sources
+from athenaeum.contact_patterns import (
+    HardBounceFact,
+)
 from athenaeum.corrections import (
     discard_pending_value,
     find_open_pending_ref,
@@ -303,7 +306,6 @@ from athenaeum.pii import (
     PLACEMENT_MERGE_PROPOSED,
     DoNotEmailFact,
     ExcludedRecordIndex,
-    HardBounceFact,
     detect_do_not_email_fact,
     mark_bounced,
     mask_contact_address,
@@ -2131,7 +2133,7 @@ def tier0_bounce_mark(
       ``source`` — both PRE-EXISTING generic per-claim fields (athenaeum#424,
       athenaeum#90) every ``remember()`` call can already carry, not a new
       schema; and
-    - the body text is recognized by :func:`athenaeum.pii.detect_hard_bounce_fact`
+    - the body text is recognized by :func:`athenaeum.contact_patterns.detect_hard_bounce_fact`
       — exactly one email-shaped identifier plus a ``5.x.x`` hard-bounce
       diagnostic. A ``4.x`` (transient) diagnostic, or a note naming zero or
       several addresses, never matches and is left for the LLM tiers.

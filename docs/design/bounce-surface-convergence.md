@@ -66,7 +66,7 @@ builder's choice stated in that issue's PR: reachable via
 
 **The two surfaces do not hold the same kind of evidence, and convergence
 cannot be an equality check.** The pii mark exists only where
-`pii.detect_hard_bounce_fact` matched, which requires a `5.x.x` code. The wiki
+`contact_patterns.detect_hard_bounce_fact` matched, which requires a `5.x.x` code. The wiki
 field is strictly broader: it also carries list-verification verdicts
 (`MailboxDoesNotExist`, `DomainHasNullMx`, `SmtpConnectionTimeout`),
 DSN-derived entries whose reply is a bare SMTP `550`/`552` with no enhanced

@@ -2,9 +2,8 @@
 """Tests for the deterministic decay sweep (issue athenaeum#904, AC6/AC7;
 issue athenaeum#969, AC1 sweep ledger).
 
-Mirrors ``tests/test_auto_memory_prune.py``'s structure closely — same
-dry-run-report / apply split, same git-recoverability assertions — since
-``athenaeum.decay_sweep`` deliberately follows that module's precedent.
+Split into dry-run-report and apply classes, with git-recoverability
+assertions, as ``athenaeum.decay_sweep`` itself is.
 
 Acceptance:
   - ``build_sweep_report`` finds exactly the EXPIRED ``bucket: daily`` pages

@@ -16,7 +16,7 @@ command; the caller hands it page text and the other pages of the store.
   page). The fourth, a value absent from the source it cites, holds by construction
   in both callers and is not run.
 * **No index.** The detectors are the ones the attribution seam uses
-  (:func:`athenaeum.pii.find_inline_emails`, :func:`athenaeum.pii.find_inline_phones`,
+  (:func:`athenaeum.contact_patterns.find_inline_emails`, :func:`athenaeum.pii.find_inline_phones`,
   the name forms of C2); the contact records and the entity index it builds are not
   consulted.
 * **Never a hold.** A failure is an item in the queue naming the page; it never
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from athenaeum import pii
+from athenaeum import contact_patterns, pii
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import ROLE_LOCAL_PARTS, _person_name_forms
 from athenaeum.store_decisions import (
@@ -123,7 +123,7 @@ def _normalise(kind: str, value: str) -> str:
     if kind == "phone":
         digits = "".join(ch for ch in value if ch.isdigit())
         return digits if len(digits) >= _MIN_PHONE_DIGITS else ""
-    return pii.normalize_identifier(value)
+    return contact_patterns.normalize_identifier(value)
 
 
 def contact_values(text: str) -> list[tuple[str, str]]:
@@ -133,7 +133,7 @@ def contact_values(text: str) -> list[tuple[str, str]]:
     are left out, as the attribution seam leaves them out.
     """
     found: list[tuple[str, str]] = []
-    for token in pii.find_inline_emails(text):
+    for token in contact_patterns.find_inline_emails(text):
         if pii.is_service_address(token):
             continue
         norm = _normalise("email", token)

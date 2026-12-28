@@ -192,6 +192,7 @@ wb06-answers,tests/test_4304_half_synced_places.py
 wa2-models,tests/test_4307_past_cap.py
 wb25-ops-host,tests/test_4375_no_model_reachable.py
 wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py
+wa1-config,tests/test_4412_drained_queues.py
 wa2-models,tests/test_4416_answer_outlives_its_note.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
@@ -269,7 +270,7 @@ wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
 wb09-retire-erasure,tests/test_body_email_index_removal_4241.py
 wb03-pii-attribution,tests/test_body_email_index_roots_4046.py
-wb02-pii,tests/test_bounce_contract.py
+wa2-models,tests/test_bounce_contract.py
 wb22-subjects-owner,tests/test_bounce_divergence.py
 wa2-models,tests/test_bounce_identifier_resolution.py
 wb22-subjects-owner,tests/test_bounce_join.py
@@ -649,7 +650,7 @@ wa2-models,tests/test_opaque_filename_single_resolution.py
 wa2-models,tests/test_opaque_filenames.py
 wb24-metrics,tests/test_ordinary_night_table.py
 wb16-search-index,tests/test_orjson_not_reached.py
-wb02-pii,tests/test_outbound_pii.py
+wb27-cli-ledgers,tests/test_outbound_pii.py
 wb27-cli-ledgers,tests/test_oversize_merge_2078.py
 wx-shared,tests/test_owner.py
 wb05-mcp-memory,tests/test_owner_memory_bridge_2690.py

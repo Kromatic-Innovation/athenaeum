@@ -19,6 +19,7 @@ _cmd_pending,_resolve_fold_question,1
 _cmd_pii_restore,_post_apply_index_step,1
 _cmd_query,_recall_index_unusable,1
 _cmd_recovery_yield,_scan_corpus,1
+_cmd_recovery_yield,discover_auto_pages,1
 _cmd_retire,_cmd_retire_reversible,1
 _cmd_run,_purge_undo_area,1
 _cmd_run,_record_intake_roots,1
@@ -53,7 +54,6 @@ audit,identity_key,1
 authority,find_duplicates_in_wiki,1
 auto_apply,enact_verdict_effect,1
 auto_apply_proposals,default_auto_apply_proposals_ledger_path,1
-auto_memory_prune,discover_auto_pages,1
 axiom_governance,default_axiom_ledger_path,1
 backlog_price_sheet,build_price_sheet,1
 batch,_states_for_classify_handle,1

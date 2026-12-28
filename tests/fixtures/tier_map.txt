@@ -139,7 +139,6 @@ audit_settings 1 settings
 authority 0 foundation
 auto_apply 6 routines
 auto_apply_proposals 6 routines
-auto_memory_prune 6 routines
 axiom_governance 6 routines
 backlog_price_sheet 7 orchestration
 batch 7 orchestration
@@ -166,6 +165,7 @@ compiled_exempt 2 policy
 config 1 settings
 config_core 1 settings
 contact_index_cache 4 records
+contact_patterns 2 policy
 contact_record_fold 6 routines
 contact_record_repair 6 routines
 contact_surface_lint 7 orchestration

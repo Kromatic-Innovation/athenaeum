@@ -38,13 +38,18 @@ from athenaeum.bounce_contract import (
     UNSUPPORTED_SOURCE_TYPE,
     check_tier0_bounce_verdict_conformance,
 )
+from athenaeum.contact_patterns import (
+    detect_bounce_verdict_fact,
+)
 from athenaeum.librarian import (
     process_one,
     tier0_bounce_mark,
     tier0_bounce_verdict_mark,
 )
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
+from athenaeum.pii import (
+    contacts_surface_root,
+)
 from tests.store_support import unopened_store, wiki_index, wiki_store
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}

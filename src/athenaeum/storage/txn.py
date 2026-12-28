@@ -98,7 +98,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from athenaeum.storage import backend as _b
 from athenaeum.storage.backend import (
@@ -185,6 +185,17 @@ _VAULT_PUT, _PAGE_PUT, _PAGE_DELETE = 0, 1, 2
 #: ``on_step(label)``: ``"journaled"`` once the journal exists, then ``"step:<i>"``
 #: after step ``i`` was applied. A test raises from it to stand in for a crash.
 StepHook = Callable[[str], None]
+
+
+class UndoHook(Protocol):
+    """Files the undo copy of an object a commit is about to replace or remove.
+
+    *replaced* says that the commit writes the object again rather than removing it.
+    Returns the id of the copy, or ``None`` when there was nothing to copy.
+    """
+
+    def __call__(self, location: str, key: Key, /, *, replaced: bool) -> str | None: ...
+
 
 #: Held by every commit, recovery and sweep in this process: a sweep never overlaps a writer
 #: (across processes the ``txn`` lease does the same).
@@ -443,7 +454,7 @@ class Transaction:
         on_step: StepHook | None = None,
         screen: Callable[[str, Key, bytes], bytes] | None = None,
         applied: Callable[[Sequence[Step], Sequence[str]], None] | None = None,
-        undo: Callable[[str, Key], str | None] | None = None,
+        undo: UndoHook | None = None,
     ) -> None:
         if lease is not None and lease.name != TXN_LEASE:
             raise ValueError(
@@ -461,9 +472,10 @@ class Transaction:
         self._screen = screen
         #: ``applied(steps, outcomes)``: called once the steps have run, before the journal goes.
         self._applied = applied
-        #: ``undo(location, key)``: files the current bytes of an object a step replaces or
-        #: removes in the undo area (athenaeum#3790), once per object, after the pre-check
-        #: and before the journal; a failure refuses the commit before anything is written.
+        #: ``undo(location, key, replaced=...)``: files the current bytes of an object a step
+        #: replaces or removes in the undo area (athenaeum#3790), once per object, after the
+        #: pre-check and before the journal; a failure refuses the commit before anything
+        #: is written.
         self._undo = undo
         self._pending = _Pending()
         self._done = False
@@ -600,6 +612,8 @@ class Transaction:
         if self._undo is None:
             return
         seen: set[tuple[str, Key]] = set()
+        # Whether the commit leaves the object there is what its last step does.
+        last = {(step.location, step.key): step.kind for step in steps}
         for step in steps:
             if step.phase == _VAULT_PUT or step.expect is None:
                 continue
@@ -607,7 +621,7 @@ class Transaction:
             if target in seen:
                 continue
             seen.add(target)
-            self._undo(step.location, step.key)
+            self._undo(step.location, step.key, replaced=last[target] == "put")
 
     def _same_object(self, step: Step, current: str | None) -> bool:
         """Whether *step*'s expected version names the object now at its key.

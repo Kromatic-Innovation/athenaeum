@@ -163,9 +163,11 @@ from athenaeum.config import (
     resolve_reasoning_tier_auditing_enabled,
     resolve_reasoning_tier_t2_auto_apply_enabled,
 )
+from athenaeum.contact_patterns import (
+    is_pii_flagged,
+)
 from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import PendingMerge
-from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
 from athenaeum.storage import local as _local_storage
@@ -1183,7 +1185,7 @@ def safe_class_violation(
 
     The SAFE CLASS (issue athenaeum#432) is ALL of: same ``memory_class`` across
     every source, at most :data:`SAFE_CLASS_MAX_PAGES` pages, no source
-    carrying a truthy ``pii`` flag (:func:`athenaeum.pii.is_pii_flagged`),
+    carrying a truthy ``pii`` flag (:func:`athenaeum.contact_patterns.is_pii_flagged`),
     and no source with ``memory_class: axiom``. This function is the
     SINGLE gate consulted by :func:`run_t2_tier` before an "approve" verdict
     may be constructed — see that function for how a violation makes
