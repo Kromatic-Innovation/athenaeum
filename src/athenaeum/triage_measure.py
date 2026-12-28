@@ -783,6 +783,37 @@ def save_before_settled(live: StorageFacade, *, config: dict[str, Any] | None = 
         return False
 
 
+def count_taken_back(live: StorageFacade, decision_id: str) -> None:
+    """A settled answer is being taken back: the reader was wrong about it (athenaeum#4361).
+
+    Counted once, as a disagreement, which nothing takes away again.
+    """
+    try:
+        given = read_settled(live).get(decision_id)
+    except (ValueError, KeyError, TypeError, OSError):
+        return  # no bar is asked for while that ledger cannot be read
+    if given is None or any(
+        r["id"] == decision_id and r["outcome"] == DISAGREE for r in read_evidence(live).rows
+    ):
+        return
+    append_agreement(
+        live,
+        agreement_row(
+            at=now_iso(),
+            source=SOURCE_LIVE,
+            decision_id=decision_id,
+            kind=given.kind,
+            researcher_version=given.researcher_version,
+            answer_class=given.answer_class,
+            confidence=given.confidence,
+            outcome=DISAGREE,
+            answered_at=now_iso(),
+            seen_before_answering=True,
+            names_a_person=False,
+        ),
+    )
+
+
 # -- Measuring -----------------------------------------------------------------------------
 
 
@@ -1031,6 +1062,7 @@ __all__ = [
     "SnapshotRefused",
     "accepted_labels",
     "collect_labels",
+    "count_taken_back",
     "compare_answers",
     "live_comparison",
     "measure",

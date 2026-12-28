@@ -77,6 +77,24 @@ def append_reversed(store: StorageFacade, decision_id: str) -> None:
     _append(store, {"at": now_iso(), "id": decision_id, "reversed": True})
 
 
+def append_written(store: StorageFacade, decision_id: str, pages: Mapping[str, str]) -> None:
+    """Record how the pages, ``{uid: hash}``, read once *decision_id* has written them. Before
+    the write, so that a pass that goes on from a crash knows them again."""
+    _append(store, {"at": now_iso(), "id": decision_id, "wrote": dict(pages)})
+
+
+def states_of(
+    store: StorageFacade, answer: Settled, *, location: str | None = None
+) -> dict[str, set[str]]:
+    """``{uid: hashes}``: each page as it was judged, or as *answer* itself has left it."""
+    found = {uid: {seen} for uid, seen in answer.pages.items()}
+    for row in _stored(store, location):
+        if row.get("id") == answer.id:
+            for uid, left in (row.get("wrote") or {}).items():
+                found.setdefault(uid, set()).add(left)
+    return found
+
+
 def _append(store: StorageFacade, row: Mapping[str, Any]) -> None:
     line = json.dumps(dict(row), sort_keys=True, ensure_ascii=False) + "\n"
     store.ledgers.append(SETTLED_FILENAME, line.encode("utf-8"), whole_lines=True)
@@ -109,6 +127,7 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
     for row in rows:
         if row.get("reversed") is True:
             found.pop(str(row["id"]), None)
+        if row.get("reversed") is True or "wrote" in row:
             continue
         texts = {
             name: str(row[name])
@@ -116,6 +135,15 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
         }
         found[texts["id"]] = Settled(**texts, pages=dict(row["pages"]))
     return found
+
+
+def still_settled(store: StorageFacade, decision_id: str) -> bool:
+    """Whether *decision_id* was settled and not taken back, and ``True`` when that cannot
+    be told."""
+    try:
+        return decision_id in read_settled(store)
+    except (*_UNREADABLE, KeyError, TypeError):
+        return True
 
 
 def was_settled(store: StorageFacade, decision_id: str) -> bool:
@@ -189,7 +217,10 @@ __all__ = [
     "Settled",
     "append_reversed",
     "append_settled",
+    "append_written",
     "held_by",
     "read_settled",
+    "states_of",
+    "still_settled",
     "was_settled",
 ]

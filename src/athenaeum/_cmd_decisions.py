@@ -407,10 +407,10 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     from athenaeum.coordinate_undo import (
         ChallengeNotPossible,
         challenge_answer,
-        reversal_is_done,
+        release_settled,
     )
     from athenaeum.dimension_proposals import mark_proposals_stale_for_decision
-    from athenaeum.triage_settled import append_reversed, was_settled
+    from athenaeum.triage_measure import count_taken_back
 
     knowledge_root = _resolve_knowledge_root(args)
     cfg = load_config(knowledge_root)
@@ -419,18 +419,13 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        settled = was_settled(store, args.answer_id)
         result = challenge_answer(store, args.answer_id, lock=lock, config=cfg)
         mark_proposals_stale_for_decision(
             store, args.answer_id, reason="coordinate answer challenged"
         )
         # athenaeum#4361: a person has to look at whatever is left of such an answer.
-        unfinished = False
-        if settled:
-            if reversal_is_done(result):
-                append_reversed(store, args.answer_id)
-            else:
-                unfinished = result["values"]["status"] != "already-challenged"
+        count_taken_back(store, args.answer_id)
+        unfinished, left = release_settled(store, args.answer_id, result)
     except ChallengeNotPossible as exc:
         print(f"{exc}; run the command again", file=sys.stderr)
         return 1
@@ -445,9 +440,11 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         if unfinished:
             print(
                 f"answer {args.answer_id!r} was given by triage without a person and is not "
-                "taken back in full: look at what is named above. Until then its pages are "
+                "taken back in full: look at what is named here. Until then its pages are "
                 "not folded or superseded without a person"
             )
+            for item in left:
+                print(f"  still there: {item}")
     return 0 if result["ok"] and not unfinished else 1
 
 

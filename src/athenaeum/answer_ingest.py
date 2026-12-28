@@ -771,6 +771,24 @@ def _resubmitted_answers(
     return memo[0]
 
 
+def _settled_hold(pq: PendingQuestion, roots: list[Path], redirects: dict[Path, Path]) -> str:
+    """Why the answer to *pq* has to wait for a person, or ``""`` (athenaeum#4361).
+
+    A verdict that retires or deletes a page is not taken from an agent, or from somebody
+    unknown, while triage's own answer about that page is unconfirmed.
+    """
+    from athenaeum.resolutions import ENACTING_ACTIONS
+
+    if not (pq.answered_by_agent or pq.answerer_unknown) or pq.compiled_page:
+        return ""
+    verdict, _remainder = _parse_verdict(answer_body(pq))
+    if verdict not in ENACTING_ACTIONS and verdict not in _HISTORICAL_VERDICTS:
+        return ""
+    paths = _resolve_source_files(_block_source_refs(pq), roots)
+    held = held_by(redirects.get(path, path) for path in paths)
+    return f"{HELD_MESSAGE} ({held})" if held else ""
+
+
 def _writeback_source(
     pq: PendingQuestion,
     roots: list[Path],
@@ -845,7 +863,6 @@ def _writeback_source(
             )
 
         verdict, remainder = _parse_verdict(answer_text)
-        by_person = not (pq.answered_by_agent or pq.answerer_unknown)
 
         # --- Enacting verdicts: reuse develop's canonical enact machinery. ---
         # correct_*/forget_* DELETE the wrong/transient member file;
@@ -863,7 +880,8 @@ def _writeback_source(
                 ),
                 confidence=1.0,
             )
-            result = enact_resolution(proposal, member_paths, by_person=by_person)
+            # A page held from an agent was refused before this (:func:`_settled_hold`).
+            result = enact_resolution(proposal, member_paths, by_person=True)
             return 1 if result is not None else 0
 
         # --- Historical / archive a single named source (athenaeum#197). ---
@@ -871,9 +889,6 @@ def _writeback_source(
         # ``deprecated: true`` (whole-file inactive) — reuse the existing
         # frontmatter marker rather than a new editor.
         if verdict in _HISTORICAL_VERDICTS:
-            if not by_person and (held := held_by(member_paths)):
-                log.warning("answers: %s not carried out: %s (%s)", verdict, HELD_MESSAGE, held)
-                return 0
             edited = 0
             for path in member_paths:
                 if _mark_member_frontmatter(path, "deprecated", True):
@@ -2306,6 +2321,10 @@ def ingest_answers(
                             f"{survivor} is not a file a question may change; nothing "
                             "was written to it"
                         )
+                if dead_hold is None and (waits := _settled_hold(pq, source_roots, redirects)):
+                    dead_hold = waits
+                    if report is not None:
+                        report.could_not_apply.append(f"{pq.id}: {waits}")
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
             if in_store_wiki:

@@ -20,27 +20,25 @@ Layering: tier 6 (routines). Reads only.
 
 from __future__ import annotations
 
-import hashlib
-import re
-from collections.abc import Callable, Iterable, Mapping
+import unicodedata
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.calibration import triage_confirmed_wrong_threshold_breached
 from athenaeum.contact_patterns import is_pii_flagged
-from athenaeum.coordinate_record import WRITE_KIND, _fields_of, page_meta, read_rows, state_of
+from athenaeum.coordinate_record import _fields_of, page_meta, state_of
 from athenaeum.dimensions import (
     DimensionRegistry,
     LifecycleState,
     can_separate,
-    compare,
-    parsed_coordinate,
+    compare_dimension,
 )
 from athenaeum.merge_resolution import write_coordinate
 from athenaeum.triage_agreement import Agreement, agreement, read_evidence
 from athenaeum.triage_kinds import REVERSIBLE_ANSWERS
-from athenaeum.triage_recommendations import CONFIDENCE_HIGH
+from athenaeum.triage_recommendations import CONFIDENCE_HIGH, content_hash
 from athenaeum.triage_settings import resolve_triage_auto_settle
 
 if TYPE_CHECKING:
@@ -61,7 +59,8 @@ NO_UID = "page_without_a_uid"
 PRIVATE_PAGE = "page_marked_as_personal_data"
 PAGE_CHANGED = "page_changed_since_it_was_judged"
 
-_WORDS = re.compile(r"[^\W_]+")
+#: Words that stand where a value is missing.
+_SAYS_NOTHING = frozenset({"unknown", "undeterminable", "none", "null", "na", "tbd"})
 
 #: ``(pair, path_a, path_b, id_a, id_b, {dimension: {page id: value}})``: the plan that
 #: ``decision_answers.validate_coordinate_answer`` makes of an answer.
@@ -107,9 +106,14 @@ def standing(
     return ("" if found.met else BAR_NOT_MET), found
 
 
-def _alike(a: Any, b: Any) -> bool:
-    """Whether two values differ in case, spacing or punctuation at most."""
-    return _WORDS.findall(str(a).casefold()) == _WORDS.findall(str(b).casefold())
+def _plain(value: Any) -> str:
+    """The letters and digits of *value*, however it is written; ``""`` when it is not plain
+    text, or says that nothing is known."""
+    if type(value) is not str:
+        return ""
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+    kept = "".join(c for c in text if c.isalnum())
+    return "" if kept in _SAYS_NOTHING else kept
 
 
 def writes_refusal(
@@ -122,7 +126,7 @@ def writes_refusal(
     left exactly as it is; anything else could not be put back for good.
     """
     now: dict[Path, dict[str, Any]] = {}
-    subjects: dict[Path, Any] = {}
+    given: set[Path] = set()
     seen: set[str] = set()
     for pair, path_a, path_b, id_a, id_b, dimensions in plan:
         if pair in seen or path_a == path_b:
@@ -138,6 +142,9 @@ def writes_refusal(
             dimension = registry.get(name)
             if dimension is None or values.keys() != {id_a, id_b}:
                 return ONE_SIDED
+            words = [_plain(values[page_id]) for page_id in (id_a, id_b)]
+            if not all(words) or words[0] == words[1]:
+                return SAME_VALUE
             for page_id, path in ((id_a, path_a), (id_b, path_b)):
                 before = now[path]
                 after = dict(before)
@@ -148,23 +155,19 @@ def writes_refusal(
                 ):
                     return REPLACES
                 now[path] = after
-            relation = compare(
-                dimension,
-                parsed_coordinate(dimension, now[path_a]),
-                parsed_coordinate(dimension, now[path_b]),
-                ratified=True,
-            )
+            relation = compare_dimension(dimension, now[path_a], now[path_b], ratified=True)
             if (
                 dimension.state != LifecycleState.ENFORCED
                 or not can_separate(dimension, relation)
-                or _alike(values[id_a], values[id_b])
+                or (dimension.values and not set(values.values()) <= set(dimension.values))
             ):
                 return SAME_VALUE
             if name == "subject":
-                subjects |= {path_a: values[id_a], path_b: values[id_b]}
-    # Two pages of different pairs can be given one subject as well.
-    given = list(subjects.values())
-    if any(_alike(a, b) for i, a in enumerate(given) for b in given[i + 1 :]):
+                given |= {path_a, path_b}
+    # No page is given a subject that another page of the item has, from whichever pair or
+    # from before.
+    has = {path: _plain(str(meta["subject"])) for path, meta in now.items() if "subject" in meta}
+    if any(has[one] == has[two] for one in given for two in has if one != two):
         return SAME_VALUE
     return "" if plan else ONE_SIDED
 
@@ -173,22 +176,14 @@ def read_meta(path: Path) -> dict[str, Any]:
     return page_meta((storage.read_file(path) or b"").decode("utf-8"))
 
 
-def pages_as_judged(plan: Plan, judged: Mapping[str, str]) -> str:
-    """Whether every page of *plan* is one of *judged*, ``{uid: hash}``, and unchanged."""
+def pages_as_judged(plan: Plan, judged: Mapping[str, Collection[str]]) -> str:
+    """Whether every page of *plan* reads as one of the states in *judged*, ``{uid: hashes}``."""
     for path in dict.fromkeys(p for step in plan for p in step[1:3]):
         raw = storage.read_file(path) or b""
         uid = str(page_meta(raw.decode("utf-8")).get("uid") or "")
-        if not uid or judged.get(uid) != "sha256:" + hashlib.sha256(raw).hexdigest():
+        if not uid or content_hash(raw) not in judged.get(uid, ()):
             return PAGE_CHANGED
     return ""
-
-
-def has_begun(store: StorageFacade, answer_file: str, *, location: str | None = None) -> bool:
-    """Whether *answer_file* has written to a page before: an apply that was interrupted."""
-    return any(
-        row.get("kind") == WRITE_KIND and row.get("answer_file") == answer_file
-        for row in read_rows(store, location)
-    )
 
 
 __all__ = [
@@ -206,7 +201,6 @@ __all__ = [
     "REPLACES",
     "SAME_VALUE",
     "WRONG_REVIEW",
-    "has_begun",
     "not_eligible",
     "pages_as_judged",
     "read_meta",

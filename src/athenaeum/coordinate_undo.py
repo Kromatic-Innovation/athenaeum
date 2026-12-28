@@ -84,6 +84,7 @@ from athenaeum.resolution_claims import (
     REVOCATION_KIND,
     default_resolution_claims_path,
 )
+from athenaeum.triage_settled import append_reversed, still_settled
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import (
     challenge_coordinate_answer,
@@ -97,7 +98,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from athenaeum.storage import RunLock, StorageFacade
     from athenaeum.verdicts import VerdictEntry
 
-__all__ = ["ChallengeNotPossible", "challenge_answer", "reversal_is_done"]
+__all__ = ["ChallengeNotPossible", "challenge_answer", "release_settled"]
 
 #: Bound on the re-plan loop when a page keeps changing under the write.
 _ATTEMPTS = 5
@@ -780,14 +781,36 @@ def _follows_the_pages(entry: VerdictEntry) -> bool:
     return bool(entry.basis.coord_origins) or entry.decided_by == DECIDED_BY
 
 
-def reversal_is_done(result: Mapping[str, Any]) -> bool:
-    """Whether *result* of :func:`challenge_answer` says that nothing of the answer is left.
+def release_settled(
+    store: StorageFacade, answer_id: str, result: Mapping[str, Any]
+) -> tuple[bool, list[str]]:
+    """After a challenge with *result*: whether pages are still held because triage gave
+    *answer_id* without a person, and what is left of it. They are free once nothing is
+    (athenaeum#4361)."""
+    if not still_settled(store, answer_id):
+        return False, []
+    left = _fields_left(store, answer_id)
+    if result["ok"] and not result["values"]["kept"] and not left:
+        append_reversed(store, answer_id)
+    return still_settled(store, answer_id), left
 
-    ``ok`` alone does not: it is also ``True`` with a field in ``kept`` that somebody
-    changed since, and for an answer that was challenged before (athenaeum#4361).
-    """
-    values = result["values"]
-    return result["ok"] is True and values["kept"] == [] and values["status"] == "taken-back"
+
+def _fields_left(store: StorageFacade, answer_id: str) -> list[str]:
+    """``page: field`` for each field *answer_id* added that its page still has, whoever has
+    set it since; also a page that is not found. An answer triage gave only ever adds, so
+    with none of these left, and nothing in ``kept``, it is taken back (athenaeum#4361)."""
+    pages, left = _Pages(store, None), []
+    for row in read_rows(store, None):
+        if row.get("kind") != WRITE_KIND or row.get("decision_id") != answer_id:
+            continue
+        page_id = str(row.get("page"))
+        path, reason = pages.find(page_id, str(row.get("uid") or ""))
+        if path is None:
+            left.append(f"{page_id}: {reason}")
+            continue
+        meta = pages.meta(path)
+        left += [f"{page_id}: {name}" for name in row.get("absent") or () if name in meta]
+    return sorted(set(left))
 
 
 def challenge_answer(

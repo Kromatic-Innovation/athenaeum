@@ -635,12 +635,15 @@ def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
         try:
             answer = _load_decision_answer(path)
         except MalformedDecisionAnswer:
-            if decision_id in path.name:
+            answer = None
+        if answer is None:
+            raw = (storage.read_file(path) or b"").decode("utf-8", errors="replace")
+            named = re.search(r"decision_id:\W*([\w-]+)", raw)
+            legacy = named is None and parse_frontmatter(raw)[0]  # a note of another sort
+            if not legacy and (named is None or named.group(1) == decision_id):
                 return True
-            continue
-        if answer is not None and answer.decision_id == decision_id:
-            if not is_settled_answer(answer):
-                return True
+        elif answer.decision_id == decision_id and not is_settled_answer(answer):
+            return True
     return False
 
 
@@ -659,7 +662,7 @@ def settled_refusal(
     """
     from athenaeum import triage_gate as gate
     from athenaeum.dimensions import resolve_dimensions
-    from athenaeum.triage_settled import read_settled
+    from athenaeum.triage_settled import read_settled, states_of
 
     try:
         given = read_settled(store, location=location).get(answer.decision_id)
@@ -676,10 +679,7 @@ def settled_refusal(
             config=config,
         )
         why = why or gate.writes_refusal(plan, gate.read_meta, resolve_dimensions(config))
-        # An apply that was cut short has changed its pages itself.
-        if not why and not gate.has_begun(store, answer.path.name, location=location):
-            why = gate.pages_as_judged(plan, given.pages)
-        return why
+        return why or gate.pages_as_judged(plan, states_of(store, given, location=location))
     except (storage.AccessDenied, storage.LeaseLostError):
         raise
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not applied
@@ -3898,9 +3898,11 @@ def _apply_coordinate_answer(
         is_challenged_file,
         record_answer_writes,
     )
+    from athenaeum.coordinate_undo import challenge_answer, release_settled
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.merge_resolution import write_coordinate
-    from athenaeum.triage_gate import writes_refusal
+    from athenaeum.triage_recommendations import content_hash
+    from athenaeum.triage_settled import append_written
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
     from athenaeum.verdicts import mark_pairs_stale
 
@@ -4000,14 +4002,19 @@ def _apply_coordinate_answer(
             meta_a = dict(meta_a) if isinstance(meta_a, dict) else {}
             meta_b = dict(meta_b) if isinstance(meta_b, dict) else {}
             if settled:
-                # What this very write replaces, read together with the version it expects.
-                step = [(pair_key, path_a, path_b, id_a, id_b, planned_dims)]
-                if why := writes_refusal(
-                    step, {path_a: meta_a, path_b: meta_b}.__getitem__, registry
-                ):
+                # Asked again for this very write, after the read whose version it expects.
+                if why := settled_refusal(store, answer, plan, config, location=location):
+                    done = ""
+                    if any(step[0] == pair_key for step in plan[1:]):  # one is written
+                        mine = answer.decision_id
+                        result = challenge_answer(store, mine, lock=lock, config=config)
+                        held, _left = release_settled(store, mine, result)
+                        done = "; the pairs before it were " + (
+                            "NOT all taken back, challenge it" if held else "taken back"
+                        )
                     return _refuse(
                         "settled_answer_refused",
-                        f"given without a person, and pair {pair_key!r} not written: {why}",
+                        f"given without a person, and pair {pair_key!r} not written: {why}{done}",
                     )
             for dim_name, values in dims_for_pair.items():
                 dimension = registry.get(dim_name)
@@ -4091,6 +4098,13 @@ def _apply_coordinate_answer(
                 )
             ]
             try:
+                if settled:
+                    after = [(meta_a, new_a), (meta_b, new_b)]
+                    append_written(
+                        store,
+                        answer.decision_id,
+                        {str(m["uid"]): content_hash(t.encode("utf-8")) for m, t in after},
+                    )
                 with storage.undo_operation():  # the recorded copy is the one undo copy
                     # athenaeum#4359: recorded first, so a write is never without its record.
                     record_answer_writes(

@@ -260,7 +260,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -964,8 +964,13 @@ def _read_basis(
     return found
 
 
-def _basis_rows(found: dict[str, Page]) -> list[dict[str, str]]:
-    return [{"page": k, "uid": p.uid, "hash": p.hash} for k, p in found.items()]
+def _basis_rows(
+    found: dict[str, Page], shown: Mapping[str, str] | None = None
+) -> list[dict[str, str]]:
+    """The pages a result rests on, as they were *shown* where the researcher says."""
+    return [
+        {"page": k, "uid": p.uid, "hash": (shown or {}).get(k, p.hash)} for k, p in found.items()
+    ]
 
 
 def _recommendation_record(
@@ -1013,7 +1018,7 @@ def _recommendation_record(
         "confidence": result.confidence,
         "rationale": bounded(result.rationale, MAX_RATIONALE_CHARS),
         "evidence": evidence[:MAX_EVIDENCE],
-        "basis": _basis_rows(found),
+        "basis": _basis_rows(found, result.shown),
         "ref": bounded(result.ref, MAX_REF_CHARS),
     }
     return record, dropped
@@ -1242,13 +1247,13 @@ def _answered_pages(store: StorageFacade, item: dict[str, Any], pages: PageMap) 
     return list(dict.fromkeys(found))
 
 
-def _is_the_reader(researcher: Any) -> bool:
-    """Whether *researcher* is the page reader itself, asking the built-in one first.
+def _is_the_reader(researcher: Any, config: dict[str, Any] | None) -> bool:
+    """Whether *researcher* is the page reader as it is set up, asking the built-in one first.
 
     Any object can say that it is of some version, and what the first one returns, the
     reader passes on.
     """
-    if type(researcher) is not PageReader:
+    if type(researcher) is not PageReader or not researcher.is_configured(config):
         return False
     first: Any = researcher._first
     while type(first) is partial:
@@ -1282,9 +1287,7 @@ class _Settling:
         #: The version that was measured, and whether it is the one that is asked now. The
         #: type is checked, since any object can say that it is of some version.
         self._version = configured_version(config) if self.kinds else ""
-        self._measured = _is_the_reader(researcher) and (
-            getattr(researcher, "version", "") == self._version
-        )
+        self._measured = _is_the_reader(researcher, config)
 
     def _check(
         self,
@@ -1317,7 +1320,7 @@ class _Settling:
             return NOT_SETTLED_CHALLENGED, given, ""
         why = gate.writes_refusal(
             plan, gate.read_meta, resolve_dimensions(config)
-        ) or gate.pages_as_judged(plan, judged)
+        ) or gate.pages_as_judged(plan, {uid: {seen} for uid, seen in judged.items()})
         if why:
             return why, given, ""
         why, _figure = gate.standing(
@@ -1365,7 +1368,7 @@ class _Settling:
         *remember* stores the recommendation in its ledger, which comes first.
         """
         try:
-            judged = {b["uid"]: b["hash"] for b in basis if b.get("uid")}
+            judged = {b["uid"]: b["hash"] for b in basis}
             why, given, fingerprint = self._check(
                 item, source, value, confidence, judged, state_digest
             )
@@ -1555,11 +1558,11 @@ def _run_pass(
     report = TriageReport()
     settling = _Settling(store, config, researcher, pages, report, dry_run=dry_run)
     active_researcher: TriageResearcher = researcher or coordinate_request_researcher
-    version = str(getattr(active_researcher, "version", "") or "")
-    if version.startswith("page-reader:") and not _is_the_reader(researcher):
+    version = bounded(str(getattr(active_researcher, "version", "") or ""), MAX_REF_CHARS)
+    if version.startswith("page-reader:") and not _is_the_reader(researcher, config):
         # What it recommends must not pass for the page reader's later (athenaeum#4361).
-        version = f"not-the-{version}"
-    version = bounded(version, MAX_REF_CHARS)
+        # Looked at as it is stored, and rows are stored under this version only.
+        version = bounded(f"not-the-{version}", MAX_REF_CHARS)
     deterministic = active_researcher is coordinate_request_researcher
     if deterministic:
         active_researcher = partial(coordinate_request_researcher, pages=pages)
