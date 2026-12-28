@@ -4730,6 +4730,8 @@ class TestRebuildIndex:
         log = log_file.read_text()
         assert "rebuild: start" in log
         assert "rebuild: done" in log
+        # The default intake folders are not there, which is no news in a hook.
+        assert "extra_intake_root not found" not in log
 
     def test_skips_when_lock_held(
         self, hook_env: dict[str, str], tmp_path: Path
@@ -4818,6 +4820,7 @@ class TestKillSwitchHooks:
             timeout=30,
         )
         assert result.returncode == 0
+        assert "extra_intake_root not found" not in result.stderr
         # compile scope leaves recall on — the index IS built.
         assert (tmp_path / ".cache" / "athenaeum" / "wiki-index.db").is_file()
 

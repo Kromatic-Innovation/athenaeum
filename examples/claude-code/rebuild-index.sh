@@ -109,22 +109,28 @@ start_ts="$(date +%s)"
 # vector index and the FTS5 index beside it (athenaeum#4418).
 _run_python_build() {
   "$PYTHON" -c "
-import sys, os
+import logging, sys, os
 src = os.environ.get('ATHENAEUM_SRC', '')
 if src:
     sys.path.insert(0, os.path.join(src, 'src'))
 from pathlib import Path
-from athenaeum.search import refresh_search_indexes
-from athenaeum.storage import facade_for, location_of
+try:
+    from athenaeum.search import refresh_search_indexes
+except ImportError:
+    sys.exit('rebuild: REFUSED: this script needs a newer athenaeum package; upgrade it')
+from athenaeum.storage import facade_for, load_config, location_of
 wiki = Path(sys.argv[1])
 try:
-    store = facade_for(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
     location = location_of(store, wiki, 'wiki')
+    # A hook says nothing about an intake folder that is not there; commands do.
+    logging.getLogger('athenaeum.config').setLevel(logging.ERROR)
 except Exception as e:
     print(f'rebuild: REFUSED: {e}', file=sys.stderr)
     sys.exit(1)
 built = refresh_search_indexes(
-    store, Path(sys.argv[2]), backend=sys.argv[3], wiki_location=location
+    store, Path(sys.argv[2]), backend=sys.argv[3], config=config, wiki_location=location
 )
 if built.vector_unavailable is not None:
     print(f'vector backend unavailable: {built.vector_unavailable}', file=sys.stderr)

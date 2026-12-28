@@ -708,13 +708,22 @@ if src:
     sys.path.insert(0, os.path.join(src, 'src'))
 from pathlib import Path
 from athenaeum.claude_code_adapter import open_hook_store, store_failure_message
-from athenaeum.search import refresh_search_indexes
+try:
+    from athenaeum.search import refresh_search_indexes
+except ImportError:
+    print('vector index build skipped: this script needs a newer athenaeum package; upgrade it')
+    sys.exit(0)
+from athenaeum.pass_memo import one_pass
 from athenaeum.storage import load_config, location_of
+import logging
 wiki = Path(sys.argv[1])
 try:
-    store = open_hook_store(wiki.parent)
+    with one_pass():  # settings are parsed, and their notices given, once
+        store = open_hook_store(wiki.parent)
+        config = load_config(wiki.parent)
     location = location_of(store, wiki, 'wiki')
-    config = load_config(wiki.parent)
+    # A hook says nothing about an intake folder that is not there; commands do.
+    logging.getLogger('athenaeum.config').setLevel(logging.ERROR)
 except Exception as e:
     print(store_failure_message('vector index build', e), file=sys.stderr)
     sys.exit(0)
@@ -1079,13 +1088,26 @@ from athenaeum.claude_code_adapter import (
     store_failure_message,
     store_failure_output,
 )
-from athenaeum.search import refresh_search_indexes
+try:
+    from athenaeum.search import refresh_search_indexes
+except ImportError:
+    print(store_failure_output(
+        'athenaeum: index build skipped: the session-start hook script needs a newer '
+        'athenaeum package; upgrade it',
+        event='SessionStart',
+    ))
+    sys.exit(0)
+from athenaeum.pass_memo import one_pass
 from athenaeum.storage import load_config, location_of
+import logging
 wiki = Path(sys.argv[1])
 try:
-    store = open_hook_store(wiki.parent)
+    with one_pass():  # settings are parsed, and their notices given, once
+        store = open_hook_store(wiki.parent)
+        config = load_config(wiki.parent)
     location = location_of(store, wiki, 'wiki')
-    config = load_config(wiki.parent)
+    # A hook says nothing about an intake folder that is not there; commands do.
+    logging.getLogger('athenaeum.config').setLevel(logging.ERROR)
 except Exception as e:
     # On stdout, as hook JSON: the shipped settings discard stderr (athenaeum#3919).
     print(store_failure_output(store_failure_message('index build', e), event='SessionStart'))

@@ -19141,6 +19141,16 @@ def session_end(
         # ``None`` means the diff could not be computed cheaply (no wiki dir) —
         # treat that as "nothing known to be stale" rather than reindexing blind.
         should_reindex = bool(reindex_would_change)
+        if getattr(reindex_would_change, "only_fts5", False):
+            should_reindex = False
+            built = _search.refresh_exact_name_index(
+                store,
+                _resolve_cache_dir(cache_dir),
+                config=config,
+                wiki_location=wiki_location,
+            )
+            if isinstance(built, int):
+                reindexed, reindex_pages, backend_name = True, built, "fts5"
 
     if should_reindex:
         # Issue athenaeum#370: announce the planned work BEFORE the (potentially minutes-

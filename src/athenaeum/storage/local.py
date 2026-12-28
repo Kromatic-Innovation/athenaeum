@@ -2390,6 +2390,39 @@ def _connect_on_checked(
     return conn
 
 
+def _left_half_written(conn: sqlite3.Connection, path: Path) -> bool:
+    """Whether a killed writer left *path* in a state a read-only connection cannot read."""
+    if not os.path.exists(path.with_name(path.name + "-journal")):
+        return False
+    conn.execute("PRAGMA busy_timeout = 0")  # a live writer has a journal too: do not wait
+    try:
+        conn.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.DatabaseError as exc:
+        return getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {_SQLITE_DEFAULT_WAIT_MS}")
+    return False
+
+
+def _undo_half_written(k: Kind, path: Path) -> None:
+    """Have SQLite roll back the commit a killed writer began. Failing is not an error
+    here: the caller's own read then says what is wrong."""
+    try:
+        fd = _open_checked(path, os.O_RDWR, 0, guard=_guard_label(k))
+    except (OSError, LocalRefusal):
+        return
+    try:
+        conn = _connect_on_checked(path, fd, lambda: sqlite3.connect(path, timeout=1.0))
+        try:
+            conn.execute("PRAGMA schema_version").fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, LocalRefusal):
+        return
+    finally:
+        os.close(fd)
+
+
 def set_mtime(name: str, mtime_ns: int, *, cache_dir: Path | str | None = None) -> None:
     """Put the modification time of the SQLite file kind *name* back to *mtime_ns*.
 
@@ -2415,7 +2448,10 @@ def sqlite(
     ``read_only=True`` opens with ``mode=ro``: it never creates the database file or its
     directory and raises :class:`FileNotFoundError` when the database is absent. (For a
     database in WAL mode SQLite itself may create the ``-wal`` and ``-shm`` sidecar files
-    beside it; the database file is never written.)
+    beside it.) The caller cannot write. One case changes the file: a writer killed in the
+    middle of its commit leaves a journal that says how to undo it, and until that is done
+    no read-only connection can read. SQLite's own undo is then run first, so the reader
+    gets the last committed content.
     ``fresh=True`` removes an existing database (and its journal files) before opening.
     *busy_timeout_ms* sets ``PRAGMA busy_timeout``.
 
@@ -2433,7 +2469,17 @@ def sqlite(
             if not stat.S_ISREG(os.fstat(check_fd).st_mode):
                 raise FileNotFoundError(errno.ENOENT, "not a regular file", str(absolute))
             uri = "file:" + urllib.parse.quote(str(absolute)) + "?mode=ro"
-            conn = _connect_on_checked(absolute, check_fd, lambda: sqlite3.connect(uri, uri=True))
+
+            def connect() -> sqlite3.Connection:
+                return _connect_on_checked(
+                    absolute, check_fd, lambda: sqlite3.connect(uri, uri=True)
+                )
+
+            conn = connect()
+            if _left_half_written(conn, absolute):
+                conn.close()
+                _undo_half_written(k, absolute)
+                conn = connect()
         finally:
             os.close(check_fd)
     else:
@@ -2458,6 +2504,9 @@ def sqlite(
     return conn
 
 
+#: What ``sqlite3.connect`` sets by default.
+_SQLITE_DEFAULT_WAIT_MS = 5000
+
 #: Seconds :func:`sqlite_replace` waits for the readers of the file it replaces.
 _REPLACE_WAIT_SEC = 10.0
 
@@ -2469,9 +2518,11 @@ def sqlite_replace(
     """An empty in-memory database whose content becomes the database *name* on a clean exit.
 
     The file changes in one SQLite transaction: a reader sees the old content or the new,
-    never an empty or half-written file, and a block that raises, or a process that is
-    killed, leaves the old content. Nothing of the old content is left in the file. A file
-    that is not a readable database is removed and written again.
+    never an empty or half-written file. A block that raises leaves the old content, and
+    so does a process killed during the copy: the next connection :func:`sqlite` opens,
+    read-only ones included, puts the old content back. After a clean exit nothing of
+    the old content is left in the file. A file that is not a readable database is removed
+    and written again.
     """
     _need(name, "sqlite", shape="file", what="sqlite_replace")
     deadline = 0.0

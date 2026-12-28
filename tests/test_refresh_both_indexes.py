@@ -10,9 +10,12 @@ person here is invented.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -24,11 +27,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from athenaeum import doctor, index_rebuild_marker, search
+from athenaeum import doctor, index_rebuild_marker, search, storage
 from athenaeum._cli_shared import rebuild_recall_index, refresh_index_after_run
 from athenaeum.cli import main
 from athenaeum.librarian import reindex, session_end
 from athenaeum.mcp_server import recall_search
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config, local
 
 if TYPE_CHECKING:
@@ -222,6 +226,15 @@ def test_a_refresh_reads_its_settings_once(
         )
         counts.append(sum("extra_intake_root not found" in r.getMessage() for r in caplog.records))
     assert counts == [1, 1]
+    # The check for work says it once and the refresh once, whichever index is behind.
+    (cache / "wiki-index.db").unlink()
+    with storage.acting_as(RequestContext.system("cli")):
+        for change in (lambda: None, lambda: _page(root, "new.md", "Ingrid Solano")):
+            change()
+            caplog.clear()
+            refresh_index_after_run(storage.facade_for(root), cache)
+            said = [r for r in caplog.records if "extra_intake_root not found" in r.getMessage()]
+            assert len(said) == 2
 
 
 def test_a_missing_fts5_index_is_built_though_the_vector_index_is_current(
@@ -272,6 +285,91 @@ def test_both_indexes_hold_the_same_pages(
     fts5 = _hashes(cache, "fts5-manifest.json")
     assert fts5 == _hashes(cache, "vector-manifest.json")
     assert set(fts5) == set(_rows(cache)) == {"target.md", "other.md", "notes/n.md"}
+
+
+def _class_policy(root: Path) -> None:
+    """People's pages now live on a surface that is not searched."""
+    (root / "athenaeum.yaml").write_text(
+        "search_backend: vector\nstorage:\n"
+        "  adapters:\n    apart:\n      surface_root: apart\n      backing_store: markdown\n"
+        "      corpus_policy:\n        embedded: false\n"
+        "  mapping:\n    person: apart\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_class_that_is_not_embedded_is_in_neither_index(
+    root: Path, cache: Path, store: StorageFacade, vectors: Vectors
+) -> None:
+    (root / "wiki" / "plan.md").write_text("---\nname: A Plan\ntype: note\n---\n\nx\n")
+    _class_policy(root)
+    refresh_index_after_run(store, cache)
+    assert set(_rows(cache)) == set(_hashes(cache, "vector-manifest.json")) == {"plan.md"}
+
+
+def _rehashed(cache: Path, manifest: str, days_ago: float) -> None:
+    path = cache / manifest
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["last_full_rehash_at"] = time.time() - days_ago * 86400
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize("due", ["fts5-manifest.json", "vector-manifest.json"])
+@pytest.mark.parametrize("change", ["class policy", "same time and size"])
+@pytest.mark.parametrize("alone_first", [None, "fts5", "vector"])
+def test_a_change_no_stat_shows_settles_in_one_refresh(
+    root: Path,
+    cache: Path,
+    store: StorageFacade,
+    due: str,
+    change: str,
+    alone_first: str | None,
+) -> None:
+    """Only one index is due its full re-hash; the other must not lag it for a week.
+
+    With the real vector build: what it reads again is the point."""
+    pytest.importorskip("chromadb", exc_type=ImportError)
+    reindex(store, cache_dir=cache)
+    for manifest in ("fts5-manifest.json", "vector-manifest.json"):
+        _rehashed(cache, manifest, 8 if manifest == due else 1)
+    page = root / "wiki" / "target.md"
+    if change == "class policy":
+        _class_policy(root)
+    else:
+        stat = page.stat()
+        page.write_text(page.read_text(encoding="utf-8").replace("Rosalind", "Rosamund"))
+        os.utime(page, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    if alone_first == "fts5":  # as the session-start script does
+        search.refresh_search_indexes(store, cache, backend="fts5")
+    elif alone_first == "vector":  # as `remember` does
+        search.build_vector_index(store, cache, **search._build_settings(store, load_config(root)))
+    config = load_config(root)
+
+    def pending() -> int | None:
+        return search.reindex_would_change(store, cache_dir=cache, config=config, backend=None)
+
+    refresh_index_after_run(store, cache)
+    assert pending() == 0
+    assert _hashes(cache, "fts5-manifest.json") == _hashes(cache, "vector-manifest.json")
+    if change == "class policy":
+        assert _rows(cache) == {}
+    else:
+        assert _rows(cache)["target.md"][0] == "Rosamund Ettinger"
+
+
+@pytest.mark.parametrize("path", ["run and ingest", "session-end"])
+def test_an_fts5_build_that_keeps_failing_does_not_rerun_the_vector_build(
+    root: Path, cache: Path, store: StorageFacade, vectors: Vectors, path: str
+) -> None:
+    with pytest.MonkeyPatch.context() as patched:
+        _break_fts5(patched)
+        for _ in range(3):
+            _PATHS[path](store, root, cache)
+    assert len(vectors.calls) == 1
+    result = _PATHS[path](store, root, cache)
+    assert len(vectors.calls) == 1 and set(_rows(cache)) == {"target.md", "other.md"}
+    if path == "session-end":
+        assert (result.reindexed, result.reindex_pages, result.backend) == (True, 2, "fts5")
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +536,77 @@ def test_a_build_killed_before_its_manifest_is_redone_without_double_rows(
     assert set(_rows(cache)) == {"target.md", "other.md", "new.md"}
 
 
+@pytest.mark.parametrize("now", ["deleted", "private"])
+def test_a_row_no_manifest_names_leaves_with_its_page(
+    root: Path, cache: Path, store: StorageFacade, now: str
+) -> None:
+    """A build killed before its manifest indexed the page; then the page went."""
+    search.build_fts5_index(store, cache)
+    manifest = cache / "fts5-manifest.json"
+    before = manifest.read_bytes()
+    page = _page(root, "new.md", "Ingrid Solano")
+    search.build_fts5_index(store, cache)
+    manifest.write_bytes(before)
+    if now == "deleted":
+        page.unlink()
+    else:
+        _page(root, "new.md", "Ingrid Solano", extra="pii: true\n")
+    assert search.build_fts5_index(store, cache) == 2
+    assert set(_rows(cache)) == {"target.md", "other.md"}
+
+
+def test_two_writers_at_once_add_a_page_once(
+    root: Path, cache: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search.build_fts5_index(store, cache)
+    _page(root, "new.md", "Ingrid Solano")
+    second = threading.Thread(
+        target=contextvars.copy_context().run, args=(search.build_fts5_index, store, cache)
+    )
+    real = search.FTS5Backend._row_for
+
+    def row_for(*args: Any, **kwargs: Any) -> Any:
+        # The first writer has looked at the rows and not yet added its own.
+        if threading.current_thread() is not second and second.ident is None:
+            second.start()
+            second.join(timeout=1.0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(search.FTS5Backend, "_row_for", staticmethod(row_for))
+    search.build_fts5_index(store, cache)
+    second.join()
+    assert set(_rows(cache)) == {"target.md", "other.md", "new.md"}
+
+
+def test_a_reader_gets_the_old_rows_after_a_writer_was_killed_in_its_commit(
+    cache: Path,
+) -> None:
+    with local.sqlite_replace("wiki_index", cache_dir=cache) as conn:
+        conn.execute("CREATE TABLE t AS SELECT 'old' AS n")
+    code = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("PRAGMA cache_size = 1")
+conn.execute("BEGIN IMMEDIATE")
+conn.execute("UPDATE t SET n = 'new'")
+conn.execute("CREATE TABLE big (b)")
+conn.executemany("INSERT INTO big VALUES (?)", ((os.urandom(4000),) for _ in range(200)))
+os.kill(os.getpid(), 9)
+"""
+    db = cache / "wiki-index.db"
+    subprocess.run([sys.executable, "-c", code, str(db)], timeout=60)
+    raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        raw.execute("SELECT n FROM t")
+    raw.close()
+    conn = local.sqlite("wiki_index", cache_dir=cache, read_only=True, busy_timeout_ms=2000)
+    assert conn.execute("SELECT n FROM t").fetchall() == [("old",)]
+    assert conn.execute("PRAGMA busy_timeout").fetchone() == (2000,)
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute("DELETE FROM t")
+    conn.close()
+
+
 def test_readers_never_see_a_half_built_index(
     root: Path, cache: Path, store: StorageFacade
 ) -> None:
@@ -558,6 +727,50 @@ def test_no_other_module_builds_one_index_by_itself() -> None:
         if calls.search(path.read_text(encoding="utf-8"))
     }
     assert found == {"search.py", "off_corpus.py"}  # the latter builds its own shard's two
+
+
+@pytest.mark.parametrize("script", ["rebuild-index.sh", "session-start-recall.sh"])
+def test_a_script_newer_than_the_package_says_so_in_one_line(
+    root: Path, tmp_path: Path, script: str
+) -> None:
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    home = tmp_path.with_name(tmp_path.name + "-home")
+    home.mkdir()
+    python = home / "older-python"
+    python.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(_SRC.parent)!r})\n"
+        "code, args = sys.argv[2], sys.argv[3:]\n"
+        "import athenaeum.search\ndel athenaeum.search.refresh_search_indexes\n"
+        "sys.argv = ['-c', *args]\n"
+        "exec(compile(code, '<hook>', 'exec'), {'__name__': '__main__'})\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    cache = home / "cache"
+    done = subprocess.run(
+        ["bash", str(_SRC.parents[1] / "examples" / "claude-code" / script)],
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "KNOWLEDGE_ROOT": str(root),
+            "ATHENAEUM_CACHE_DIR": str(cache),
+            "ATHENAEUM_PYTHON": str(python),
+            "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
+            "ATHENAEUM_TEST_NO_AUTOFORK": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    said = done.stdout
+    if script == "rebuild-index.sh":
+        assert done.returncode == 1
+        said = (cache / "rebuild.log").read_text(encoding="utf-8")
+    else:
+        assert done.returncode == 0, done.stderr
+    assert said.count("needs a newer athenaeum package; upgrade it") == 1
+    assert "Traceback" not in said + done.stderr
 
 
 def test_the_module_loads_by_path_as_older_hook_scripts_load_it() -> None:

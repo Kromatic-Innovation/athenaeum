@@ -1284,6 +1284,7 @@ def _full_rehash_due(
 
 def _scan_prior(
     manifest: dict[str, Any] | None,
+    beside: dict[str, Any] | None = None,
 ) -> dict[str, tuple[str, str, str]]:
     """Join a manifest's hashes + stats into the scan's ``prior`` map (athenaeum#370).
 
@@ -1294,6 +1295,11 @@ def _scan_prior(
     schema-incompatible manifest, which ``_manifest_stats`` reports as having
     no ``stats``) is omitted, so it is read and re-hashed exactly once — after
     which the write records its stat in the current schema.
+
+    *beside* is the manifest of the other index over the same pages. A name on which
+    the two disagree is omitted too: one build has read the page since, and seen a
+    change its stat does not show (a class policy, an edit that kept time and size), so
+    both read it now instead of differing until the next full re-hash (athenaeum#4418).
     """
     hashes = _manifest_hashes(manifest)
     stats = _manifest_stats(manifest)
@@ -1302,6 +1308,9 @@ def _scan_prior(
         h = hashes.get(name)
         if h is not None:
             out[name] = (version, vu, h)
+    if beside is not None:
+        for name in _delta_names(hashes, _manifest_hashes(beside)):
+            out.pop(name, None)
     return out
 
 
@@ -1817,7 +1826,11 @@ class FTS5Backend:
         # scanned record, so it must read every file — ``prior=None`` there. A
         # stale incremental build (athenaeum#373) likewise passes ``prior=None`` to force
         # a re-hash of every file.
-        prior = _scan_prior(stored) if (do_incremental and not stale) else None
+        prior = (
+            _scan_prior(stored, _load_manifest(cache_dir / _VECTOR_MANIFEST))
+            if (do_incremental and not stale)
+            else None
+        )
         current = list(
             _scan_indexed_records(
                 wiki_res.store,
@@ -1859,7 +1872,7 @@ class FTS5Backend:
 
         # Incremental path — diff and apply only the delta.
         stored_hashes = _manifest_hashes(stored)
-        added, changed, removed = _compute_delta(current_hashes, stored_hashes)
+        added, changed, _removed = _compute_delta(current_hashes, stored_hashes)
 
         # The file's time is what says when the index was last brought up to date
         # with the pages. Named files alone do not do that, so it is put back.
@@ -1871,19 +1884,18 @@ class FTS5Backend:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(self._CREATE_SQL)  # defensive: table may predate a wipe
             self._stamp_schema_version(conn)  # issue athenaeum#530 (M7): keep the stamp current
-            # ``added`` too: a build killed before it wrote its manifest, or a second
-            # writer, may have inserted those rows already.
-            stale_names = {*removed, *changed, *added}
-            if stale_names:
-                conn.executemany(
-                    "DELETE FROM wiki WHERE rowid = ?",
-                    [
-                        (rowid,)
-                        for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
-                        if name in stale_names
-                    ],
-                )
+            # Judged by the rows, not by the manifest: a build killed before it wrote
+            # its manifest, or a second writer, leaves rows no manifest names, and a
+            # page that is gone or private by now must not stay in the index.
             reindex = set(added) | set(changed)
+            conn.executemany(
+                "DELETE FROM wiki WHERE rowid = ?",
+                [
+                    (rowid,)
+                    for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                    if name in reindex or name not in current_hashes
+                ],
+            )
             if reindex:
                 rows = [
                     self._row_for(name, path, text, meta, config=config)
@@ -3373,7 +3385,11 @@ class VectorBackend:
         # a full (re)build embeds every scanned record and cannot use the
         # placeholder text/meta that stat-matched rows carry. A stale incremental
         # build (athenaeum#373) also passes ``prior=None`` to force a re-hash of all.
-        prior = _scan_prior(stored) if (do_incremental and not stale) else None
+        prior = (
+            _scan_prior(stored, _load_manifest(cache_dir / _FTS5_MANIFEST))
+            if (do_incremental and not stale)
+            else None
+        )
 
         def _scan(with_prior: dict[str, tuple[str, str, str]] | None) -> tuple[
             list[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
@@ -4912,6 +4928,14 @@ def full_rebuild_blocker(
     return backend_name, blocker
 
 
+class PendingPages(int):
+    """How many pages a refresh would touch."""
+
+    #: The vector index is current: only the FTS5 index beside it is not, and an FTS5
+    #: build that keeps failing need not run the vector build again each time.
+    only_fts5: bool = False
+
+
 def reindex_would_change(
     store: storage.StorageFacade,
     *,
@@ -4919,7 +4943,7 @@ def reindex_would_change(
     cache_dir: Path | None,
     config: dict[str, object],
     backend: str | None,
-) -> int | None:
+) -> PendingPages | None:
     """Cheap dry-run preview of how many pages a reindex would touch (athenaeum#370).
 
     With the ``vector`` backend this counts a page that either index lacks, or holds
@@ -5019,11 +5043,12 @@ def reindex_would_change(
     # the gate open on every tick. The build still honours it on every build
     # it actually runs, which is what the setting asks for.
     max_age_days = resolve_reindex_full_rehash_max_age_days(knowledge_root, config)
-    if (
-        stored is not None
-        and max_age_days > 0
-        and _full_rehash_due(stored, max_age_days)
-    ):
+    fts5_stored = None
+    if backend_name == "vector":
+        fts5_stored = _load_manifest(resolved_cache / _FTS5_MANIFEST)
+        if get_backend("fts5").incremental_reuse_blocker(resolved_cache, fts5_stored):
+            fts5_stored = None
+    if stored is not None and _any_rehash_due((stored, fts5_stored), max_age_days):
         logging.getLogger(__name__).info(
             "session-end: index at %s has not had a full re-hash in %s days — "
             "previewing a re-hash of the whole corpus so a stat-preserving "
@@ -5032,7 +5057,7 @@ def reindex_would_change(
             max_age_days,
         )
         stored = None
-    prior = _scan_prior(stored) if stored is not None else None
+    prior = _scan_prior(stored, fts5_stored) if stored is not None else None
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
@@ -5056,13 +5081,27 @@ def reindex_would_change(
         )
     }
     stored_hashes = _manifest_hashes(stored)
-    pending = _delta_names(current_hashes, stored_hashes)
-    if backend_name == "vector":
-        fts5_stored = _load_manifest(resolved_cache / _FTS5_MANIFEST)
-        if get_backend("fts5").incremental_reuse_blocker(resolved_cache, fts5_stored):
-            fts5_stored = None
-        pending |= _delta_names(current_hashes, _manifest_hashes(fts5_stored))
-    return len(pending)
+    own = _delta_names(current_hashes, stored_hashes)
+    if backend_name != "vector":
+        return PendingPages(len(own))
+    beside = _delta_names(current_hashes, _manifest_hashes(fts5_stored))
+    pending = PendingPages(len(own | beside))
+    pending.only_fts5 = bool(beside) and not own and stored is not None
+    return pending
+
+
+def _any_rehash_due(
+    manifests: Iterable[dict[str, Any] | None], full_rehash_max_age_days: float
+) -> bool:
+    """Whether an index that exists is due its periodic full re-hash.
+
+    Two indexes over the same pages are re-hashed together, when the first is due: one
+    that re-read every page alone would see changes the other cannot (athenaeum#4418).
+    """
+    return full_rehash_max_age_days > 0 and any(
+        found is not None and _full_rehash_due(found, full_rehash_max_age_days)
+        for found in manifests
+    )
 
 
 def _delta_names(current_hashes: dict[str, str], stored_hashes: dict[str, str]) -> set[str]:
@@ -5200,6 +5239,9 @@ def refresh_search_indexes(
             **settings,
         )
         return IndexRefresh("fts5", pages, extra_roots)
+    manifests = [_load_manifest(cache_dir / name) for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)]
+    if _any_rehash_due(manifests, settings["full_rehash_max_age_days"]):
+        settings["full_rehash_max_age_days"] = -1.0  # due now, for both builds
     exact = refresh_exact_name_index(
         store,
         cache_dir,

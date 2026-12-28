@@ -600,15 +600,21 @@ def refresh_index_after_run(
     store's own wiki.
     """
     from athenaeum.librarian import reindex
-    from athenaeum.search import reindex_would_change
+    from athenaeum.search import refresh_exact_name_index, reindex_would_change
     from athenaeum.storage import load_config, location_of
 
     try:
         config = load_config(store.directory())
         location = None if wiki is None else location_of(store, wiki, "wiki")
-        if not reindex_would_change(
+        pending = reindex_would_change(
             store, wiki_location=location, cache_dir=cache_dir, config=config, backend=None
-        ):
+        )
+        if not pending:
+            return
+        if getattr(pending, "only_fts5", False):
+            refresh_exact_name_index(
+                store, resolve_cache_dir(cache_dir), config=config, wiki_location=location
+            )
             return
         reindex(
             store,
