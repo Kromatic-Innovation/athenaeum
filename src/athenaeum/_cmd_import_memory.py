@@ -507,7 +507,7 @@ def _relevance_refusal(staged: Path, policy: Any) -> str | None:
     refused only when EVERY declared item is covered by a ``never`` rule.
     Unreadable staged files are not refused.
     """
-    from athenaeum.relevance_policy import filter_relevance_never
+    from athenaeum.relevance_policy_file import filter_relevance_never
 
     class _Staged:
         path = staged
@@ -1038,7 +1038,7 @@ def run_import(
         # recorded with its reason, and never restaged until the source changes.
         relevance_policy: Any = None
         try:
-            from athenaeum.relevance_policy import load_relevance_policy
+            from athenaeum.relevance_policy_file import load_relevance_policy
 
             relevance_policy = load_relevance_policy(store)
         except Exception:  # noqa: BLE001 — malformed policy: treat as not refused

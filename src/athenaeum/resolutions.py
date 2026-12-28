@@ -74,7 +74,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from athenaeum import storage
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.calibration import auto_apply_threshold_ledger_override_for
 from athenaeum.config import (
     _env_number,
@@ -105,9 +104,11 @@ from athenaeum.models import (
 from athenaeum.prompt_safety import data_only_clause, defang_tag
 from athenaeum.provider import (
     LLMBackend,
+    TransientAPIError,
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.scoped_claims import ScopeTree, ScopeVerdict, scope_comparison
 from athenaeum.sidecar_blocks import escape_block_text, one_line
@@ -115,6 +116,7 @@ from athenaeum.transcript_receipts import (
     classify_for_correct_gate,
     member_claim_and_origin,
 )
+from athenaeum.triage_settled import HELD_MESSAGE, held_by
 from athenaeum.trust_graph import UNKNOWN_EVIDENCE_KIND, SourceTrustEdge
 
 if TYPE_CHECKING:
@@ -2902,8 +2904,13 @@ def _transcript_authorizes_correct(
 def enact_resolution(
     proposal: ResolutionProposal,
     member_paths: list[Path] | list[str] | None,
+    *,
+    by_person: bool = False,
 ) -> Path | None:
     """Enact the side-effect an enacting verdict promises.
+
+    Unless *by_person* says that a person gave the verdict, nothing is enacted on
+    a page held by an answer that triage settled without one (athenaeum#4361).
 
     Two flavors (see the module section comment above for the full
     contract):
@@ -2954,6 +2961,11 @@ def enact_resolution(
     action = getattr(proposal, "action", None)
     if not isinstance(action, str):
         return None
+
+    if action in ENACTING_ACTIONS and not by_person and member_paths:
+        if held := held_by(Path(p) for p in member_paths):  # athenaeum#4361
+            log.warning("resolutions: %s not enacted: %s (%s)", action, HELD_MESSAGE, held)
+            return None
 
     # --- Non-destructive marking branch (athenaeum#191) ---
     if action in _ENACT_KEEP_WINNER_LOSER:
@@ -3161,17 +3173,27 @@ def enact_resolution(
 _ANNOTATION_MARKER = "> [!note] Ratified annotation (athenaeum#197)"
 
 
-def _annotate_body(body: str, note: str) -> str:
+def _annotate_body(body: str, note: str, *, replaces: str = "") -> str:
     """Append a non-destructive annotation footnote to a memory body.
 
     Never deletes existing content — the disambiguation is recorded as a
-    trailing callout so the original passage round-trips untouched.
+    trailing callout so the original passage round-trips untouched. A note that
+    already stands among the callouts at the end of the body is not added again: a
+    pass killed after writing it leaves the question to be answered once more.
+    *replaces* is the note that pass wrote, when words were added to the answer since.
     """
     note = (note or "").strip()
     if not note:
         return body
+    callout = f"\n{_ANNOTATION_MARKER}\n> {note}\n"
+    if f"{callout}\n{_ANNOTATION_MARKER}\n" in f"{body.rstrip()}\n\n{_ANNOTATION_MARKER}\n":
+        return body
+    opening = f"\n{_ANNOTATION_MARKER}\n> "
+    text, *notes = body.split(opening)
+    if replaces and replaces in (old.strip() for old in notes):
+        body = opening.join([text, *(old for old in notes if old.strip() != replaces)])
     sep = "" if body.endswith("\n") else "\n"
-    return f"{body}{sep}\n{_ANNOTATION_MARKER}\n> {note}\n"
+    return f"{body}{sep}{callout}"
 
 
 # ---------------------------------------------------------------------------

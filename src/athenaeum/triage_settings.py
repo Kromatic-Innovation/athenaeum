@@ -35,6 +35,14 @@ DEFAULT_TRIAGE_MAX_USD_PER_RUN = 1.00
 DEFAULT_TRIAGE_MIN_AGREEMENT = 0.95
 DEFAULT_TRIAGE_MIN_ANSWERS = 40
 
+#: Every settled answer is offered for review until you have confirmed this many of its
+#: kind. Can be raised and not lowered (athenaeum#4361).
+DEFAULT_TRIAGE_CONFIRM_FIRST = 20
+
+#: The kinds ``triage.auto_settle`` accepts: those with an entry in the table of
+#: reversible answers, :data:`athenaeum.triage_kinds.REVERSIBLE_ANSWERS`.
+TRIAGE_SETTLEABLE_KINDS = ("coordinate", "merge")
+
 log = logging.getLogger(__name__)
 
 
@@ -139,6 +147,49 @@ def resolve_triage_min_answers(config: Mapping[str, Any] | None) -> int:
     return value
 
 
+def resolve_triage_confirm_first(config: Mapping[str, Any] | None) -> int:
+    """Resolve ``triage.confirm_first``: how many settled answers you review before sampling.
+
+    Default 20. Until you have confirmed that many answers of a kind that triage
+    settled with the present version, every one comes back to you as an audit item,
+    whatever ``librarian.audit_sample_rate_agent_triage`` says. A lower value is
+    raised to the default, with a warning. Anything that is not a whole number
+    raises ``ValueError``.
+    """
+    value = _triage_value(config, "confirm_first")
+    if value is None:
+        return DEFAULT_TRIAGE_CONFIRM_FIRST
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"triage.confirm_first must be a whole number, not {value!r}")
+    if value < DEFAULT_TRIAGE_CONFIRM_FIRST:
+        _raised("confirm_first", value, DEFAULT_TRIAGE_CONFIRM_FIRST)
+        return DEFAULT_TRIAGE_CONFIRM_FIRST
+    return value
+
+
+def resolve_triage_auto_settle(config: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Resolve ``triage.auto_settle``: the kinds of item triage may settle by itself.
+
+    A list, empty by default. A kind in it is settled only while the page
+    reader's measured agreement with you meets the bar. Only ``coordinate`` and
+    ``merge`` can be listed: every other answer lacks a tested way back. Of a merge
+    only the approval of a small one without personal data is given. Any other entry,
+    or a value that is not a list, raises ``ValueError``.
+    """
+    value = _triage_value(config, "auto_settle")
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"triage.auto_settle must be a list of kinds, not {value!r}")
+    for kind in value:
+        if kind not in TRIAGE_SETTLEABLE_KINDS:
+            raise ValueError(
+                f"triage.auto_settle: {kind!r} cannot be settled without a person; "
+                f"allowed: {', '.join(TRIAGE_SETTLEABLE_KINDS)}"
+            )
+    return tuple(dict.fromkeys(str(kind) for kind in value))
+
+
 __all__ = [
     "DEFAULT_TRIAGE_MAX_ITEMS_PER_RUN",
     "DEFAULT_TRIAGE_MAX_USD_PER_RUN",
@@ -147,6 +198,10 @@ __all__ = [
     "RESEARCHER_DETERMINISTIC",
     "RESEARCHER_PAGE_READER",
     "TRIAGE_RESEARCHERS",
+    "TRIAGE_SETTLEABLE_KINDS",
+    "DEFAULT_TRIAGE_CONFIRM_FIRST",
+    "resolve_triage_auto_settle",
+    "resolve_triage_confirm_first",
     "resolve_triage_max_items_per_run",
     "resolve_triage_max_usd_per_run",
     "resolve_triage_min_agreement",

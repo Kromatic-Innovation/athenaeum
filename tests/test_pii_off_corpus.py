@@ -52,7 +52,7 @@ from athenaeum.pii import (
 )
 from athenaeum.schemas import PersonWiki, validate_wiki_meta
 from athenaeum.search import FTS5Backend, KeywordBackend
-from athenaeum.storage import BackendKeyError, surface_root_for_class
+from athenaeum.storage import BackendKeyError, off_page_fields, surface_root_for_class
 from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 from tests.fixtures.phone_2027_fixtures import FALSE_POSITIVES, STILL_MATCHES
 from tests.fixtures.phone_2031_fixtures import (
@@ -328,7 +328,7 @@ class TestEntityPageLint:
             }
         }
         with pytest.warns(UserWarning, match="inline contact data"):
-            validate_wiki_meta(meta, config=config)
+            validate_wiki_meta(meta, off_page=off_page_fields(config))
 
     def test_pydantic_silent_on_inline_emails_without_a_rule(self) -> None:
         """athenaeum#3170: nothing is private unless the operator declares it."""
@@ -355,7 +355,7 @@ class TestEntityPageLint:
             }
         }
         with pytest.warns(UserWarning, match="inline contact data"):
-            validate_wiki_meta(meta, config=config)
+            validate_wiki_meta(meta, off_page=off_page_fields(config))
 
     def test_pydantic_silent_for_durable_identifiers_only(self) -> None:
         meta = {

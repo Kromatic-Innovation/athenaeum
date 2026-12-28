@@ -50,7 +50,7 @@ answer_ingest,_apply_reingest_answer,1
 answer_ingest,ingest_answers,3
 audit,discover_wiki_pages,1
 audit,identity_key,1
-authority,find_duplicates_in_wiki,1
+authority_pages,find_duplicates_in_wiki,1
 auto_apply,enact_verdict_effect,1
 auto_apply_proposals,default_auto_apply_proposals_ledger_path,1
 axiom_governance,default_axiom_ledger_path,1
@@ -58,7 +58,6 @@ backlog_price_sheet,build_price_sheet,1
 batch,_states_for_classify_handle,1
 batch,collect_pending_batches,3
 batch,process_batch_run,3
-batch_state,reconcile_ledger_path,1
 bounce_divergence,_scan_wiki,1
 calibration,auto_apply_threshold_ledger_override_for,1
 calibration,default_calibration_ledger_path,1
@@ -308,14 +307,14 @@ registry,_top_level_pages,1
 registry,lookup_body_email,1
 relatedness,build_index_from_wiki,1
 relatedness,run_index,1
-relevance_policy,_top_level_pages,1
-relevance_policy,load_relevance_policy,1
-relevance_policy,policy_hash_token,1
-relevance_policy,policy_vocabulary,1
 relevance_policy_edit,_plan_edit,1
 relevance_policy_edit,apply_rule_edit,1
 relevance_policy_edit,audit_path,1
 relevance_policy_edit,proposals_path,1
+relevance_policy_file,_top_level_pages,1
+relevance_policy_file,load_relevance_policy,1
+relevance_policy_file,policy_hash_token,1
+relevance_policy_file,policy_vocabulary,1
 remember,remember_write,3
 repair,_iter_wiki_files,1
 repair,find_board_retellings,1
@@ -379,7 +378,6 @@ search,_wiki_source,1
 search,find_personal_page_by_exact_name,1
 shadow_linkage,run_shadow_linkage,1
 signal_mining,_meta_for_page_id,1
-spend,reservation_ledger_path,1
 status,_top_level_page_text,1
 status,scan_page_backlog,1
 status,scan_unmarked_sentences,1

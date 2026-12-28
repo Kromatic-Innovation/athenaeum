@@ -114,6 +114,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
         ThinkingConfigParam,
     )
     from athenaeum.storage import RunLock, StorageFacade
+    from athenaeum.triage_gate import Plan
 
 log = logging.getLogger(__name__)
 
@@ -586,6 +587,129 @@ def _persons_answers(
         and answer.decision_id == decision_id
         and _from_a_person(answer)
     ]
+
+
+#: What a record says in place of a name.
+_NO_NAME = frozenset({"", "unattributed"})
+
+#: The surfaces a person can answer at without a name being recorded: the
+#: terminal, the question window of a chat host, and a file written by hand. Any
+#: other one is a tool's, so an answer from it needs a recorded person.
+_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
+_MCP_ADAPTER = "athenaeum-mcp"
+
+
+def _names_a_person(answer: DecisionAnswer) -> bool:
+    who = answer.answerer.get("id", "") if answer.answerer_kind == ANSWERER_HUMAN else ""
+    return any(name.strip().lower() not in _NO_NAME for name in (who, answer.actor))
+
+
+def _through_a_tool(answer: DecisionAnswer) -> bool:
+    """Whether *answer* came through a tool and records no person."""
+    channel = answer.channel
+    return not _names_a_person(answer) and (
+        channel.get("surface", "") not in _PERSONS_SURFACES
+        or channel.get("adapter") == _MCP_ADAPTER
+    )
+
+
+def _known_person(answer: DecisionAnswer) -> bool:
+    """Whether a person gave *answer*, as far as its record can show (athenaeum#4361)."""
+    return _from_a_person(answer) and not _through_a_tool(answer)
+
+
+def is_settled_answer(answer: DecisionAnswer) -> bool:
+    """Whether triage gave *answer* without a person (athenaeum#4361)."""
+    from athenaeum.triage_settled import SETTLED_ADAPTER
+
+    return answer.channel.get("adapter") == SETTLED_ADAPTER
+
+
+def settled_verdicts(store: StorageFacade, decision_id: str) -> list[str]:
+    """What the answer files say that triage settled *decision_id* with."""
+    said = []
+    for name in answer_file_names(store, decision_id):
+        answer = _load_decision_answer(_answers_dir_of(store) / name)
+        if answer is not None and is_settled_answer(answer):
+            said.append(answer.verdict)
+    return said
+
+
+def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
+    """Whether anybody has answered *decision_id*, apart from triage settling it.
+
+    Whatever state that answer is in: a person's must never be overtaken, and one that
+    names nobody, or cannot be read, may be a person's.
+    """
+    for path in _answer_md_files(store) if _answers_present(store) else []:
+        try:
+            answer = _load_decision_answer(path)
+        except MalformedDecisionAnswer:
+            answer = None
+        if answer is None:
+            raw = (storage.read_file(path) or b"").decode("utf-8", errors="replace")
+            named = re.search(r"decision_id:\W*([\w-]+)", raw)
+            legacy = named is None and parse_frontmatter(raw)[0]  # a note of another sort
+            if not legacy and (named is None or named.group(1) == decision_id):
+                return True
+        elif answer.decision_id == decision_id and not is_settled_answer(answer):
+            return True
+    return False
+
+
+def settled_refusal(
+    store: StorageFacade,
+    answer: DecisionAnswer,
+    plan: "Plan | None",
+    config: dict | None,
+    *,
+    location: str | None = None,
+) -> str:
+    """Why *answer*, given by triage without a person, may not be applied now, or ``""``.
+
+    Everything that let triage give it has to hold still (:mod:`athenaeum.triage_gate`),
+    and every other answer goes first, whichever is newer. An error is a refusal. *plan* is
+    what a coordinate answer writes, and ``None`` for the approval of a merge.
+    """
+    from athenaeum import triage_gate as gate
+    from athenaeum.dimensions import resolve_dimensions
+    from athenaeum.triage_kinds import KIND_MERGE
+    from athenaeum.triage_merge_safety import MERGE_APPROVAL, settle_refusal
+    from athenaeum.triage_settled import read_settled, states_of
+
+    try:
+        given = read_settled(store, location=location).get(answer.decision_id)
+        of_a_merge = given is not None and given.kind == KIND_MERGE
+        if given is None or _from_a_person(answer) or of_a_merge != (plan is None):
+            return "nothing records that it was settled"
+        if other_answer_on_disk(store, answer.decision_id):
+            return "somebody else has answered the item"
+        why, _figure = gate.standing(
+            store,
+            kind=given.kind,
+            answer_class=given.answer_class,
+            confidence=given.confidence,
+            researcher_version=given.researcher_version,
+            config=config,
+        )
+        if plan is None:
+            if answer.verdict != MERGE_APPROVAL:
+                return gate.NOT_REVERSIBLE
+            item = LiveQueue(store, config, location=location).item("merge", answer.decision_id)
+            return why or settle_refusal(item or {}, store, given.pages, config)
+        why = why or gate.writes_refusal(plan, gate.read_meta, resolve_dimensions(config))
+        states = states_of(store, given, location=location)
+        why = why or gate.pages_as_judged(plan, states)
+        if why and gate.has_written(plan, given.pages, states):
+            why += (
+                "; it had begun to write, so take that back with "
+                f"`athenaeum decisions challenge-coordinate {answer.decision_id}`"
+            )
+        return why
+    except (storage.AccessDenied, storage.LeaseLostError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - what cannot be checked is not applied
+        return f"it cannot be checked ({type(exc).__name__})"
 
 
 def _agent_of(answer: DecisionAnswer) -> str:
@@ -1787,6 +1911,31 @@ def _evidence_for_read(raw: Any, has_fingerprint: bool) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _held_question(store: StorageFacade, pq: "PendingQuestion", answer: DecisionAnswer) -> str:
+    """What holds a page that *answer* would fold or supersede, when it names nobody.
+
+    The question's block records an agent, or somebody unknown, but not a tool that gave no
+    name, so that case is refused here, before the block is answered (athenaeum#4361).
+    """
+    from athenaeum.answers import FOLD_CONFLICT_TYPE, ratify_or_reject
+    from athenaeum.comparator_answers import ANSWER_SUPERSEDES, pair_ids, read_answer
+    from athenaeum.triage_settled import anything_settled, held_by
+
+    if not _through_a_tool(answer) or not pq.source.startswith("comparator:"):
+        return ""
+    if not anything_settled(store):  # before a page is looked up
+        return ""
+    if pq.conflict_type == FOLD_CONFLICT_TYPE:
+        retires = ratify_or_reject(answer.verdict) == "ratify"
+    else:
+        reading = read_answer(pq.source, pq.description, answer.verdict)
+        retires = reading.verdict == ANSWER_SUPERSEDES
+    if not retires:
+        return ""
+    ids = pair_ids(pq.source, pq.description)
+    return held_by([_find_page_path_by_id(store, page_id) for page_id in ids])
+
+
 def _apply_question_answer(
     pending_path: Path, answer: DecisionAnswer, *, store: StorageFacade
 ) -> DecisionAnswerOutcome:
@@ -1849,6 +1998,18 @@ def _apply_question_answer(
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
+
+    if matched_pq is not None and (held := _held_question(store, matched_pq, answer)):
+        from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE
+
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code=ERROR_HELD,
+            message=f"{HELD_MESSAGE}, and this answer names nobody ({held})",
+        )
 
     result = resolve_by_id(
         pending_path,
@@ -2133,6 +2294,19 @@ def _apply_merge_answer(
                 location=location,
             )
 
+    # athenaeum#4362: last, on the pages as they are now.
+    if is_settled_answer(answer) and (
+        why := settled_refusal(store, answer, None, config, location=location)
+    ):
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="settled_answer_refused",
+            message=f"given without a person, and not applied: {why}",
+        )
+
     result = resolve_merge(
         merges_path,
         merge_id=answer.decision_id,
@@ -2144,6 +2318,9 @@ def _apply_merge_answer(
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
         accept_loss=accept_loss,
+        # athenaeum#4362: only a person's approval counts as one.
+        auto_applied=decision == "approve" and not _from_a_person(answer),
+        by_person=_known_person(answer),
     )
 
     # Issue athenaeum#712: record this decision — approve/reject on a proposed
@@ -2238,6 +2415,7 @@ def _apply_audit_answer(
             note=answer.note,
             reviewed_by=recommender,
             answer_file=answer.path.name,
+            names_nobody=_through_a_tool(answer),
         )
     except ValueError as exc:
         msg = str(exc)
@@ -3408,10 +3586,15 @@ def _judge_scope_sameness(
     if client is None:
         return ScopeSamenessResult(relation=ScopeSameness.UNAVAILABLE, rationale="llm-unavailable")
 
-    from athenaeum._retry import TransientAPIError, with_retry
     from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
     from athenaeum.models import cache_usage_counts
-    from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
+    from athenaeum.provider import (
+        TransientAPIError,
+        resolve_max_tokens,
+        resolve_thinking,
+        response_text,
+        with_retry,
+    )
 
     model = resolve_model(
         _SCOPE_SAMENESS_MODEL_KNOB, _SCOPE_SAMENESS_ENV_VAR, DEFAULT_CLASSIFY_MODEL, config
@@ -3763,8 +3946,11 @@ def _apply_coordinate_answer(
         is_challenged_file,
         record_answer_writes,
     )
+    from athenaeum.coordinate_undo import challenge_answer, release_settled
     from athenaeum.dimensions import Relation, resolve_dimensions
     from athenaeum.merge_resolution import write_coordinate
+    from athenaeum.triage_recommendations import content_hash
+    from athenaeum.triage_settled import append_written
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
     from athenaeum.verdicts import mark_pairs_stale
 
@@ -3830,6 +4016,12 @@ def _apply_coordinate_answer(
     if is_challenged_file(store, answer.decision_id, answer.path.name, location=location):
         return _refuse("answer_challenged", "this answer was challenged; answer the item again")
 
+    settled = is_settled_answer(answer)
+    if settled and (why := settled_refusal(store, answer, plan, config, location=location)):
+        return _refuse(
+            "settled_answer_refused", f"given without a person, and not applied: {why}"
+        )
+
     recompared: list[str] = []
     # A spending limit: each pair is written as it is reached, so whether any of
     # them may ask the judge is settled before the first write. A pair whose scope
@@ -3857,6 +4049,21 @@ def _apply_coordinate_answer(
             dims_for_pair = dict(planned_dims)
             meta_a = dict(meta_a) if isinstance(meta_a, dict) else {}
             meta_b = dict(meta_b) if isinstance(meta_b, dict) else {}
+            if settled:
+                # Asked again for this very write, after the read whose version it expects.
+                if why := settled_refusal(store, answer, plan, config, location=location):
+                    done = ""
+                    if any(step[0] == pair_key for step in plan[1:]):  # one is written
+                        mine = answer.decision_id
+                        result = challenge_answer(store, mine, lock=lock, config=config)
+                        held, _left = release_settled(store, mine, result, config)
+                        done = "; the pairs before it were " + (
+                            "NOT all taken back, challenge it" if held else "taken back"
+                        )
+                    return _refuse(
+                        "settled_answer_refused",
+                        f"given without a person, and pair {pair_key!r} not written: {why}{done}",
+                    )
             for dim_name, values in dims_for_pair.items():
                 dimension = registry.get(dim_name)
                 if dimension is None:  # pragma: no cover - already refused above
@@ -3939,6 +4146,13 @@ def _apply_coordinate_answer(
                 )
             ]
             try:
+                if settled:
+                    after = [(meta_a, new_a), (meta_b, new_b)]
+                    append_written(
+                        store,
+                        answer.decision_id,
+                        {str(m["uid"]): content_hash(t.encode("utf-8")) for m, t in after},
+                    )
                 with storage.undo_operation():  # the recorded copy is the one undo copy
                     # athenaeum#4359: recorded first, so a write is never without its record.
                     record_answer_writes(
@@ -4437,6 +4651,11 @@ def _apply_loaded_answer(
         outcome = _apply_merge_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location
         )
+        if outcome.applied and _known_person(answer):
+            from athenaeum.triage_settled import release_answer
+
+            # athenaeum#4362: a person decided it, not the answer triage had given.
+            release_answer(store, answer.decision_id)
     elif answer.decision_type == "audit":
         outcome = _apply_audit_answer(store, answer, location=location, config=config)
     elif answer.decision_type == "coordinate":
@@ -4942,6 +5161,7 @@ def apply_decision_answers(
     should_stop: "Callable[[], bool] | None" = None,
     skip: frozenset[str] = frozenset(),
     settled: "Mapping[str, str] | None" = None,
+    before_settled: "Callable[[], bool] | None" = None,
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -5051,6 +5271,10 @@ def apply_decision_answers(
         usage: Issue athenaeum#2515 — an optional :class:`athenaeum.models.TokenUsage`
             accumulator, forwarded the same way as *client*. ``None`` (the
             default) simply records no spend for the scope-sameness call.
+        before_settled: athenaeum#4361 — asked once, before the first answer that
+            triage gave without a person. Those come last, so that they are judged on
+            what everybody else's answers in this pass have changed. ``False`` leaves
+            them for another pass.
 
     Returns:
         An :class:`ApplyReport` with per-file outcomes.
@@ -5079,7 +5303,14 @@ def apply_decision_answers(
     # "oldest-first" in this function's contract is now actually true.
     loaded.sort(key=lambda entry: _answer_order_key(entry[0], entry[1]))
     newest_answer_for: dict[str, Path] = {}
+    by_others = {
+        parsed.decision_id
+        for _path, parsed, _load_exc in loaded
+        if parsed is not None and not is_settled_answer(parsed)
+    }
     for path, parsed, _load_exc in loaded:
+        if parsed is not None and parsed.decision_id in by_others and is_settled_answer(parsed):
+            continue  # athenaeum#4361: it never goes before somebody else's answer
         if parsed is not None:
             # The walk is oldest-first, so the last writer wins.
             newest_answer_for[parsed.decision_id] = path
@@ -5159,7 +5390,14 @@ def apply_decision_answers(
             _count(report, outcome, live)
     person_applied: set[str] = set()
 
-    for path, answer, load_error in loaded:
+    settled_reached = False
+    for path, answer, load_error in sorted(
+        loaded, key=lambda entry: entry[1] is not None and is_settled_answer(entry[1])
+    ):
+        if answer is not None and is_settled_answer(answer) and not settled_reached:
+            settled_reached = True
+            if before_settled is not None and not before_settled():
+                break
         if load_error is not None:
             log.warning("decision_answers: %s", load_error)
             outcome = DecisionAnswerOutcome(
@@ -5265,6 +5503,10 @@ __all__ = [
     "render_decision_answer",
     "write_decision_answer",
     "validate_coordinate_answer",
+    "is_settled_answer",
+    "other_answer_on_disk",
+    "settled_verdicts",
+    "settled_refusal",
     "preflight_question",
     "preflight_merge",
     "preflight_audit",

@@ -105,7 +105,6 @@ import yaml
 
 from athenaeum import config as config_module
 from athenaeum import contact_patterns, pii, storage
-from athenaeum._retry import with_retry
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
@@ -134,6 +133,7 @@ from athenaeum.provider import (
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.storage import (
     BackendKeyError,
@@ -4324,6 +4324,7 @@ def review_sampled_audit(
     location: str | None = None,
     reviewed_by: str = "",
     answer_file: str = "",
+    names_nobody: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Record a review of any sampled audit item, re-filing where the tier needs it.
 
@@ -4359,6 +4360,7 @@ def review_sampled_audit(
             audit_id=audit_id,
             human_verdict=human_verdict,
             note=note,
+            names_nobody=names_nobody,
         )
 
     attribution = audit is not None and audit.get("tier") == ATTRIBUTION_TIER_NAME

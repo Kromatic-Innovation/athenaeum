@@ -119,8 +119,10 @@ leaving it to you, a researcher plugged into it may **recommend** an answer to a
 `medium` or `low`), a rationale and quotes from the pages it read. The default
 researcher recommends nothing; the page reader below does.
 
-The lane submits no answer for a `merge` item or for a fold question (a
-`question` with conflict type `duplicate`); it can only recommend on them.
+The lane submits no answer for a fold question (a `question` with conflict type
+`duplicate`); it can only recommend on it. It submits none for a `merge` item either,
+unless you list `merge` in `triage.auto_settle`, and then only the
+[approval of a small merge](#approving-small-merges-without-you).
 That is the whole guarantee: a `coordinate` answer it does submit re-runs the
 comparator, and a widen answer can complete a fold you had already approved.
 
@@ -191,7 +193,8 @@ nothing and is read by the next run. A failed call, an empty reply or a reply
 that is not valid counts as a failure for that item, stores nothing and is tried
 again next run.
 
-**What it will not do.** The page reader submits no answer; the default
+**What it will not do.** The page reader submits no answer unless you turn on
+[settling without you](#letting-triage-settle-an-item-without-you); the default
 researcher still answers the `coordinate` items it can, as before. It runs only
 when you run `athenaeum triage run`, not from the nightly run. A change of
 model or prompt makes its stored results stale.
@@ -216,7 +219,8 @@ answer was about that are still on disk.
 
 `athenaeum triage report` shows sampled, reviewed and overturned in total and
 for each kind of item; a sample with no recorded kind counts as `unknown`. Two
-overturns in a quarter are flagged there.
+overturns in a quarter are flagged there, and stop triage from
+[settling anything without you](#letting-triage-settle-an-item-without-you).
 
 Audit items from other sources are answered differently: there, only the item's
 own verdict confirms.
@@ -300,7 +304,188 @@ so the figures are only as trustworthy as those who can write there.
 
 `triage report` shows all of this, also with `--json`. `triage.min_agreement` and
 `triage.min_answers` raise the bar; a value below the default is raised to it.
-Nothing acts on these figures yet.
+The bar decides whether triage may
+[settle an item without you](#letting-triage-settle-an-item-without-you).
+
+**Measuring again does not improve a figure.** Every setting in the version starts
+a new figure. An answer that another version was measured on first does not count
+as agreement with the new one, though a disagreement does. The report shows the
+results of every version it has seen, and how many agreements it leaves out for
+this reason. If you have looked at both results and want the new version to count
+those answers, accept it by name:
+
+```bash
+athenaeum triage accept-version page-reader:0123456789ab:model-name
+```
+
+It shows the results again, asks you to type the name, and needs a terminal. It
+covers what is measured so far, and nothing measured later.
+
+**Agreements that were withdrawn.** When the answer behind an agreement no longer
+stands, because you answered again or it turned out not to have been applied, the
+agreement is withdrawn for good. The report says how many, and why.
+
+**An overturned audit that does not say what it was about** keeps every bar unmet,
+because it could belong to any figure. Samples from before the kind and the
+version were recorded are like that. The report names each one. Say what it was
+about with:
+
+```bash
+athenaeum triage place-audit <audit id> --kind coordinate --researcher <version>
+```
+
+It then counts as a disagreement with that researcher for that kind of item. What
+the sample itself says cannot be changed. The command needs a terminal. Do not
+edit `wiki/_calibration.jsonl` by hand.
+
+### Letting triage settle an item without you
+
+Off by default. With the page reader on and measured, you can list the kinds of
+item it may settle by itself:
+
+```yaml
+triage:
+  researcher: page-reader
+  auto_settle: [coordinate]    # default: empty; or [coordinate, merge]
+```
+
+Only `coordinate` and [`merge`](#approving-small-merges-without-you) can be listed. Any
+other kind stops the run with a message. `triage run` then submits a recommendation of
+the page reader, instead of only storing it, when all of this holds for that item at that
+moment (for a merge, the first and the fifth point are replaced by what is said there):
+
+- The answer says that the pages of every pair are about different things
+  (`apart`), and every value in it keeps them apart. Values that differ only in case,
+  spacing, punctuation or accents written another way count as the same, and an empty
+  value, a list or a word such as `unknown` as none. An answer that gives two pages of
+  the item the same subject is never settled, because the pages could later be compared
+  as duplicates and folded.
+- The confidence is `high`.
+- The measured agreement for this kind, class, confidence and version meets the
+  bar, counted from the ledger for each item.
+- Fewer than two triage answers were overturned in the last quarter, of whatever
+  kind.
+- The answer only adds values and replaces none, to pages that have a `uid` and are
+  not marked as personal data.
+- The item and its pages have not changed since they were read, you have not
+  answered it, triage has not settled it before, and nobody has taken back an
+  answer about the pair.
+
+Otherwise the recommendation is stored for you, as before. The run says once for
+each listed kind when it cannot be settled now, with the reason and the counts, how many
+items of each kind it settled, and how many it left to you and why. `--dry-run` shows what would be settled.
+
+The default researcher does not need the bar. It makes no judgement: it only
+repeats values that both pages already carry. Triage works its answer out again
+rather than trust another researcher that claims to pass it on. An answer from any
+other researcher that is plugged in has to meet the conditions above.
+
+**Applying it.** A settled answer is an ordinary answer file, recorded as given by
+the agent `athenaeum-triage`. `ingest-answers` checks the conditions again before it
+writes. So the answer is not applied if the agreement has fallen since, a second
+answer was overturned, you took the kind off the list, a page changed, or you
+answered the item yourself. Your answer always goes first, whichever is newer, also
+when its file cannot be read. The item then stays open for you, and triage does not
+try it a second time. If an answer about several pairs has to stop half way, the pairs
+already written are taken back.
+
+**When agreement falls, it stops by itself.** So does a change of the model, the
+prompt or any other setting in the version, until the new version is measured.
+You change no setting for that.
+
+**Checking what it did.** Each settled answer is offered to the
+[audit sampler](#reviewing-a-sampled-triage-answer). Until you have confirmed the
+sample of an answer, none of its pages is folded or superseded without a person,
+not by an automatic merge and not by an agent's answer. You can always do it
+yourself, and the page you keep is then held as well, because it takes on the
+values. That is recorded before the fold; if it cannot be, nothing is folded and the
+proposal waits. If a ledger behind this is damaged, `ingest-answers` names the
+file and the line, says how to repair it, and ends with exit code 1. `triage report` lists the held pages, with the answer and since when.
+
+Until you have confirmed 20 answers of a kind, every settled answer comes back to
+you as an audit item; after that, a share does
+(`librarian.audit_sample_rate_agent_triage`). `triage.confirm_first` raises the 20
+and cannot lower it. Confirm an answer that was not sampled with:
+
+```bash
+athenaeum triage confirm-settled <answer id>
+```
+
+It shows what the answer says and needs a terminal. It does not lift an overturn: take
+such an answer back, as described below.
+Settled answers never count as your own answers in the agreement figures.
+
+**Taking an answer back.** This is for a `coordinate` answer;
+[a merge](#approving-small-merges-without-you) is unfolded instead.
+
+```bash
+athenaeum decisions challenge-coordinate <item id>
+```
+
+Run it on the machine that applied the answer: the record of what was written can
+be read only there. It is done when the command ends with exit code 0: nothing of the
+answer is left, and its pages may be folded automatically again. If anything is left,
+for example a field somebody has changed since, the command names it, ends with exit
+code 1, and the pages stay protected; run it again once that is settled. If a page of
+the answer was folded, the page that was kept counts instead: the command names each
+value of the answer it still has, also where the fold kept one as an alias. Once you
+have removed or replaced those, run it again and the page is free. A kept page that is
+not found keeps the hold. Before the answer is applied, the command cancels it.
+
+A challenge puts back every field and the text of a page, not the bytes of its
+frontmatter: comments, quotes and the layout may differ, as after any change
+athenaeum makes to a page. The answer you take back counts as a disagreement in the
+agreement figures. Triage leaves the question about that pair to you from then on.
+
+#### Approving small merges without you
+
+With `merge` in `triage.auto_settle`, triage may approve a small merge. It is the only
+answer to a merge it ever gives: a rejection, `attach-as-subpage`, `already-merged` and an
+approval that gives up a value stay recommendations. The conditions above hold here too,
+except the two about the values of a `coordinate` answer. Instead, the merge has to be
+small and safe, which is decided exactly as in the
+[agreement figures](#measuring-how-often-the-page-reader-agrees-with-you):
+
+- at most three pages in all, the one they are folded into included, every one of them
+  live and none left out of the item;
+- no email address or phone number on the pages or in the draft, and no page marked as
+  personal data. Other personal data is not looked for;
+- the merged page loses no value.
+
+And, so that it can be undone:
+
+- it folds the pages into one that exists. A merge that writes a new page is left to you;
+- each page has a `uid` of its own, and no contact record outside the wiki;
+- no other unconfirmed answer of triage is about one of the pages, and you have not
+  unfolded a merge of two of them that triage approved.
+
+The bar is counted over approvals of small and safe merges alone. How often the page
+reader agrees with you on rejections, or on larger merges, does not help.
+
+The pages are checked before the approval is submitted and again just before it is
+applied. If one was edited in between, the merge stays open for you. Until you answer it,
+its pages are held from automatic folds. Your own answer to the merge goes first and
+frees them.
+
+To undo such a merge, unfold each page that was folded away:
+
+```bash
+athenaeum decisions unfold <page> --apply
+```
+
+The pages, and the links to them, are then as they were, the unfold counts as a
+disagreement in the agreement figures, and once every page is restored they are no longer
+held. As with [any fold](#i-want-to-work-through-the-merge-proposal-queue), that works
+directly while the page they were folded into is unchanged and the undo window
+(`librarian.undo_window_days`, 7 days by default) has not passed, so look at the audit
+items within that time. If two folded pages were linked from the same third page, the
+command names that page, and you set its links by hand. To stop approving merges, take
+`merge` out of `triage.auto_settle`; approvals that wait are then not applied.
+
+An approval by any agent, or by an answerer whose kind is not known, is recorded as not
+given by a person (`auto_applied` in `athenaeum decisions provenance`). A fold that only a
+person may widen, for example of two pages with different subjects, is refused to it and
+stays in the queue for you.
 
 ## I want to answer a contradiction question
 
@@ -336,6 +521,12 @@ The 2026-04 raw file is correct; the prior wiki entry is stale.
 **Conflict type**: principled
 **Description**: Prior wiki says Series A; the 2026-04 raw file implies Series B.
 ```
+
+Directly under the checkbox, the answer may hold `---` lines and `## ` headings.
+Below the conflict-type and description lines, a `## ` heading makes it unclear
+where the answer ends. Then nothing is applied: the question stays in the queue
+with a `**Write-back**: held` line that says why and what to change, for example
+to write `\## ` in place of `## `.
 
 **Or use the MCP tools**, for a containerized agent that can't touch the
 filesystem:
@@ -505,9 +696,10 @@ athenaeum decisions revoke-merge-rejection --a PAGE --b PAGE [--apply]
                                                     # reverse a previous reject verdict between two
                                                     # pages. Dry-run by default.
 athenaeum decisions unfold PAGE [--apply] [--json]
-                                                    # reverse a fold (restore a folded page) or an
-                                                    # automatic supersession (clear a page's
-                                                    # superseded marking). Dry-run by default.
+                                                    # reverse a fold (restore a folded page) or a
+                                                    # supersession (restore the page, and undo the
+                                                    # rest of the answer that retired it). Dry-run
+                                                    # by default.
 ```
 
 **`revalidate` is the first move for "is the merge queue healthy?"** It
@@ -531,12 +723,53 @@ frontmatter gains `superseded_by`, `superseded_claim` and `superseded_at`, an
 not queued. If the page cannot be retired (no on-disk path, a write failure),
 the contradiction is queued exactly as with the switch off and the failure is
 logged. With the switch off, nothing is retired and the contradiction is
-queued. `athenaeum decisions unfold PAGE` reverses either kind of change: for a
-page retired this way it removes the three keys and appends a `reversed` record
-to the ledger; for a folded page it restores it when the canonical page is
+queued. `athenaeum decisions unfold PAGE` reverses either kind of change: a
+page retired this way is restored as described below; a folded page is
+restored when the canonical page is
 unchanged since the fold, and otherwise queues a proposal for a human to
 decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
 is neither folded nor superseded.
+
+`superseded_claim` holds the passage of each page. If more people may read the retired page
+than the other one, a fixed sentence stands for the other page's passage, and the outcome of
+the answer says so.
+
+**Undoing a supersession.** `athenaeum decisions unfold PAGE --apply` on a page
+that was retired by the answer "A supersedes B", or by athenaeum itself, takes back all
+of it:
+
+- the page loses `superseded_by`, `superseded_claim` and `superseded_at`. If this
+  supersession had replaced an earlier one that still stands, the page gets that one back;
+- the pair is asked about again, in a new question made from the pages as they are now. It
+  names the old one and has an id of its own, so no answer given before is applied to it;
+- the contested flag (`status: contradiction-flagged` and `contradictions_detected`)
+  goes back on the pages the answer lifted it from;
+- the ruling no longer stands, so the next run compares the pair again. Athenaeum does
+  not supersede the pair by itself a second time, also with
+  `librarian.auto_supersession_enabled` on: it asks.
+
+A later change stays. If somebody has set `status` since, or a later ruling
+decided the pair, that part is left alone and named. If the pages do not hold the
+passages any more, or one is marked `pii` since, the pair is not asked about: a passage that
+is gone may have been redacted. The flag then stays off, because only an answer lifts it, and
+the next comparison decides. Nothing is taken over from the archived question or its answers.
+
+If a page has an `audience`, `embedded: false` or an `access` other than `open`, the new
+question holds the ids of the two pages and nothing that is on them, and the command names
+the page. Look at the pages themselves to answer it.
+
+When something is left that can still be undone, the command says `partial`, names it with
+the reason and exits with 1; run it again when that is settled. This is so when a page of the
+pair is folded or not found, and for an answer applied by a version that did not
+yet record which flags it lifted: set those by hand. If an answer that would retire the page
+is still in the queue, as when `ingest-answers` was stopped, nothing is changed: let
+`ingest-answers` finish first. If it holds that answer, the command says how to go on. When the
+record in `wiki/_supersessions.jsonl` is missing or damaged, the command does what it still
+can, names the file and exits with 1. The command takes the run lock, and exits with 75 while
+another run holds it.
+
+Undoing a fold restores the pages and the links, but not what was decided: the pair is not
+compared again, and the approved proposal stays approved.
 
 **What a fold leaves in the wiki.** Approving a merge into an existing page
 turns each folded-away page into a redirect stub: the frontmatter keeps
@@ -602,7 +835,9 @@ Each `[x]` block is rewritten as a raw intake file under
 `raw/answers/{timestamp}-{entity-slug}.md`, with frontmatter linking back
 to the original source, then moved into
 `wiki/_pending_questions_archive.md` (newest-first, append-only —
-answered blocks are never deleted, only moved). The next `athenaeum run`
+answered blocks are never deleted, only moved). An applied block carries an
+`**Archiving**` line until it is in the archive; if a pass is cut short there, the
+next one finishes the move without applying the answer again. The next `athenaeum run`
 picks the raw file up like any other intake and folds the answer into the
 wiki entity.
 

@@ -16,8 +16,9 @@ This module holds the surface resolution and the two predicates; the link
 scan, the write-boundary guard and the lint live in
 :mod:`athenaeum.store_links`.
 
-Layering: L2. Imports only :mod:`athenaeum.storage` (L1), which carries
-:class:`PageLocator`.
+Layering: tier 4, records, beside :mod:`athenaeum.store_links`. Its question is
+about stored pages: which surface a page lives on, answered by looking the page up.
+Imports only :mod:`athenaeum.storage`, which carries :class:`PageLocator`.
 """
 
 from __future__ import annotations

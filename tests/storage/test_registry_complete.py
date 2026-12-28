@@ -719,6 +719,8 @@ OUT_OF_SCOPE: dict[tuple[str, str], str] = {
     "`athenaeum doctor`",
     ("doctor.py", '"installed_plugins.json"'): "Claude Code's record of installed plugins, "
     "read by `athenaeum doctor`",
+    ("librarian.py", "_WRITE_CHECK_NAME"): "written and removed at once to see whether the "
+    "wiki folder takes a write; never store content",
     ("yesno.py", '"maya_config.json"'): "a model directory's own config file, read by "
     "the yes/no scorer for the worker's temperature",
     ("spend.py", '"replay.jsonl"'): "spend backtest scratch file in a tempfile directory",

@@ -1143,7 +1143,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
             # this run wrote is recallable without another command. Inside the
             # lock, as `run` does it; a dry run writes no index.
-            refresh_index_after_run(store, args.cache_dir)
+            refresh_index_after_run(
+                store, args.cache_dir, command="ingest", only_update=True
+            )
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1742,10 +1744,10 @@ def _log_spend_limit_once(reason: str, config: dict[str, Any], cache_dir: Path |
     from datetime import datetime, timezone
 
     from athenaeum.librarian import _load_timestamp_stamp, _write_timestamp_stamp
-    from athenaeum.spend import _start_of_accounting_day
+    from athenaeum.spend import start_of_accounting_day
 
     log = logging.getLogger(__name__)
-    day = _start_of_accounting_day(datetime.now(timezone.utc), config)
+    day = start_of_accounting_day(datetime.now(timezone.utc), config)
     stamp_path = resolve_cache_dir(cache_dir) / SPEND_LIMIT_NOTICE_STAMP_NAME
     if _load_timestamp_stamp(stamp_path) == day:
         log.info(

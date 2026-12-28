@@ -7,17 +7,23 @@ the check for personal data that ``decisions recompare`` runs, and the drop
 guard of the fold. Those checks pass over a page they cannot read, so here a page
 that is missing, folded, unreadable or without frontmatter is not safe.
 
+:func:`settle_refusal` adds what has to hold before triage approves such a merge without a
+person (athenaeum#4362). It is asked before the answer is submitted, and again before the
+answer is applied.
+
 Layering: tier 7 (orchestration). Reads only; no model call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum import triage_gate as gate
 from athenaeum.contact_patterns import find_inline_emails
+from athenaeum.contact_record_fold import contacts_directory, resolve_contacts_destination
 from athenaeum.merge_drop_guard import PAGE_TIMESTAMP_KEYS, PROVENANCE_KEYS, fold_drops
 from athenaeum.models import has_unreadable_frontmatter, is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import (
@@ -26,13 +32,18 @@ from athenaeum.pending_merges import (
     resolve_source_path,
     resolve_target_page,
 )
-from athenaeum.pii import find_inline_phones
+from athenaeum.pii import find_inline_phones, resolve_contact_record_for_uid
 from athenaeum.reasoning_tiers import build_bounded_source_view, safe_class_violation
 from athenaeum.recompare import identify_pii_hazards
-from athenaeum.triage_recommendations import PageMap
+from athenaeum.triage_kinds import KIND_MERGE
+from athenaeum.triage_recommendations import PageMap, content_hash
+from athenaeum.triage_settled import held_by, read_settled
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
+
+#: The one answer to a merge that triage may give: a value is never given up for it.
+MERGE_APPROVAL = "approve"
 
 _UNREADABLE = (OSError, ValueError, storage.BackendKeyError, storage.local.LocalRefusal)
 
@@ -114,4 +125,70 @@ def merge_is_small_and_safe(
     return target is None or not fold_drops(proposal, str(target), [str(s) for s in sources])
 
 
-__all__ = ["merge_is_small_and_safe"]
+def _page(store: StorageFacade, name: str) -> tuple[Path, str, str] | None:
+    """``(path, uid, hash)`` of the page *name*, or ``None``."""
+    path = resolve_source_path(name, store=store)
+    if path is None:
+        return None
+    raw = store.pages.read(path.name)
+    meta, _body = parse_frontmatter(raw.decode("utf-8"))
+    return path, str(meta.get("uid") or "").strip(), content_hash(raw)
+
+
+def _taken_back_before(store: StorageFacade, uids: Collection[str]) -> bool:
+    """Whether a merge that triage approved held two of *uids* and was taken back."""
+    standing = read_settled(store)
+    return any(
+        answer.kind == KIND_MERGE
+        and answer.id not in standing
+        and len(answer.pages.keys() & uids) > 1
+        for answer in read_settled(store, taken_back=True).values()
+    )
+
+
+def settle_refusal(
+    item: Mapping[str, Any],
+    store: StorageFacade,
+    judged: Mapping[str, str],
+    config: dict[str, Any] | None,
+) -> str:
+    """Why triage may not approve the merge *item* without a person, or ``""``.
+
+    Judged on the live pages of *store*, listed afresh. *judged* maps the uid of each page
+    the recommendation rests on to the hash it had. Every page the merge touches has to be
+    one of them, as it was. Only a fold into an existing page can be unfolded, and only
+    while no contact record outside the wiki is folded with it.
+    """
+    proposal = _proposal(store, item)
+    if proposal is None or proposal.write_kind != "fold-into-existing":
+        return gate.NOT_REVERSIBLE
+    if not merge_is_small_and_safe(item, store):
+        return gate.NOT_SMALL
+    target = resolve_target_page(proposal.merge_target_name, store)
+    names = dict.fromkeys(
+        [*([target.name] if target else []), *(Path(s).name for s in proposal.sources)]
+    )
+    pages = [_page(store, name) for name in names]
+    found = [page for page in pages if page is not None]
+    if target is None or len(found) != len(pages):
+        return gate.NOT_SMALL
+    if not all(uid for _path, uid, _seen in found):
+        return gate.NO_UID
+    if any(judged.get(uid) != seen for _path, uid, seen in found):
+        return gate.PAGE_CHANGED
+    uids = {uid for _path, uid, _seen in found}
+    if len(uids) != len(found):
+        return gate.NO_UID  # two pages with one uid cannot be told apart
+    if held_by([path for path, _uid, _seen in found], apart_from=proposal.id):
+        return gate.HELD
+    if _taken_back_before(store, uids):
+        return gate.UNFOLDED_BEFORE
+    contacts = resolve_contacts_destination(store, config)
+    if contacts is not None:
+        folder = contacts_directory(contacts)
+        if any(resolve_contact_record_for_uid(folder, uid) is not None for uid in uids):
+            return gate.CONTACT_RECORD
+    return ""
+
+
+__all__ = ["MERGE_APPROVAL", "merge_is_small_and_safe", "settle_refusal"]

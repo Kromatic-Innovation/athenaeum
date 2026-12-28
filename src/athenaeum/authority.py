@@ -56,8 +56,9 @@ A malformed manifest (missing ``version``, wrong version, non-list
 unparseable YAML) raises :class:`AuthorityManifestError` with a message
 naming the specific defect — never a bare stack trace.
 
-Layering: L1 (data model — reads/writes wiki frontmatter via
-:mod:`athenaeum.models`, the L1 hub). No config-layer or LLM imports.
+Layering: tier 0, foundation. Reads frontmatter text through
+:mod:`athenaeum.models`; no storage, config-layer or LLM imports. The functions
+that read stored pages are in :mod:`athenaeum.authority_pages`.
 Factoring rule: this module owns ONLY the manifest schema + loader, the
 duplicate-detector lookup, and the pointer-stub converter; it deliberately
 does NOT wire into any reasoning-tier consumption path or run against the
@@ -75,7 +76,6 @@ from typing import Any
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import local as _local_storage
 
@@ -337,7 +337,7 @@ def _parse_never_ingest_classes(raw_classes: Any) -> tuple[str, ...]:
     return tuple(classes)
 
 
-def _decode(raw: bytes) -> str:
+def decode_text(raw: bytes) -> str:
     """What ``Path.read_text(encoding="utf-8")`` returned: text-mode newline translation."""
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
@@ -380,7 +380,7 @@ def load_authority_manifest(path: Path) -> AuthorityManifest:
     try:
         resident = _read_store_resident(path)
         text = (
-            _decode(_local_storage.export(path).read())
+            decode_text(_local_storage.export(path).read())
             if resident is None
             else resident.replace("\r\n", "\n").replace("\r", "\n")
         )
@@ -447,7 +447,7 @@ def _page_duplicate_candidates(meta: dict[str, Any]) -> list[tuple[str, bool]]:
     return candidates
 
 
-def _match_duplicate(
+def match_duplicate(
     meta: dict[str, Any] | None,
     index: dict[str, AuthoritySource],
 ) -> tuple[AuthoritySource, str] | None:
@@ -489,60 +489,8 @@ def find_duplicate_source(
     """
     if not meta:
         return None
-    match = _match_duplicate(meta, manifest.topic_index())
+    match = match_duplicate(meta, manifest.topic_index())
     return match[0] if match else None
-
-
-def find_duplicates_in_wiki(
-    store: storage.StorageFacade,
-    manifest: AuthorityManifest,
-) -> list[DuplicateMatch]:
-    """Scan ``wiki/*.md`` (top-level, non-underscore-prefixed) for duplicates.
-
-    READ-ONLY — never mutates a page. Mirrors the shallow, top-level scan
-    :func:`athenaeum.wiki_dedupe.discover_wiki_dedupe_candidates` uses (no
-    subdirectory recursion, ``_``-prefixed sidecars excluded). Pages already
-    converted to a pointer stub (``pointer_stub: true``) are skipped — a stub
-    trivially "matches" its own pointed-at topic but is not a fresh duplicate
-    needing conversion. Returns matches sorted by filename for deterministic
-    output (the CLI lint's contract).
-    """
-    wiki_dir = store.directory("wiki")
-    if not _local_storage.probe(wiki_dir).is_dir:
-        return []
-    index = manifest.topic_index()
-    matches: list[DuplicateMatch] = []
-    view = storage.dir_view(wiki_dir)
-    top_level = sorted(
-        m.key.name for m in view.pages.list(hidden=True) if "/" not in m.key.name
-    )
-    for name in top_level:
-        path = wiki_dir / name
-        try:
-            raw = view.pages.read(name)
-            if raw is None:
-                continue
-            text = _decode(raw)
-        except (
-            OSError,
-            UnicodeDecodeError,
-            _local_storage.LocalRefusal,
-            storage.BackendKeyError,
-        ):
-            continue
-        meta, _body = parse_frontmatter(text)
-        if not isinstance(meta, dict) or not meta:
-            continue
-        if is_pointer_stub(meta):
-            continue
-        match = _match_duplicate(meta, index)
-        if match is None:
-            continue
-        source, matched_topic = match
-        matches.append(
-            DuplicateMatch(page_path=path, matched_topic=matched_topic, source=source)
-        )
-    return matches
 
 
 def is_pointer_stub(meta: dict[str, Any] | None) -> bool:
@@ -609,26 +557,6 @@ def convert_to_pointer_stub(
     return render_frontmatter(meta) + "\n" + new_body
 
 
-def convert_page_to_pointer_stub(
-    page_path: Path,
-    source: AuthoritySource,
-    *,
-    title: str | None = None,
-) -> str:
-    """Read *page_path*, convert it to a pointer stub, and return the new text.
-
-    Does NOT write the file — callers decide when/whether to persist
-    (mirrors the read/transform/write split every other mutating helper in
-    this codebase uses, e.g. :mod:`athenaeum.repair`). Library-callable
-    convenience so a caller doesn't have to hand-roll the read step.
-    """
-    raw = storage.read_file(page_path)
-    if raw is None:
-        raise FileNotFoundError(f"no such page: {page_path}")
-    text = _decode(raw)
-    return convert_to_pointer_stub(text, source, title=title)
-
-
 __all__ = [
     "SUPPORTED_MANIFEST_VERSION",
     "POINTER_STUB_FLAG",
@@ -642,9 +570,7 @@ __all__ = [
     "parse_authority_manifest",
     "load_authority_manifest",
     "find_duplicate_source",
-    "find_duplicates_in_wiki",
     "is_pointer_stub",
     "pointer_stub_line",
     "convert_to_pointer_stub",
-    "convert_page_to_pointer_stub",
 ]

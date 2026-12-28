@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 
 log = logging.getLogger("athenaeum.sidecar_blocks")
 
@@ -175,6 +176,7 @@ def split_blocks(
     fence_open_re: re.Pattern[str],
     recovery_header_re: re.Pattern[str] | None = None,
     context: str = "sidecar",
+    is_body: Callable[[list[str], int, list[str]], bool] | None = None,
 ) -> list[str]:
     """Split ``text`` into per-record markdown blocks, fence-aware (athenaeum#394/#527).
 
@@ -190,6 +192,11 @@ def split_blocks(
     appears inside fenced body content. ``context`` names the caller in the
     recovery warnings.
 
+    ``is_body``, when given, is asked about each unfenced header line and ``---``
+    that would end the current block: called with every line of the text, the
+    line's index and the block so far, it returns true when the line belongs to
+    the block's text.
+
     Returns the block texts, each beginning with its ``## `` header; inter-block
     preamble (the file leader, stray text) is discarded.
     """
@@ -197,7 +204,8 @@ def split_blocks(
     blocks: list[str] = []
     current: list[str] = []
     fence_len = 0
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         stripped = line.strip()
         new_fence_len = scan_fence_state(line, fence_len, fence_open_re=fence_open_re)
         if fence_len:
@@ -206,7 +214,9 @@ def split_blocks(
                 if current:
                     current.append(line)
                 continue
-            if recovery_re.match(line):
+            if recovery_re.match(line) and not (
+                current and is_body and is_body(lines, index, current)
+            ):
                 # A canonical header appearing while a fence is still "open"
                 # means a prior block's fence was left unclosed (malformed
                 # input). Recover the boundary here instead of silently
@@ -217,6 +227,8 @@ def split_blocks(
                     line[:80],
                 )
                 fence_len = 0
+                while is_body and current and current[-1].strip() in ("", "---"):
+                    current.pop()  # the divider before this header, not body text
                 if current:
                     blocks.append("\n".join(current).rstrip())
                 current = [line]
@@ -229,7 +241,10 @@ def split_blocks(
             if current:
                 current.append(line)
             continue
-        if block_header_re.match(line):
+        starts = block_header_re.match(line)
+        if (starts or stripped == "---") and current and is_body and is_body(lines, index, current):
+            current.append(line)
+        elif starts:
             if current:
                 blocks.append("\n".join(current).rstrip())
             current = [line]

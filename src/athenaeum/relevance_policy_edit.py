@@ -55,10 +55,9 @@ from athenaeum.relevance_policy import (
     POLICY_FILENAME,
     RelevancePolicy,
     RelevancePolicyError,
-    load_relevance_policy,
     parse_relevance_policy,
-    policy_vocabulary,
 )
+from athenaeum.relevance_policy_file import load_relevance_policy, policy_vocabulary
 from athenaeum.storage import local
 
 if TYPE_CHECKING:

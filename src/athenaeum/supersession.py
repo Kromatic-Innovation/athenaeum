@@ -120,6 +120,11 @@ once a write has actually landed on the loser's frontmatter -- an ``applied``
 ledger row is proof a retirement genuinely happened, never a projection of
 one that might not.
 
+**A supersession that somebody took back is not decided again.** ``athenaeum decisions
+unfold`` adds a ``reversed`` record (:mod:`athenaeum.supersession_undo`). Its pair is
+compared again, and without the ``not_taken_back`` condition the same decision would
+retire the same page. The pair goes to the queue instead.
+
 **A known gap, called out rather than hidden.** :func:`enact_supersession`'s
 signature takes ``winner_id`` (a bare page-id string), matching the AC's
 API -- it never reads or writes the winner's file ("never touch the
@@ -142,7 +147,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -153,6 +158,7 @@ from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     ComparatorPage,
     CompareOutcome,
+    _quote_in,
     gate1_separator_relations,
 )
 from athenaeum.config import (
@@ -162,6 +168,7 @@ from athenaeum.config import (
     resolve_supersession_claim_window_max,
     resolve_supersession_self_revision_window_days,
 )
+from athenaeum.contact_patterns import is_pii_flagged
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
     DimensionRegistry,
@@ -172,9 +179,12 @@ from athenaeum.dimensions import (
     dimension_applies,
 )
 from athenaeum.models import (
+    ACCESS_LEVELS,
     asserter_identity_key,
     compare_asserters,
+    parse_access,
     parse_asserter,
+    parse_audience,
     parse_claim_kind,
     parse_frontmatter,
     parse_observed_at,
@@ -185,20 +195,31 @@ from athenaeum.models import (
 log = logging.getLogger(__name__)
 
 __all__ = [
+    "CLAIM_WITHHELD",
     "SUPERSESSION_APPLIED",
     "SUPERSESSION_LEDGER_NAME",
     "SUPERSESSION_QUEUE",
+    "SUPERSESSION_REVERSED",
     "SupersessionDecision",
     "SupersessionNotEnactable",
     "append_supersession_record",
+    "claim_for",
     "decide_supersession",
     "enact_supersession",
+    "is_claim_of",
+    "names_page",
+    "read_by_more",
     "read_supersession_records",
+    "records_between",
+    "uids_of",
 ]
 
 #: The two values :attr:`SupersessionDecision.action` can take.
 SUPERSESSION_APPLIED = "applied"
 SUPERSESSION_QUEUE = "queue"
+
+#: The ``action`` of a ledger record that takes an applied supersession back.
+SUPERSESSION_REVERSED = "reversed"
 
 #: The audit ledger filename, under the store's wiki -- append-only JSONL, one
 #: record per successfully ENACTED supersession (see the module docstring's
@@ -221,6 +242,7 @@ _DRIVING_CONDITIONS: tuple[str, ...] = (
     "recorded_time_not_earlier",
     "asserter_route",
     "no_third_conflicting_live_claim",
+    "not_taken_back",
 )
 
 #: Every condition name eligible to appear in ``blocked_by`` -- the driving
@@ -439,9 +461,10 @@ def decide_supersession(
 
     Pure / read-only: the only I/O is reading
     :func:`read_supersession_records` under *store* to count prior
-    ``applied`` events for the two rate limits (AC10), and only when route
-    (a) is structurally in play. Never writes -- see module docstring,
-    "Ledger write ownership."
+    ``applied`` events for the two rate limits (AC10), only when route
+    (a) is structurally in play, and once more to see whether somebody took
+    this pair's supersession back, only when everything else allows it. Never
+    writes -- see module docstring, "Ledger write ownership."
 
     Returns :class:`SupersessionDecision` with ``action ==
     SUPERSESSION_APPLIED`` only when every name in
@@ -571,12 +594,19 @@ def decide_supersession(
         "recorded_time_not_earlier": cond_recorded_not_earlier,
         "asserter_route": cond_asserter_route,
         "no_third_conflicting_live_claim": cond_no_third_conflicting,
+        "not_taken_back": True,
         "rate_limit_per_claim": rate_limit_per_claim,
         "rate_limit_per_asserter": rate_limit_per_asserter,
         "route_a_same_asserter": route_a_same_asserter,
         "route_c_corroborated": route_c_corroborated,
     }
 
+    # Somebody took a supersession of this pair back with `decisions unfold`: the engine does
+    # not decide it again. Read last, so that a decision that is queued anyway reads nothing.
+    if all(conditions[name] for name in _DRIVING_CONDITIONS):
+        conditions["not_taken_back"] = not records_between(
+            store, page_a, page_b, location=location
+        )
     all_pass = all(conditions[name] for name in _DRIVING_CONDITIONS)
     action = SUPERSESSION_APPLIED if all_pass else SUPERSESSION_QUEUE
     blocked_by = sorted(name for name in _BLOCKABLE_CONDITIONS if not conditions[name])
@@ -609,6 +639,52 @@ def decide_supersession(
 # ---------------------------------------------------------------------------
 
 
+#: What ``superseded_claim`` says instead of a passage that the page may not show.
+CLAIM_WITHHELD = "(not stored here: fewer people may read the other page)"
+
+
+def read_by_more(then: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether the page may be read by more people *now* than *then*; ``True`` when the two
+    cannot be compared."""
+    then_meta, now_meta = dict(then), dict(now)
+    order = [ACCESS_LEVELS[0], "", *ACCESS_LEVELS[1:]]
+    before, after = parse_access(then_meta), parse_access(now_meta)
+    if then_meta.get("access") != now_meta.get("access"):
+        if before not in order or after not in order:
+            return True
+        if order.index(after) < order.index(before):
+            return True
+    if is_pii_flagged(then_meta) and not is_pii_flagged(now_meta):
+        return True
+    if then_meta.get("embedded") is False and now_meta.get("embedded") is not False:
+        return True
+    public = before == ACCESS_LEVELS[0]
+    return not public and not set(parse_audience(now_meta)) <= set(parse_audience(then_meta))
+
+
+def claim_for(
+    loser_meta: Mapping[str, Any],
+    loser_body: str,
+    winner_meta: Mapping[str, Any] | None,
+    passages: Sequence[str],
+) -> list[str]:
+    """*passages* as the retired page may hold them. A passage of the other page is not
+    written onto a page that more people may read; :data:`CLAIM_WITHHELD` stands for it."""
+    if winner_meta is None or not read_by_more(winner_meta, loser_meta):
+        return list(passages)
+    return [p if _quote_in(p, loser_body) else CLAIM_WITHHELD for p in passages]
+
+
+def is_claim_of(claim: object, passages: object) -> bool:
+    """Whether *claim* is what :func:`claim_for` made of *passages*."""
+    return (
+        isinstance(claim, list)
+        and isinstance(passages, list)
+        and len(claim) == len(passages)
+        and all(c in (p, CLAIM_WITHHELD) for c, p in zip(claim, passages))
+    )
+
+
 #: Bounded retries for the read-modify-write in :func:`enact_supersession`.
 _ENACT_ATTEMPTS = 5
 
@@ -622,8 +698,15 @@ def enact_supersession(
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
     location: str | None = None,
+    undo: dict[str, Any] | None = None,
 ) -> Path:
     """Enact *decision* by retiring the loser's page. Never returns ``None``.
+
+    *undo* is added to the ledger record: what
+    :func:`athenaeum.supersession_undo.take_back` needs besides the page itself.
+
+    With ``winner_meta``, a passage of the winner is left out of the page when more people
+    may read the loser than the winner (:func:`claim_for`).
 
     Writes, atomically (a page ``put`` through :func:`athenaeum.storage.dir_view`), on
     the LOSER page's frontmatter ONLY -- ``superseded_by``,
@@ -680,7 +763,9 @@ def enact_supersession(
         meta, body = parse_frontmatter(raw.decode("utf-8"))
         meta = dict(meta) if meta else {}
         meta["superseded_by"] = winner_id
-        meta["superseded_claim"] = list(decision.located_passages)
+        meta["superseded_claim"] = claim_for(
+            meta, body, winner_meta, decision.located_passages
+        )
         meta["superseded_at"] = stamped_at
         rendered = render_frontmatter(meta) + body
         try:
@@ -705,6 +790,7 @@ def enact_supersession(
         "located_passages": list(decision.located_passages),
         "reason": decision.reason,
         "at": stamped_at,
+        **(undo or {}),
     }
     append_supersession_record(store, record, location=location)
     return loser_path
@@ -764,7 +850,8 @@ def read_supersession_records(
         return []
     if raw is None:
         return []
-    raw_text = raw.decode("utf-8")
+    # A damaged byte costs its own value, never the rest of the ledger.
+    raw_text = raw.decode("utf-8", errors="replace")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
@@ -777,3 +864,41 @@ def read_supersession_records(
         if isinstance(parsed, dict):
             records.append(parsed)
     return records
+
+
+def uids_of(record: Mapping[str, Any]) -> dict[str, str]:
+    """The uid of each page that *record* names; ``{}`` when it does not say."""
+    found = record.get("uids")
+    if not isinstance(found, Mapping):
+        return {}
+    return {str(name): uid for name, uid in found.items() if isinstance(uid, str) and uid}
+
+
+def names_page(record: Mapping[str, Any], name: object, page_id: str, uid: str) -> bool:
+    """Whether *name* in *record* is the page *page_id*: by uid when both sides have one, so
+    that a page is known after it was renamed, and else by name."""
+    recorded = uids_of(record).get(str(name))
+    return recorded == uid if recorded and uid else name == page_id
+
+
+def records_between(
+    store: storage.StorageFacade,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    action: str | None = SUPERSESSION_REVERSED,
+    location: str | None = None,
+) -> list[dict[str, Any]]:
+    """The records that say a supersession between two pages was taken back, oldest first;
+    or those with another *action*, or all of them."""
+    pages = [(page.id, str(page.meta.get("uid") or "")) for page in (page_a, page_b)]
+    return [
+        record
+        for record in read_supersession_records(store, location=location)
+        if (action is None or record.get("action") == action)
+        and any(
+            names_page(record, record.get("winner_id"), *one)
+            and names_page(record, record.get("loser_id"), *other)
+            for one, other in (pages, reversed(pages))
+        )
+    ]

@@ -1104,7 +1104,7 @@ def _load_intake_relevance_policy(
     """The relevance policy for the index scan, or ``None`` (no-op / fail open)."""
     import logging
 
-    from athenaeum.relevance_policy import load_relevance_policy
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     log = logging.getLogger(__name__)
     if store is None:  # no store reads as an unreadable policy: fail open
@@ -1467,7 +1467,20 @@ FTS5_HOOK_LOCK_WAIT_SEC = 1.0
 
 
 class IndexBusy(RuntimeError):
-    """Another process is building the FTS5 index; nothing was changed."""
+    """Another process is building an index this build needs; nothing was changed in it."""
+
+
+#: A build that may only update embeds this many pages at most: about a minute of work
+#: at the end of a command.
+ONLY_UPDATE_PAGES = 200
+
+
+class FullRebuildNeeded(RuntimeError):
+    """A vector build that may only update found more work than that.
+
+    Nothing was changed. A build of that size belongs to ``athenaeum run`` and
+    ``athenaeum reindex``.
+    """
 
 
 @contextlib.contextmanager
@@ -2784,16 +2797,30 @@ def vector_index_count(cache_dir: str | Path) -> int | None:
 
 
 @contextlib.contextmanager
-def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
+def _vector_write_lock(cache_dir: Path, wait: float | None = None) -> Iterator[None]:
     """Hold a cross-process exclusive ``flock`` for a vector-collection write.
 
     Blocking: a second writer (another process, or another thread -- each
     acquisition opens its own file description) waits for the first to finish.
+    With *wait*, it gives up after that many seconds and raises :class:`IndexBusy`.
     The kernel drops the lock if the holder dies, so there is no stale-lock
     state to recover. Not re-entrant: never nest.
     """
-    with local.lock("vector_write_lock", cache_dir=cache_dir):
-        yield
+    if wait is None:
+        with local.lock("vector_write_lock", cache_dir=cache_dir):
+            yield
+        return
+    deadline = time.monotonic() + wait
+    while True:
+        with local.try_lock("vector_write_lock", cache_dir=cache_dir) as held:
+            if held:
+                yield
+                return
+        if time.monotonic() >= deadline:
+            raise IndexBusy(
+                "another process is building the vector index; it was not refreshed"
+            )
+        time.sleep(0.05)
 
 
 def _segment_allocated(cache_dir: Path, segment: str) -> dict[str, int]:
@@ -3320,6 +3347,8 @@ class VectorBackend:
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
         only_files: Sequence[Path] | None = None,
+        lock_wait: float | None = None,
+        only_update: bool = False,
     ) -> int:
         """Build a chromadb collection from wiki + extra intake roots.
 
@@ -3335,11 +3364,16 @@ class VectorBackend:
         Issue athenaeum#3425: the whole build -- manifest read, scan, delta and
         write -- runs under a cross-process exclusive ``flock`` so concurrent
         writers (several ``serve`` processes, ``ingest``, the recall hook)
-        serialise instead of corrupting the shared HNSW segment.
+        serialise instead of corrupting the shared HNSW segment. *lock_wait* is how
+        many seconds to wait for it before :class:`IndexBusy`; ``None`` waits.
+
+        With *only_update* the build never embeds the whole corpus: where it would
+        rebuild in full, or embed more than :data:`ONLY_UPDATE_PAGES`, it raises
+        :class:`FullRebuildNeeded` and changes nothing.
         """
         try:
             self._get_chromadb()
-            with _vector_write_lock(cache_dir):
+            with _vector_write_lock(cache_dir, lock_wait):
                 return self._build_index_locked(
                     store,
                     cache_dir,
@@ -3352,7 +3386,10 @@ class VectorBackend:
                     full_rehash_max_age_days=full_rehash_max_age_days,
                     config=config,
                     only_files=only_files,
+                    only_update=only_update,
                 )
+        except (IndexBusy, FullRebuildNeeded):
+            raise  # not a failure of the index: nothing in it was touched
         except Exception as exc:
             _record_vector_failure(cache_dir, "vector_refresh_failed", exc)
             raise
@@ -3371,6 +3408,7 @@ class VectorBackend:
         full_rehash_max_age_days: float,
         config: dict[str, Any] | None,
         only_files: Sequence[Path] | None = None,
+        only_update: bool = False,
     ) -> int:
         wiki_res = _wiki_at(store, location)
         chromadb = self._get_chromadb()
@@ -3396,6 +3434,11 @@ class VectorBackend:
             and self.incremental_reuse_blocker(cache_dir, stored) is None
             and vector_source(cache_dir) == source  # athenaeum#4389, as FTS5
         )
+        if only_update and not do_incremental:
+            raise FullRebuildNeeded(
+                self.incremental_reuse_blocker(cache_dir, stored)
+                or "the index was built from another wiki folder"
+            )
         if incremental and as_of is None and stored is not None:
             runaway = _runaway_segment_reason(vector_dir)
             if runaway is not None:
@@ -3479,7 +3522,11 @@ class VectorBackend:
                         _VECTOR_COLLECTION,
                         embedding_function=self._embedding_function(),
                     )
-                except Exception as exc:  # noqa: BLE001 — corrupt/missing collection: fall back to full rebuild
+                except Exception as exc:
+                    if only_update:
+                        raise FullRebuildNeeded(
+                            f"the collection could not be opened ({type(exc).__name__})"
+                        ) from exc
                     # Corrupt / missing collection despite a manifest — fall back
                     # to a clean full rebuild rather than accreting a bad delta.
                     # Issue athenaeum#370: log it — a silent full rmtree+re-embed of a 21k
@@ -3565,6 +3612,8 @@ class VectorBackend:
         # it says these ids are not indexed before anything is touched, so a
         # failure or a kill from here on leaves exactly them to redo.
         reindex = set(added) | set(changed)
+        if only_update and len(reindex) > ONLY_UPDATE_PAGES:
+            raise FullRebuildNeeded(f"{len(reindex)} pages wait to be embedded")
         _mark_unindexed(manifest_path, [*removed, *changed, *added])
         to_delete = removed + changed
         if added:
@@ -4594,6 +4643,8 @@ def build_vector_index(
     as_of: date | str | None = None,
     full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
     config: dict[str, Any] | None = None,
+    lock_wait: float | None = None,
+    only_update: bool = False,
 ) -> int:
     """Build a chromadb vector index. Callable from shell hooks.
 
@@ -4605,8 +4656,12 @@ def build_vector_index(
     (issue athenaeum#308) builds an as-of *rewind* index — see :func:`build_fts5_index`.
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
+    *lock_wait* and *only_update* are :meth:`VectorBackend.build_index`'s.
     """
     refuse_folder_as_store("build_vector_index", store)
+    options: dict[str, Any] = {} if lock_wait is None else {"lock_wait": lock_wait}
+    if only_update:
+        options["only_update"] = True
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
@@ -4623,6 +4678,7 @@ def build_vector_index(
         as_of=_coerce_as_of(as_of),
         full_rehash_max_age_days=full_rehash_max_age_days,
         config=config,
+        **options,
     )
 
 
@@ -4675,6 +4731,41 @@ def remove_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str
 # ---------------------------------------------------------------------------
 # Is the index on disk current? (what a reindex would find, without running it)
 # ---------------------------------------------------------------------------
+
+
+def drop_gone_vectors(cache_dir: Path, *, lock_wait: float | None = None) -> int:
+    """Remove the embeddings of pages that are gone, when the rest is left to a later build.
+
+    Costs no embedding. "Gone" is read from the FTS5 manifest beside it, which the caller
+    has just brought up to date. The number of pages removed; an index that cannot be
+    opened keeps them and is reported by the build that replaces it.
+    """
+    with _vector_write_lock(cache_dir, lock_wait):
+        manifest_path = cache_dir / _VECTOR_MANIFEST
+        fts5 = _load_manifest(cache_dir / _FTS5_MANIFEST)
+        if fts5 is None or not _vector_dir_present(cache_dir):
+            return 0
+        held = _manifest_hashes(_load_manifest(manifest_path))
+        gone = sorted(held.keys() - _manifest_hashes(fts5).keys())
+        if not gone:
+            return 0
+        collection = VectorBackend()._open_collection(cache_dir)
+        if collection is None:
+            return 0
+        # First the manifest: it must not vouch for a page that comes back unchanged.
+        _mark_unindexed(manifest_path, gone)
+        collection.delete(ids=gone)
+        _write_generation(cache_dir / _VECTOR_DIR)
+        return len(gone)
+
+
+def index_is_of_another_wiki(
+    store: storage.StorageFacade, cache_dir: Path, wiki_location: str | None = None
+) -> bool:
+    """Whether an index in *cache_dir* records a wiki folder other than the store's."""
+    source = _wiki_source(storage.compile_wiki(store, wiki_location)[0])
+    recorded = (_fts5_source(cache_dir), vector_source(cache_dir))
+    return any(found is not None and found != source for found in recorded)
 
 
 def index_reuse_state(
@@ -5008,6 +5099,7 @@ def refresh_exact_name_index(
     incremental: bool = True,
     as_of: date | str | None = None,
     settings: dict[str, Any] | None = None,
+    lock_wait: float | None = None,
 ) -> int | Exception:
     """Bring the FTS5 index next to a vector index up to date.
 
@@ -5027,6 +5119,7 @@ def refresh_exact_name_index(
             location=wiki_at.location,
             incremental=incremental,
             as_of=as_of,
+            lock_wait=lock_wait,
             **(settings or _build_settings(store, config)),
         )
     except IndexBusy:
@@ -5056,6 +5149,7 @@ def refresh_search_indexes(
     force_full: bool = False,
     as_of: date | str | None = None,
     lock_wait: float | None = None,
+    only_update: bool = False,
 ) -> IndexRefresh:
     """Bring every index *backend* reads up to date: the one implementation.
 
@@ -5076,17 +5170,26 @@ def refresh_search_indexes(
     incremental: it repairs a killed build of that index. ``incremental=False``
     rebuilds both.
 
-    *lock_wait* is how many seconds a refresh with the ``fts5`` backend waits for another
-    build before it raises :class:`IndexBusy`; ``None`` is the default wait.
+    *lock_wait* is how many seconds each build waits for another one before it raises
+    :class:`IndexBusy`; ``None`` is the default wait. With *only_update* the vector
+    index is only ever updated: one that needs a full rebuild is left as it is and
+    :class:`FullRebuildNeeded` is raised, after FTS5 is done.
+
+    A refresh of every index the store's searches read settles what
+    :mod:`athenaeum.index_refresh_owed` has recorded.
     """
+    from athenaeum import index_refresh_owed
     from athenaeum.config import resolve_embedding_model, resolve_search_backend
 
+    cache_dir = Path(cache_dir)
     wiki_at, _wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)
+    seen = index_refresh_owed.seen(cache_dir, knowledge_root)
     if config is None:
         config = storage.load_config(knowledge_root)
     settings = _build_settings(store, config)
     extra_roots = len(settings["indexed_roots"])
-    if (backend or resolve_search_backend(config)) != "vector":
+    configured = resolve_search_backend(config)
+    if (backend or configured) != "vector":
         pages = build_fts5_index(
             wiki_at.store,
             cache_dir,
@@ -5096,6 +5199,8 @@ def refresh_search_indexes(
             lock_wait=lock_wait,
             **settings,
         )
+        if as_of is None and configured != "vector":
+            index_refresh_owed.settle(cache_dir, knowledge_root, seen)
         return IndexRefresh("fts5", pages, extra_roots)
     manifests = [_load_manifest(cache_dir / name) for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)]
     if _any_rehash_due(manifests, settings["full_rehash_max_age_days"]):
@@ -5108,22 +5213,33 @@ def refresh_search_indexes(
         incremental=incremental,
         as_of=as_of,
         settings=settings,
+        lock_wait=lock_wait,
     )
+    options: dict[str, Any] = {} if lock_wait is None else {"lock_wait": lock_wait}
+    if only_update:
+        options["only_update"] = True
     try:
-        pages = build_vector_index(
-            wiki_at.store,
-            cache_dir,
-            location=wiki_at.location,
-            incremental=incremental and not force_full,
-            embedding_model=resolve_embedding_model(config),
-            as_of=as_of,
-            **settings,
+        built = IndexRefresh(
+            "vector",
+            build_vector_index(
+                wiki_at.store,
+                cache_dir,
+                location=wiki_at.location,
+                incremental=incremental and not force_full,
+                embedding_model=resolve_embedding_model(config),
+                as_of=as_of,
+                **options,
+                **settings,
+            ),
+            extra_roots,
         )
     except ImportError as exc:
         if isinstance(exact, Exception):
             raise exact from exc
-        return IndexRefresh("fts5", exact, extra_roots, vector_unavailable=exc)
-    return IndexRefresh("vector", pages, extra_roots)
+        built = IndexRefresh("fts5", exact, extra_roots, vector_unavailable=exc)
+    if as_of is None and not isinstance(exact, Exception):
+        index_refresh_owed.settle(cache_dir, knowledge_root, seen)
+    return built
 
 
 def fts5_behind_vector(cache_dir: str | Path) -> str | None:

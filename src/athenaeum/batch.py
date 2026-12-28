@@ -80,7 +80,6 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 from athenaeum import batch_state, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
-from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.authority import AuthorityManifest
 from athenaeum.batch_transport import (
     BatchExecutionError,
@@ -102,7 +101,11 @@ from athenaeum.config import (
     resolve_page_size_threshold_chars,
 )
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
-from athenaeum.intake import Tier0Outcome, tier0_passthrough
+from athenaeum.intake import (
+    Tier0Outcome,
+    is_structured_jsonl_raw_file,
+    tier0_passthrough,
+)
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
@@ -114,6 +117,7 @@ from athenaeum.models import (
     RawFile,
     TokenUsage,
     WikiEntity,
+    parse_access,
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
@@ -129,19 +133,23 @@ from athenaeum.person_hints import (
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.provider import (
     AnthropicBatchClientBackend,
+    TransientAPIError,
     is_api_error,
     is_not_found,
     is_sdk_error,
     is_unreadable_response,
     response_text,
     text_or_truncated,
+    with_retry,
 )
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
 from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
-from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content, load_relevance_policy
+from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
+from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.screening import keep_note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.spend import BATCH_RETENTION_DAYS
 from athenaeum.spend_settings import resolve_spend_ledger_enabled
@@ -154,6 +162,7 @@ from athenaeum.storage import (
     facade_for,
     local,
     note_vault_page,
+    off_page_fields,
     refuse_read_only_write,
     remove_file,
     screen_raw_for_read,
@@ -171,9 +180,11 @@ from athenaeum.tiers import (
     PreambleOnlyResponseError,
     Tier2ParseStats,
     TruncatedCreateResponseError,
+    access_is_stricter_than_default,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     check_page_size_gate,
+    classify_read_end,
     existing_body_needs_full_echo,
     first_names,
     gate_create_name_classifications,
@@ -184,6 +195,7 @@ from athenaeum.tiers import (
     late_person_passages,
     left_out_escalations,
     note_excerpt,
+    note_start,
     parked,
     parse_merge_ops_response,
     parse_tier2_entities,
@@ -205,6 +217,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     tier4_escalate,
     truncated_create_escalation,
+    unread_passages,
     unwritten_claim_escalation,
     unwritten_update_escalation,
 )
@@ -840,6 +853,8 @@ class _FileState:
     """Per-raw-file bookkeeping across the batch phases."""
 
     raw: RawFile
+    #: The note's own ``access:`` level, read before its text is flagged.
+    note_access: str = ""
     matched: list[tuple[str, str, Path]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     actions: list[EntityAction] = field(default_factory=list)
@@ -1014,6 +1029,11 @@ class _ResumedWork:
 #: misread; an unknown version is ignored (the handle then retires uncollected
 #: and its refs are re-claimed from scratch, which is safe — never silent).
 WORK_DOC_VERSION = 1
+
+
+def _note_access(raw: RawFile) -> str:
+    """The ``access:`` level *raw* carries, or ``""``."""
+    return parse_access(parse_frontmatter(raw.content)[0])
 
 
 def _action_to_json(action: EntityAction) -> dict[str, Any]:
@@ -1635,6 +1655,7 @@ def process_batch_run(
             # compile_file.process_one (see the longer comment there for the
             # disk-vs-downstream-wiki persistence distinction). Mutates
             # only this in-memory RawFile's cached content.
+            st.note_access = _note_access(raw)
             raw._content = flag_self_resolving_claims(raw.content)
 
             # Empty content short-circuits without an API call, exactly
@@ -1983,7 +2004,10 @@ def process_batch_run(
                     for c in st.hint_set.candidates
                 ]
                 # A call is made only for a person named past what was read.
-                if late_person_passages(st.raw.content, people)[1] and _defer_live_call(st):
+                read_end = classify_read_end(st.raw.content, config)
+                if late_person_passages(st.raw.content, people, read_end)[1] and (
+                    _defer_live_call(st)
+                ):
                     continue
                 late_stats = Tier2ParseStats()
                 try:
@@ -2041,6 +2065,8 @@ def process_batch_run(
             _owner_uid = st.hint_set.owner_uid
             classified = restrict_to_owner(classified, _owner_uid, st.raw.ref)
             st.matched = [m for m in st.matched if m[1] == _owner_uid]
+        # Same rule as ``compile_file.process_one`` (athenaeum#320 §5).
+        keep_note_access(classified, st.note_access)
         # Issue athenaeum#680: never mint a wiki entity from a filename/path (a code
         # artifact) — the repo is the source of truth for its own code, so a
         # memory of it is stale by construction. Dropped at creation, on the
@@ -2203,7 +2229,8 @@ def process_batch_run(
                     tags=c.tags if c.is_new else [],
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
-                    observations=c.observations or st.raw.content[:2000],
+                    observations=c.observations
+                    or note_start(st.raw.content, c.name, config),
                 )
             )
         left_out: dict[str, list[tuple[int, str]]] = {}
@@ -2247,8 +2274,23 @@ def process_batch_run(
             ),
             [c["name"] for c in st.hint_set.candidates],
         )
+        # athenaeum#4308: not for a note that is dropped, or kept to one page, on purpose.
+        unread = (
+            []
+            if is_owner_only_raw(parse_frontmatter(st.raw.content)[0])
+            or is_structured_jsonl_raw_file(st.raw)
+            else unread_passages(st.raw.content, config)
+        )
         st.address_escalations.extend(
-            left_out_escalations(st.actions, left_out, st.raw.ref, late_left, unchecked)
+            left_out_escalations(
+                st.actions,
+                left_out,
+                st.raw.ref,
+                late_left,
+                unchecked,
+                unread,
+                withhold_unread=access_is_stricter_than_default(st.raw.content),
+            )
         )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything
@@ -2696,7 +2738,7 @@ def process_batch_run(
                     if _e.conflict_type == "oversize_log_demote"
                 )
             result.updated += len(st.updated_uids)
-            if st.retain_raw:
+            if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
             remove_file(st.raw.path)
@@ -3136,7 +3178,9 @@ def process_batch_run(
                 # Same schema gate as process_one: re-parse the rendered
                 # frontmatter so the validator sees the on-disk bytes.
                 rendered_meta, _ = parse_frontmatter(rendered)
-                validate_wiki_meta(rendered_meta, declared_types=valid_types, config=config)
+                validate_wiki_meta(
+                    rendered_meta, declared_types=valid_types, off_page=off_page_fields(config)
+                )
                 # Write-boundary type guard (issue athenaeum#1196): same
                 # backstop as process_one/_apply_tier3_results — refuse a
                 # type outside declared ∪ KNOWN_TYPES regardless of whether
@@ -3220,7 +3264,7 @@ def process_batch_run(
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
                 log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
-            elif st.retain_raw:
+            elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
                 remove_file(st.raw.path)
@@ -3445,6 +3489,7 @@ def _states_for_classify_handle(
         # Same in-memory guard the submitting run applied before assembling
         # the request, so the observations this file contributes are the same
         # bytes either transport would have produced.
+        st.note_access = _note_access(raw)
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
         st.t2_id = custom_id
@@ -3509,6 +3554,8 @@ def _states_for_write_handle(
                 if action is None:
                     st.retain_raw = True
                     continue
+                # The document may be from a run that did not record the note's level.
+                keep_note_access([action], _note_access(raw))
                 st.create_ids.append((cid, action))
         merges = entry.get("merges")
         if isinstance(merges, dict):

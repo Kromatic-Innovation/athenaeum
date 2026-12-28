@@ -4,7 +4,6 @@ escapes, swapped components and descriptor hygiene, at the backend and the local
 
 from __future__ import annotations
 
-import gc
 import os
 import sys
 import threading
@@ -20,6 +19,7 @@ from athenaeum.storage.backend import BackendKeyError, ConflictError, Key, NotFo
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from tests.env_contract import require
+from tests.storage.descriptors import no_new_descriptor
 
 PAGE = Key("pages", "people/ada.md")
 
@@ -211,47 +211,38 @@ def test_ensure_dir_through_a_file_in_the_way_is_a_conflict(backend: FilesBacken
 # -- descriptors ------------------------------------------------------------------------------
 
 
-def _open_fds() -> int:
-    # Collect first: files an earlier test left in a reference cycle would otherwise
-    # close between two counts and change the number.
-    gc.collect()
-    return len(os.listdir("/dev/fd"))
-
-
 def test_backend_operations_leak_no_descriptors(backend: FilesBackend, root: Path) -> None:
     backend.put(PAGE, b"x")
     backend.append(Key("ledgers", "_log.jsonl"), b"{}\n")
-    before = _open_fds()
-    for i in range(20):
-        key = Key("pages", f"people/p{i}.md")
-        backend.put(key, b"x")
-        backend.read(key)
-        backend.stat(key)
-        list(backend.read_stream(key))
-        backend.move(key, Key("pages", f"people/q{i}.md"))
-        backend.delete(Key("pages", f"people/q{i}.md"))
-    backend.list("pages")
-    backend.list("ledgers")
-    backend.ensure_dir(Key("raw", "d/e"))
-    backend.remove_empty_dir(Key("raw", "d/e"))
-    with pytest.raises(BackendKeyError):
-        backend.read(Key("pages", "../x"))
-    assert _open_fds() == before
+    with no_new_descriptor():
+        for i in range(20):
+            key = Key("pages", f"people/p{i}.md")
+            backend.put(key, b"x")
+            backend.read(key)
+            backend.stat(key)
+            list(backend.read_stream(key))
+            backend.move(key, Key("pages", f"people/q{i}.md"))
+            backend.delete(Key("pages", f"people/q{i}.md"))
+        backend.list("pages")
+        backend.list("ledgers")
+        backend.ensure_dir(Key("raw", "d/e"))
+        backend.remove_empty_dir(Key("raw", "d/e"))
+        with pytest.raises(BackendKeyError):
+            backend.read(Key("pages", "../x"))
 
 
 def test_a_failed_write_leaks_no_descriptor_and_no_temp_file(
     backend: FilesBackend, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend.put(PAGE, b"x")
-    before = _open_fds()
+    with no_new_descriptor():
 
-    def boom(src: str, dst: str, dir_fd: int) -> None:
-        raise OSError("disk full")
+        def boom(src: str, dst: str, dir_fd: int) -> None:
+            raise OSError("disk full")
 
-    monkeypatch.setattr(files_mod, "_replace", boom)
-    with pytest.raises(OSError, match="disk full"):
-        backend.put(PAGE, b"y")
-    assert _open_fds() == before
+        monkeypatch.setattr(files_mod, "_replace", boom)
+        with pytest.raises(OSError, match="disk full"):
+            backend.put(PAGE, b"y")
     assert [p.name for p in (root / "wiki" / "people").iterdir()] == ["ada.md"]
 
 
@@ -499,15 +490,14 @@ def test_a_key_that_names_a_directory_is_a_record_that_does_not_exist(
     """It raised IsADirectoryError and left the descriptor open (found by the review bot)."""
     backend.put(Key("raw", "notes/a.txt"), b"x")
     directory = Key("raw", "notes")
-    before = _open_fds()
-    for _ in range(5):
-        with pytest.raises(NotFoundError):
-            backend.read(directory)
-        with pytest.raises(NotFoundError):
-            backend.read_stream(directory)
-        assert backend.stat(directory) is None
-        assert backend.read_many([directory]) == {}
-    assert _open_fds() == before
+    with no_new_descriptor():
+        for _ in range(5):
+            with pytest.raises(NotFoundError):
+                backend.read(directory)
+            with pytest.raises(NotFoundError):
+                backend.read_stream(directory)
+            assert backend.stat(directory) is None
+            assert backend.read_many([directory]) == {}
     assert not backend.delete(directory)
 
 

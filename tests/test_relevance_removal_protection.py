@@ -13,13 +13,8 @@ import pytest
 from athenaeum import cli
 from athenaeum.audit import build_audit_report
 from athenaeum.decay_sweep import apply_sweep, build_sweep_report
-from athenaeum.relevance_policy import (
-    RelevanceRule,
-    load_relevance_policy,
-    protecting_rule,
-    render_policy,
-    report_always_matches,
-)
+from athenaeum.relevance_policy import RelevanceRule, protecting_rule, render_policy
+from athenaeum.relevance_policy_file import load_relevance_policy, report_always_matches
 from athenaeum.retire_pages import (
     apply_retirement,
     find_policy_protected,

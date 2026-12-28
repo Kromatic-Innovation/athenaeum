@@ -423,7 +423,7 @@ class PendingMerge:
     # than by a human. Only ever set on an already-resolved (``approve``)
     # block — see ``_rewrite_block_resolved``'s ``**Auto-applied**:`` line,
     # the human-readable twin of the provenance ledger's ``auto_applied``
-    # field (:func:`athenaeum.provenance.build_merge_provenance_record`).
+    # field (:func:`athenaeum.merge_provenance.build_merge_provenance_record`).
     auto_applied: bool = False
     # Issue athenaeum#1142: which embedder (``athenaeum.clusters.EMBEDDER_*``)
     # produced this cluster's vectors, when the caller supplied one (today,

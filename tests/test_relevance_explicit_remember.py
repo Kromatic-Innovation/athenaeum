@@ -10,12 +10,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.relevance_policy import (
-    EXPLICIT_REMEMBER_KEY,
-    gate_raw_content,
-    load_relevance_policy,
-)
+from athenaeum.relevance_policy import EXPLICIT_REMEMBER_KEY, gate_raw_content
 from athenaeum.relevance_policy_edit import audit_path, read_audit
+from athenaeum.relevance_policy_file import load_relevance_policy
 from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 
 POLICY = (

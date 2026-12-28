@@ -71,6 +71,7 @@ from athenaeum.fold_bodies import (
 from athenaeum.fold_bodies import (
     stub_meta as _fold_stub_meta,
 )
+from athenaeum.merge_provenance import record_merge_provenance
 from athenaeum.models import (
     UnreadableFrontmatterError,
     alias_key,
@@ -110,7 +111,6 @@ from athenaeum.pending_merges import (
     write_or_replan,
     write_text,
 )
-from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -925,6 +925,23 @@ def _answered_widen_value(
             if value is not None:
                 found = (value, pq.id)
     return found
+
+
+def _hold_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path, pm: PendingMerge
+) -> dict | None:
+    """Pass a hold on *sources* to *target*, or refuse the merge (athenaeum#4361)."""
+    from athenaeum.triage_settled import follow_fold
+
+    why = follow_fold(store, [Path(s) for s in sources], target, pm.draft_merged_body)
+    if not why:
+        return None
+    return {
+        "ok": False,
+        "error_code": "hold_not_recorded",
+        "message": f"{why}. Nothing was merged; put that right and answer again",
+        "resolved_block": None,
+    }
 
 
 def _apply_fold_into_existing(
@@ -2087,8 +2104,14 @@ def resolve_merge(
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     answered_at: str | None = None,
     rejection_cooldown_lapsed: bool = False,
+    by_person: bool = True,
 ) -> dict:
     """Mark a pending-merge block as resolved.
+
+    ``by_person=False`` says that an agent, or somebody unknown, gave the
+    decision. Such an approval, like one with ``auto_applied``, is refused with
+    ``settled_without_a_person`` while :func:`athenaeum.triage_settled.held_by`
+    holds one of the pages (athenaeum#4361).
 
     ``answered_at`` (issue athenaeum#1990): the decision-time metric's
     resolution timestamp, forwarded to :func:`_rewrite_block_resolved`.
@@ -2165,7 +2188,7 @@ def resolve_merge(
               touches nothing else and is unaffected.
 
             Either way, on success a provenance record is appended (see
-            :func:`athenaeum.provenance.record_merge_provenance`) naming
+            :func:`athenaeum.merge_provenance.record_merge_provenance`) naming
             the canonical slug, source paths, merge id, and write_kind.
             The source memories are NOT archived/deleted for
             ``create-merged`` — the human reviews the wiki write before any
@@ -2345,6 +2368,23 @@ def resolve_merge(
             }
         recordable.append(src)
 
+    if decision == "approve" and (auto_applied or not by_person):
+        from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
+
+        if held := held_by(
+            [
+                *(resolve_source_path(s, store=store, location=location) for s in nameable),
+                resolve_target_page(target_pm.merge_target_name, store, location=location),
+            ],
+            apart_from=merge_id,
+        ):
+            return {
+                "ok": False,
+                "error_code": ERROR_HELD,
+                "message": f"{HELD_MESSAGE} ({held})",
+                "resolved_block": None,
+            }
+
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
     if decision in ("approve", "attach-as-subpage"):
@@ -2520,6 +2560,9 @@ def resolve_merge(
             canonical_uid_for_contacts = str(
                 (canonical_meta or {}).get("uid", "") or ""
             ).strip()
+            # athenaeum#4361: the kept page takes on values that nobody has confirmed.
+            if refusal := _hold_refusal(store, _fold_sources, target_path, target_pm):
+                return refusal
             with storage.undo_operation():  # one undo copy per page the fold replaces
                 fold_result = _apply_fold_into_existing(
                     target_pm,
@@ -2665,6 +2708,12 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            _sources = [
+                str(resolve_source_path(s, store=store, location=location) or s)
+                for s in target_pm.sources
+            ]
+            if refusal := _hold_refusal(store, _sources, target_path, target_pm):
+                return refusal
             try:
                 write_text(target_path, target_pm.draft_merged_body, expect=None)
             except ConflictError:

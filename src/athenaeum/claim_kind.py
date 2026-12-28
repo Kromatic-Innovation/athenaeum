@@ -24,8 +24,8 @@ Layering note: despite living alongside the L0 primitives, this module is NOT
 a leaf — it calls the live LLM client and imports L2 config
 (:mod:`athenaeum.config`) plus service-level helpers (:mod:`athenaeum.provider`,
 :mod:`athenaeum.tiers`, :mod:`athenaeum.prompt_safety`) for model resolution and
-prompt hygiene, on top of the L0/L1 primitives (:mod:`athenaeum._retry`,
-:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.json_utils`, :mod:`athenaeum.models`).
+prompt hygiene, on top of the L0/L1 primitives
+(:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.json_utils`, :mod:`athenaeum.models`).
 Factoring rule: this module owns ONLY the claim-kind classify+stamp
 round-trip; it must not grow resolver/merge policy that consumes
 ``claim_kind`` (that lives in :mod:`athenaeum.resolutions`).
@@ -37,7 +37,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum._retry import with_retry
 from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -54,6 +53,7 @@ from athenaeum.provider import (
     resolve_max_tokens,
     resolve_thinking,
     response_text,
+    with_retry,
 )
 from athenaeum.storage import BackendKeyError, ConflictError, ScreeningError, dir_view, local
 

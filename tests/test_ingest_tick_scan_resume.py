@@ -29,6 +29,7 @@ import pytest
 import athenaeum.librarian as librarian
 import athenaeum.signal_mining as signal_mining
 import athenaeum.wiki_dedupe as wiki_dedupe
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL
 from athenaeum.run_summary_log import (
     entity_pace,
@@ -319,6 +320,7 @@ def test_a_dedup_pass_out_of_time_while_embedding_reports_the_deadline(
 
     decided = propose_wiki_page_merges(  # the real pass: the harness fakes the module's
         _wiki_store(harness.root / "wiki"),
+        list_pending=list_pending_decisions,
         dry_run=True,
         embedding_provider=_provider,
         deadline=150.0,
@@ -368,6 +370,7 @@ def test_a_dedup_pass_is_cut_between_its_stages(
 
     decided = propose_wiki_page_merges(
         _wiki_store(harness.root / "wiki"),
+        list_pending=list_pending_decisions,
         dry_run=True,
         embedding_provider=lambda chunks: embedded.append(1) or [[1.0, 0.0] for _ in chunks],
         deadline=500.0,

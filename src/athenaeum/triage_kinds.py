@@ -70,6 +70,21 @@ KINDS = (
     KIND_QUESTION_OTHER,
 )
 
+#: The only answers triage may give without a person, each with the command that takes it
+#: back (athenaeum#4361). ``tests/test_triage_auto_settle.py`` and
+#: ``tests/test_triage_merge_settle.py`` settle, apply and reverse every entry and compare
+#: every page; an answer without such a test is not here.
+#:
+#: Left out on purpose: ``coordinate``/``same``, since two pages with one subject can be
+#: compared as duplicates and folded, and ``question-contradiction``/``supersedes``, since
+#: ``decisions unfold`` puts back neither the contested flags nor the verdict. A merge is
+#: only ever approved, and only as :func:`athenaeum.triage_merge_safety.settle_refusal`
+#: allows (athenaeum#4362).
+REVERSIBLE_ANSWERS = {
+    (KIND_COORDINATE, "apart"): "athenaeum decisions challenge-coordinate",
+    (KIND_MERGE, "approve"): "athenaeum decisions unfold",
+}
+
 #: A page uid, or an id shaped like one: one token, with a digit or 16 hex.
 _UID_LIKE = re.compile(r"[0-9a-f]{16}|[\w-]*\d[\w-]*")
 
@@ -220,6 +235,7 @@ __all__ = [
     "KIND_QUESTION_OTHER",
     "KIND_QUESTION_SHORT_NAME",
     "KIND_QUESTION_WIDEN",
+    "REVERSIBLE_ANSWERS",
     "answer_class",
     "item_kind",
 ]

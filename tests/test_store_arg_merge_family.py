@@ -21,6 +21,7 @@ from athenaeum import merge_resolution as mr
 from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage import dir_view
 from athenaeum.storage.runlock import RunLock
@@ -207,7 +208,12 @@ def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:
         ["venture-a.md", "venture-b.md"]
     ]
     assert wiki_dedupe._split_rejected_pairs([], by_store, store, config=None) == []
-    assert wiki_dedupe.propose_wiki_page_merges(store, dry_run=True) is not None
+    assert (
+        wiki_dedupe.propose_wiki_page_merges(
+            store, list_pending=list_pending_decisions, dry_run=True
+        )
+        is not None
+    )
 
 
 def test_find_wiki_page_clusters_passes_the_callers_config_to_the_reader(

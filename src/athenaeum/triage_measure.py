@@ -57,7 +57,6 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decision_answers import (
-    ANSWERER_HUMAN,
     DecisionAnswer,
     MalformedDecisionAnswer,
     _answer_md_files,
@@ -66,6 +65,8 @@ from athenaeum.decision_answers import (
     _from_a_person,
     _given_since,
     _load_decision_answer,
+    _names_a_person,
+    _through_a_tool,
 )
 from athenaeum.decision_framing import (
     DISMISS_VERDICT,
@@ -124,6 +125,7 @@ from athenaeum.triage_recommendations import (
     TriageReadFailed,
     TriageRecommendation,
 )
+from athenaeum.triage_settled import read_settled
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -145,15 +147,6 @@ _NOT_APPLIED = frozenset({"held", "waived", "refused", "unrecoverable"})
 _AGENT_TAG = re.compile(r"\(decided_by:\s*agent:")
 _ARCHIVED_LINE = re.compile(r"^\s*\*\*Archived\*\*:")
 _NAME_TIME = re.compile(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z")
-#: What a record says in place of a name.
-_NO_NAME = frozenset({"", "unattributed"})
-
-#: The surfaces a person can answer at without a name being recorded: the
-#: terminal, the question window of a chat host, and a file written by hand. Any
-#: other one is a tool's, so an answer from it needs a recorded person.
-_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
-_MCP_ADAPTER = "athenaeum-mcp"
-
 # Why an item that is open in the snapshot is not listed.
 SKIP_OPEN = "still_open"
 SKIP_NOT_ANSWERED = "no_applied_answer"
@@ -162,6 +155,9 @@ SKIP_TOOL_CHANNEL = "came_through_a_tool_and_names_no_person"
 SKIP_UNCLEAR = "unclear_which_answer"
 SKIP_CHANGED = "item_changed_since_snapshot"
 SKIP_BEFORE = "answered_before_snapshot"
+
+#: Why an agreement is withdrawn whose item was answered again.
+REPLACED = "replaced_by_a_later_answer"
 
 
 class SnapshotRefused(ValueError):
@@ -334,20 +330,6 @@ def _by_a_person(answer: DecisionAnswer) -> bool:
         and answer.acted_by.get("kind", "person") == "person"
         and answer.channel.get("surface") != "triage"
         and _AGENT_TAG.search(f"{answer.verdict}\n{answer.note}") is None
-    )
-
-
-def _names_a_person(answer: DecisionAnswer) -> bool:
-    who = answer.answerer.get("id", "") if answer.answerer_kind == ANSWERER_HUMAN else ""
-    return any(name.strip().lower() not in _NO_NAME for name in (who, answer.actor))
-
-
-def _through_a_tool(answer: DecisionAnswer) -> bool:
-    """Whether *answer* came through a tool and records no person."""
-    channel = answer.channel
-    return not _names_a_person(answer) and (
-        channel.get("surface", "") not in _PERSONS_SURFACES
-        or channel.get("adapter") == _MCP_ADAPTER
     )
 
 
@@ -756,22 +738,22 @@ def live_comparison(
             )
     for old in agreed:
         key = (old["id"], old["answered_at"])
-        if key in gone or not _superseded(answers, old):
+        if key in gone or not (reason := _superseded(answers, old)):
             continue
         gone.add(key)
-        rows.append({**old, "at": now_iso(), "outcome": WITHDRAWN})
+        rows.append({**old, "at": now_iso(), "outcome": WITHDRAWN, "reason": reason})
     return rows
 
 
-def _superseded(answers: AppliedAnswers, row: Mapping[str, Any]) -> bool:
-    """Whether the answer behind *row* no longer counts.
+def _superseded(answers: AppliedAnswers, row: Mapping[str, Any]) -> str:
+    """Why the answer behind *row* no longer counts, or ``""``.
 
     Any reason to skip the item will do, so a reason added later does too.
     """
     found = answers.of(row["id"])
     if found.skipped or found.answer is None:
-        return True
-    return _given_at(found.answer) != row["answered_at"]
+        return found.skipped or SKIP_NOT_ANSWERED
+    return "" if _given_at(found.answer) == row["answered_at"] else REPLACED
 
 
 def save_live_comparison(live: StorageFacade, *, config: dict[str, Any] | None = None) -> int:
@@ -780,6 +762,56 @@ def save_live_comparison(live: StorageFacade, *, config: dict[str, Any] | None =
     for row in rows:
         append_agreement(live, row)
     return len(rows)
+
+
+def save_before_settled(live: StorageFacade, *, config: dict[str, Any] | None = None) -> bool:
+    """:func:`save_live_comparison`, when an answer settled without a person is waiting.
+
+    Such an answer is applied only while the bar is met (athenaeum#4361), so a person's
+    answer that lowers the figure has to be on record first. ``False`` when that could
+    not be done; the settled answers then wait.
+    """
+    try:
+        settled = read_settled(live)
+        if settled and settled.keys() & _Queue.of(live).open.keys():
+            save_live_comparison(live, config=config)
+        return True
+    except _PASS_FATAL:
+        raise
+    except Exception as exc:  # noqa: BLE001 - every other answer is applied all the same
+        log.warning("triage: settled answers wait, no comparison (%s)", type(exc).__name__)
+        return False
+
+
+def count_taken_back(live: StorageFacade, decision_id: str) -> None:
+    """A settled answer is being taken back: the reader was wrong about it (athenaeum#4361).
+
+    Counted once, as a disagreement, which nothing takes away again.
+    """
+    try:
+        given = read_settled(live).get(decision_id)
+    except (ValueError, KeyError, TypeError, OSError):
+        return  # no bar is asked for while that ledger cannot be read
+    if given is None or any(
+        r["id"] == decision_id and r["outcome"] == DISAGREE for r in read_evidence(live).rows
+    ):
+        return
+    append_agreement(
+        live,
+        agreement_row(
+            at=now_iso(),
+            source=SOURCE_LIVE,
+            decision_id=decision_id,
+            kind=given.kind,
+            researcher_version=given.researcher_version,
+            answer_class=given.answer_class,
+            confidence=given.confidence,
+            outcome=DISAGREE,
+            answered_at=now_iso(),
+            seen_before_answering=True,
+            names_a_person=False,
+        ),
+    )
 
 
 # -- Measuring -----------------------------------------------------------------------------
@@ -1030,9 +1062,11 @@ __all__ = [
     "SnapshotRefused",
     "accepted_labels",
     "collect_labels",
+    "count_taken_back",
     "compare_answers",
     "live_comparison",
     "measure",
     "open_snapshot",
+    "save_before_settled",
     "save_live_comparison",
 ]

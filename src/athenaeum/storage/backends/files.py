@@ -169,6 +169,7 @@ from athenaeum.storage.backend import (
     check_put_expect,
     line_break,
     logical_name,
+    page_changes,
     page_names,
 )
 
@@ -1293,6 +1294,7 @@ class FilesBackend:
                     raise ConflictError(
                         f"put({key}, expect={expect!r}) refused: current is {self._describe(t)!r}"
                     )
+                page_changes.note(t.leaf)
                 existing_mode = self._existing_mode(t)
                 tmp = self._temp_name(t.leaf)
                 fd = paths.open_at(
@@ -1353,6 +1355,7 @@ class FilesBackend:
                         f"delete({key}, expect={expect!r}) refused: "
                         f"current is {self._describe(t)!r}"
                     )
+                page_changes.note(t.leaf)
                 os.unlink(t.leaf, dir_fd=t.parent_fd)
                 _fsync_fd(t.parent_fd)
                 return True
@@ -1596,6 +1599,7 @@ class FilesBackend:
             # bytes land in the key's own entry or nowhere.
             dfd, name = t.parent_fd, t.leaf
             refusal = f"{key} is a symlink: append never writes through one"
+            page_changes.note(name)
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 existed = True
@@ -1645,6 +1649,8 @@ class FilesBackend:
                         raise ConflictError(f"move destination {dst} already exists")
                     if self._stat_regular(s) is None:
                         raise NotFoundError(f"move source {src} does not exist")
+                    page_changes.note(s.leaf)
+                    page_changes.note(d.leaf)
                     os.rename(s.leaf, d.leaf, src_dir_fd=s.parent_fd, dst_dir_fd=d.parent_fd)
                     _fsync_fd(d.parent_fd)
                     if paths.identity(s.parent_fd) != paths.identity(d.parent_fd):

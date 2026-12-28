@@ -64,6 +64,8 @@ through that config seam.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from typing import Protocol
 
 from athenaeum.storage_settings import (
     _ACCESS_RANK,
@@ -81,6 +83,25 @@ def more_restrictive(a: str, b: str) -> str:
     ra = _ACCESS_RANK.get((a or "").strip().lower(), -1)
     rb = _ACCESS_RANK.get((b or "").strip().lower(), -1)
     return a if ra >= rb else b
+
+
+class _HasAccess(Protocol):
+    access: str
+
+
+def keep_note_access(things: Iterable[_HasAccess], note_access: str) -> None:
+    """Give each new thing a note names the stricter of its own level and the note's.
+
+    The one place where a note's ``access:`` reaches the pages made from it, for
+    the live and the batch transport (athenaeum#320 §5, athenaeum#4308): the level on
+    the note is never lowered by what the classifier guessed. *note_access* is empty
+    when the note carries none, and then nothing changes. Only a create uses the
+    level; a merge into an existing page leaves that page's own.
+    """
+    if not note_access:
+        return
+    for thing in things:
+        thing.access = more_restrictive(thing.access, note_access)
 
 
 # ---------------------------------------------------------------------------
