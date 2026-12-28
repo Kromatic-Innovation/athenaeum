@@ -87,15 +87,18 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, cast
+from typing import Any, Callable, Literal, ParamSpec, cast
 
+from athenaeum import storage
 from athenaeum.answers import (
     answer_body,
     parse_pending_questions,
     raise_pending_question,
     resolve_by_id,
 )
+from athenaeum.clock import now_iso
 from athenaeum.comparator import CoordinateWidenImpossible, _widen_dimension
+from athenaeum.content_hashing import content_hash
 from athenaeum.decision_framing import (
     WIDEN_CANDIDATES_LABEL,
     match_widen_candidate,
@@ -148,21 +151,12 @@ from athenaeum.page_relations import RelationError, set_relation
 # anything that transitively does), so this introduces no cycle either --
 # see tests/test_import_graph_acyclic.py, which this change keeps green.
 from athenaeum.pass_memo import kept, latest, reading
-from athenaeum.sidecar_blocks import escape_block_text, escape_draft_text, one_line
-
-if TYPE_CHECKING:
-    # Annotation-only (issue athenaeum#1627) — the real import stays local to
-    # `_audit_pending_merge_sources` to avoid paying for
-    # `athenaeum.audit_on_touch` (and transitively `athenaeum.audit`) on a
-    # write path that never runs an audit (`audit_counters=None`, every
-    # pre-athenaeum#1627 caller).
-    from athenaeum.audit_on_touch import AuditOnTouchCounters
-from athenaeum import storage
-from athenaeum.clock import now_iso
-from athenaeum.content_hashing import content_hash
 from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
     MARKDOWN_FENCE_OPEN_RE,
+    escape_block_text,
+    escape_draft_text,
+    one_line,
     scan_fence_state,
     split_blocks,
 )
@@ -1567,6 +1561,12 @@ def parse_pending_merges(merges_path: Path) -> list[PendingMerge]:
         return parse_pending_merges_text(_read_text(merges_path))
 
 
+#: The step that re-audits one page before a proposal naming it is written
+#: (athenaeum#3333). Called with the arguments ``audit_on_touch`` takes, and
+#: returns its verdict, or ``None`` when it skipped the page.
+AuditStep = Callable[..., Any]
+
+
 def write_pending_merge(
     merges_path: Path,
     *,
@@ -1579,9 +1579,10 @@ def write_pending_merge(
     write_kind: str | None = None,
     embedder: str | None = None,
     display_name: str | None = None,
+    audit: AuditStep | None = None,
     audit_client: Any = None,
     audit_model: str = "",
-    audit_counters: "AuditOnTouchCounters | None" = None,
+    audit_counters: Any = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
     store: storage.StorageFacade,
@@ -1595,14 +1596,18 @@ def write_pending_merge(
     whose wiki holds *merges_path*. The write-kind classification reads the wiki
     through them.
 
+    ``audit`` (athenaeum#3333) is the step that re-audits one page; the
+    caller passes it, because this record writer imports no routine. Every
+    caller in ``src/`` passes ``audit_on_touch``. ``None`` (the default)
+    means no audit.
+
     ``audit_client`` / ``audit_model`` / ``audit_counters`` /
-    ``audit_freshness_hours`` / ``audit_now`` (issue athenaeum#1627): when
-    ``audit_counters`` is given, every page named in *sources* is
-    re-audited (:func:`athenaeum.audit_on_touch.audit_on_touch`) BEFORE
-    this proposal block is written — see :func:`_audit_pending_merge_sources`
-    below. ``audit_counters=None`` (every pre-athenaeum#1627 caller)
-    disables the hook entirely — byte-identical behavior to before this
-    issue.
+    ``audit_freshness_hours`` / ``audit_now`` (issue athenaeum#1627) are what
+    that step is called with. When both ``audit`` and ``audit_counters`` are
+    given, every page named in *sources* is re-audited BEFORE this proposal
+    block is written — see :func:`_audit_pending_merge_sources` below.
+    ``audit_counters=None`` (every pre-athenaeum#1627 caller) disables the
+    hook entirely.
 
     Returns the rendered block text (without surrounding separator).
     Creates the file lazily with a ``# Pending Merges`` header. Idempotent:
@@ -1698,9 +1703,10 @@ def write_pending_merge(
             "tombstoning, not a body rewrite — see "
             "``merges propose-fold``'s default) or a real merged body."
         )
-    if audit_counters is not None:
+    if audit is not None and audit_counters is not None:
         _audit_pending_merge_sources(
             sources,
+            audit=audit,
             client=audit_client,
             model=audit_model,
             counters=audit_counters,
@@ -1765,32 +1771,31 @@ def _replace_open_block(text: str, block_id: str, block: str) -> str | None:
 def _audit_pending_merge_sources(
     sources: list[str],
     *,
+    audit: AuditStep,
     client: Any,
     model: str,
-    counters: "AuditOnTouchCounters",
+    counters: Any,
     freshness_hours: float | None,
     now: "Callable[[], datetime] | None",
 ) -> None:
     """Re-audit each page in *sources* before its merge proposal is written
-    (issue athenaeum#1627 plan step 3).
+    (issue athenaeum#1627 plan step 3). *audit* is the caller's audit step,
+    ``audit_on_touch`` for every caller in ``src/``.
 
     Reads/writes each page directly using the SAME parse-frontmatter ->
     mutate-dict -> render-frontmatter -> atomic-write idiom this module
     already uses for its own sidecar file (and every other in-place page
     editor in this codebase — see :mod:`athenaeum.audit`'s module
     docstring). :func:`athenaeum.audit.apply_verdict_to_meta` (called
-    inside :func:`~athenaeum.audit_on_touch.audit_on_touch`) is the ONE
+    inside that step) is the ONE
     stamping implementation; this loop only re-reads/writes the file, it
     does not duplicate that mutation logic.
 
     Never raises and never blocks the proposal write that follows: a
     source that cannot be read, or carries no ``uid:``, is silently
     skipped (nothing to audit/stamp), matching every other best-effort
-    page scan in this codebase; :func:`~athenaeum.audit_on_touch.audit_on_touch`
-    itself never raises either.
+    page scan in this codebase; the audit step itself never raises either.
     """
-    from athenaeum.audit_on_touch import audit_on_touch
-
     for raw_path in sources:
         path = Path(raw_path)
         try:
@@ -1808,7 +1813,7 @@ def _audit_pending_merge_sources(
         call_kwargs: dict[str, Any] = {}
         if freshness_hours is not None:
             call_kwargs["freshness_hours"] = freshness_hours
-        verdict = audit_on_touch(
+        verdict = audit(
             client,
             uid=uid,
             path=path,

@@ -6,6 +6,7 @@ is written. All fixtures — no live client, no live knowledge store.
 
 from __future__ import annotations
 
+import ast
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 
 from athenaeum.audit import AUDIT_VERSION
-from athenaeum.audit_on_touch import AuditOnTouchCounters
+from athenaeum.audit_on_touch import AuditOnTouchCounters, audit_on_touch
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import write_pending_merge
 from tests.conftest import FakeLLMClient
@@ -58,6 +59,7 @@ def test_audits_each_source_before_writing_the_block(tmp_path: Path) -> None:
 
     write_pending_merge(
         merges, store=queue_store(merges),
+        audit=audit_on_touch,
         merge_target_name="alpha",
         sources=[str(src_a), str(src_b)],
         rationale="test merge",
@@ -98,6 +100,7 @@ def test_fresh_source_is_skipped_and_counted(tmp_path: Path) -> None:
 
     write_pending_merge(
         merges, store=queue_store(merges),
+        audit=audit_on_touch,
         merge_target_name="alpha",
         sources=[str(src_a)],
         rationale="test merge",
@@ -122,6 +125,7 @@ def test_no_audit_client_still_writes_the_block(tmp_path: Path) -> None:
 
     block = write_pending_merge(
         merges, store=queue_store(merges),
+        audit=audit_on_touch,
         merge_target_name="alpha",
         sources=[str(src_a)],
         rationale="test merge",
@@ -166,6 +170,7 @@ def test_unreadable_source_is_skipped_not_raised(tmp_path: Path) -> None:
 
     block = write_pending_merge(
         merges, store=queue_store(merges),
+        audit=audit_on_touch,
         merge_target_name="alpha",
         sources=[str(missing)],
         rationale="test merge",
@@ -179,3 +184,90 @@ def test_unreadable_source_is_skipped_not_raised(tmp_path: Path) -> None:
     assert block
     assert counters.is_zero
     assert client.calls == []
+
+
+def test_no_audit_step_means_no_audit(tmp_path: Path) -> None:
+    """The writer has no audit step of its own (athenaeum#3333)."""
+    merges = tmp_path / "_pending_merges.md"
+    src_a = tmp_path / "u1-alpha.md"
+    _write_source(src_a, uid="u1", name="alpha")
+    before = src_a.read_text(encoding="utf-8")
+    client = FakeLLMClient(responder=_responder)
+    counters = AuditOnTouchCounters()
+
+    write_pending_merge(
+        merges, store=queue_store(merges),
+        merge_target_name="alpha",
+        sources=[str(src_a)],
+        rationale="test merge",
+        draft_merged_body="merged draft",
+        confidence=0.9,
+        audit_client=client,
+        audit_counters=counters,
+    )
+
+    assert client.calls == []
+    assert counters.is_zero
+    assert src_a.read_text(encoding="utf-8") == before
+
+
+def _named(node: ast.AST, name: str) -> bool:
+    return (isinstance(node, ast.Name) and node.id == name) or (
+        isinstance(node, ast.Attribute) and node.attr == name
+    )
+
+
+def _writer_uses(source: str) -> tuple[int, list[int]]:
+    """How many calls of ``write_pending_merge`` *source* makes, and the lines that break
+    the rule: a call without ``audit=audit_on_touch``, an import under another name, or
+    a use that is not a call (which could be called later without the audit step)."""
+    tree = ast.parse(source)
+    calls = 0
+    bad: list[int] = []
+    called: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if any(a.name == "write_pending_merge" and a.asname for a in node.names):
+                bad.append(node.lineno)
+        elif isinstance(node, ast.Call) and _named(node.func, "write_pending_merge"):
+            calls += 1
+            called.add(id(node.func))
+            passed = [k.value for k in node.keywords if k.arg == "audit"]
+            if not any(_named(value, "audit_on_touch") for value in passed):
+                bad.append(node.lineno)
+    bad += [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Name, ast.Attribute))
+        and _named(node, "write_pending_merge")
+        and id(node) not in called
+    ]
+    return calls, sorted(bad)
+
+
+def test_every_caller_in_src_passes_the_audit_step() -> None:
+    """A caller that leaves ``audit`` out would queue proposals about unaudited pages
+    without saying so (athenaeum#3333)."""
+    src = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
+    calls = 0
+    offenders: list[str] = []
+    for path in sorted(src.rglob("*.py")):
+        found, bad = _writer_uses(path.read_text(encoding="utf-8"))
+        calls += found
+        offenders += [f"{path.relative_to(src)}:{line}" for line in bad]
+
+    assert calls >= 7  # the scan still finds the callers
+    assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "write_pending_merge(p, store=s)",
+        "pending_merges.write_pending_merge(p, audit=None)",
+        "from athenaeum.pending_merges import write_pending_merge as w",
+        "later = write_pending_merge",
+    ],
+)
+def test_the_caller_scan_catches_a_missing_audit_step(source: str) -> None:
+    assert _writer_uses(source)[1] == [1]
