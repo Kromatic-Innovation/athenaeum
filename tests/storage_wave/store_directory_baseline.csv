@@ -1,7 +1,6 @@
 module,function,count
 _cli_shared,_acquire_or_exit,1
 _cli_shared,_no_history_declared,1
-_cli_shared,rebuild_recall_index,1
 _cli_shared,refresh_index_after_run,1
 _cmd_access,_reindex_after_migrate,1
 _cmd_attribution,_merge_proposer,1

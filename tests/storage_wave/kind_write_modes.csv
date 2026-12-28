@@ -40,7 +40,6 @@ decision_notify_state,umask,baseline
 entity_index,private,baseline
 erasure_key,private,baseline
 fts5_manifest,umask,baseline
-fts5_secondary_stamp,umask,baseline
 full_compile_stamp,umask,baseline
 full_rebuild_marker,private,baseline
 hook_degradation,private,baseline
@@ -95,6 +94,7 @@ topics_trace,private,baseline
 undo_area,private,athenaeum.storage.undo.put_undo (athenaeum#3617: born in storage; no pre-storage writer)
 vector_failures,umask,born as a state file (no pre-storage writer)
 vector_manifest,umask,baseline
+fts5_build_lock,private,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)
 name_embeddings,private,born in name_embeddings (athenaeum#4190: no pre-storage writer)
