@@ -1202,6 +1202,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
         from athenaeum import search
 
         env = {**hook_env, "ATHENAEUM_HOOK_BUDGET_SECONDS": "60"}
+        env.pop("ANTHROPIC_API_KEY", None)
         if not has_timeout:
             farm = _restricted_path_without_timeout(tmp_path, env["PATH"])
             env["PATH"] = str(farm)
@@ -1228,8 +1229,8 @@ class TestSessionStartBudgetAndBackgroundBuild:
         assert not (cache_dir / "wiki-index.db").exists()
         for written in ("config.env", "stopwords.txt", "recall_overflow_breadcrumb.md"):
             assert (cache_dir / written).read_text(encoding="utf-8").strip()
-        log = cache_dir / "hook_degradation.jsonl"
-        assert not log.exists() or "step_timeout" not in log.read_text(encoding="utf-8")
+        log = (cache_dir / "hook_degradation.jsonl").read_text(encoding="utf-8")
+        assert {json.loads(line)["event"] for line in log.splitlines()} == {"no_api_key"}
 
     def test_vector_never_built_records_index_not_ready(
         self, hook_env: dict[str, str], tmp_path: Path
