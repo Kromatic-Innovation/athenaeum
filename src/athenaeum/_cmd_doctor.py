@@ -95,6 +95,15 @@ def _wants_git_history(config: dict[str, Any]) -> bool:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from athenaeum.pass_memo import one_pass
+
+    # Several checks load the configuration; in one pass it is parsed, and its
+    # notices are logged, once (athenaeum#4430).
+    with one_pass():
+        return _doctor(args)
+
+
+def _doctor(args: argparse.Namespace) -> int:
     from athenaeum import doctor, storage
     from athenaeum.storage import local
 

@@ -1492,6 +1492,28 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_exact_name_index(cache_dir: Path, config: dict[str, object] | None) -> CheckResult:
+    """WARN when the vector index is there but the FTS5 index beside it is missing or
+    behind: ``recall`` then does not put a new name or alias first (athenaeum#4418)."""
+    from athenaeum.config import resolve_search_backend
+    from athenaeum.search import fts5_behind_vector
+
+    name = "exact_name_index"
+    # `search_index` covers an install whose only index is FTS5, or that has none yet.
+    vectors = local.dir_info("wiki_vectors", cache_dir=cache_dir)
+    if resolve_search_backend(config) != "vector" or not vectors.exists or vectors.empty:
+        return CheckResult(name, "ok", "no separate FTS5 index is needed")
+    problem = fts5_behind_vector(cache_dir)
+    if problem is None:
+        return CheckResult(name, "ok", "the FTS5 index is not behind the vector index")
+    return CheckResult(
+        name,
+        "warn",
+        f"{problem}; recall may not put exact names and aliases first",
+        fix="run `athenaeum reindex --path <knowledge-root>`",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Check 7: last compile time -- informational only (never fails: a fresh
 # install that has never run `athenaeum run` yet is not a broken install).
@@ -2976,6 +2998,7 @@ def _checks_without_store(
         else [
             check_key_mode(config, resolved_cache_dir),
             check_search_index(resolved_cache_dir, config),
+            check_exact_name_index(resolved_cache_dir, config),
             check_witness_package(config, resolved_cache_dir),
             check_witness_hook_errors(config, resolved_cache_dir),
             check_removed_config_keys(config),
@@ -3206,6 +3229,7 @@ def run_checks(
         check_hooks_present(resolved_claude_dir, plugin=plugin, project_dir=project_dir),
         check_key_mode(config, resolved_cache_dir),
         check_search_index(resolved_cache_dir, config),
+        check_exact_name_index(resolved_cache_dir, config),
         check_search_backend_package(_explicit_search_backend(store)),
         check_witness_package(config, resolved_cache_dir),
         check_witness_hook_errors(config, resolved_cache_dir),
