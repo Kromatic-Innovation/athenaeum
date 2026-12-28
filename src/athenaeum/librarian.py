@@ -11189,7 +11189,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # after its rows are written (below); a refused row
                             # leaves the raw in place for the next run.
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
-                            if _is_drop and ctx.drop_action == "quarantine":
+                            _edited = raw.changed_on_disk()
+                            if _edited:
+                                log.warning(
+                                    "  Kept: %s changed while it was compiled; "
+                                    "the next run compiles it again",
+                                    raw.path,
+                                )
+                                _delete_after_rows = False
+                            elif _is_drop and ctx.drop_action == "quarantine":
                                 drops_mod.quarantine_raw_file(
                                     _drops_store, raw, cache_dir=ctx.cache_dir
                                 )
@@ -11228,7 +11236,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and ctx.drop_log_enabled:
+                            if _is_drop and ctx.drop_log_enabled and not _edited:
                                 _drop_stage = (
                                     drops_mod.DROP_STAGE_OTHER
                                     if result.skipped
@@ -11256,7 +11264,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.
-                            if not ctx.dry_run:
+                            if not ctx.dry_run and not _edited:
                                 raw_screening.mark_processed(
                                     _knowledge_store(ctx), ctx.config, raw.path
                                 )

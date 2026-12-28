@@ -522,6 +522,12 @@ The 2026-04 raw file is correct; the prior wiki entry is stale.
 **Description**: Prior wiki says Series A; the 2026-04 raw file implies Series B.
 ```
 
+Directly under the checkbox, the answer may hold `---` lines and `## ` headings.
+Below the conflict-type and description lines, a `## ` heading makes it unclear
+where the answer ends. Then nothing is applied: the question stays in the queue
+with a `**Write-back**: held` line that says why and what to change, for example
+to write `\## ` in place of `## `.
+
 **Or use the MCP tools**, for a containerized agent that can't touch the
 filesystem:
 
@@ -823,7 +829,9 @@ Each `[x]` block is rewritten as a raw intake file under
 `raw/answers/{timestamp}-{entity-slug}.md`, with frontmatter linking back
 to the original source, then moved into
 `wiki/_pending_questions_archive.md` (newest-first, append-only —
-answered blocks are never deleted, only moved). The next `athenaeum run`
+answered blocks are never deleted, only moved). An applied block carries an
+`**Archiving**` line until it is in the archive; if a pass is cut short there, the
+next one finishes the move without applying the answer again. The next `athenaeum run`
 picks the raw file up like any other intake and folds the answer into the
 wiki entity.
 

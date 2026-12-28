@@ -2736,7 +2736,7 @@ def process_batch_run(
                     if _e.conflict_type == "oversize_log_demote"
                 )
             result.updated += len(st.updated_uids)
-            if st.retain_raw:
+            if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
             remove_file(st.raw.path)
@@ -3262,7 +3262,7 @@ def process_batch_run(
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
                 log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
-            elif st.retain_raw:
+            elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
                 remove_file(st.raw.path)
