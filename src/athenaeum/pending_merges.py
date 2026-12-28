@@ -1690,8 +1690,11 @@ def list_pending_merges(
     *,
     config: dict | None = None,
     full_body: bool = False,
+    shows: Callable[[PendingMerge], bool] | None = None,
 ) -> list[dict]:
     """Return unresolved merges as MCP-friendly dicts.
+
+    *shows* leaves out each merge it answers false for; ``None`` lists them all.
 
     Issue athenaeum#431 (read-path defense-in-depth, complementing the athenaeum#400 write-path
     ``max_merge_sources`` suppression): a single oversized pending merge — the
@@ -1724,7 +1727,7 @@ def list_pending_merges(
     preview_chars = resolve_merge_body_preview_chars(config)
     out = []
     for pm in parse_pending_merges(merges_path):
-        if pm.resolved:
+        if pm.resolved or (shows is not None and not shows(pm)):
             continue
         full = pm.draft_merged_body
         if full_body:

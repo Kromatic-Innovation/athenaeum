@@ -2202,6 +2202,9 @@ class EscalationItem:
     # Issue athenaeum#4194: ``<page id>=<hash>`` for both pages of a comparator
     # direction question, as they read when it was asked.
     pages_as_asked: str = ""
+    #: The type of the page a create would have made, when no page exists yet:
+    #: :func:`athenaeum.tiers.tier4_escalate` stamps the location that type is kept in.
+    page_type: str = ""
     # Issue athenaeum#2519: a durable copy of the conflicting claims and the
     # path of the compiled wiki page they landed in, captured by the raise
     # site at the moment a contradiction question is created. The

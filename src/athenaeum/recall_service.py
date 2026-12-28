@@ -557,12 +557,18 @@ def entity_read(
     records_are_pages = not is_excluded(
         storage.surface_class_for_page_class(page_class, config), config
     )
+    # Looked for only where this caller may read: a page anywhere else is not found, and
+    # is no second page of the uid.
+    every_surface = resolve_locator_surfaces(knowledge_path, config)
+    refused = storage.refused_locations(knowledge_store, every_surface)
     try:
         entity_index = entity_index_for_uid(
             knowledge_store,
             uid,
             cache_dir=cache_dir,
-            surfaces=resolve_locator_surfaces(knowledge_path, config),
+            surfaces=[s for s in every_surface if s.prefix not in refused],
+            wiki=storage.DEFAULT_ADAPTER_NAME not in refused,
+            partial=bool(refused),
             reader=content_reader_for(knowledge_path, store_config),
             every_page=records_are_pages,
         )
@@ -778,6 +784,53 @@ def hit_frontmatter(
         return parse_frontmatter(_read_page_text(path))[0]
     except _PAGE_READ_ERRORS:
         return None
+
+
+def _readable_hits(
+    store: storage.StorageFacade,
+    indexed_roots: Sequence[IndexedRoot],
+    refused: frozenset[str],
+    *,
+    location: str | None = None,
+) -> Callable[[tuple[str, str, float]], bool]:
+    """Whether a hit's page is in none of the *refused* locations.
+
+    A hit whose page cannot be placed is not: it could be a page of one of them.
+    """
+    wiki = location or storage.DEFAULT_ADAPTER_NAME
+    prefixes = {
+        surface.prefix: wiki if surface.intake else surface.prefix
+        for surface in map(as_indexed_surface, indexed_roots)
+    }
+
+    def readable(hit: tuple[str, str, float]) -> bool:
+        name, _, rest = hit[0].partition("/")
+        place = prefixes.get(name) if rest else wiki
+        return place is not None and place not in refused
+
+    return readable
+
+
+def _fill_window(
+    search: Callable[[int], list[tuple[str, str, float]]],
+    window: int,
+    readable: Callable[[tuple[str, str, float]], bool] | None,
+) -> list[tuple[str, str, float]]:
+    """The first *window* hits of *search* that are *readable* (``None``: every one is).
+
+    Asks for more until it has them or the index has no more, so that a page the caller
+    may not read neither takes the place of one they may nor is counted to them.
+    """
+    asked = window
+    hits = search(asked)
+    if readable is None:
+        return hits
+    while True:
+        kept = [hit for hit in hits if readable(hit)]
+        if len(kept) >= window or len(hits) < asked:
+            return kept[:window]
+        asked *= 4
+        hits = search(asked)
 
 
 def drop_vanished_hits(
@@ -1710,15 +1763,30 @@ def _recall_via_backend(
     # caller's own ``top_k``, default 5, unaffected by this widening).
     window = max(top_k, _HYBRID_CANDIDATE_POOL)
 
+    # Every list below is cut to the pages this caller may read before it is ranked with
+    # another, cut to *top_k* or counted.
+    _refused = storage.refused_locations(store, indexed_roots, location=location)
+    readable = (
+        _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
+    )
+
+    def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
+        def search(n: int) -> list[tuple[str, str, float]]:
+            found: list[tuple[str, str, float]] = engine.query(
+                query,
+                effective_cache,
+                n=n,
+                wiki_store=store,
+                wiki_location=location,
+                type_filter=type_filter,
+                **options,
+            )
+            return found
+
+        return _fill_window(search, window, readable)
+
     try:
-        hits = backend.query(
-            query,
-            effective_cache,
-            n=window,
-            wiki_store=store,
-            wiki_location=location,
-            type_filter=type_filter,
-        )
+        hits = _query(backend)
     except NotImplementedError as exc:
         return str(exc)
     except DegradedIndexError as exc:
@@ -1758,6 +1826,11 @@ def _recall_via_backend(
         )
         if off_corpus_result is not None:
             off_corpus_hits, off_corpus_root = off_corpus_result
+            if off_corpus_hits and any(
+                store.read_refusal(place) is not None
+                for place in storage.locations_of_path(store, off_corpus_root / "page.md")
+            ):
+                off_corpus_hits = []
             tagged_off_corpus_hits = [
                 (f"{_OFF_CORPUS_HIT_PREFIX}{filename}", name, score)
                 for filename, name, score in off_corpus_hits
@@ -1875,14 +1948,7 @@ def _recall_via_backend(
             )
         else:
             try:
-                wide_vector_hits = backend.query(
-                    query,
-                    effective_cache,
-                    n=window,
-                    wiki_store=store,
-                    wiki_location=location,
-                    type_filter=type_filter,
-                )
+                wide_vector_hits = _query(backend)
                 # Issue athenaeum#1789 cross-lane regression (tracked against
                 # athenaeum#1800): the FTS5 arm fed into the hybrid fusion is
                 # deliberately queried metadata_only=True here, excluding the
@@ -1895,15 +1961,7 @@ def _recall_via_backend(
                 # `FTS5Backend.query`'s `metadata_only` docstring for why a
                 # single _BM25_WEIGHTS value could not serve both this path
                 # and direct FTS5 recall at once.
-                fts5_hits = get_backend("fts5").query(
-                    query,
-                    effective_cache,
-                    n=window,
-                    wiki_store=store,
-                    wiki_location=location,
-                    type_filter=type_filter,
-                    metadata_only=True,
-                )
+                fts5_hits = _query(get_backend("fts5"), metadata_only=True)
             except (NotImplementedError, DegradedIndexError) as exc:
                 log.warning(
                     "recall: hybrid ranking's widened side query failed (%s) -- "
@@ -1988,6 +2046,7 @@ def _recall_via_backend(
         limit=window,
         types=normalized_types,
         config=config,
+        keep=None if readable is None else lambda name: readable((name, "", 0.0)),
     )
 
     hits = drop_vanished_hits(

@@ -79,7 +79,7 @@ from athenaeum.decision_framing import (
     state_digest_for,
 )
 from athenaeum.decision_presentations import load_presentations, stored_presentation
-from athenaeum.decisions import age_days, collect_unframed_decisions
+from athenaeum.decisions import QueueView, age_days, collect_unframed_decisions
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
 log = logging.getLogger(__name__)
@@ -163,8 +163,14 @@ def queue_digest(
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
     location: str | None = None,
+    view: QueueView | None = None,
 ) -> dict[str, Any]:
     """The decision-queue digest.
+
+    *view* is the caller of the server the digest is for
+    (:func:`athenaeum.decisions.collect_unframed_decisions`). One who may not read every
+    page is told of the items they are shown and nothing else: no answer counts and no
+    page backlog, which are about all pages.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
@@ -185,8 +191,10 @@ def queue_digest(
         stats=stats,
         location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
+        view=view,
     )
-    stored = load_presentations(store, location=location)
+    narrowed = view is not None and not view.reads_everything
+    stored = {} if narrowed else load_presentations(store, location=location)
 
     pending: list[dict[str, Any]] = []
     held_total = 0
@@ -209,7 +217,11 @@ def queue_digest(
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
 
-    answered = _answered_today(store, budget_day.isoformat(), location=location)
+    answered: Counter[str] = (
+        Counter()
+        if narrowed
+        else _answered_today(store, budget_day.isoformat(), location=location)
+    )
     per_type_daily = {
         t: {
             "cap": cap,
@@ -268,7 +280,7 @@ def queue_digest(
     closed = recent(stats.get("not_applied", []), now=when)
 
     backlog: dict[str, int] = {}
-    count = _page_recompile_backlog(store, config, location)
+    count = None if narrowed else _page_recompile_backlog(store, config, location)
     if count is not None:
         backlog["page_recompile"] = count
 

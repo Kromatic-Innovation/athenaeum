@@ -67,7 +67,7 @@ import hashlib
 import logging
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -297,6 +297,9 @@ def render_conflicting_claims_field(text: str) -> str:
 ANSWERED_AT_PREFIX = "**Answered at**:"
 ANSWERED_BY_PREFIX = "**Answered by**:"
 PAGES_AS_ASKED_PREFIX = "**Pages as asked**:"
+#: The locations the pages of a question are in, written when the store keeps pages in
+#: more than one. Read by :mod:`athenaeum.queue_access`.
+PAGE_LOCATION_PREFIX = "**Page location**:"
 REOPENED_PREFIX = "**Reopened**:"
 # When an open question queued without its pages was first given them.
 ASKED_FROM_PREFIX = "**Asked from**:"
@@ -445,6 +448,8 @@ class PendingQuestion:
     # Issue athenaeum#4194: ``<page id>=<hash>`` of both pages of a comparator
     # direction question as asked; "" on a block that predates it.
     pages_as_asked: str = ""
+    # The locations stamped on the block; empty on one that has no stamp.
+    page_locations: tuple[str, ...] = ()
     # Issue athenaeum#1290: ``"question"`` (the default, including every
     # pre-athenaeum#1290 block, which lacks a ``**Decision kind**:`` line) or
     # ``"confirmation"`` for an agent-raised "implemented X without Y,
@@ -926,6 +931,7 @@ def _parse_block_text(
     previous_answer = ""
     refused_answers: tuple[str, ...] = ()
     pages_as_asked = ""
+    page_locations: tuple[str, ...] = ()
     # Issue athenaeum#1290: confirmation-only metadata, keyed by
     # PendingQuestion attribute name — see `_CONFIRMATION_FIELD_PREFIXES`.
     # Absent (empty dict) on every ordinary question block.
@@ -1059,6 +1065,11 @@ def _parse_block_text(
             in_description = False
             pages_as_asked = stripped.removeprefix(PAGES_AS_ASKED_PREFIX).strip()
             continue
+        if stripped.startswith(PAGE_LOCATION_PREFIX):
+            in_description = False
+            named = stripped.removeprefix(PAGE_LOCATION_PREFIX).split(",")
+            page_locations += tuple(n.strip() for n in named if n.strip())
+            continue
         if stripped.startswith("**Conflict type**:"):
             in_description = False
             conflict_type = stripped.removeprefix("**Conflict type**:").strip()
@@ -1171,6 +1182,7 @@ def _parse_block_text(
         reopened_at=reopened_at,
         refused_answers=refused_answers,
         pages_as_asked=pages_as_asked,
+        page_locations=page_locations,
         previous_answer=previous_answer,
         decision_kind=confirmation_fields.get("decision_kind", "question"),
         raiser=confirmation_fields.get("raiser", ""),
@@ -1395,8 +1407,12 @@ def list_unanswered(
     *,
     offset: int = 0,
     limit: int | None = None,
+    shows: Callable[[PendingQuestion], bool] | None = None,
 ) -> list[dict]:
     """Return unanswered pending questions as dicts suitable for MCP output.
+
+    *shows* leaves out each question it answers false for, before the slice; ``None``
+    (every caller but the server) lists them all.
 
     Each dict has: ``id``, ``entity``, ``source``, ``question``,
     ``conflict_type``, ``description``, ``created_at``.
@@ -1432,7 +1448,7 @@ def list_unanswered(
             **({"previous_answer": pq.previous_answer} if pq.previous_answer else {}),
         }
         for pq in parse_pending_questions(pending_path)
-        if not pq.answered
+        if not pq.answered and (shows is None or shows(pq))
     ]
 
     return paginate(items, offset=offset, limit=limit)["items"]

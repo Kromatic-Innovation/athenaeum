@@ -110,6 +110,8 @@ if TYPE_CHECKING:
     # optional ``mcp`` extra installed.
     from fastmcp import FastMCP
 
+    from athenaeum.queue_access import QueueReader
+
     # Issue athenaeum#885: annotation-only. The `pii` import stays lazy at every
     # call site in this module (the existing convention here), so this never
     # pulls the module in at import time.
@@ -3062,7 +3064,10 @@ def create_server(
             limit = resolve_decisions_page_limit(config)
 
         pending_path = wiki_path / "_pending_questions.md"
-        all_items = list_unanswered(pending_path)
+        view = _queue_view()
+        all_items = list_unanswered(
+            pending_path, shows=None if view is None else view.shows_question
+        )
         page = paginate(all_items, offset=offset, limit=limit)
         page = _queue_for_remote(page)
         return {**page, "items": mark_question_items(page["items"])}
@@ -3375,12 +3380,14 @@ def create_server(
 
         merges_path = wiki_path / "_pending_merges.md"
         config = load_config(_knowledge_root)
+        view = _queue_view()
         return mark_merge_items(
             _queue_for_remote(
                 _list_pending_merges(
                     merges_path,
                     config=config,
                     full_body=full_body,
+                    shows=None if view is None else view.shows_merge,
                 )
             )
         )
@@ -3533,6 +3540,7 @@ def create_server(
                     limit=limit,
                     include_sensitive=sensitive,
                     vault_read_allowed=vault_gate,
+                    view=_queue_view(),
                 )
             )
         )
@@ -3569,6 +3577,7 @@ def create_server(
                 _wiki_store_arg,
                 config=load_config(_knowledge_root),
                 location=_wiki_location,
+                view=_queue_view(),
             )
         )
 
@@ -3634,6 +3643,24 @@ def create_server(
         if not isinstance(payload, (dict, list)) or not walk(payload):
             return rendered
         return json.dumps(payload, indent=2)
+
+    def _queue_view() -> "QueueReader | None":
+        """What the caller of this tool may be shown of the review queue.
+
+        ``None`` (the whole queue) only when no caller is set: the tool function called
+        directly, not through the server.
+        """
+        from athenaeum.queue_access import QueueReader
+
+        caller = _current_caller()
+        if caller is None:
+            return None
+        return QueueReader(
+            _server_store,
+            location=_wiki_location,
+            owner=_tool_authorizer.acts_for_owner(caller),
+            covered=_tool_authorizer.covers,
+        )
 
     def _queue_for_remote(listing: Any) -> Any:
         """*listing* (a queue listing) with the paths of its path fields shortened.
@@ -3748,9 +3775,15 @@ def create_server(
 
         # athenaeum#3919: the server store's own wiki, or the ledger beside the wiki
         # the server was started on when that is another location.
-        if _wiki_location in (None, DEFAULT_ADAPTER_NAME):
-            return _list_axiom_audit(_server_store)
-        return _list_axiom_audit(_server_store, ledger_path=wiki_path / AXIOM_LEDGER_FILENAME)
+        rows = (
+            _list_axiom_audit(_server_store)
+            if _wiki_location in (None, DEFAULT_ADAPTER_NAME)
+            else _list_axiom_audit(
+                _server_store, ledger_path=wiki_path / AXIOM_LEDGER_FILENAME
+            )
+        )
+        view = _queue_view()
+        return rows if view is None else [r for r in rows if view.shows_page(r["slug"])]
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
@@ -3780,6 +3813,9 @@ def create_server(
             _server_store, config, surface_class=PII_ENTITY_CLASS
         )
         newly = _scan(_wiki_store_arg, contacts_root, location=_wiki_location)
+        view = _queue_view()
+        if view is not None and not view.reads_everything:
+            newly = []  # recorded, but a retraction names nothing that can be placed
         return {"flagged": len(newly), "items": newly}
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
@@ -3816,7 +3852,12 @@ def create_server(
 
         from athenaeum.calibration import calibration_summary as _summary
 
-        return _summary(_wiki_store_arg, location=_wiki_location)
+        view = _queue_view()
+        return _summary(
+            _wiki_store_arg,
+            location=_wiki_location,
+            shows=None if view is None or view.reads_everything else view.shows_audit_id,
+        )
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def review_audit_item(

@@ -1864,6 +1864,78 @@ def roots_more_private_than(store: StorageFacade, *, location: str | None = None
     ]
 
 
+def page_locations(store: StorageFacade) -> tuple[str, ...]:
+    """The locations of *store* that hold pages, the default one first.
+
+    Every location that is not sensitive, and each sensitive one a whole page type is
+    routed to. A sensitive location that only takes field values holds no page.
+    """
+    from athenaeum.storage.loading import load_config
+    from athenaeum.storage.routing import vault_page_roots
+
+    home = Path(store._knowledge_root)
+    config = store._config if store._config is not None else load_config(home)
+    vaults = vault_page_roots(config, home)
+    names = [
+        name
+        for name, loc in store._locations.items()
+        if not loc.adapter.sensitive or name in vaults
+    ]
+    return tuple(sorted(names, key=lambda name: name != DEFAULT_ADAPTER_NAME))
+
+
+def refused_locations(
+    store: StorageFacade, surfaces: Iterable[Any], *, location: str | None = None
+) -> frozenset[str]:
+    """The locations among the wiki at *location* and the indexed *surfaces* that the
+    ambient caller may not read.
+
+    Empty, with nothing asked, where the wiki is the only one: a caller who may not read
+    that is refused each page as before.
+    """
+    from athenaeum.storage.routing import as_indexed_surface
+
+    # A surface's prefix is its location's name; an intake folder is part of the wiki's.
+    names = [
+        s.prefix
+        for s in map(as_indexed_surface, surfaces)
+        if not s.intake and s.prefix in store._locations
+    ]
+    if not names:
+        return frozenset()
+    names.append(location or DEFAULT_ADAPTER_NAME)
+    return frozenset(name for name in names if store.read_refusal(name) is not None)
+
+
+def locations_of_path(
+    store: StorageFacade, path: str | os.PathLike[str]
+) -> frozenset[str]:
+    """The locations of *store* that *path* is in, as written and with symlinks followed.
+
+    Two when a link in one location leads into another. Empty when *path* is in none
+    of them, or cannot be examined: the caller decides what an unknown place means.
+    """
+    found: set[str] = set()
+    try:
+        found.add(store.ref_for_path(path).location or DEFAULT_ADAPTER_NAME)
+    except ValueError:
+        pass
+    try:
+        inside = [
+            (len(names), name)
+            for (_root, name), names in zip(
+                store._tokens, _paths.names_within(path, [root for root, _name in store._tokens])
+            )
+            if names
+        ]
+    except (_paths.PathRefused, OSError, ValueError):
+        return frozenset()
+    if inside:
+        # The deepest root holding the file is the location it is in.
+        found.add(min(inside)[1])
+    return frozenset(found)
+
+
 class Resolved(NamedTuple):
     """A store and a location of it: what stands for a run's wiki or raw folder.
 

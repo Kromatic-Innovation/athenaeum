@@ -2493,11 +2493,14 @@ def page_aliases(
     return aliases
 
 
-def _exact_name_candidates(query: str, cache_dir: Path) -> list[str]:
+def _exact_name_candidates(
+    query: str, cache_dir: Path, keep: Callable[[str], bool] | None = None
+) -> list[str]:
     """Indexed pages whose name is *query*, or whose name or aliases hold it as a phrase.
 
     A candidate only: the index joins every alias into one string, so the caller
-    compares each one with the page's own frontmatter.
+    compares each one with the page's own frontmatter. *keep* is asked before the
+    phrase matches are cut to 50.
     """
     phrase = '{name aliases}: "' + query.replace('"', '""') + '"'
     try:
@@ -2509,13 +2512,15 @@ def _exact_name_candidates(query: str, cache_dir: Path) -> list[str]:
             "SELECT filename FROM wiki WHERE name = ? COLLATE NOCASE", (query,)
         ).fetchall()
         rows += conn.execute(
-            "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT 50", (phrase,)
+            "SELECT filename FROM wiki WHERE wiki MATCH ? ORDER BY rank LIMIT ?",
+            (phrase, 50 if keep is None else -1),
         ).fetchall()
     except sqlite3.OperationalError:
         return []
     finally:
         conn.close()
-    return list(dict.fromkeys(row[0] for row in rows if isinstance(row[0], str)))
+    names = dict.fromkeys(row[0] for row in rows if isinstance(row[0], str))
+    return list(names) if keep is None else [name for name in names if keep(name)][:50]
 
 
 def promote_exact_name_hits(
@@ -2527,6 +2532,7 @@ def promote_exact_name_hits(
     limit: int,
     types: Sequence[str] | None = None,
     config: dict[str, object] | None = None,
+    keep: Callable[[str], bool] | None = None,
 ) -> list[tuple[str, str, float]]:
     """*hits* with each page that *query* names exactly moved, or added, to the front.
 
@@ -2540,9 +2546,9 @@ def promote_exact_name_hits(
     cannot; the index row is never taken as proof. A tombstoned page, a page
     outside *types* or of a class that is not recallable, and an ``access:
     confidential`` page (athenaeum#1967: recall by name does not lift those) are
-    left where ranking put them. Within the name group and the alias group, pages
-    ranking returned keep their ranked order and the rest follow. No FTS5 index
-    means no change. The result
+    left where ranking put them, and so is one *keep* answers false for. Within the
+    name group and the alias group, pages ranking returned keep their ranked order and
+    the rest follow. No FTS5 index means no change. The result
     is no longer than the longer of *hits* and *limit*.
     """
     wanted = name_key(query)
@@ -2555,7 +2561,7 @@ def promote_exact_name_hits(
     ranked = {hit[0]: rank for rank, hit in enumerate(hits)}
     gated = storage_policy_configured(config)
     spelled = " ".join(unicodedata.normalize("NFC", query).split())
-    for filename in _exact_name_candidates(spelled, cache_dir):
+    for filename in _exact_name_candidates(spelled, cache_dir, keep):
         fm = read_frontmatter(filename)
         if not fm or page_embedding_disabled(dict(fm)):
             continue

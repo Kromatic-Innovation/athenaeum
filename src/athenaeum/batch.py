@@ -1059,6 +1059,7 @@ def _escalation_to_json(item: EscalationItem) -> dict[str, Any]:
         "entity_name": item.entity_name,
         "conflict_type": item.conflict_type,
         "description": item.description,
+        **({"page_type": item.page_type} if item.page_type else {}),
     }
 
 
@@ -1073,6 +1074,7 @@ def _escalation_from_json(raw: Any) -> EscalationItem | None:
         entity_name=str(raw.get("entity_name") or ""),
         conflict_type=str(raw.get("conflict_type") or ""),
         description=str(raw.get("description") or ""),
+        page_type=str(raw.get("page_type") or ""),
     )
 
 
