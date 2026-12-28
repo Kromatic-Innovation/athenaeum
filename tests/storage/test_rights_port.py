@@ -53,3 +53,24 @@ def test_the_mount_check_refuses_without_a_provider(
     (tmp_path / "extra").mkdir()
     with pytest.raises(_rights_port.RightsNotInstalledError):
         routing.resolve_indexed_surfaces(tmp_path, config)
+
+
+def test_a_second_different_provider_is_refused_and_the_first_kept() -> None:
+    installed = _rights_port._provider
+    assert installed is not None
+    with pytest.raises(_rights_port.RightsAlreadyInstalledError):
+        _rights_port.install_store_rights(lambda: None)
+    assert _rights_port._provider is installed
+
+
+def test_reloading_the_package_root_installs_its_provider_again() -> None:
+    probe = (
+        "import importlib, athenaeum\n"
+        "importlib.reload(athenaeum)\n"
+        "from athenaeum import _rights_port, store_rights\n"
+        "assert _rights_port.store_rights_resolver() is store_rights\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
