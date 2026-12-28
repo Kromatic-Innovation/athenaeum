@@ -256,6 +256,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "raw_values_in_history",
         "quarantined_journals",
         "deferred_journals",
+        "run_lock",
         "wiki_folder",
         "storage_layout",
         "access_log",

@@ -572,22 +572,23 @@ def resolve_heartbeat_interval(config: dict[str, Any] | None) -> float:
 
 
 def resolve_lock_break_stale_after(config: dict[str, Any] | None) -> float | None:
-    """Resolve the auto-break staleness threshold in seconds (athenaeum#397, default 6h).
+    """Resolve the age at which a stale run-lock heartbeat is reported (athenaeum#397, default 6h).
 
-    A contended :meth:`~athenaeum.storage.runlock.RunLock.acquire` auto-breaks a
-    wedged-but-alive holder's lock — WITHOUT requiring a human to pass
-    ``--force`` — once the holder's heartbeat age exceeds this many seconds.
-    Six hours is comfortably above any healthy librarian run (and well below
-    the pathological multi-hour wedge seen in issue athenaeum#396); operators can
-    lower it once the librarian reliably refreshes the lock heartbeat::
+    A contended :meth:`~athenaeum.storage.runlock.RunLock.acquire` that finds the
+    holder alive but its heartbeat older than this many seconds logs a warning
+    that the holder is asleep, stopped or hung, and names ``--force``. It does
+    not break the lock. Despite its name, this setting no longer breaks
+    anything: a laptop that slept longer than the threshold looks exactly like a
+    hung run, and that run goes on writing when the laptop wakes. Only
+    ``--force`` breaks the lock of a process that is still alive::
 
         librarian:
-          lock_break_stale_after: 21600   # seconds; <= 0 disables auto-break
+          lock_break_stale_after: 21600   # seconds; <= 0 disables the warning
 
     Precedence: ``ATHENAEUM_LOCK_BREAK_STALE_AFTER`` env, then
     ``librarian.lock_break_stale_after`` yaml, then ``21600.0`` (6h). ``bool``
     and non-numeric values fall through to the default. A value ``<= 0``
-    disables auto-break entirely (returns ``None``).
+    disables this warning entirely (returns ``None``).
     """
     default = 21600.0
     # Issue athenaeum#528: malformed env now WARNs + falls back (was silent return-default).
@@ -615,9 +616,9 @@ def resolve_lock_warn_stale_after(config: dict[str, Any] | None) -> float | None
 
     A contended :meth:`~athenaeum.storage.runlock.RunLock.acquire` logs a prominent
     "likely wedged" warning naming the holder once its heartbeat age exceeds
-    this many seconds — independent of (and typically lower than) the
-    auto-break threshold, so an operator gets an early heads-up even when
-    auto-break has not yet fired::
+    this many seconds — independent of (and typically lower than)
+    ``lock_break_stale_after``, whose warning replaces this one past its own
+    threshold. Neither breaks the lock::
 
         librarian:
           lock_warn_stale_after: 7200   # seconds; <= 0 disables the warning

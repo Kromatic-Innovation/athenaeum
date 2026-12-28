@@ -91,6 +91,9 @@ CREDENTIALS: tuple[tuple[str, str], ...] = (
 
 #: athenaeum's exit-code contract (``docs/reference/exit-codes.md``).
 EXIT_GRACEFUL_PARTIAL = 75
+#: What a command prints when it exits 75 because the run lock was refused
+#: (``_cli_shared.lock_held_exit``); the exit code alone cannot tell the two apart.
+_LOCK_REFUSED = re.compile(r"^error: .*(?:holds the lock|became a git repository)", re.MULTILINE)
 EXIT_EXTERNAL_KILL = 124
 _HARD_KILL_CODES = frozenset({EXIT_EXTERNAL_KILL, 137})
 
@@ -871,6 +874,11 @@ def _utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _lock_refused(out: str) -> bool:
+    """Whether a command that exited 75 did so because it could not take the run lock."""
+    return _LOCK_REFUSED.search(out) is not None
+
+
 def _timeout_line(bound: int, rc: int) -> str:
     return (
         f"[{_utc()}] rebuild: TIMEOUT after {bound}s (rc={rc}) — HARD KILL, aborted, "
@@ -958,8 +966,8 @@ class Rebuild:
     def run(self, args: Sequence[str], bound: int) -> tuple[int, str]:
         """``athenaeum <args>`` under *bound* seconds; ``(returncode, stdout+stderr)``.
 
-        A kill at the bound is returned as 124 with a TIMEOUT line; 75 is athenaeum's
-        graceful internal-deadline stop and gets its own line.
+        A kill at the bound is returned as 124 with a TIMEOUT line; 75 as athenaeum's
+        graceful internal-deadline stop gets its own line (75 is also a refused run lock).
         """
         try:
             done = self.runner(
@@ -974,7 +982,7 @@ class Rebuild:
         out = (done.stdout or "") + (done.stderr or "")
         if done.returncode in _HARD_KILL_CODES:
             out += "\n" + _timeout_line(bound, done.returncode)
-        elif done.returncode == EXIT_GRACEFUL_PARTIAL:
+        elif done.returncode == EXIT_GRACEFUL_PARTIAL and not _lock_refused(out):
             out += (
                 f"\n[{_utc()}] rebuild: resumable-partial (rc=75) — partial progress "
                 "committed, next tick resumes"
@@ -1063,7 +1071,7 @@ class Rebuild:
 
         Returns whether a reindex ran. Raises :class:`RebuildAborted` when the reindex
         fallback itself fails. Sets :attr:`ingest_degraded` on a real ingest failure
-        (not on the graceful rc 75), which holds the success stamp back.
+        or a refused run lock (not on the graceful rc 75): it holds the success stamp back.
         """
         args = ["session-end", *self.common()]
         if self.force:
@@ -1075,7 +1083,13 @@ class Rebuild:
         if rc == 0:
             self.compile_off = re.search(r'"reason":\s*"disabled"', out) is not None
             return re.search(r'"reindexed":\s*true', out) is not None
-        if rc == EXIT_GRACEFUL_PARTIAL:
+        if rc == EXIT_GRACEFUL_PARTIAL and _lock_refused(out):
+            self.ingest_degraded = True  # nothing ran: no success stamp, the next trigger retries
+            self.raw_log(
+                f"[{_utc()}] rebuild: session-end did not run (rc=75) — another athenaeum "
+                "process holds the run lock (named above); trying the index alone"
+            )
+        elif rc == EXIT_GRACEFUL_PARTIAL:
             self.raw_log(
                 f"[{_utc()}] rebuild: session-end resumable-partial (rc=75) — partial progress "
                 "committed, next tick resumes; refreshing index for what compiled so far"

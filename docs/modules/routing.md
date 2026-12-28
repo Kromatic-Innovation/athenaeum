@@ -69,7 +69,8 @@ stored back.
   entity-routing tuning knobs.
 - `librarian.classify_note_chars` — how much of a note the classifier reads, 4,000 to
   20,000 characters. Above the default of 4,000, what a longer note holds past the limit goes
-  into the note's question, unless no page gets anything from the note.
+  into the note's question, unless no page gets anything from the note. For a note whose
+  `access` is stricter than `internal` the question says only how much was not read.
 - `librarian.generic_heading_names` / `generic_heading_allowlist` and
   `librarian.plural_role_words` / `plural_role_allowlist` — the generic-heading and
   plural-role create gates.
