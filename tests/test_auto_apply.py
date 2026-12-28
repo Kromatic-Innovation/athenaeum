@@ -5,7 +5,7 @@ Closes the gap lanes A/B/C surfaced and reported honestly: the ``duplicate``
 auto-apply path in :mod:`athenaeum.verdict_effects` computed an
 AUTHORIZATION (gate on + a fresh verdict basis) but never executed a fold —
 :func:`athenaeum.auto_apply.enact_verdict_effect` is the composition layer
-that actually performs the write, through :mod:`athenaeum.pending_merges`'s
+that actually performs the write, through :mod:`athenaeum.merge_resolution`'s
 real fold machinery, without either module importing the other.
 
 Six scenarios, one class each, matching the issue's own enumeration:

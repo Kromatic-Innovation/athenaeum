@@ -73,10 +73,10 @@ from athenaeum.contact_patterns import (
 )
 from athenaeum.pending_merges import (
     _CAS_ATTEMPTS,
-    _file_present,
-    _parse_block,
-    _read_text_versioned,
-    _split_blocks,
+    file_present,
+    parse_merge_block,
+    read_text_versioned,
+    split_merge_blocks,
 )
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
@@ -158,7 +158,7 @@ def _is_structural(line: str, *, in_sources: bool, first: bool) -> bool:
 
     Only ever consulted for lines BEFORE ``**Draft**:`` — inside the draft
     fence a ``- `` bullet or a ``## `` heading is page content, not block
-    structure (:func:`athenaeum.pending_merges._split_blocks` documents the
+    structure (:func:`athenaeum.pending_merges.split_merge_blocks` documents the
     same asymmetry).
     """
     stripped = line.strip()
@@ -330,7 +330,7 @@ def scrub_pending_merges(
     can actually reach exit 0.
     """
     result = PendingMergeScrubResult()
-    if not _file_present(merges_path):
+    if not file_present(merges_path):
         return result
 
     value_list = [v for v in values] if values is not None else None
@@ -340,11 +340,11 @@ def scrub_pending_merges(
     # changed meanwhile is scanned again from its new text (bounded), never
     # overwritten with a stale scrub.
     for attempt in range(_CAS_ATTEMPTS):
-        text, version = _read_text_versioned(merges_path)
+        text, version = read_text_versioned(merges_path)
         if text is None:
             return result
         result = PendingMergeScrubResult()
-        blocks = _split_blocks(text)
+        blocks = split_merge_blocks(text)
         result.blocks_scanned = len(blocks)
 
         rewritten: list[str] = []
@@ -356,7 +356,7 @@ def scrub_pending_merges(
             rewritten.append(new_text)
             if not (redacted or residual):
                 continue
-            pm = _parse_block(block_text)
+            pm = parse_merge_block(block_text)
             block_id = pm.id if pm is not None else ""
             target = pm.merge_target_name if pm is not None else block_text.split("\n", 1)[0][:80]
             if redacted:

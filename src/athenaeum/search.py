@@ -877,7 +877,7 @@ def _scan_indexed_records(
 ) -> Iterator[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]]:
     """Yield ``(indexed_name, path, hash, text, meta, statrec)`` per active page.
 
-    With *only_files* and a *prior*, no folder is listed: every page of *prior* is
+    With *only_files* and a *prior*, no folder is listed: every other page of *prior* is
     yielded as it was recorded, and only those files are read. That is for a writer
     that knows what it wrote; a change anyone else made waits for the next listing.
 
@@ -1013,7 +1013,14 @@ def _scan_indexed_records(
         return found
 
     if one_by_one:
+        # A named file is judged below, by what it holds now: yielding its recorded
+        # entry too would give one page two rows, or keep a page that has to leave.
+        named = set(_named("wiki") or ())
+        for surface, root_name, _is_intake in indexed_surfaces:
+            named.update(f"{root_name}/{name}" for name in _named(surface) or ())
         for name, (version, until, content_hash) in prior_map.items():
+            if name in named:
+                continue
             if not (until and valid_until_expired({"valid_until": until}, as_of)):
                 yield name, wiki_dir / name, content_hash, "", {}, (version, until)
 
@@ -1454,6 +1461,9 @@ def _index_conn(cache_dir: Path, *, read_only: bool = True) -> sqlite3.Connectio
 #: first is only reached when one hangs; a tool call must answer.
 _FTS5_LOCK_WAIT_SEC = 30.0
 FTS5_TOOL_LOCK_WAIT_SEC = 5.0
+#: A session is waiting for the hook that builds, and the other build is refreshing the
+#: same index.
+FTS5_HOOK_LOCK_WAIT_SEC = 1.0
 
 
 class IndexBusy(RuntimeError):
@@ -1484,6 +1494,25 @@ def _fts5_build_lock(cache_dir: Path, wait: float) -> Iterator[None]:
                 "another process is building the FTS5 index; nothing was changed, try again"
             )
         time.sleep(0.05)
+
+
+def undo_killed_commit(cache_dir: Path) -> None:
+    """Make the FTS5 index readable again after a build was killed during its commit.
+
+    SQLite then refuses every read until a writer has put the old rows back, so searches
+    find nothing. They match the manifest, which a build writes last, so the index is as
+    good as before that build (athenaeum#4447). Does nothing while another process
+    builds: the journal is then of a commit that is still running.
+    """
+    if not local.probe(Path(cache_dir) / f"{_DB_NAME}-journal").exists:
+        return
+    with contextlib.suppress(IndexBusy, sqlite3.Error, OSError, local.LocalRefusal):
+        with _fts5_build_lock(cache_dir, 0.0):
+            conn = _index_conn(cache_dir, read_only=False)
+            try:
+                conn.execute("PRAGMA user_version").fetchone()
+            finally:
+                conn.close()
 
 
 class FTS5Backend:
@@ -2209,7 +2238,7 @@ class FTS5Backend:
         indexed_roots: Iterable[IndexedRoot] | None = None,
         config: dict[str, Any] | None = None,
     ) -> list[str]:
-        """Entity pages of *entity_type* the index leaves out for their ``valid_until``.
+        """Entity pages of *entity_type* that are listed though the index leaves them out.
 
         Issue athenaeum#3321. ``recall`` applies the athenaeum#308 validity
         window at index build: a page whose ``valid_until`` is in the past
@@ -2218,6 +2247,10 @@ class FTS5Backend:
         when the entity stopped existing, so enumeration lists such a page
         anyway. :meth:`candidates_by_type` cannot return it, because it
         reads that table, and this method supplies the rest.
+
+        The same goes for a page the ``recall`` globs leave out of the index: the globs
+        say what ``recall`` finds, not which entities exist, so it is listed while its
+        ``valid_until`` has not passed (athenaeum#4447).
 
         Only files the index does not hold are read, through the same
         file-set rules the index scan applies (:func:`_wiki_page_kept`,
@@ -2262,28 +2295,27 @@ class FTS5Backend:
                 (surface, spec.prefix, bool(getattr(spec, "intake", False)))
             )
         store = ScanStore(wiki_dir, roots)
-        # The operator's corpus scoping (athenaeum#348) applies here even
-        # though enumeration's own build passes no globs: a page scoped out
-        # of the index must never be listed through this side door.
         include, exclude = resolve_index_globs(config)
 
-        def _listable(data: bytes) -> tuple[str, bool]:
+        def _listable(name: str, data: bytes) -> tuple[str, bool]:
             """``(text, listable)`` for one unindexed file's bytes."""
             text = data.decode("utf-8", errors="replace")
             meta, _ = parse_frontmatter(text)
             if not meta or resolve_page_type(meta) != entity_type:
                 return text, False
             reason = _index_exclusion_reason(meta, config=config)
-            return text, reason in (None, "expired")
+            return text, reason is None or (
+                reason == "expired" and _passes_globs(name, include, exclude)
+            )
 
         found: list[str] = []
         _wiki_current, wiki_contents = _scan_surface(
             store,
             "wiki",
-            keep=lambda rel: rel not in indexed and _wiki_page_kept(rel, include, exclude),
+            keep=lambda rel: rel not in indexed and _wiki_page_kept(rel, None, None),
         )
         for key, data in wiki_contents.items():
-            if _listable(data)[1]:
+            if _listable(key.key, data)[1]:
                 found.append(key.key)
 
         relevance_policy = (
@@ -2295,12 +2327,12 @@ class FTS5Backend:
 
             def _keep(rel: str, _root: str = root_name, _intake: bool = is_intake) -> bool:
                 return f"{_root}/{rel}" not in indexed and _extra_page_kept(
-                    rel, _root, _intake, include, exclude
+                    rel, _root, _intake, None, None
                 )
 
             _current, contents = _scan_surface(store, surface, keep=_keep)
             for key, data in contents.items():
-                text, listable = _listable(data)
+                text, listable = _listable(f"{root_name}/{key.key}", data)
                 if not listable:
                     continue
                 if is_intake and relevance_policy is not None:
@@ -4492,6 +4524,7 @@ def build_fts5_index(
     as_of: date | str | None = None,
     full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
     config: dict[str, Any] | None = None,
+    lock_wait: float | None = None,
 ) -> int:
     """Build an FTS5 index. Callable from shell hooks via ``python3 -c``.
 
@@ -4506,8 +4539,11 @@ def build_fts5_index(
     (always a full build). ``None`` (default) means today.
     ``full_rehash_max_age_days`` (issue athenaeum#373) sets the periodic full-re-hash
     backstop for the stat pre-filter.
+    *lock_wait* is how many seconds to wait for another build, ``None`` for the default;
+    after that :class:`IndexBusy` is raised.
     """
     refuse_folder_as_store("build_fts5_index", store)
+    wait: dict[str, Any] = {} if lock_wait is None else {"lock_wait": lock_wait}
     roots: list[IndexedRoot] | None = (
         [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
         if indexed_roots
@@ -4524,6 +4560,7 @@ def build_fts5_index(
         as_of=_coerce_as_of(as_of),
         full_rehash_max_age_days=full_rehash_max_age_days,
         config=config,
+        **wait,
     )
 
 
@@ -5012,6 +5049,7 @@ def refresh_search_indexes(
     incremental: bool = True,
     force_full: bool = False,
     as_of: date | str | None = None,
+    lock_wait: float | None = None,
 ) -> IndexRefresh:
     """Bring every index *backend* reads up to date: the one implementation.
 
@@ -5031,6 +5069,9 @@ def refresh_search_indexes(
     *force_full* rebuilds *backend*'s own index in full and leaves the other one
     incremental: it repairs a killed build of that index. ``incremental=False``
     rebuilds both.
+
+    *lock_wait* is how many seconds a refresh with the ``fts5`` backend waits for another
+    build before it raises :class:`IndexBusy`; ``None`` is the default wait.
     """
     from athenaeum.config import resolve_embedding_model, resolve_search_backend
 
@@ -5046,6 +5087,7 @@ def refresh_search_indexes(
             location=wiki_at.location,
             incremental=incremental and not force_full,
             as_of=as_of,
+            lock_wait=lock_wait,
             **settings,
         )
         return IndexRefresh("fts5", pages, extra_roots)

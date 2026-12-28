@@ -323,7 +323,13 @@ once to the configured backend's own index only; the FTS5 index gets it at the n
 refresh.
 
 One process builds the FTS5 index at a time. A command waits up to 30 seconds for another
-build and then changes nothing (`athenaeum reindex` exits `75`); a tool call waits up to 5.
+build and then changes nothing (`athenaeum reindex` exits `75`); a tool call waits up to 5,
+and the example hook script `session-start-recall.sh` one second. When a build was killed
+while it saved the index, searches find nothing until the next refresh or `session-end`,
+which puts the previous index back first.
+
+`recall.include_globs` and `recall.exclude_globs` say which pages the indexes hold.
+`enumerate_entities` still lists the pages they leave out.
 
 `athenaeum doctor` warns under `exact_name_index` when the FTS5 index is missing, or is
 older than the vector index and differs from it.

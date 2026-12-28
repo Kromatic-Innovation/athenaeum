@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pending_merges
+from athenaeum import merge_resolution
 from athenaeum._cmd_pending import _resolve_fold_question
 from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.models import EntityIndex
@@ -104,7 +104,7 @@ def test_a_fold_refused_by_the_merge_path_keeps_the_index(
     def refuse(*_args: Any, **_kwargs: Any) -> dict:
         return {"ok": False, "error_code": code, "message": "no"}
 
-    monkeypatch.setattr(pending_merges, "resolve_merge", refuse)
+    monkeypatch.setattr(merge_resolution, "resolve_merge", refuse)
     reads = _Reads(monkeypatch)
 
     report = _ingest(
@@ -132,13 +132,13 @@ def test_a_fold_that_writes_drops_the_index(
     )
     init_git_repo(wiki)
     if fails_part_way:
-        real = pending_merges._apply_fold_into_existing
+        real = merge_resolution._apply_fold_into_existing
 
         def apply_then_fail(*args: Any, **kwargs: Any) -> Any:
             real(*args, **kwargs)
             raise OSError("disk went away")
 
-        monkeypatch.setattr(pending_merges, "_apply_fold_into_existing", apply_then_fail)
+        monkeypatch.setattr(merge_resolution, "_apply_fold_into_existing", apply_then_fail)
     reads = _Reads(monkeypatch)
 
     report = _ingest(

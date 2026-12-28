@@ -21,7 +21,7 @@ alongside the athenaeum#421 guardrail chain (``_merge_proposal_suppression_reaso
    source page is folded, deleted, or overwritten; the citing page(s)
    gain a ``## Cites`` wikilink section pointing at the surviving fact
    page(s). Approving/enacting a cite proposal is a distinct, later
-   concern (not wired into :func:`athenaeum.pending_merges.resolve_merge`'s
+   concern (not wired into :func:`athenaeum.merge_resolution.resolve_merge`'s
    create/fold dispatch) — see the module docstring note below.
 
 Untyped-page policy (conservative default, documented per athenaeum#433's
@@ -197,7 +197,7 @@ class CiteProposal:
     or more "cited" pages (typically ``fact`` pages) that justify them. All
     named pages SURVIVE unchanged; only a citation section on the citing
     page(s) is proposed, and even that is not auto-applied by
-    :func:`athenaeum.pending_merges.resolve_merge` — enacting a cite
+    :func:`athenaeum.merge_resolution.resolve_merge` — enacting a cite
     proposal is a distinct, later write path, deliberately not implemented
     here (mirrors how the athenaeum#421 ``write_kind`` precheck was classification-
     only, with the write path landing separately).

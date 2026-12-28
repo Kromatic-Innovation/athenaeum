@@ -29,8 +29,9 @@ import pytest
 from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum._cmd_attribution import _AS_FORMS
 from athenaeum.cli import main
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.store_decisions import open_store_scope
 from tests.conftest import init_git_repo
 from tests.store_support import wiki_index
@@ -438,7 +439,7 @@ class TestPlaceAsMergeDoesNotDestroyTheOwnerPage:
 
     ``write_pending_merge`` derives ``write_kind`` (athenaeum#748), so a
     ``merge:<uid>`` proposal is always ``fold-into-existing``, and
-    ``pending_merges._apply_fold_into_existing`` step 1 writes
+    ``merge_resolution._apply_fold_into_existing`` step 1 writes
     ``draft_merged_body`` straight over the canonical page. The draft must
     therefore be the owner page's own text: a ``same-entity`` verdict is a
     dedupe ruling (design §7.1), not a request to blank a person's page.
