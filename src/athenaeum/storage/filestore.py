@@ -38,7 +38,7 @@ rather than fixed to one CLI convention. :class:`FileLease` (the
 ``AbstractContextManager[Lease]`` :meth:`FilesystemStore.lease` returns) is
 built from exactly these functions — a single non-blocking attempt, with an
 optional unconditional ``force`` break, and NO poll loop or
-heartbeat-staleness auto-break of its own: those are ``RunLock``-specific
+heartbeat-staleness check of its own: those are ``RunLock``-specific
 *policy* (the ``wait``/``force``/``break_stale_after``/``warn_stale_after``
 knobs its CLI callers configure), layered on top by repeated,
 force-escalating calls into this same engine. ``athenaeum.storage.runlock`` imports
@@ -692,7 +692,7 @@ class FileLease:
 
     A single acquire attempt per instance: non-blocking, with an optional
     unconditional ``force`` break first. No poll loop and no
-    heartbeat-staleness auto-break — those are ``athenaeum.storage.runlock.RunLock``'s
+    heartbeat-staleness check — those are ``athenaeum.storage.runlock.RunLock``'s
     policy, layered on top by calling this repeatedly (see the module
     docstring). Raises :class:`LeaseHeldError` from ``__enter__`` when
     contended. ``fd`` is exposed (read-only, set only while held) so a caller
@@ -1465,7 +1465,7 @@ class FilesystemStore:
         ``Store`` protocol's two positional parameters (harmless to a
         ``runtime_checkable`` ``Protocol``, which checks attribute presence,
         not exact signatures) — :class:`athenaeum.storage.runlock.RunLock` is the
-        caller that uses it, to implement its own ``--force``/auto-break
+        caller that uses it, to implement its own ``--force``
         policy on top of this one primitive (see the module docstring).
         Raises :class:`LeaseHeldError` when contended and ``force`` is not
         set (or the forced break still loses the race to another holder).

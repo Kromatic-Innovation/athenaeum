@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import os
+import re
+import signal
 import socket
 import statistics
+import subprocess
+import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -404,10 +408,14 @@ class TestHeartbeatAgeSeconds:
         assert heartbeat_age_seconds(lockfile) is None
 
 
-class TestRunLockAutoBreakStaleHeartbeat:
-    """Recovery for an ALIVE-but-wedged holder (issue athenaeum#397)."""
+_NOT_BROKEN = "NOT breaking its lock"
 
-    def test_auto_break_acquires_wedged_lock(
+
+class TestRunLockNeverBreaksALiveHolder:
+    """An old heartbeat never costs a live holder its lock: a laptop that slept leaves
+    one, and the holder goes on writing when it wakes. It is reported instead."""
+
+    def test_a_live_holder_with_an_ancient_heartbeat_is_reported_not_broken(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -425,23 +433,19 @@ class TestRunLockAutoBreakStaleHeartbeat:
 
             lock2 = RunLock(tmp_path, break_stale_after=1.0)
             with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
-                lock2.acquire()  # breaks lock1's flock and succeeds
-            try:
-                assert any(
-                    "auto-breaking wedged lock" in rec.message for rec in caplog.records
-                )
-                holder_meta = read_holder(tmp_path / runlock.LOCKFILE_NAME)
-                assert holder_meta is not None
-                assert holder_meta["pid"] == str(os.getpid())
-            finally:
-                lock2.release()
+                with pytest.raises(LockHeld):
+                    lock2.acquire()
+            (told,) = [r.getMessage() for r in caplog.records if _NOT_BROKEN in r.message]
+            assert "--force" in told and str(os.getpid()) in told
+            assert not lock1.lost
+            forced = RunLock(tmp_path, force=True)  # the explicit override still works
+            forced.acquire()
+            forced.release()
         finally:
-            # lock1's underlying fd/flock was already invalidated by the
-            # unlink+recreate; release() is still safe (idempotent close).
             lock1.release()
 
-    def test_auto_break_does_not_fire_for_fresh_heartbeat(
-        self, tmp_path: Path
+    def test_a_fresh_heartbeat_is_not_reported_as_stale(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         # Issue athenaeum#526 (H10): NON-VACUOUS. The old version monkeypatched
         # ``heartbeat_age_seconds`` to 0.1 — a value production could never
@@ -450,9 +454,9 @@ class TestRunLockAutoBreakStaleHeartbeat:
         # Here the decision is driven off a REAL, freshly-refreshed heartbeat
         # line: the holder's ACQUIRE age is pushed past ``break_stale_after``,
         # but a real ``heartbeat()`` call keeps its PROGRESS age near zero, so
-        # auto-break must NOT fire. No monkeypatch of the age function; and the
+        # the stale report must NOT fire. No monkeypatch of the age function; and the
         # holder PID is genuinely this (alive) process, so ``holder_alive`` is
-        # really True — the break's other precondition is satisfied for real.
+        # really True — the report's other precondition is satisfied for real.
         # The margin is a full second: ``heartbeat()`` fsyncs, and a stall of 0.3s there
         # on a loaded CI disk made the "fresh" heartbeat stale before the waiter read it
         # (athenaeum#3452; reproduced on code from before the lease layer).
@@ -465,16 +469,17 @@ class TestRunLockAutoBreakStaleHeartbeat:
             lock2 = RunLock(tmp_path, break_stale_after=threshold)
             with pytest.raises(LockHeld):
                 lock2.acquire()
+            assert not any(_NOT_BROKEN in rec.message for rec in caplog.records)
         finally:
             lock1.release()
 
-    def test_stale_real_heartbeat_past_acquire_age_is_auto_broken(
+    def test_stale_real_heartbeat_past_acquire_age_is_reported(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         # The counterpart that proves the test above is not vacuous: with the
         # SAME real timing but NO heartbeat refresh, the holder's real heartbeat
         # age (falling back to acquire time) does exceed ``break_stale_after``,
-        # so auto-break fires — driven entirely by real timestamps, no
+        # so the report fires — driven entirely by real timestamps, no
         # monkeypatch of ``heartbeat_age_seconds``. Together the two tests show
         # the guard flips on the real heartbeat value, not a synthetic one.
         threshold = 0.3
@@ -484,21 +489,13 @@ class TestRunLockAutoBreakStaleHeartbeat:
             time.sleep(threshold + 0.2)  # acquire age exceeds threshold; no refresh
             lock2 = RunLock(tmp_path, break_stale_after=threshold)
             with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
-                lock2.acquire()  # real heartbeat is stale → auto-break fires
-            try:
-                assert any(
-                    "auto-breaking wedged lock" in rec.message
-                    for rec in caplog.records
-                )
-                holder_meta = read_holder(tmp_path / runlock.LOCKFILE_NAME)
-                assert holder_meta is not None
-                assert holder_meta["pid"] == str(os.getpid())
-            finally:
-                lock2.release()
+                with pytest.raises(LockHeld):
+                    lock2.acquire()
+            assert any(_NOT_BROKEN in rec.message for rec in caplog.records)
         finally:
             lock1.release()
 
-    def test_auto_break_disabled_by_default(
+    def test_the_report_is_off_by_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         lock1 = RunLock(tmp_path)
@@ -515,7 +512,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
         finally:
             lock1.release()
 
-    def test_auto_break_disabled_when_zero(
+    def test_the_report_is_off_when_zero(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         lock1 = RunLock(tmp_path)
@@ -532,7 +529,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
         finally:
             lock1.release()
 
-    def test_no_auto_break_warning_when_disabled(
+    def test_no_stale_report_is_logged_when_disabled(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -551,7 +548,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
                 with pytest.raises(LockHeld):
                     lock2.acquire()
             assert not any(
-                "auto-breaking wedged lock" in rec.message for rec in caplog.records
+                _NOT_BROKEN in rec.message for rec in caplog.records
             )
         finally:
             lock1.release()
@@ -561,7 +558,7 @@ class TestWaiterStaleFdReopen:
     """Finding M6 (issue athenaeum#526): the wait loop must never acquire an orphan inode.
 
     A descriptor opened before contention refers to an orphan inode once a break
-    (--force / auto-break) unlinks and re-creates the lockfile. Re-flocking that
+    (--force) unlinks and re-creates the lockfile. Re-flocking that
     orphan "succeeds" while the real lock path is a different inode, so two
     processes each believe they hold the lock on two different inodes.
     """
@@ -847,7 +844,7 @@ class TestIngestPathLongRunSurvivesContendedBreak:
                 holder.heartbeat()
 
             # A contending acquire resolving the deployment default
-            # (break_stale_after=6h) must NOT auto-break: the holder is
+            # (break_stale_after=6h) must be refused: the holder is
             # genuinely making progress, not wedged.
             contender = RunLock(tmp_path, break_stale_after=6 * 3600)
             with pytest.raises(LockHeld):
@@ -855,13 +852,11 @@ class TestIngestPathLongRunSurvivesContendedBreak:
         finally:
             holder.release()
 
-    def test_non_heartbeating_holder_is_broken_under_the_same_clock(
+    def test_a_holder_that_slept_7h_keeps_its_lock_until_it_is_released(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The counterpart proving the test above is not vacuous: SAME injected
-        # 7h clock advance, but no heartbeat refresh (the pre-athenaeum#1230
-        # `ingest` behaviour) — the holder's heartbeat age also reaches 7h, so
-        # the contending acquire's break_stale_after (6h) DOES fire.
+        # Same 7h clock advance with no heartbeat at all, as after a sleep. The
+        # holder is alive, so the default 6h threshold must not break it.
         from datetime import timedelta
 
         fake_now = self._install_fake_clock(monkeypatch)
@@ -872,15 +867,12 @@ class TestIngestPathLongRunSurvivesContendedBreak:
             fake_now["t"] = fake_now["t"] + timedelta(hours=7)
 
             contender = RunLock(tmp_path, break_stale_after=6 * 3600)
-            contender.acquire()  # auto-breaks the wedged-looking holder
-            try:
-                holder_meta = read_holder(tmp_path / runlock.LOCKFILE_NAME)
-                assert holder_meta is not None
-                assert holder_meta["pid"] == str(os.getpid())
-            finally:
-                contender.release()
+            with pytest.raises(LockHeld):
+                contender.acquire()
         finally:
-            holder.release()  # already-broken flock; release() is still safe
+            holder.release()
+        with contender:
+            pass
 
 
 class TestRunLockLoudStaleWarning:
@@ -898,7 +890,7 @@ class TestRunLockLoudStaleWarning:
             )
             monkeypatch.setattr(runlock, "_pid_alive", lambda _pid: True)
 
-            lock2 = RunLock(tmp_path, warn_stale_after=1.0)  # auto-break off
+            lock2 = RunLock(tmp_path, warn_stale_after=1.0)
             with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 with pytest.raises(LockHeld):
                     lock2.acquire()
@@ -1333,6 +1325,49 @@ class TestCommandWiring:
         rc = main(["ingest-merges", "--path", str(root)])
         assert rc == 0
         assert (root / runlock.LOCKFILE_NAME).exists()
+
+    @pytest.mark.parametrize(
+        "command", [["ingest"], ["session-end"], ["run", "--wait", "0"], ["ingest-merges"]]
+    )
+    def test_a_command_starting_after_a_7h_sleep_leaves_the_sleeping_run_its_lock(
+        self, tmp_path: Path, command: list[str]
+    ) -> None:
+        """A laptop slept 7 h during a run; on waking, a scheduled command starts before
+        the run's next heartbeat. The run is another, stopped process with aged records,
+        and the commands use the shipped thresholds (the old break was at 6 h)."""
+        root = self._make_knowledge_dir(tmp_path)
+        script = (
+            "import sys; from athenaeum.storage.runlock import RunLock; "
+            "RunLock(sys.argv[1]).acquire(); print('held', flush=True); sys.stdin.read()"
+        )
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", script, str(root)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert sleeper.stdout is not None
+            assert sleeper.stdout.readline().strip() == "held"
+            sleeper.send_signal(signal.SIGSTOP)
+            os.waitpid(sleeper.pid, os.WUNTRACED)  # returns once it has really stopped
+            lockfile = root / runlock.LOCKFILE_NAME
+            slept = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+            lockfile.write_text(
+                re.sub(r"(timestamp|heartbeat): \S+", rf"\1: {slept}", lockfile.read_text())
+            )
+            age = heartbeat_age_seconds(lockfile)
+            assert age is not None and age > 6 * 3600
+            inode = lockfile.stat().st_ino
+
+            assert main([*command, "--path", str(root)]) == 75  # EXIT_LOCK_HELD
+
+            assert lockfile.stat().st_ino == inode  # not replaced: the lock is still its own
+            holder = read_holder(lockfile)
+            assert holder is not None and holder["pid"] == str(sleeper.pid)
+        finally:
+            sleeper.kill()  # also ends a stopped process
+            sleeper.communicate(timeout=30)
 
     def test_readonly_command_does_not_acquire_lock(self, tmp_path: Path) -> None:
         root = self._make_knowledge_dir(tmp_path)
