@@ -1913,6 +1913,14 @@ def page_file_names(store: StorageFacade, location: str) -> list[str]:
     return [m.key.name for m in view.files.list(pattern="*.md")] if view.present() else []
 
 
+def is_raw_path(store: StorageFacade, path: str | os.PathLike[str]) -> bool:
+    """Whether *path*, as written, is that of a raw note of *store*, not of a page."""
+    try:
+        return store.ref_for_path(path).namespace == "raw"
+    except ValueError:
+        return False
+
+
 def spells_path_in(store: StorageFacade, text: str, location: str) -> bool:
     """Whether *text* holds the path of something in *location*, as the store spells it."""
     root = os.fspath(store.directory("wiki", location=location)).rstrip(os.sep)

@@ -12,7 +12,13 @@ to answer for (the command line, the nightly run) passes none and reads the whol
 
 The pages of an item are taken from what the engine wrote down: the page a question was
 raised over, the location stamped on it, the page ids of a compared pair, the sources of
-a merge, the pages an audit names. Never from an entity's name, which two pages can share.
+a merge, the pages an audit names. Never from an entity's name, which two pages can share,
+and never from the text of a question, which can say anything: what the text names can
+only hold an item back.
+
+A page can move after an item was written, so it is looked for where the item says it is
+and wherever a page of that name or uid is now. The caller must be able to read them all,
+and a page found nowhere is one that cannot be placed.
 
 Layering: tier 4, records. :mod:`athenaeum.decisions` takes a reader as an argument and
 does not import this module.
@@ -40,6 +46,9 @@ _PROPOSAL_REF_RE = re.compile(r"\(proposal ([0-9a-f]{6,})\)")
 #: The compared pairs a batched question lists in its machine-readable marker.
 _PAIR_RE = re.compile(r'"pair":\s*"([^"]+)"')
 
+#: The uid a page's file name starts with (:func:`athenaeum.models.generate_uid`).
+_UID_RE = re.compile(r"(?:[0-9a-f]{8}|[0-9a-f]{16})(?=-|$)")
+
 #: ``None`` stands for a page whose location is not known.
 _Places = list["str | None"]
 
@@ -64,6 +73,13 @@ def _outline_uids(outline: Any) -> list[str]:
     return uids
 
 
+def _file_keys(stem: str) -> set[str]:
+    """What a page's file is recognised by after a move: its name, and its uid if it has one."""
+    stem = stem.lower()
+    uid = _UID_RE.match(stem)
+    return {stem} if uid is None else {stem, uid.group()}
+
+
 class QueueReader:
     """What one caller may be shown of the queue of *store*'s wiki at *location*.
 
@@ -86,6 +102,7 @@ class QueueReader:
         self._wiki = store.directory("wiki", location=location)
         self._covered = covered
         self._answers: dict[str, bool] = {}
+        self._placed: dict[str, _Places] = {}
 
     # -- locations ----------------------------------------------------------------
 
@@ -105,49 +122,77 @@ class QueueReader:
         """Whether the caller may read every location that holds pages."""
         return all(self.may_read(name) for name in storage.page_locations(self._store))
 
-    def _place(self, path: str) -> _Places:
-        """Where *path* is; a relative one is relative to the wiki."""
-        return [*storage.locations_of_path(self._store, self._wiki / Path(path).expanduser())] or [
-            None
-        ]
-
-    def _names_a_refused_folder(self, text: str) -> bool:
-        """Whether *text* spells a path in a location the caller may not read."""
-        return any(
-            storage.spells_path_in(self._store, text, name)
+    @functools.cached_property
+    def _refused_folders(self) -> tuple[str, ...]:
+        return tuple(
+            name
             for name in self._store.locations()
             if name != storage.DEFAULT_ADAPTER_NAME and not self.may_read(name)
         )
 
-    @functools.cached_property
-    def _pages(self) -> list[tuple[str, str]] | None:
-        """``(page file stem, location)`` of every page, or ``None`` if one cannot be listed.
+    def _names_a_refused_folder(self, text: str) -> bool:
+        """Whether *text* spells a path in a location the caller may not read."""
+        return any(
+            storage.spells_path_in(self._store, text, name) for name in self._refused_folders
+        )
 
-        Listed as the owner: only which location a page id is in is taken from it.
+    @functools.cached_property
+    def _pages(self) -> tuple[dict[str, set[str]], dict[str, set[str]]] | None:
+        """``(places by id, places by file name)`` of every page; ``None`` if one is not listed.
+
+        The ids of a page are its file stem, each part of the stem before or after a hyphen
+        (a uid, a slug) and its :func:`~athenaeum.verdicts.page_id_for_path`. The file names
+        are its stem and the uid the stem starts with. Listed as the owner: only which
+        location a page is in is taken from it.
         """
-        found: list[tuple[str, str]] = []
+        by_id: dict[str, set[str]] = {}
+        by_file: dict[str, set[str]] = {}
         try:
             with internal_listing():
-                for name in storage.page_locations(self._store):
-                    names = storage.page_file_names(self._store, name)
-                    found += [(Path(page).stem, name) for page in names]
+                listed = [
+                    (Path(page).stem, name)
+                    for name in storage.page_locations(self._store)
+                    for page in storage.page_file_names(self._store, name)
+                ]
         except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
             return None
-        return found
+        for stem, name in listed:
+            hyphens = [at for at, char in enumerate(stem) if char == "-"]
+            ids = {stem, page_id_for_path(Path(stem))}
+            ids.update(stem[:at] for at in hyphens)
+            ids.update(stem[at + 1 :] for at in hyphens)
+            for page_id in ids:
+                by_id.setdefault(page_id, set()).add(name)
+            for key in _file_keys(stem):
+                by_file.setdefault(key, set()).add(name)
+        return by_id, by_file
 
     def _place_id(self, page_id: str) -> _Places:
-        """Every location with a page called *page_id*: its id, its uid or its slug."""
-        if not page_id or self._pages is None:
+        """Every location with a page called *page_id*: its id, its uid or its slug.
+
+        A page two names could mean is taken to be in both places.
+        """
+        found = self._pages[0].get(page_id) if page_id and self._pages is not None else None
+        return [*found] if found else [None]
+
+    def _place(self, path: str) -> _Places:
+        """Where the page or raw note at *path* is, by the path and by its file name.
+
+        A relative path is relative to the wiki.
+        """
+        if path not in self._placed:
+            self._placed[path] = self._look_for(self._wiki / Path(path).expanduser())
+        return self._placed[path]
+
+    def _look_for(self, path: Path) -> _Places:
+        recorded = storage.locations_of_path(self._store, path)
+        if storage.is_raw_path(self._store, path):
+            return [*recorded] or [None]
+        if self._pages is None:
             return [None]
-        # A page two names could mean is taken to be in both places.
-        return [
-            place
-            for stem, place in self._pages
-            if stem == page_id
-            or stem.startswith(f"{page_id}-")
-            or stem.endswith(f"-{page_id}")
-            or page_id_for_path(Path(stem)) == page_id
-        ] or [None]
+        now = {place for key in _file_keys(path.stem) for place in self._pages[1].get(key, ())}
+        # Found nowhere: deleted, or moved under a name that does not say so.
+        return [*(recorded | now)] if now else [None]
 
     def _allows(self, places: _Places) -> bool:
         return all(self.may_read(place) for place in places or [None])
@@ -190,29 +235,26 @@ class QueueReader:
             return True
         if self._names_a_refused_folder(pq.raw_block):
             return False
-        if pq.decision_kind == "confirmation":
-            # Asked by an agent about its own work in a repository: about no page.
-            return self.may_read(self._location)
         places: _Places = [
             name if name in self._store.locations() else None for name in pq.page_locations
         ]
-        stamped = bool(places)
         if pq.compiled_page:
             places += self._place(pq.compiled_page)
-        pairs = _PAIR_RE.findall(pq.description)
+        ids = [part.partition("=")[0] for part in pq.pages_as_asked.split()]
         if pq.source.startswith("comparator:"):
-            pairs.append(pq.source.removeprefix("comparator:"))
-        ids = [page_id for pair in pairs for page_id in pair.split("+")]
-        ids += [part.partition("=")[0] for part in pq.pages_as_asked.split()]
-        for page_id in ids:
-            found = self._place_id(page_id)
-            # The stamp answers for a page that is gone since.
-            places += [p for p in found if p is not None or not stamped]
-        for ref in _PROPOSAL_REF_RE.findall(pq.description):
-            places += self._proposal_places(ref)
-        if pq.source.startswith("/"):
+            ids += pq.source.removeprefix("comparator:").split("+")
+        named = [i for pair in _PAIR_RE.findall(pq.description) for i in pair.split("+")]
+        if pq.decision_kind == "coordinate":
+            # The engine's own list; a pair quoted beside it only adds to it.
+            ids += named
+        places += [place for page_id in ids for place in self._place_id(page_id)]
+        if pq.source.startswith("/") and not storage.is_raw_path(self._store, pq.source):
             places += self._place(pq.source)
-        return self._allows(places)
+        # What the text names can hold the question back and never lets it through.
+        mentioned = [place for page_id in named for place in self._place_id(page_id)]
+        for ref in _PROPOSAL_REF_RE.findall(pq.description):
+            mentioned += self._proposal_places(ref)
+        return self._allows(places) and (not mentioned or self._allows(mentioned))
 
     def shows_merge(self, pm: PendingMerge) -> bool:
         """Whether the caller is shown *pm*: every page it would merge is one they may read."""
