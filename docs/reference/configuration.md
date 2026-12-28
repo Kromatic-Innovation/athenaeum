@@ -1245,9 +1245,11 @@ At the default a thing that is not a person, has no page yet and is first
 named after character 4,000 is not seen. A higher number
 reads further in the same request, and what a long note holds past it goes
 into the note's question. 12,000 adds about 2,000 input tokens to the
-request of a note that long; a note of up to 4,000 characters costs and gives the same
-at any setting. A number under 4,000 counts as 4,000 and one over 20,000
-as 20,000; a value that is not a whole number counts as the default. Change
+request of a note that long; a note of up to 4,000 characters costs and gives
+the same at any setting. A number under 4,000 counts as 4,000, one over 20,000
+as 20,000, and a value that is not a whole number (``12000.0``, ``"12,000"``)
+as the default, each with a warning. For a note whose ``access`` is stricter
+than ``internal`` the question says how much was not read and leaves it out. Change
 it when no classify batch is waiting to be collected: the answer is taken to
 cover what the setting says at that time.
 

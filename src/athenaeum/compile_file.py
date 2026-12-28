@@ -77,6 +77,7 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
     UnreadableClassificationError,
+    access_is_stricter_than_default,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     first_names,
@@ -1442,7 +1443,15 @@ def process_one(
             else unread_passages(raw.content, config)
         )
         address_escalations.extend(
-            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked, unread)
+            left_out_escalations(
+                actions,
+                left_out,
+                raw.ref,
+                late_left,
+                unchecked,
+                unread,
+                withhold_unread=access_is_stricter_than_default(raw.content),
+            )
         )
 
         if not actions:

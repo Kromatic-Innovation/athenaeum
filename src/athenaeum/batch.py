@@ -175,6 +175,7 @@ from athenaeum.tiers import (
     PreambleOnlyResponseError,
     Tier2ParseStats,
     TruncatedCreateResponseError,
+    access_is_stricter_than_default,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     check_page_size_gate,
@@ -2265,7 +2266,13 @@ def process_batch_run(
         )
         st.address_escalations.extend(
             left_out_escalations(
-                st.actions, left_out, st.raw.ref, late_left, unchecked, unread
+                st.actions,
+                left_out,
+                st.raw.ref,
+                late_left,
+                unchecked,
+                unread,
+                withhold_unread=access_is_stricter_than_default(st.raw.content),
             )
         )
         if _rel_drops and resolve_drop_log(config):
