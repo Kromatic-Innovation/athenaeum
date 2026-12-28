@@ -1498,7 +1498,7 @@ class TestCrossAgentRecall:
     ) -> None:
         from athenaeum import transcript_verify
         from athenaeum.librarian import session_end
-        from athenaeum.mcp_server import remember_write
+        from athenaeum.remember import remember_write
 
         root = _seed_knowledge_root(tmp_path)
         cache = tmp_path / "cache"

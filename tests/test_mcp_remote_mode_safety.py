@@ -249,7 +249,7 @@ class TestInferredSourceDefaultPerTransport:
         ``inferred_source=``; the module-level function keeps the stdio
         default, so the CLI and every existing test path are byte-identical.
         """
-        from athenaeum.mcp_server import remember_write
+        from athenaeum.remember import remember_write
         from athenaeum.repair import _DEFAULTED_INFERRED_SOURCE
 
         remember_write(facade_for(corpus), "A fact.")
@@ -319,7 +319,7 @@ class TestEnvDerivedProvenanceExtrasPerTransport:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The two answers straight off ``_default_inferred_extras``."""
-        from athenaeum.mcp_server import _default_inferred_extras
+        from athenaeum.remember import _default_inferred_extras
 
         for name, value in self.OPERATOR_ENV.items():
             monkeypatch.setenv(name, value)

@@ -254,7 +254,7 @@ _REMEMBER_ALLOWED_KEYS = _REMEMBER_WIKI_SOURCE_KEYS | _REMEMBER_EXTRA_KEYS
 
 # Maps a wrapper key (e.g. ``"_source_type"``) to the frontmatter key it
 # writes (e.g. ``"source_type"``). Extras are injected under these names
-# by :func:`athenaeum.mcp_server._inject_provenance_frontmatter` so the
+# by :func:`athenaeum.remember._inject_provenance_frontmatter` so the
 # read-side parsers (:func:`athenaeum.models.parse_asserter` etc.) find
 # them.
 _REMEMBER_EXTRA_KEY_MAP: dict[str, str] = {

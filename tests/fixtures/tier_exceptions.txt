@@ -19,7 +19,6 @@
 
 [upward]
 fingerprint -> search
-pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing

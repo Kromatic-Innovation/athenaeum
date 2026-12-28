@@ -370,7 +370,7 @@ def test_entity_rename_apply_hands_the_store_and_dry_run_opens_none(
 def test_test_mcp_hands_the_scratch_store_to_remember_and_recall(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    remembered = _record_args(monkeypatch, "athenaeum.mcp_server.remember_write")
+    remembered = _record_args(monkeypatch, "athenaeum.remember.remember_write")
     recalled = _record_args(monkeypatch, "athenaeum.recall_service.recall_search")
     assert main(["test-mcp"]) in (0, 1)
     assert len(remembered) == 1 and isinstance(remembered[0][0], StorageFacade)

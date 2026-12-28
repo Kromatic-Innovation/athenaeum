@@ -64,6 +64,7 @@ from athenaeum.merge_drop_guard import (
 )
 from athenaeum.models import (
     ACCESS_LEVELS,
+    EntityIndex,
     is_tombstone,
     parse_access,
     parse_audience,
@@ -79,7 +80,7 @@ from athenaeum.storage import (
     refuse_read_only_write,
 )
 from athenaeum.store_boundary import assert_same_surface, locator_for, same_surface
-from athenaeum.store_links import admit_page_write
+from athenaeum.store_links import admit_page_write, link_index_for
 
 #: How many times a read-modify-write re-plans against a fresh read when a concurrent
 #: writer changes the page between the read and the write.
@@ -1791,20 +1792,32 @@ def _perform_merge(
     not_kept: dict[str, int] | None = None,
     record_do_not_email: bool = False,
     origins: dict[str, dict[str, tuple[str, str]]] | None = None,
+    run: _MergeRun | None = None,
+    link_index: EntityIndex | None = None,
 ) -> str:
     """Merge one pair; the outcome is a string naming what happened.
 
     *origins* is shared by the merges of one run: ``{uid: {field: (uid, page)}}``, the page
     whose file on disk before the run had a value a merge has since carried to *uid*.
+    *run* is shared likewise; without it the pair is a run of its own. *link_index* is
+    what :func:`~athenaeum.store_links.link_index_for` built for the run.
     """
+    run = run or _MergeRun(dry_run=dry_run)
     wiki_path = None if store is None else store.directory("wiki", location=location)
     canonical_pages = dir_view(canonical_path.parent).pages
     absorbed_pages = dir_view(absorbed_path.parent).pages
     # The canonical as it stood before this call wrote anything, and the version of what
     # this call last wrote to it (``None`` until a write landed).
-    canonical_version, canonical_raw = _read_page_raw(canonical_path)
+    canonical_version, canonical_raw = run.read_raw(canonical_path)
     written: str | None = None
     merged_outcome = ""
+
+    def record_origins() -> None:
+        if origins is not None:
+            here = (absorbed_uid, absorbed_path.name)
+            origins.setdefault(canonical_uid, {}).update(
+                {k: carried.get(k, here) for k in ameta if is_empty(cmeta.get(k)) and k in new_meta}
+            )
 
     def take_back() -> None:
         # Nothing of this merge may stay behind when the absorbed page is not removed.
@@ -1814,7 +1827,7 @@ def _perform_merge(
 
     for _attempt in range(_REWRITE_ATTEMPTS):
         try:
-            absorbed_version, absorbed_text = _read_page(absorbed_path)
+            absorbed_version, absorbed_text = run.read(absorbed_path)
         except FileNotFoundError:
             if written is not None:
                 return merged_outcome  # another writer removed it: the merge is complete
@@ -1873,6 +1886,9 @@ def _perform_merge(
         if dry_run:
             _add_counts(dropped, plan_dropped)
             _add_counts(not_kept, plan_not_kept)
+            record_origins()
+            run.plan(canonical_path, new_text)
+            run.plan(absorbed_path, None)
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
         if (
@@ -1882,6 +1898,7 @@ def _perform_merge(
                 store,
                 canonical_path,
                 new_text,
+                index=link_index,
                 source="dedupe-merge",
                 location=location,
             )
@@ -1909,16 +1926,177 @@ def _perform_merge(
             continue
         _add_counts(dropped, plan_dropped)
         _add_counts(not_kept, plan_not_kept)
-        if origins is not None:
-            here = (absorbed_uid, absorbed_path.name)
-            origins.setdefault(canonical_uid, {}).update(
-                {k: carried.get(k, here) for k in ameta if is_empty(cmeta.get(k)) and k in new_meta}
-            )
+        record_origins()
         return merged_outcome
     take_back()
     raise ConflictError(
         f"{canonical_path.name} or {absorbed_path.name} kept changing under the merge"
     )
+
+
+@dataclass(frozen=True)
+class _Repoint:
+    """The links to one absorbed page, to be pointed at the page that took it in."""
+
+    folder: Path
+    absorbed_uid: str
+    absorbed_stem: str
+    canonical_uid: str
+    canonical_stem: str
+    #: Resolved, like :attr:`folder`. This page keeps the uid: it is its audit trail.
+    canonical_path: Path
+
+    def apply(self, text: str) -> str:
+        """*text* with the absorbed page's links, file name and uid replaced."""
+        uid, stem = self.absorbed_uid, self.absorbed_stem
+        if uid not in text and not (stem and stem in text):
+            return text
+        text = _relink(text, (uid, stem), (self.canonical_uid, self.canonical_stem))
+        if stem.startswith(f"{uid}-"):
+            pattern = re.escape(stem) + r"(?![\w-])"
+            text = re.sub(pattern, lambda _: self.canonical_stem, text)
+        return text.replace(uid, self.canonical_uid)
+
+
+class _MergeRun:
+    """The pages of one merge run, and the links it still has to repoint.
+
+    Sweeping the wiki after every merge reads every page once per pair. The run records
+    each merge instead and :meth:`sweep` gives a page all of them in one read, in merge
+    order: in a chain (B into A, A into C) a link to B goes to A and from there to C.
+    A page that is itself merged is brought up to date just before (:meth:`settle`): the
+    audit trail the merge gives it names absorbed uids and must stay as it is.
+
+    A dry run writes nothing. It remembers the pages it would have written or deleted, so
+    its later pairs and its links come out as in the real run.
+    """
+
+    def __init__(self, *, dry_run: bool) -> None:
+        self.dry_run = dry_run
+        self._repoints: list[_Repoint] = []
+        # How many of the repoints a page already has, by resolved path.
+        self._settled: dict[Path, int] = {}
+        # What a dry run would have left at a resolved path; ``None`` for a deleted page.
+        self._planned: dict[Path, str | None] = {}
+
+    def plan(self, path: Path, text: str | None) -> None:
+        self._planned[local.probe(path).resolved] = text
+
+    def has_page(self, path: Path) -> bool:
+        found = local.probe(path)
+        return found.exists and self._planned.get(found.resolved, "") is not None
+
+    def read_raw(self, path: Path) -> tuple[str, bytes]:
+        """As :func:`_read_page_raw`, seeing what a dry run would have written."""
+        if self._planned:
+            key = local.probe(path).resolved
+            if key in self._planned:
+                text = self._planned[key]
+                if text is None:
+                    raise FileNotFoundError(f"{path.name} was merged into another page")
+                return "", text.encode("utf-8")
+        return _read_page_raw(path)
+
+    def read(self, path: Path) -> tuple[str, str]:
+        version, raw = self.read_raw(path)
+        return version, _decode(raw)
+
+    def merged(
+        self,
+        absorbed_uid: str,
+        absorbed_stem: str,
+        canonical_uid: str,
+        canonical_path: Path,
+        folder: Path,
+    ) -> None:
+        """Record that the links in *folder* to the absorbed page have a new target."""
+        self._repoints.append(
+            _Repoint(
+                folder=local.probe(folder).resolved,
+                absorbed_uid=absorbed_uid,
+                absorbed_stem=absorbed_stem,
+                canonical_uid=canonical_uid,
+                canonical_stem=canonical_path.stem,
+                canonical_path=local.probe(canonical_path).resolved,
+            )
+        )
+
+    def settle(self, path: Path) -> int:
+        """Repoint the links of the page at *path* now, before it is merged."""
+        if path.name.startswith("_") or path.suffix != ".md":
+            return 0  # the sweep leaves it alone too
+        changed = self._repoint(path, local.probe(path.parent).resolved)
+        self._settled[local.probe(path).resolved] = len(self._repoints)
+        return changed
+
+    def sweep(self, view: storage.DirView, errors: list[str] | None = None) -> int:
+        """Repoint the links of every page of *view*; the number of rewrites.
+
+        A page that cannot be rewritten is named in *errors* and the sweep goes on;
+        without *errors* it raises.
+        """
+        count = 0
+        folder = local.probe(view.root).resolved
+        for found in view.files.list(recursive=False, pattern="*.md"):
+            name = found.key.name
+            if name.startswith("_"):
+                continue
+            try:
+                count += self._repoint(view.root / name, folder)
+            except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                raise
+            except (OSError, ConflictError) as exc:
+                if errors is None:
+                    raise
+                errors.append(f"links in {name} not rewritten: {exc}")
+        return count
+
+    def sweep_all(self, errors: list[str]) -> int:
+        """:meth:`sweep` once over each folder a merge of this run was in."""
+        folders = dict.fromkeys(step.folder for step in self._repoints)
+        return sum(self.sweep(dir_view(folder), errors) for folder in folders)
+
+    def _repoint(self, path: Path, folder: Path) -> int:
+        """Give the page at *path* the repoints it has not had; how many changed it."""
+        here = local.probe(path).resolved
+        due = [
+            step
+            for step in self._repoints[self._settled.get(here, 0) :]
+            if step.folder == folder and step.canonical_path != here
+        ]
+        if not due:
+            return 0
+        try:
+            version, text = self.read(path)
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            # The sweep rewrites what it reads: a refusal is not "skip this page".
+            raise
+        except (OSError, UnicodeDecodeError):
+            return 0
+        for _attempt in range(_REWRITE_ATTEMPTS):
+            new_text, changed = text, 0
+            for step in due:
+                after = step.apply(new_text)
+                changed += after != new_text
+                new_text = after
+            if new_text == text:
+                return 0
+            if self.dry_run:
+                self.plan(path, new_text)
+                return changed
+            try:
+                dir_view(path.parent).pages.put(
+                    path.name, new_text.encode("utf-8"), expect=version
+                )
+            except ConflictError:
+                # Changed under the sweep: re-apply the substitution to what is there now.
+                try:
+                    version, text = self.read(path)
+                except FileNotFoundError:
+                    return 0
+                continue
+            return changed
+        raise ConflictError(f"{path.name} kept changing under the reference rewrite")
 
 
 def rewrite_references(
@@ -1951,65 +2129,22 @@ def rewrite_references(
     behavior (issue athenaeum#103). Returns the count of files rewritten; with
     ``dry_run=True``, returns the count that *would* be rewritten.
 
+    This reads the whole directory for one absorbed page. :func:`merge_duplicate_persons`
+    does the same rewrite for all its pairs in one pass (athenaeum#4441).
+
     Each rewrite is conditional on the version read; a file another writer changes is
     read again and the substitution re-applied, up to five times, then
-    :class:`~athenaeum.storage.ConflictError` (the caller reports it and carries on).
+    :class:`~athenaeum.storage.ConflictError`.
     """
-    stem_re = None
-    if absorbed_stem.startswith(f"{absorbed_uid}-"):
-        stem_re = re.compile(re.escape(absorbed_stem) + r"(?![\w-])")
-    n = 0
-    canonical_resolved = local.probe(canonical_path).resolved
-    view = wiki_view
-    wiki_dir = view.root
-    for found in view.files.list(recursive=False, pattern="*.md"):
-        name = found.key.name
-        if name.startswith("_"):
-            continue
-        path = wiki_dir / name
-        if local.probe(path).resolved == canonical_resolved:
-            continue
-        try:
-            version, text = _read_page(path)
-        except (local.LocalRefusal, AccessDenied, BackendKeyError):
-            # The sweep rewrites what it reads: a refusal is not "skip this page".
-            raise
-        except (OSError, UnicodeDecodeError):
-            continue
-        for _attempt in range(_REWRITE_ATTEMPTS):
-            if absorbed_uid not in text and not (absorbed_stem and absorbed_stem in text):
-                break
-            new_text = _relink(
-                text, (absorbed_uid, absorbed_stem), (canonical_uid, canonical_path.stem)
-            )
-            if stem_re is not None:
-                new_text = stem_re.sub(lambda _: canonical_path.stem, new_text)
-            new_text = new_text.replace(absorbed_uid, canonical_uid)
-            if new_text == text:
-                break
-            if dry_run:
-                n += 1
-                break
-            try:
-                view.pages.put(name, new_text.encode("utf-8"), expect=version)
-            except ConflictError:
-                # Changed under the sweep: re-apply the substitution to what is there now.
-                try:
-                    version, text = _read_page(path)
-                except FileNotFoundError:
-                    break
-                continue
-            n += 1
-            break
-        else:
-            raise ConflictError(f"{path.name} kept changing under the reference rewrite")
-    return n
+    run = _MergeRun(dry_run=dry_run)
+    run.merged(absorbed_uid, absorbed_stem, canonical_uid, canonical_path, wiki_view.root)
+    return run.sweep(wiki_view)
 
 
-def _merged_uids(path: Path) -> tuple[str, set[str]] | None:
+def _merged_uids(path: Path, run: _MergeRun) -> tuple[str, set[str]] | None:
     """``(uid, uids merged into it)`` of the page at *path*; ``None`` when unreadable."""
     try:
-        meta = parse_frontmatter(_read_page(path)[1])[0] or {}
+        meta = parse_frontmatter(run.read(path)[1])[0] or {}
     except (local.LocalRefusal, AccessDenied, BackendKeyError):
         raise
     except (OSError, UnicodeDecodeError):
@@ -2017,14 +2152,14 @@ def _merged_uids(path: Path) -> tuple[str, set[str]] | None:
     return str(meta.get("uid") or ""), {str(u) for u in listed(meta.get("merged_from"))}
 
 
-def _survivors(wiki_view: storage.DirView) -> dict[str, tuple[str, Path]]:
+def _survivors(wiki_view: storage.DirView, run: _MergeRun) -> dict[str, tuple[str, Path]]:
     """Every merged uid of the wiki, with the uid and path of the page that holds it now."""
     out: dict[str, tuple[str, Path]] = {}
     if not local.probe(wiki_view.root).is_dir:
         return out
     for found in wiki_view.files.list(recursive=False, pattern="*.md"):
         path = wiki_view.root / found.key.name
-        holder = None if path.name.startswith("_") else _merged_uids(path)
+        holder = None if path.name.startswith("_") else _merged_uids(path, run)
         if holder is not None and holder[0]:
             for uid in holder[1]:
                 out.setdefault(uid, (holder[0], path))
@@ -2047,10 +2182,16 @@ def merge_duplicate_persons(
     Idempotent: pairs whose absorbed file is already gone are counted
     under ``already_merged``; when the canonical page records the merge, the contact
     record and the links to the absorbed page are finished if an earlier run was
-    stopped before them. Defaults to dry-run; pass
-    ``apply=True`` to write changes. A pair whose pages keep changing under the merge
-    (``ConflictError`` after five re-plans) lands in ``report.errors`` and the run goes on;
-    a storage refusal propagates.
+    stopped before them. Defaults to dry-run; pass ``apply=True`` to write changes.
+
+    The links are repointed in one pass over the wiki after the last merge
+    (athenaeum#4441), so a stopped run can leave links to pages it already merged; apply
+    the same report again to finish them. A dry run counts pairs and links as if the
+    merges before them had been written.
+
+    A pair whose pages keep changing under the merge (``ConflictError`` after five
+    re-plans) lands in ``report.errors`` and the run goes on; so does a page whose links
+    cannot be rewritten. A storage refusal propagates.
 
     A pair is merged only when both files still hold the reported pages and still share
     what paired them (else ``report.stale``), and when its report confidence and its
@@ -2145,7 +2286,8 @@ def merge_duplicate_persons(
         )
 
     pair_list = list(pairs)
-    if wiki_path is not None:
+    link_index = None
+    if wiki_path is not None and store is not None:
         # athenaeum#2619: refuse BEFORE any write if any pair spans two surfaces.
         guard_locator = locator_for(store, location=location)
         if guard_locator.surfaces:
@@ -2157,8 +2299,16 @@ def merge_duplicate_persons(
                         for p in (Path(pair.canonical_path), Path(pair.absorbed_path))
                     ],
                 )
+            if apply:
+                # Once for the run: the guard would read the whole wiki for every pair.
+                survivors_at = [wiki_path / pair.canonical_path for pair in pair_list]
+                link_index = link_index_for(
+                    store, guard_locator, survivors_at, location=location
+                )
 
     pair_list = _recheck_pairs(pair_list, wiki_path, owner, next(iter(si_keys), None))
+
+    run = _MergeRun(dry_run=not apply)
 
     def finish(pair: DuplicatePair, cpath: Path, apath: Path) -> None:
         """What follows the page merge: the contact record, then links to the old page."""
@@ -2175,118 +2325,127 @@ def merge_duplicate_persons(
             report.contact_records_folded += fold.records_folded
             report.contact_values_added += fold.values_added_total
             report.errors.extend(f"{pair.absorbed_uid}: {e}" for e in fold.errors)
-        # Sweep cross-uid references so siblings repoint at canonical.
-        # Use the directory the canonical lives in as the wiki dir
-        # (matches the existing absolute-path-first contract on
-        # DuplicatePair).
+        # The directory the canonical lives in is the wiki dir to sweep (matches the
+        # existing absolute-path-first contract on DuplicatePair).
         sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_path
         if sweep_dir is not None:
-            try:
-                report.references_rewritten += rewrite_references(
-                    absorbed_uid=pair.absorbed_uid,
-                    canonical_uid=pair.canonical_uid,
-                    canonical_path=cpath,
-                    wiki_view=dir_view(sweep_dir),
-                    dry_run=not apply,
-                    absorbed_stem=apath.stem,
-                )
-            except (local.LocalRefusal, AccessDenied, BackendKeyError):
-                raise
-            except (OSError, ConflictError) as exc:
-                report.errors.append(f"rewrite_references {pair.absorbed_uid}: {exc}")
+            run.merged(pair.absorbed_uid, apath.stem, pair.canonical_uid, cpath, sweep_dir)
 
-    gone: list[tuple[DuplicatePair, Path, Path]] = []
-    origins: dict[str, dict[str, tuple[str, str]]] = {}
-    for pair in pair_list:
-        cpath = Path(pair.canonical_path)
-        apath = Path(pair.absorbed_path)
-        if not cpath.is_absolute() and wiki_path is not None:
-            cpath = wiki_path / cpath
-        if not apath.is_absolute() and wiki_path is not None:
-            apath = wiki_path / apath
-        if not local.probe(apath).exists:
-            gone.append((pair, cpath, apath))
-            continue
-        if not local.probe(cpath).exists:
-            report.missing_canonical += 1
-            continue
-        pair_dropped: dict[str, int] = {}
-        pair_not_kept: dict[str, int] = {}
-        # Issue athenaeum#2621: never merge into or out of a page on a read-only mount.
-        _ro_root = wiki_path.parent if wiki_path is not None else cpath.parent.parent
-        _ro_refusal = refuse_read_only_write(
-            cpath, _ro_root, op="person merge"
-        ) or refuse_read_only_write(apath, _ro_root, op="person merge")
-        if _ro_refusal is not None:
-            report.errors.append(f"{pair.absorbed_uid}: {_ro_refusal}")
-            continue
-        try:
-            outcome = _perform_merge(
-                cpath,
-                apath,
-                dry_run=not apply,
-                google_contact_keys=gc_keys,
-                strong_identifier_keys=si_keys,
-                owner=owner,
-                dropped=pair_dropped,
-                store=store,
-                location=location,
-                pair=pair,
-                not_kept=pair_not_kept,
-                origins=origins,
-                record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
-            )
-        except (local.LocalRefusal, AccessDenied, BackendKeyError):
-            raise
-        except (OSError, UnicodeDecodeError, ConflictError, MergeRefused) as exc:
-            # A pair whose pages keep changing is reported and left for the next run.
-            report.errors.append(f"{pair.absorbed_uid}: {exc}")
-            continue
-        if outcome.startswith("REFUSED_STORE_LINK"):
-            report.errors.append(
-                f"{pair.absorbed_uid}: refused, the merge would link to a more private store"
-            )
-        elif outcome.startswith("SKIP_TOMBSTONE"):
-            report.errors.append(f"{pair.absorbed_uid}: one of the pages is folded or retired")
-        elif outcome.startswith("SKIP_STALE"):
-            report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
-        elif outcome.startswith("SKIP_WRONG_ID"):
-            report.possible_wrong_ids.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
-        elif outcome.startswith("SKIP_REVIEW"):
-            report.needs_review.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
-        elif outcome.startswith("SKIP_PARSE"):
-            report.skipped_parse += 1
-        elif outcome.startswith("MERGED") or outcome.startswith("WOULD_MERGE"):
-            report.merged += 1
-            _add_counts(report.fields_not_kept, pair_not_kept)
-            for key, count in pair_dropped.items():
-                report.owner_addresses_dropped[key] = (
-                    report.owner_addresses_dropped.get(key, 0) + count
-                )
-            finish(pair, cpath, apath)
-    # A run can stop between the page merge and what follows it. Both steps find nothing
-    # to do when they were done. After the loop, because of three pages the third may
-    # take in the first by way of the second, merged later in the same report.
+    def recorded(pair: DuplicatePair, cpath: Path) -> bool:
+        """Whether the canonical page says it took in the absorbed one."""
+        holder = _merged_uids(cpath, run) if run.has_page(cpath) else None
+        return (
+            holder is not None
+            and holder[0] == pair.canonical_uid
+            and pair.absorbed_uid in holder[1]
+        )
+
+    gone: list[tuple[DuplicatePair, Path]] = []
     survivors: dict[str, tuple[str, Path]] | None = None
-    for pair, cpath, apath in gone:
-        if local.probe(cpath).exists:
-            holder = _merged_uids(cpath)
-            if holder is not None and holder[0] == pair.canonical_uid:
-                if pair.absorbed_uid in holder[1]:
+    origins: dict[str, dict[str, tuple[str, str]]] = {}
+    try:
+        for pair in pair_list:
+            cpath = Path(pair.canonical_path)
+            apath = Path(pair.absorbed_path)
+            if not cpath.is_absolute() and wiki_path is not None:
+                cpath = wiki_path / cpath
+            if not apath.is_absolute() and wiki_path is not None:
+                apath = wiki_path / apath
+            if not run.has_page(apath):
+                # A run can stop between the page merge and what follows it. Both steps find
+                # nothing to do when they were done. In the report's order, because a later
+                # pair can merge the page that took this one in, and the links follow it.
+                if recorded(pair, cpath):
                     report.already_merged += 1
                     finish(pair, cpath, apath)
                     continue
-        # The page that took it in was itself merged, in this report or since.
-        if survivors is None:
-            survivors = _survivors(dir_view(cpath.parent if wiki_path is None else wiki_path))
-        if pair.absorbed_uid in survivors:
-            uid, path = survivors[pair.absorbed_uid]
-            report.already_merged += 1
-            finish(replace(pair, canonical_uid=uid), path, apath)
-            continue
-        if not local.probe(cpath).exists:
-            report.missing_canonical += 1
-        report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+                # The page that took it in was itself merged, in this report or since.
+                if survivors is None:
+                    wiki_dir = cpath.parent if wiki_path is None else wiki_path
+                    survivors = _survivors(dir_view(wiki_dir), run)
+                if pair.absorbed_uid in survivors:
+                    uid, path = survivors[pair.absorbed_uid]
+                    report.already_merged += 1
+                    finish(replace(pair, canonical_uid=uid), path, apath)
+                else:
+                    gone.append((pair, cpath))
+                continue
+            if not run.has_page(cpath):
+                report.missing_canonical += 1
+                continue
+            pair_dropped: dict[str, int] = {}
+            pair_not_kept: dict[str, int] = {}
+            # Issue athenaeum#2621: never merge into or out of a page on a read-only mount.
+            _ro_root = wiki_path.parent if wiki_path is not None else cpath.parent.parent
+            _ro_refusal = refuse_read_only_write(
+                cpath, _ro_root, op="person merge"
+            ) or refuse_read_only_write(apath, _ro_root, op="person merge")
+            if _ro_refusal is not None:
+                report.errors.append(f"{pair.absorbed_uid}: {_ro_refusal}")
+                continue
+            try:
+                for path in (cpath, apath):
+                    report.references_rewritten += run.settle(path)
+                outcome = _perform_merge(
+                    cpath,
+                    apath,
+                    dry_run=not apply,
+                    google_contact_keys=gc_keys,
+                    strong_identifier_keys=si_keys,
+                    owner=owner,
+                    dropped=pair_dropped,
+                    store=store,
+                    location=location,
+                    pair=pair,
+                    not_kept=pair_not_kept,
+                    origins=origins,
+                    run=run,
+                    link_index=link_index,
+                    record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
+                )
+            except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                raise
+            except (OSError, UnicodeDecodeError, ConflictError, MergeRefused) as exc:
+                # A pair whose pages keep changing is reported and left for the next run.
+                report.errors.append(f"{pair.absorbed_uid}: {exc}")
+                continue
+            if outcome.startswith("REFUSED_STORE_LINK"):
+                report.errors.append(
+                    f"{pair.absorbed_uid}: refused, the merge would link to a more private store"
+                )
+            elif outcome.startswith("SKIP_TOMBSTONE"):
+                report.errors.append(f"{pair.absorbed_uid}: one of the pages is folded or retired")
+            elif outcome.startswith("SKIP_STALE"):
+                report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+            elif outcome.startswith("SKIP_WRONG_ID"):
+                report.possible_wrong_ids.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+            elif outcome.startswith("SKIP_REVIEW"):
+                report.needs_review.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+            elif outcome.startswith("SKIP_PARSE"):
+                report.skipped_parse += 1
+            elif outcome.startswith("MERGED") or outcome.startswith("WOULD_MERGE"):
+                report.merged += 1
+                _add_counts(report.fields_not_kept, pair_not_kept)
+                for key, count in pair_dropped.items():
+                    report.owner_addresses_dropped[key] = (
+                        report.owner_addresses_dropped.get(key, 0) + count
+                    )
+                finish(pair, cpath, apath)
+                if survivors is not None:
+                    holds = (pair.canonical_uid, cpath)
+                    moved = [u for u, (uid, _) in survivors.items() if uid == pair.absorbed_uid]
+                    survivors.update(dict.fromkeys([*moved, pair.absorbed_uid], holds))
+        for pair, cpath in gone:
+            if not run.has_page(cpath):
+                report.missing_canonical += 1
+            report.stale.append(f"{pair.absorbed_uid} -> {pair.canonical_uid}")
+    except Exception:
+        # A refusal ends the run, and would end the next one at the same pair: what was
+        # merged so far still gets its links.
+        with contextlib.suppress(local.LocalRefusal, AccessDenied, BackendKeyError):
+            run.sweep_all(report.errors)
+        raise
+    report.references_rewritten += run.sweep_all(report.errors)
     return report
 
 

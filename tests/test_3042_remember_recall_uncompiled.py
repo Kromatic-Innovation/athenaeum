@@ -94,7 +94,7 @@ class TestRememberThenRecallNewProcess:
 
 class TestSessionEndIndexesRawIntakeWhenCompileFails:
     def _seed(self, tmp_path: Path) -> tuple[Path, Path]:
-        from athenaeum.mcp_server import remember_write
+        from athenaeum.remember import remember_write
 
         knowledge = tmp_path / "knowledge"
         init_knowledge_dir(knowledge)

@@ -354,7 +354,7 @@ def test_the_compile_read_screen_refuses_a_multi_destination_config(tmp_path: Pa
 
 def test_remember_refuses_a_multi_destination_config_and_writes_nothing(tmp_path: Path) -> None:
     from athenaeum.init import init_knowledge_dir
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     kb = init_knowledge_dir(tmp_path / "kb")
     cfg = _cfg(tmp_path, [FIELD_RULE])

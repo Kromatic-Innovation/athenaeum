@@ -80,7 +80,7 @@ def _policy(wiki: Path) -> None:
 
 
 def test_remember_write_refuses_to_write_into_the_wiki(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     # the wiki is a folder of raw/, so a session name can point straight into it
     (tmp_path / "raw" / "pages").mkdir(parents=True)
@@ -91,7 +91,7 @@ def test_remember_write_refuses_to_write_into_the_wiki(tmp_path: Path) -> None:
 
 
 def test_remember_write_guards_and_audits_a_surface_wiki(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     config = _surface_config()
     root = _knowledge(tmp_path, config)
@@ -109,7 +109,7 @@ def test_remember_write_guards_and_audits_a_surface_wiki(tmp_path: Path) -> None
 
 
 def test_remember_write_refuses_to_write_into_a_surface_wiki(tmp_path: Path) -> None:
-    from athenaeum.mcp_server import remember_write
+    from athenaeum.remember import remember_write
 
     # a surface inside raw/, so the session folder passes the raw/ check and only the
     # wiki guard is left to refuse it
@@ -137,6 +137,30 @@ def test_an_override_by_a_sender_who_may_not_read_is_audited(
     assert not error and text.startswith("Saved to"), text
     (record,) = read_audit(facade_for(world.knowledge, world.config))
     assert record["kind"] == "override" and record["transport"] == "http"
+
+
+def test_an_override_that_cannot_be_audited_saves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``remember_write`` builds no operator itself (athenaeum#3347): a caller that may not
+    read the rules and passes no ``as_operator`` is refused."""
+    from athenaeum import remember, storage
+
+    config = {"storage": {"history": "none"}}
+    root = _knowledge(tmp_path, config)
+    _policy(root / "wiki")
+    store = facade_for(root, config)
+
+    def may_not_read(*_args: Any, **_kwargs: Any) -> None:
+        raise storage.AccessDenied("read", "wiki", "no read right")
+
+    monkeypatch.setattr(remember, "_record_matching_override", may_not_read)
+    out = remember.remember_write(store, PERSONAL, "s", explicit_request=True, config=config)
+
+    assert out == "Error: relevance override could not be audited; nothing was saved."
+    assert not list((root / "raw").rglob("*.md"))
+    # A note nobody asked to keep needs no audit, so it is saved.
+    assert remember.remember_write(store, PERSONAL, "s", config=config).startswith("Saved to")
 
 
 # -- athenaeum serve on a surface wiki -----------------------------------------------
