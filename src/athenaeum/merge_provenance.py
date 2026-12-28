@@ -65,6 +65,7 @@ def build_merge_provenance_record(
     canonical_aliases: list[str] | None = None,
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
+    page_uids: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build one merge-provenance record.
 
@@ -123,6 +124,8 @@ def build_merge_provenance_record(
       ``fold_widen_impossible`` question; ``coordinates_kept``: ``{dimension_name:
       {"kept": value, "differing": [values]}}`` for each coordinate the
       canonical kept on a human-approved fold while sources differed.
+    - ``page_uids`` (athenaeum#4462): one ``{"page", "uid"}`` per page of the fold that has
+      a ``uid``, the canonical included; ``page`` is the file name stem.
     - ``coordinates_widened``: ``{dimension_name: widened_coordinate}`` for
       every separator dimension this fold actually widened; ``{}`` when
       none were (e.g. all sources already shared the canonical's coordinate).
@@ -152,6 +155,9 @@ def build_merge_provenance_record(
         record["canonical_pre_fold_undo"] = canonical_pre_fold_undo
     if canonical_text_sha256 is not None:
         record["canonical_text_sha256"] = canonical_text_sha256
+    # athenaeum#4462: an undone fold is still recognized after a page got a new file name.
+    if page_uids:
+        record["page_uids"] = [dict(entry) for entry in page_uids]
     if not applied:
         record["applied"] = False
         if error_code is not None:
@@ -202,6 +208,7 @@ def record_merge_provenance(
     canonical_aliases: list[str] | None = None,
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
+    page_uids: list[dict[str, str]] | None = None,
 ) -> bool:
     """Append one provenance record for an executed merge. Best-effort.
 
@@ -247,6 +254,7 @@ def record_merge_provenance(
             canonical_aliases=canonical_aliases,
             canonical_pre_fold_undo=canonical_pre_fold_undo,
             canonical_text_sha256=canonical_text_sha256,
+            page_uids=page_uids,
         )
         target = (
             provenance_path

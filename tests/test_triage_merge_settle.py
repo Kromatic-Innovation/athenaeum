@@ -222,6 +222,31 @@ def test_a_merge_of_pages_that_were_unfolded_is_left_to_a_person(
     assert dict(report.not_settled) == {"merge_of_these_pages_taken_back_before": 1}
 
 
+def test_a_merge_that_a_person_approved_and_undid_is_left_to_a_person(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    configure(root, ON + ALL)
+    pages = queue_fold(root, live)
+    measured(live, **APPROVE)
+    write_decision_answer(
+        live, decision_id=proposal(root).id, decision_type="merge", verdict="approve",
+        answerer=PERSON,
+    )
+    [outcome] = ingest(live).outcomes
+    assert outcome.applied and unfold(root, pages[1]) == 0
+    merge(
+        root,
+        live,
+        merge_target_name=page_id("alpha"),
+        sources=[str(p) for p in pages],
+        write_kind="fold-into-existing",
+        draft_merged_body=pages[0].read_text("utf-8"),
+    )
+    client.replies = [reply("approve")]
+    report = run(live)
+    assert dict(report.not_settled) == {"merge_of_these_pages_taken_back_before": 1}
+
+
 def test_pages_stay_held_until_every_folded_page_is_restored(
     root: Path, live: Any, client: FakeClient, capsys: pytest.CaptureFixture[str]
 ) -> None:

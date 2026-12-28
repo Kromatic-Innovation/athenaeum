@@ -424,7 +424,7 @@ And, so that it can be undone:
 - it folds the pages into one that exists. A merge that writes a new page is left to you;
 - each page has a `uid` of its own, and no contact record outside the wiki;
 - no other unconfirmed answer of triage is about one of the pages, and you have not
-  unfolded a merge of two of them that triage approved.
+  unfolded a merge of two of them.
 
 The bar is counted over approvals of small and safe merges alone. How often the page
 reader agrees with you on rejections, or on larger merges, does not help.
@@ -509,7 +509,7 @@ held. As with [any fold](#i-want-to-work-through-the-merge-proposal-queue), that
 directly while the page they were folded into is unchanged and the undo window
 (`librarian.undo_window_days`, 7 days by default) has not passed, so look at the audit
 items within that time. If two folded pages were linked from the same third page, the
-command names that page, and you set its links by hand.
+command names that page, exits 1, and you set its links by hand.
 
 ## I want to answer a contradiction question
 
@@ -735,6 +735,9 @@ command is how you find them. It's dry-run by default; pass `--apply` to
 archive the stale ones to `wiki/_pending_merges_archive.md`
 (non-destructive — moved, never deleted). The nightly run does this by itself
 only for [merge questions whose pages are gone](#merge-questions-whose-pages-are-gone).
+`propose-fold` exits 2 and queues nothing when the same proposal was already
+answered and its block is still in `_pending_merges.md`; `athenaeum
+ingest-merges` archives it, and then you can propose it again.
 `provenance` is the read side
 for merges that already executed: which source pages a completed merge
 relied on.
@@ -750,9 +753,27 @@ logged. With the switch off, nothing is retired and the contradiction is
 queued. `athenaeum decisions unfold PAGE` reverses either kind of change: a
 page retired this way is restored as described below; a folded page is
 restored when the canonical page is
-unchanged since the fold, and otherwise queues a proposal for a human to
-decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
-is neither folded nor superseded.
+unchanged since the fold, and otherwise queues a question for a human to
+decide. It is a dry-run unless you pass `--apply`. It exits 1 and says what is
+left when it could not undo everything: the page is still folded and only a
+question was queued, or a link that two folds share has to be set by hand. It
+exits 2 for a page that is neither folded nor superseded.
+
+**What was decided is undone with the fold.** When a folded page is restored:
+
+- its `duplicate` verdict no longer stands, for each pair it formed in that merge.
+  A verdict that replaced it later does stand;
+- the same merge proposed again (`propose-fold`, or by the engine) is a new
+  proposal with a new id, and the pair is asked about in a new question. The
+  answer you gave before the undo is not applied to either;
+- only a person can fold the pages together again. With every automatic setting
+  on, the pair goes to the queue. That also holds for a page that one of them was
+  folded into since.
+
+Athenaeum reads this from the merge ledger and the pages: two pages that a merge
+made one, and that are now apart. So it holds after an interrupted `unfold` and
+for a page you restored by hand, except that restoring by hand leaves the verdict
+as it is.
 
 `superseded_claim` holds the passage of each page. If more people may read the retired page
 than the other one, a fixed sentence stands for the other page's passage, and the outcome of

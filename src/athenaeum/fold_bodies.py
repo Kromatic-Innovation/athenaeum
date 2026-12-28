@@ -33,6 +33,7 @@ from athenaeum.storage import (
     open_facade,
     put_undo,
     put_undo_for_path,
+    read_undo,
     restore_undo,
 )
 
@@ -44,6 +45,7 @@ __all__ = [
     "FOLD_BODY_UNDO_FIELD",
     "FoldBodyAgedOut",
     "FoldBodyUndoError",
+    "check_restorable",
     "is_body_stripped",
     "restore_page",
     "stash_page",
@@ -113,6 +115,25 @@ def stash_page(
         ) from exc
 
 
+def _aged_out(store: StorageFacade, exc: UndoError) -> FoldBodyAgedOut:
+    days = window_days(store)
+    return FoldBodyAgedOut(
+        f"the body of this folded page is no longer in the undo area ({exc}). "
+        f"The undo window is {days} day(s) (librarian.undo_window_days); after it, "
+        "recover the body through your storage medium: `git log` and `git checkout` "
+        "for a git store, the service's version history for a synced folder. "
+        "Nothing was changed."
+    )
+
+
+def check_restorable(store: StorageFacade, undo_id: str, cache_dir: Path | None) -> None:
+    """Raise :class:`FoldBodyAgedOut` when :func:`restore_page` would; writes nothing."""
+    try:
+        read_undo(undo_id, cache_dir=cache_dir)
+    except UndoError as exc:
+        raise _aged_out(store, exc) from exc
+
+
 def restore_page(
     store: StorageFacade,
     undo_id: str,
@@ -127,14 +148,7 @@ def restore_page(
     try:
         restore_undo(opened, undo_id, cache_dir=cache_dir)
     except UndoError as exc:
-        days = window_days(store)
-        raise FoldBodyAgedOut(
-            f"the body of this folded page is no longer in the undo area ({exc}). "
-            f"The undo window is {days} day(s) (librarian.undo_window_days); after it, "
-            "recover the body through your storage medium: `git log` and `git checkout` "
-            "for a git store, the service's version history for a synced folder. "
-            "Nothing was changed."
-        ) from exc
+        raise _aged_out(store, exc) from exc
 
 
 def stub_meta(meta: Mapping[str, object], undo_id: str) -> dict[str, object]:

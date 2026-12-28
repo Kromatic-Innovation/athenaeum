@@ -115,6 +115,7 @@ from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import parse_pending_merges, resolve_target_page, write_pending_merge
 from athenaeum.prior_rulings import rejection_still_binds
 from athenaeum.triage_settled import ERROR_HELD, held_by
+from athenaeum.undone_folds import ERROR_UNDONE_BEFORE, undone_between_pages
 from athenaeum.verdict_effects import (
     EffectResult,
     _canonical_side,
@@ -316,6 +317,9 @@ def enact_verdict_effect(
 
     if held_by([path_a, path_b]):  # athenaeum#4361
         return _not_applied(ERROR_HELD)
+
+    if undone_between_pages(wiki_path, [path_a, path_b]):  # athenaeum#4462
+        return _not_applied(ERROR_UNDONE_BEFORE)
 
     merges_path = wiki_path / "_pending_merges.md"
     sources = [str(path_a), str(path_b)]

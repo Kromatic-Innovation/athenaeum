@@ -38,6 +38,7 @@ from athenaeum.recompare import identify_pii_hazards
 from athenaeum.triage_kinds import KIND_MERGE
 from athenaeum.triage_recommendations import PageMap, content_hash
 from athenaeum.triage_settled import held_by, read_settled
+from athenaeum.undone_folds import undone_between_pages
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -181,7 +182,8 @@ def settle_refusal(
         return gate.NO_UID  # two pages with one uid cannot be told apart
     if held_by([path for path, _uid, _seen in found], apart_from=proposal.id):
         return gate.HELD
-    if _taken_back_before(store, uids):
+    paths = [path for path, _uid, _seen in found]
+    if _taken_back_before(store, uids) or undone_between_pages(target.parent, paths):
         return gate.UNFOLDED_BEFORE
     contacts = resolve_contacts_destination(store, config)
     if contacts is not None:

@@ -115,6 +115,7 @@ from athenaeum.config import resolve_cache_dir
 from athenaeum.fold_bodies import (
     FOLD_BODY_MIGRATED_FIELD,
     FOLD_BODY_UNDO_FIELD,
+    check_restorable,
     is_body_stripped,
     restore_page,
 )
@@ -130,12 +131,20 @@ from athenaeum.models import (
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
+    RunLock,
     UndoError,
     dir_view,
     local,
     read_undo,
 )
-from athenaeum.verdicts import content_hash_for_path
+from athenaeum.verdicts import (
+    LedgerIndex,
+    content_hash_for_path,
+    ledger_exists,
+    make_pair_key,
+    mark_pairs_stale,
+    page_id_for_path,
+)
 
 #: Storage failures a read of one page treats as "unreadable" (the old ``OSError``
 #: branches), alongside ``UnicodeDecodeError``. A refusal on a *write* is never in
@@ -524,6 +533,39 @@ def _release_canonical(
 # ---------------------------------------------------------------------------
 
 
+def _duplicate_rulings(
+    store: storage.StorageFacade,
+    record: dict[str, Any],
+    tombstone_path: Path,
+    canonical_path: Path,
+) -> list[str]:
+    """The pairs of this page and another page of the merge still ruled ``duplicate``.
+
+    A pair whose newest ruling says something else is not among them: that ruling came
+    later and stands (athenaeum#4462).
+    """
+    if not ledger_exists(store):
+        return []
+    wiki_root = canonical_path.parent  # a fold's canonical page is a top-level one
+
+    def ids(path: Path) -> set[str]:
+        return {page_id_for_path(path), page_id_for_path(path, root=wiki_root)}
+
+    mine = ids(tombstone_path)
+    others = ids(canonical_path) | {slugify(str(record.get("canonical_slug") or ""))}
+    for raw in record.get("folded_sources") or []:
+        path = Path(str(raw))
+        others |= ids(path if path.is_absolute() else wiki_root / path)
+    ledger = LedgerIndex(store)
+    pairs = {make_pair_key(a, b) for a in mine for b in others - mine if a and b}
+    out: list[str] = []
+    for pair in sorted(pairs):
+        ruling = ledger.lookup(pair)
+        if ruling is not None and ruling.verdict == "duplicate" and not ruling.stale:
+            out.append(pair)
+    return out
+
+
 def _restore_live_meta(meta: dict[str, object]) -> dict[str, object]:
     """Reverse :func:`athenaeum.models.stamp_tombstone`'s three stamped keys.
 
@@ -863,6 +905,7 @@ def unfold_page(
     pending_path: Path | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
+    lock: RunLock | None = None,
 ) -> UnfoldResult:
     """Unfold *tombstone_path* — the single entry point (issue athenaeum#716).
 
@@ -876,6 +919,13 @@ def unfold_page(
 
     Raises :class:`ValueError` if *tombstone_path* is not stamped as a
     tombstone (``status: folded``) — there is nothing to unfold.
+
+    A direct unfold first marks the ``duplicate`` rulings about this page and the others of
+    the merge stale (athenaeum#4462), before any page changes: a run that stops there leaves
+    the page folded, and the next one goes on. That needs *lock*, the held run lock of the
+    store; with such a ruling and no lock it raises :class:`ValueError` and changes nothing.
+    That the merge was undone is read from its ledger record and the live pages
+    (:mod:`athenaeum.undone_folds`), so nothing is recorded here.
 
     A tombstone keeps only the redirect stub: the folded page's body is in the shared
     undo area (athenaeum#3619, :mod:`athenaeum.fold_bodies`). A direct unfold writes the
@@ -924,8 +974,16 @@ def unfold_page(
         # Read while this page is still a tombstone (restoring its body makes it live):
         # it decides whether the canonical's pre-image may be written back.
         untouched = _untouched_version(record, canonical_path)
+        rulings = _duplicate_rulings(store, record, tombstone_path, canonical_path)
+        if rulings and lock is None:
+            raise ValueError("a duplicate ruling has to be taken back, which needs the run lock")
         if is_body_stripped(meta, body):
-            # Restore the body first: an aged-out entry refuses here, with nothing changed.
+            # An aged-out entry refuses here, with nothing changed.
+            check_restorable(store, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
+        if rulings and lock is not None:
+            reason = f"merge {record.get('merge_id')} was undone"
+            mark_pairs_stale(store, dict.fromkeys(rulings, reason), lock=lock)
+        if is_body_stripped(meta, body):
             restore_page(store, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
             text, tombstone_version = _read_text_versioned(tombstone_path)
             meta, body = parse_frontmatter(text)
@@ -936,6 +994,8 @@ def unfold_page(
             "merge_id": record.get("merge_id"),
             "links_repointed": touched,
         }
+        if rulings:
+            details["rulings_taken_back"] = rulings
         if skipped:
             details["links_skipped_ambiguous"] = skipped
         released = _release_canonical(record, canonical_path, cache_dir, untouched)
