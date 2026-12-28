@@ -81,6 +81,8 @@ src/athenaeum/tiers.py::tier3_create
 src/athenaeum/tiers.py::tier3_merge
 src/athenaeum/tiers.py::tier3_merge_params
 src/athenaeum/tiers.py::note_excerpt
+src/athenaeum/tiers.py::classify_read_end
+src/athenaeum/tiers.py::note_start
 src/athenaeum/tiers.py::late_person_passages
 src/athenaeum/tiers.py::late_person_claims
 src/athenaeum/tiers.py::join_claims
