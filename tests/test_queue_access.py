@@ -102,6 +102,9 @@ def test_a_page_with_a_copy_elsewhere_is_in_both_places(pages: Pages) -> None:
     (pages.side / pages.jane.name).write_text(pages.jane.read_text())
     assert not pages.question(_compiled(pages.jane))
     assert not pages.reader().shows_page("aaaa0001")
+    # Also when only the uid is the same.
+    (pages.side / "aaaa0002-another-name.md").write_text(pages.john.read_text())
+    assert not pages.question(_compiled(pages.john))
 
 
 def test_a_page_that_is_nowhere_cannot_be_placed(pages: Pages) -> None:
@@ -114,13 +117,14 @@ def test_a_page_that_is_nowhere_cannot_be_placed(pages: Pages) -> None:
 def test_a_page_moved_into_the_callers_location_needs_both(pages: Pages) -> None:
     old = pages.diary
     old.rename(pages.wiki / old.name)
-    assert not pages.question(_compiled(old))
+    assert not pages.question(_compiled(f"../side/{old.name}"))
     assert pages.question(_compiled(old.name))
 
 
 def test_a_merge_needs_every_source(pages: Pages) -> None:
     assert pages.merge(pages.jane, pages.john)
     assert pages.merge(pages.jane.name, pages.john)
+    assert pages.merge(pages.jane.name.upper().replace(".MD", ".md"), pages.john)
     note = pages.root / "raw" / "notes" / "gone.md"
     assert pages.merge(pages.jane, note)
     assert not pages.merge()
@@ -148,6 +152,7 @@ def test_the_stamped_location_is_one_of_the_places(pages: Pages) -> None:
     assert not pages.question("**Page location**: side")
     assert not pages.question(f"**Page location**: {MAIN}, side")
     assert not pages.question("**Page location**: nowhere")
+    assert not pages.question(f"**Page location**: {MAIN}, nowhere")
     assert not pages.question("**Page location**: side", _compiled(pages.jane))
 
 
@@ -210,6 +215,7 @@ def test_an_audit_needs_every_page_it_names(pages: Pages) -> None:
     assert reader.shows_audit({"sources": [str(pages.jane)], "uids": ["aaaa0002"]})
     assert not reader.shows_audit({"sources": [str(pages.jane)], "uids": ["bbbb0001"]})
     assert not reader.shows_audit({"sources": [str(pages.diary)], "uids": ["aaaa0002"]})
+    assert not reader.shows_audit({"sources": [str(pages.diary)], "proposal_id": "abc123"})
     assert reader.shows_audit({"proposal_id": "abc123"})
     assert not reader.shows_audit({"proposal_id": "def456"})
     assert not reader.shows_audit({"proposal_id": "999999"})
