@@ -68,6 +68,7 @@ from athenaeum.dimensions import coordinate_value, resolve_dimensions
 from athenaeum.erasure import ErasureKeyError, key_source_from_config
 from athenaeum.models import (
     ACCESS_LEVELS,
+    aliases_of,
     is_tombstone,
     parse_access,
     parse_audience,
@@ -794,25 +795,61 @@ def release_settled(
     A page that was folded is out of use, so there the page that was kept counts: it is free
     once it has none of the values, because they were removed or replaced.
     """
-    if not still_settled(store, answer_id):
-        return False, []
     try:
-        answer = read_settled(store)[answer_id]
+        answer = read_settled(store, taken_back=True).get(answer_id)
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return True, [str(exc)]
+    if answer is None:
+        return False, []
     rows = [
         row
         for row in read_rows(store, None)
         if row.get("kind") == WRITE_KIND and row.get("decision_id") == answer_id
     ]
-    folded = {str(row.get("page")) for row in rows if row.get("uid") in answer.folded}
-    kept = [k for k in result["values"]["kept"] if k.get("page") not in folded]
-    in_use = [row for row in rows if row.get("uid") not in answer.folded]
     pages = _Pages(store, None)
-    left = _fields_left(pages, in_use) + _passed_on(store, pages, answer, rows, config)
-    if result["values"]["status"] != "not-recorded" and not kept and not left:
+    kept_pages, missing = _kept_pages(pages, answer)
+    folded = [row for row in rows if _is_folded(pages, row, kept_pages)]
+    names = {str(row.get("page")) for row in folded}
+    kept = [k for k in result["values"]["kept"] if k.get("page") not in names]
+    in_use = [row for row in rows if row not in folded]
+    left = _fields_left(pages, in_use) + missing
+    left += _passed_on(store, pages, kept_pages, rows, config)
+    done = result["values"]["status"] != "not-recorded" and not kept and not left
+    if done and still_settled(store, answer_id):
         append_reversed(store, answer_id)
-    return still_settled(store, answer_id), left
+    return not done or still_settled(store, answer_id), left
+
+
+def _kept_pages(pages: _Pages, answer: Settled) -> tuple[set[Path], list[str]]:
+    """The pages a fold may have passed a value of *answer* on to, and those not found."""
+    found: set[Path] = set()
+    away: list[tuple[str, frozenset[str]]] = []
+    for name, uids in answer.kept:
+        here = [pages.find(name, "")[0], *(pages.find("", uid)[0] for uid in uids)]
+        if any(here):
+            found |= {path for path in here if path is not None}
+        else:
+            away.append((name, uids))
+    merged = {uid for path in found for uid in _merged_uids(pages.meta(path))}
+    return found, sorted({f"{name}: {_NO_PAGE}" for name, uids in away if not uids & merged})
+
+
+def _is_folded(pages: _Pages, row: Mapping[str, Any], kept_pages: set[Path]) -> bool:
+    """Whether the page of *row* is out of use now: a tombstone, or merged by ``dedupe``,
+    which removes the page and notes its uid on the kept one. A record of a fold does not
+    say so: a merge that creates a page leaves its sources live, and a fold can be refused."""
+    uid = str(row.get("uid") or "")
+    path, _reason = pages.find(str(row.get("page")), uid)
+    if path is not None:
+        return bool(kept_pages) and is_tombstone(pages.meta(path))
+    return any(uid in _merged_uids(pages.meta(kept)) for kept in kept_pages)
+
+
+def _merged_uids(meta: Mapping[str, Any]) -> set[str]:
+    listed: set[str] = set()
+    for name in ("merged_from", "merged_from_sources"):
+        listed |= {str(uid) for uid in meta.get(name) or ()}
+    return listed
 
 
 def _fields_left(pages: _Pages, rows: list[dict[str, Any]]) -> list[str]:
@@ -834,14 +871,12 @@ def _fields_left(pages: _Pages, rows: list[dict[str, Any]]) -> list[str]:
 def _passed_on(
     store: StorageFacade,
     pages: _Pages,
-    answer: Settled,
+    kept: set[Path],
     rows: list[dict[str, Any]],
     config: dict[str, Any] | None,
 ) -> list[str]:
-    """``page: field`` for each value of *rows* that a page kept in a fold has now."""
-    found = [pages.find(name, "")[0] for name in answer.kept_names]
-    found += [pages.find("", uid)[0] for uid in answer.kept_uids]
-    kept = {path for path in found if path is not None}
+    """``page: field`` for each value of *rows* that a page of *kept* has now, also as an
+    alias, where a fold puts the subject that it does not choose."""
     if not kept:
         return []
     try:
@@ -861,6 +896,10 @@ def _passed_on(
                 not known or key is None or coordinate_digest(value, key, row) == row["coord"]
             ):
                 left.add(f"{path.stem}: {', '.join(row['fields'])}")
+            if known and key is not None and any(
+                coordinate_digest(alias, key, row) == row["coord"] for alias in aliases_of(meta)
+            ):
+                left.add(f"{path.stem}: aliases")
     return sorted(left)
 
 

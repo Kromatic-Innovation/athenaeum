@@ -396,7 +396,8 @@ sample of an answer, none of its pages is folded or superseded without a person,
 not by an automatic merge and not by an agent's answer. You can always do it
 yourself, and the page you keep is then held as well, because it takes on the
 values. That is recorded before the fold; if it cannot be, nothing is folded and the
-proposal waits. `triage report` lists the held pages, with the answer and since when.
+proposal waits. If a ledger behind this is damaged, `ingest-answers` names the
+file and the line, says how to repair it, and ends with exit code 1. `triage report` lists the held pages, with the answer and since when.
 
 Until you have confirmed 20 answers of a kind, every settled answer comes back to
 you as an audit item; after that, a share does
@@ -423,8 +424,9 @@ answer is left, and its pages may be folded automatically again. If anything is 
 for example a field somebody has changed since, the command names it, ends with exit
 code 1, and the pages stay protected; run it again once that is settled. If a page of
 the answer was folded, the page that was kept counts instead: the command names each
-value of the answer it still has, and once you have removed or replaced those, run it
-again and the page is free. Before the answer is applied, the command cancels it.
+value of the answer it still has, also where the fold kept one as an alias. Once you
+have removed or replaced those, run it again and the page is free. A kept page that is
+not found keeps the hold. Before the answer is applied, the command cancels it.
 
 A challenge puts back every field and the text of a page, not the bytes of its
 frontmatter: comments, quotes and the layout may differ, as after any change

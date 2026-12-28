@@ -66,11 +66,11 @@ class Settled:
     confidence: str
     researcher_version: str
     pages: Mapping[str, str]
-    #: The names and the uids of the pages that one of ``pages`` was folded into since, and
-    #: the uids of those that were folded.
+    #: The names and the uids of the pages that one of ``pages`` was folded into since.
     kept_names: frozenset[str] = frozenset()
     kept_uids: frozenset[str] = frozenset()
-    folded: frozenset[str] = frozenset()
+    #: Each such page: its name, and the uids it may have.
+    kept: tuple[tuple[str, frozenset[str]], ...] = ()
     #: A person has confirmed it at a terminal, without a sample.
     confirmed: bool = False
     at: str = ""
@@ -144,12 +144,28 @@ def _stored(
     return _parsed(store.ledgers.read(name, location=location), name)
 
 
-def read_settled(store: StorageFacade, *, location: str | None = None) -> dict[str, Settled]:
-    """The settled answers of *store*, by decision id, without the ones taken back.
+def read_settled(
+    store: StorageFacade, *, location: str | None = None, taken_back: bool = False
+) -> dict[str, Settled]:
+    """The settled answers of *store*, by decision id, without the ones taken back unless
+    *taken_back*.
 
     Raises when the ledger is there and cannot be read.
     """
-    return _standing(_stored(store, location))
+    rows = _stored(store, location)
+    return _standing(r for r in rows if not (taken_back and r.get("reversed") is True))
+
+
+def damaged_ledger(store: StorageFacade) -> str:
+    """Which line of which ledger keeps every hold from being read, and what to do about it."""
+    try:
+        held_answers(store)
+    except (*_UNREADABLE, KeyError, TypeError) as exc:
+        return (
+            f"{exc}. No page can be folded until it is repaired: restore that line from a "
+            "backup, or remove it if it is only the cut-off end of a write"
+        )
+    return ""
 
 
 def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
@@ -160,13 +176,14 @@ def _standing(rows: Iterable[Mapping[str, Any]]) -> dict[str, Settled]:
         if row.get("reversed") is True or "wrote" in row:
             continue
         if "followed" in row or "confirmed" in row:
-            into = row.get("followed") or {"page": None, "uids": (), "from": ()}
+            into = row.get("followed")
+            page = [(str(into["page"]), frozenset(into["uids"]))] if into else []
             if (given := found.get(str(row["id"]))) is not None:
                 found[given.id] = replace(
                     given,
-                    kept_names=given.kept_names | ({into["page"]} - {None}),
-                    kept_uids=given.kept_uids | set(into["uids"]),
-                    folded=given.folded | set(into["from"]),
+                    kept_names=given.kept_names | {name for name, _uids in page},
+                    kept_uids=given.kept_uids.union(*(uids for _name, uids in page)),
+                    kept=(*given.kept, *page),
                     confirmed=given.confirmed or row.get("confirmed") is True,
                 )
             continue
@@ -304,10 +321,9 @@ def follow_fold(
         settled = _standing(_in(target.parent)(SETTLED_FILENAME)).values()
         known = [(_uid(path), path.stem) for path in pages] if settled else []
         for answer in settled:
-            moved = {uid for uid, name in known if answer.is_about(uid, name)}
-            if moved:
+            if any(answer.is_about(uid, name) for uid, name in known):
                 into = {_uid(target), _uid_in(draft)} - {""}
-                row = {"from": sorted(moved), "page": target.stem, "uids": sorted(into)}
+                row = {"page": target.stem, "uids": sorted(into)}
                 _append(store, {"at": now_iso(), "id": answer.id, "followed": row})
     except storage.AccessDenied:
         raise
@@ -329,6 +345,7 @@ def _uid_in(text: str) -> str:
 
 
 __all__ = [
+    "damaged_ledger",
     "anything_settled",
     "ERROR_HELD",
     "HELD_MESSAGE",

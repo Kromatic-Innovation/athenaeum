@@ -16,6 +16,7 @@ from athenaeum.coordinate_undo import release_settled
 from athenaeum.decision_answers import write_decision_answer
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.erasure import ErasureKeyError
+from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.triage_settings import resolve_triage_confirm_first
 from athenaeum.triage_settled import (
     SETTLED_FILENAME,
@@ -70,6 +71,16 @@ def report(root: Path, capsys: pytest.CaptureFixture[str]) -> tuple[str, list[di
 
 def confirm(root: Path, answer_id: str) -> int:
     return cli.main(["triage", "confirm-settled", answer_id, "--path", str(root)])
+
+
+def clean(page: Path, subject: str = "") -> None:
+    """Take the settled values off *page* as a person would, and put *subject* there."""
+    meta, body = parse_frontmatter(page.read_text("utf-8"))
+    meta.pop("subject", None)
+    if subject:
+        meta["subject"] = subject
+    meta["aliases"] = [a for a in meta.get("aliases") or [] if a not in ("one", "two")]
+    page.write_text(render_frontmatter(meta) + body, "utf-8")
 
 
 def test_the_report_names_held_pages_with_the_answer_and_since_when(
@@ -263,7 +274,7 @@ def record_audit_review_again(root: Path) -> None:
         handle.write(json.dumps({**line, "human_verdict": "overturn", "overturned": True}) + "\n")
 
 
-@pytest.mark.parametrize("value", ["", "subject: mine\n"])
+@pytest.mark.parametrize("value", ["", "mine"])
 def test_the_hold_ends_once_the_value_is_off_the_kept_page(
     root: Path,
     live: Any,
@@ -281,7 +292,7 @@ def test_the_hold_ends_once_the_value_is_off_the_kept_page(
     assert challenge(root, decision_id) == 1 and held_by([kept]) == decision_id
     said = capsys.readouterr().out
     assert f"still there: {kept.stem}: subject" in said and "run it again" in said
-    kept.write_text(kept.read_text("utf-8").replace("subject: one\n", value), "utf-8")
+    clean(kept, value)
     assert challenge(root, decision_id) == 0 and held_by([kept, *pages]) == ""
 
 
@@ -291,7 +302,7 @@ def test_without_the_key_any_value_on_the_kept_page_keeps_the_hold(
     decision_id = settled(root, live, client)
     _fold(root, live, None)
     kept = path_of(root, "canonical")
-    kept.write_text(kept.read_text("utf-8").replace("subject: one", "subject: mine"), "utf-8")
+    clean(kept, "mine")
 
     def gone(*args: Any) -> Any:
         raise ErasureKeyError("no key")
@@ -302,6 +313,107 @@ def test_without_the_key_any_value_on_the_kept_page_keeps_the_hold(
         held = release_settled(live, decision_id, done)
         assert held == (True, [f"{kept.stem}: subject"])
     assert release_settled(live, decision_id, done) == (False, [])
+
+
+def test_the_sources_of_a_page_that_a_merge_creates_stay_held(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are not folded: with a value somebody changed on one, the challenge is not done."""
+    decision_id = settled(root, live, client)
+    _fold(root, live, None, "---\nuid: 99999999\nname: both\n---\nBoth.\n", into="alpha and beta")
+    pages[0].write_text(texts(pages)[0].replace("subject: one", "subject: mine"), "utf-8")
+    assert challenge(root, decision_id) == 1
+    assert "subject: mine" in texts(pages)[0] and held_by(pages) == decision_id
+
+
+def test_a_fold_that_was_refused_after_its_record_frees_nothing(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decision_id = settled(root, live, client)
+    kept = write(root, "canonical")
+    assert triage_settled.follow_fold(live, pages, kept) == ""
+    pages[0].write_text(texts(pages)[0].replace("subject: one", "subject: mine"), "utf-8")
+    assert challenge(root, decision_id) == 1 and held_by(pages) == decision_id
+
+
+def test_a_kept_page_that_is_not_found_keeps_the_hold(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    decision_id = settled(root, live, client)
+    _fold(root, live, None)
+    kept = path_of(root, "canonical")
+    away = root / "canonical.away"
+    kept.rename(away)
+    capsys.readouterr()
+    assert challenge(root, decision_id) == 1
+    assert f"{kept.stem}: the page was not found" in capsys.readouterr().out
+    away.rename(kept)
+    clean(kept)
+    assert challenge(root, decision_id) == 0 and held_by([kept]) == ""
+
+
+def test_a_finished_challenge_can_be_run_again(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    decision_id = settled(root, live, client)
+    _fold(root, live, None)
+    kept = path_of(root, "canonical")
+    clean(kept)
+    assert challenge(root, decision_id) == 0
+    capsys.readouterr()
+    assert challenge(root, decision_id) == 0
+    assert "taken back before, and nothing of it is left" in capsys.readouterr().out
+
+
+def test_a_value_that_a_fold_kept_as_an_alias_is_named(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    decision_id = settled(root, live, client)
+    draft = "---\nuid: d4d4d4d4\nname: canonical\naliases: [one, other]\n---\nx\n"
+    _fold(root, live, None, draft)
+    kept = path_of(root, "canonical")
+    capsys.readouterr()
+    assert challenge(root, decision_id) == 1
+    assert f"still there: {kept.stem}: aliases" in capsys.readouterr().out
+    clean(kept)
+    assert challenge(root, decision_id) == 0 and held_by([kept]) == ""
+
+
+@pytest.mark.parametrize("by", ["merge", "question"])
+def test_ingest_answers_names_a_damaged_ledger_and_does_not_end_as_a_success(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str], by: str
+) -> None:
+    for name in ("alpha", "beta"):
+        write(root, name)
+    init_git_repo(root / "wiki")
+    if by == "merge":
+        write(root, "canonical")
+        kept = path_of(root, "canonical")
+        draft = kept.read_text("utf-8")
+        into = {"merge_target_name": kept.stem, "write_kind": "fold-into-existing"}
+        merge(root, live, draft_merged_body=draft, **into)
+    else:
+        fold_question(root, live)
+    kind = "merge" if by == "merge" else "question"
+    item = item_of(live, kind)
+    append_settled(live, ANSWER)
+    ledger = root / "wiki" / SETTLED_FILENAME
+    good = ledger.read_text("utf-8")
+    ledger.write_text(good + '{"id": \n', "utf-8")
+    write_decision_answer(
+        live, decision_id=item["id"], decision_type=kind, verdict="approve"
+    )
+    argv = ["ingest-answers", "--path", str(root)]
+    for _again in range(2):
+        capsys.readouterr()
+        assert cli.main(argv) == 1
+        said = capsys.readouterr().err
+        assert f"line 2 of {ledger}" in said and "remove" in said
+    assert "folded_into" not in "".join(p.read_text("utf-8") for p in root.glob("wiki/[!_]*.md"))
+    # Once it is repaired the same answer is carried out.
+    ledger.write_text(good, "utf-8")
+    assert cli.main(argv) == 0
+    assert "folded_into" in "".join(p.read_text("utf-8") for p in root.glob("wiki/[!_]*.md"))
 
 
 def test_anything_else_that_is_kept_keeps_the_hold(
