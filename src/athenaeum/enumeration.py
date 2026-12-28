@@ -132,7 +132,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
-from athenaeum.search import FTS5Backend
+from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, FTS5Backend, IndexBusy
 from athenaeum.storage import (
     BackendKeyError,
     IndexedRoot,
@@ -504,13 +504,18 @@ def enumerate_entities(
     # then narrow to this type's candidates with a plain indexed WHERE — never
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
-    backend.build_index(
-        store,
-        cache_dir,
-        location=location,
-        indexed_roots=indexed_roots_list,
-        config=config,
-    )
+    try:
+        backend.build_index(
+            store,
+            cache_dir,
+            location=location,
+            indexed_roots=indexed_roots_list,
+            config=config,
+            lock_wait=FTS5_TOOL_LOCK_WAIT_SEC,
+        )
+    except IndexBusy as exc:
+        # A listing that may lack pages must not pass for a complete one.
+        raise ValueError(f"the listing is not available: {exc}") from exc
     candidate_filenames = backend.candidates_by_type(cache_dir, entity_type)
     # Issue athenaeum#3321: an entity page does not expire from enumeration.
     # The index drops a page whose ``valid_until`` is past (recall's

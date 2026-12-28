@@ -3294,7 +3294,8 @@ def _refresh_extra_root_index(
     try:
         import math
 
-        from athenaeum.search import get_backend
+        from athenaeum.config import resolve_index_globs
+        from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, get_backend
         from athenaeum.storage import resolve_indexed_surfaces
 
         with _INDEX_REFRESH_LOCK:
@@ -3308,11 +3309,18 @@ def _refresh_extra_root_index(
             # freshly-indexed entries as REMOVED.
             wiki_path = store.directory("wiki", location=location)
             indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
+            include_globs, exclude_globs = resolve_index_globs(config)
+            wait: dict[str, Any] = {}
+            if search_backend == "fts5":
+                wait["lock_wait"] = FTS5_TOOL_LOCK_WAIT_SEC
             get_backend(search_backend).build_index(
                 store,
                 cache_dir,
                 location=location,
                 indexed_roots=indexed_roots,
+                include_globs=include_globs,
+                exclude_globs=exclude_globs,
+                **wait,
                 incremental=True,
                 full_rehash_max_age_days=math.inf,
                 config=config,

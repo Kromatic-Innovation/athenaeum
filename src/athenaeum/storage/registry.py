@@ -2721,6 +2721,18 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=False,
     ),
     ArtifactDeclaration(
+        name="fts5-build-lock",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind fts5_build_lock (athenaeum#4418)",
+        face="local",
+        kind="fts5_build_lock",
+        anchor="cache",
+        path=".fts5-build.lock",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="vector-write-lock",
         persistence_class="operational",
         operational_scope="machine-local",

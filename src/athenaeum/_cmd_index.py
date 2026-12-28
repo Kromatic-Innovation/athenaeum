@@ -38,6 +38,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _iso_date,
     exit_when_compile_disabled,
+    lock_held_exit,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
@@ -646,7 +647,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
     import time
 
     from athenaeum.config import resolve_search_backend
-    from athenaeum.search import refresh_search_indexes
+    from athenaeum.search import IndexBusy, refresh_search_indexes
     from athenaeum.storage import load_config
 
     # Issue athenaeum#349: `reindex` is the canonical name (the `rebuild-index`
@@ -771,6 +772,8 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
             print(f"Unknown search backend: {backend}", file=sys.stderr)
             _reindex_summary(command, backend, mode, 0, t0, 1)
             return 1
+    except IndexBusy as exc:
+        return lock_held_exit(exc)
     finally:
         lock.release()
 

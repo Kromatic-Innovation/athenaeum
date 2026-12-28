@@ -660,6 +660,7 @@ register_kind(
 register_kind(
     "entity_index", private=True, relpath="entity-index", shape="dir", apis=("area", "handoff")
 )
+register_kind("fts5_build_lock", private=True, relpath=".fts5-build.lock", apis=("lock",))
 register_kind("vector_write_lock", private=True, relpath=".vector-write.lock", apis=("lock",))
 register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", apis=("config",))
 
@@ -2390,37 +2391,28 @@ def _connect_on_checked(
     return conn
 
 
-def _left_half_written(conn: sqlite3.Connection, path: Path) -> bool:
-    """Whether a killed writer left *path* in a state a read-only connection cannot read."""
-    if not os.path.exists(path.with_name(path.name + "-journal")):
-        return False
-    conn.execute("PRAGMA busy_timeout = 0")  # a live writer has a journal too: do not wait
-    try:
-        conn.execute("PRAGMA schema_version").fetchone()
-    except sqlite3.DatabaseError as exc:
-        return getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY
-    finally:
-        conn.execute(f"PRAGMA busy_timeout = {_SQLITE_DEFAULT_WAIT_MS}")
-    return False
+def _wait_out_commit(conn: sqlite3.Connection, path: Path) -> None:
+    """Give a writer in the middle of its commit a moment, when *conn* cannot see it.
 
-
-def _undo_half_written(k: Kind, path: Path) -> None:
-    """Have SQLite roll back the commit a killed writer began. Failing is not an error
-    here: the caller's own read then says what is wrong."""
-    try:
-        fd = _open_checked(path, os.O_RDWR, 0, guard=_guard_label(k))
-    except (OSError, LocalRefusal):
-        return
-    try:
-        conn = _connect_on_checked(path, fd, lambda: sqlite3.connect(path, timeout=1.0))
+    Closing any descriptor of a file drops this process's locks on it, so another thread
+    here may be writing without a lock that shows. A read-only connection then takes the
+    journal for one a dead writer left and refuses to read. Nothing is repaired: that is
+    for the next writer, and until then the caller's own read says so.
+    """
+    deadline = time.monotonic() + _COMMIT_WAIT_SEC
+    while os.path.exists(path.with_name(path.name + "-journal")):
+        conn.execute("PRAGMA busy_timeout = 0")
         try:
             conn.execute("PRAGMA schema_version").fetchone()
+            return
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_READONLY:
+                return
         finally:
-            conn.close()
-    except (sqlite3.Error, LocalRefusal):
-        return
-    finally:
-        os.close(fd)
+            conn.execute(f"PRAGMA busy_timeout = {_SQLITE_DEFAULT_WAIT_MS}")
+        if time.monotonic() > deadline:
+            return
+        time.sleep(0.02)
 
 
 def set_mtime(name: str, mtime_ns: int, *, cache_dir: Path | str | None = None) -> None:
@@ -2448,10 +2440,8 @@ def sqlite(
     ``read_only=True`` opens with ``mode=ro``: it never creates the database file or its
     directory and raises :class:`FileNotFoundError` when the database is absent. (For a
     database in WAL mode SQLite itself may create the ``-wal`` and ``-shm`` sidecar files
-    beside it.) The caller cannot write. One case changes the file: a writer killed in the
-    middle of its commit leaves a journal that says how to undo it, and until that is done
-    no read-only connection can read. SQLite's own undo is then run first, so the reader
-    gets the last committed content.
+    beside it; the database file is never written.) After a writer was killed in the middle
+    of its commit, reads fail until the next writer, whose first statement undoes it.
     ``fresh=True`` removes an existing database (and its journal files) before opening.
     *busy_timeout_ms* sets ``PRAGMA busy_timeout``.
 
@@ -2469,19 +2459,10 @@ def sqlite(
             if not stat.S_ISREG(os.fstat(check_fd).st_mode):
                 raise FileNotFoundError(errno.ENOENT, "not a regular file", str(absolute))
             uri = "file:" + urllib.parse.quote(str(absolute)) + "?mode=ro"
-
-            def connect() -> sqlite3.Connection:
-                return _connect_on_checked(
-                    absolute, check_fd, lambda: sqlite3.connect(uri, uri=True)
-                )
-
-            conn = connect()
-            if _left_half_written(conn, absolute):
-                conn.close()
-                _undo_half_written(k, absolute)
-                conn = connect()
+            conn = _connect_on_checked(absolute, check_fd, lambda: sqlite3.connect(uri, uri=True))
         finally:
             os.close(check_fd)
+        _wait_out_commit(conn, absolute)
     else:
         _prepare_file(k, path, _anchor(k, path, cache_dir))
         if fresh:
@@ -2506,6 +2487,8 @@ def sqlite(
 
 #: What ``sqlite3.connect`` sets by default.
 _SQLITE_DEFAULT_WAIT_MS = 5000
+#: Seconds :func:`_wait_out_commit` waits.
+_COMMIT_WAIT_SEC = 0.2
 
 #: Seconds :func:`sqlite_replace` waits for the readers of the file it replaces.
 _REPLACE_WAIT_SEC = 10.0
@@ -2519,8 +2502,8 @@ def sqlite_replace(
 
     The file changes in one SQLite transaction: a reader sees the old content or the new,
     never an empty or half-written file. A block that raises leaves the old content, and
-    so does a process killed during the copy: the next connection :func:`sqlite` opens,
-    read-only ones included, puts the old content back. After a clean exit nothing of
+    so does a process killed during the copy, once the next writer has opened the file. The
+    caller keeps other writers out. After a clean exit nothing of
     the old content is left in the file. A file that is not a readable database is removed
     and written again.
     """

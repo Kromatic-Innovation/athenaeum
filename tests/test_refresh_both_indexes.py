@@ -10,7 +10,6 @@ person here is invented.
 from __future__ import annotations
 
 import argparse
-import contextvars
 import json
 import logging
 import os
@@ -30,8 +29,10 @@ import pytest
 from athenaeum import doctor, index_rebuild_marker, search, storage
 from athenaeum._cli_shared import rebuild_recall_index, refresh_index_after_run
 from athenaeum.cli import main
+from athenaeum.enumeration import enumerate_entities
 from athenaeum.librarian import reindex, session_end
-from athenaeum.mcp_server import recall_search
+from athenaeum.mcp_server import _refresh_extra_root_index, recall_search
+from athenaeum.models import audience_index_string, parse_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config, local
 
@@ -555,56 +556,202 @@ def test_a_row_no_manifest_names_leaves_with_its_page(
     assert set(_rows(cache)) == {"target.md", "other.md"}
 
 
-def test_two_writers_at_once_add_a_page_once(
-    root: Path, cache: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    search.build_fts5_index(store, cache)
-    _page(root, "new.md", "Ingrid Solano")
-    second = threading.Thread(
-        target=contextvars.copy_context().run, args=(search.build_fts5_index, store, cache)
+_OTHER_PROCESS = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(_SRC.parent)!r})
+from athenaeum import search, storage
+from athenaeum.request_context import RequestContext
+root, cache, wait = Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3])
+config = {{"storage": {{"history": "none"}}}}
+print("started", flush=True)
+with storage.acting_as(RequestContext.system("cli")):
+    store = storage.open_facade(config, root)
+    try:
+        print(search.FTS5Backend().build_index(store, cache, lock_wait=wait))
+    except search.IndexBusy:
+        print("busy")
+"""
+
+
+def _build_elsewhere(root: Path, cache: Path, wait: float) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", _OTHER_PROCESS, str(root), str(cache), str(wait)],
+        stdout=subprocess.PIPE,
+        text=True,
     )
+
+
+@pytest.mark.parametrize("change", ["added", "redacted", "confidential"])
+def test_a_build_in_another_process_waits_and_the_newest_pages_win(
+    root: Path, cache: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The first build has read the pages when they change and a second build starts."""
+    search.build_fts5_index(store, cache)
+    page = _page(root, "target.md", "Rosalind Ettinger", extra="access: open\n")
+    page.write_text(page.read_text(encoding="utf-8") + "555-0100\n", encoding="utf-8")
+    others: list[subprocess.Popen[str]] = []
     real = search.FTS5Backend._row_for
 
     def row_for(*args: Any, **kwargs: Any) -> Any:
-        # The first writer has looked at the rows and not yet added its own.
-        if threading.current_thread() is not second and second.ident is None:
-            second.start()
-            second.join(timeout=1.0)
+        if not others:
+            if change == "added":
+                _page(root, "new.md", "Ingrid Solano")
+            elif change == "redacted":
+                _page(root, "target.md", "Rosalind Ettinger", extra="access: open\n")
+            else:
+                _page(root, "target.md", "Rosalind Ettinger", extra="access: confidential\n")
+            others.append(_build_elsewhere(root, cache, 30))
+            assert others[0].stdout is not None
+            assert others[0].stdout.readline() == "started\n"
+            with pytest.raises(subprocess.TimeoutExpired):
+                others[0].wait(timeout=1.5)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(search.FTS5Backend, "_row_for", staticmethod(row_for))
     search.build_fts5_index(store, cache)
-    second.join()
-    assert set(_rows(cache)) == {"target.md", "other.md", "new.md"}
+    assert others[0].communicate(timeout=60)[0] == ("3\n" if change == "added" else "2\n")
+
+    rows = _rows(cache)
+    assert set(rows) == set(_hashes(cache, "fts5-manifest.json"))
+    assert ("new.md" in rows) == (change == "added")
+    conn = sqlite3.connect(cache / "wiki-index.db")
+    body, audience = conn.execute(
+        "SELECT body, audience FROM wiki WHERE filename = 'target.md'"
+    ).fetchone()
+    conn.close()
+    assert ("555-0100" in body) == (change == "added")
+    if change == "confidential":
+        page_now = parse_frontmatter(page.read_text(encoding="utf-8"))[0]
+        assert audience == audience_index_string(page_now)
 
 
-def test_a_reader_gets_the_old_rows_after_a_writer_was_killed_in_its_commit(
+def test_nobody_disturbs_a_live_commit(root: Path, cache: Path, store: StorageFacade) -> None:
+    """A reader here closes the file, which drops this process's own locks on it; then
+    another process reads, and another wants to build."""
+    search.build_fts5_index(store, cache)
+    before = (cache / "fts5-manifest.json").read_bytes()
+    reader = (
+        f"import sys; sys.path.insert(0, {str(_SRC.parent)!r})\n"
+        "from athenaeum import search\nfrom pathlib import Path\n"
+        "print(search._exact_name_candidates('Rosalind Ettinger', Path(sys.argv[1])))"
+    )
+    with search._fts5_build_lock(cache, 0):
+        writer = local.sqlite("wiki_index", cache_dir=cache)
+        writer.execute("PRAGMA cache_size = 1")
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("CREATE TABLE big (b)")
+        for _ in range(300):
+            writer.execute("INSERT INTO big VALUES (?)", (os.urandom(4000),))
+        journal = cache / "wiki-index.db-journal"
+        assert journal.exists()
+        here = threading.Thread(target=lambda: search._exact_name_candidates("x y", cache))
+        here.start()
+        here.join()
+        subprocess.run([sys.executable, "-c", reader, str(cache)], check=True, timeout=60)
+        said = _build_elsewhere(root, cache, 0.2).communicate(timeout=60)[0]
+        assert said == "started\nbusy\n"
+        assert journal.exists()
+        writer.execute("COMMIT")
+        assert writer.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        writer.close()
+    assert set(_rows(cache)) == {"target.md", "other.md"}
+    assert (cache / "fts5-manifest.json").read_bytes() == before
+
+
+def test_a_refresh_that_finds_the_lock_taken_records_nothing(
+    root: Path,
     cache: Path,
+    store: StorageFacade,
+    vectors: Vectors,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with local.sqlite_replace("wiki_index", cache_dir=cache) as conn:
-        conn.execute("CREATE TABLE t AS SELECT 'old' AS n")
+    reindex(store, cache_dir=cache)
+    _page(root, "new.md", "Ingrid Solano")
+    files = ("fts5-manifest.json", "vector-manifest.json", "wiki-index.db")
+    before = {name: (cache / name).read_bytes() for name in files}
+    monkeypatch.setitem(search.FTS5Backend.build_index.__kwdefaults__, "lock_wait", 0.0)
+    monkeypatch.setattr("athenaeum.enumeration.FTS5_TOOL_LOCK_WAIT_SEC", 0.0)
+    with search._fts5_build_lock(cache, 0):
+        assert main(["reindex", "--path", str(root), "--cache-dir", str(cache)]) == 75
+        assert "another process is building" in capsys.readouterr().err
+        refresh_index_after_run(store, cache)
+        with pytest.raises(ValueError, match="listing is not available"):
+            enumerate_entities(store, cache, entity_type="person", known_classes={"person"})
+    assert {name: (cache / name).read_bytes() for name in files} == before
+    assert len(vectors.calls) == 1
+    refresh_index_after_run(store, cache)
+    assert "new.md" in _rows(cache)
+
+
+def test_the_next_build_undoes_the_commit_of_a_killed_writer(
+    root: Path, cache: Path, store: StorageFacade
+) -> None:
+    search.build_fts5_index(store, cache)
     code = """
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)
 conn.execute("PRAGMA cache_size = 1")
 conn.execute("BEGIN IMMEDIATE")
-conn.execute("UPDATE t SET n = 'new'")
+conn.execute("DELETE FROM wiki")
 conn.execute("CREATE TABLE big (b)")
 conn.executemany("INSERT INTO big VALUES (?)", ((os.urandom(4000),) for _ in range(200)))
 os.kill(os.getpid(), 9)
 """
-    db = cache / "wiki-index.db"
+    db, journal = cache / "wiki-index.db", cache / "wiki-index.db-journal"
     subprocess.run([sys.executable, "-c", code, str(db)], timeout=60)
-    raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    with pytest.raises(sqlite3.OperationalError, match="readonly"):
-        raw.execute("SELECT n FROM t")
-    raw.close()
-    conn = local.sqlite("wiki_index", cache_dir=cache, read_only=True, busy_timeout_ms=2000)
-    assert conn.execute("SELECT n FROM t").fetchall() == [("old",)]
-    assert conn.execute("PRAGMA busy_timeout").fetchone() == (2000,)
-    with pytest.raises(sqlite3.OperationalError):
-        conn.execute("DELETE FROM t")
-    conn.close()
+    torn = db.read_bytes()
+    assert search._exact_name_candidates("Rosalind Ettinger", cache) == []
+    assert journal.exists() and db.read_bytes() == torn  # a reader repairs nothing
+    assert "did not finish" in (search.fts5_behind_vector(cache) or "")
+    config = {"search_backend": "fts5"}
+    assert search.reindex_would_change(store, cache_dir=cache, config=config, backend=None)
+    search.build_fts5_index(store, cache)
+    assert not journal.exists() and set(_rows(cache)) == {"target.md", "other.md"}
+
+
+@pytest.mark.parametrize("backend", ["fts5", "vector"])
+def test_remember_indexes_the_note_and_nothing_else(
+    root: Path, cache: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    pytest.importorskip("chromadb", exc_type=ImportError)
+    (root / "athenaeum.yaml").write_text(
+        f"search_backend: {backend}\nrecall:\n  extra_intake_roots: [raw/notes]\n"
+        "  exclude_globs: ['hidden-*', '*secret*']\n",
+        encoding="utf-8",
+    )
+    _page(root, "hidden-one.md", "Leopold Strand")
+    notes = root / "raw" / "notes"
+    notes.mkdir(parents=True)
+    reindex(store, cache_dir=cache)
+    _page(root, "pending.md", "Ingrid Solano")
+    manifest = f"{backend}-manifest.json"
+    search._mark_unindexed(cache / manifest, ["other.md"])  # what a failed build leaves
+    listed: list[object] = []
+    real = search._scan_surface
+
+    def scan(*args: Any, **kwargs: Any) -> Any:
+        listed.append(kwargs.get("names"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(search, "_scan_surface", scan)
+    for name in ("n1.md", "n2.md", "n3.md", "secret.md"):
+        note = notes / name
+        note.write_text(f"---\nname: Note {name}\n---\n\nx\n", encoding="utf-8")
+        _refresh_extra_root_index(
+            backend, store=store, cache_dir=cache, config=load_config(root), written=note
+        )
+    assert listed and None not in listed  # no folder was listed
+    found = _hashes(cache, manifest)
+    notes_in = {"notes/n1.md", "notes/n2.md", "notes/n3.md"}
+    assert set(found) == {"target.md", "other.md", *notes_in}
+    assert found["other.md"] == ""  # still owed to the next refresh
+    monkeypatch.undo()
+    reindex(store, cache_dir=cache)
+    found = _hashes(cache, manifest)
+    assert set(found) == {"target.md", "other.md", "pending.md", *notes_in}
+    assert found["other.md"]
 
 
 def test_readers_never_see_a_half_built_index(
