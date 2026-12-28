@@ -26,7 +26,7 @@ from athenaeum.compile_io import path_exists, read_text, require_given, write_pa
 from athenaeum.compile_routing import PERSON_ENTITY_TYPE, classify_route, resolved_correspondent_uid
 from athenaeum.config import resolve_cache_dir, resolve_storage_config_with_adapter
 from athenaeum.field_constraints import guard_entity_field_constraints
-from athenaeum.intake import tier0_passthrough
+from athenaeum.intake import is_structured_jsonl_raw_file, tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.models import (
     EntityAction,
@@ -87,6 +87,7 @@ from athenaeum.tiers import (
     late_person_claims,
     left_out_escalations,
     note_excerpt,
+    note_start,
     parked,
     partition_code_artifact_classifications,
     past_cap_updates,
@@ -97,6 +98,7 @@ from athenaeum.tiers import (
     tier2_classify,
     tier3_derive_actions,
     tier4_escalate,
+    unread_passages,
     unwritten_claim_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
@@ -1378,7 +1380,7 @@ def process_one(
                     tags=c.tags if c.is_new else [],
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
-                    observations=c.observations or raw.content[:2000],
+                    observations=c.observations or note_start(raw.content, c.name, config),
                 )
             )
 
@@ -1433,8 +1435,14 @@ def process_one(
             ),
             [c["name"] for c in hint_set.candidates],
         )
+        # athenaeum#4308: not for a note that is dropped, or kept to one page, on purpose.
+        unread = (
+            []
+            if _owner_only or is_structured_jsonl_raw_file(raw)
+            else unread_passages(raw.content, config)
+        )
         address_escalations.extend(
-            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked)
+            left_out_escalations(actions, left_out, raw.ref, late_left, unchecked, unread)
         )
 
         if not actions:

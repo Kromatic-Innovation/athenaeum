@@ -19,6 +19,9 @@ suite.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
 from tests.fixtures import default_root_guard
@@ -39,3 +42,38 @@ def test_declared_open_under_the_real_default_root_is_permitted() -> None:
     """The identical open the test above forbids is let through for a test
     carrying the declared ``reads_live_knowledge_tree`` marker."""
     default_root_guard._fail_on_forbidden_open("open", (_FORBIDDEN_PATH, "r", 0))  # must not raise
+
+
+def test_the_text_comparison_answers_as_pathlib_does() -> None:
+    """The guard compares text for speed; ``Path.relative_to`` stays the definition."""
+    names = ("", "/", "/canary.md", "//canary.md", "/./a", "/.", "/a/../b", "-other/a", "x")
+    roots = [str(root) for root in default_root_guard._FORBIDDEN_ROOTS]
+    spelled = [r.replace("/", sep, n) for r in roots for sep in ("//", "/./") for n in (1, 2, 3)]
+    parents = [str(Path(root).parent) for root in roots]
+    paths = [base + name for base in (*roots, *spelled, *parents) for name in names]
+    verdicts = set()
+    for text in (*paths, "/", "//", "/tmp"):
+        expected = None
+        for root in default_root_guard._FORBIDDEN_ROOTS:
+            if Path(text).is_relative_to(root):
+                expected = root
+        assert default_root_guard._forbidden_root_of(text) == expected, text
+        verdicts.add(expected)
+    assert verdicts == {None, *default_root_guard._FORBIDDEN_ROOTS}
+
+
+def test_the_installed_hook_stops_a_real_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every way to open a file reaches the hook, including one by an unusual spelling."""
+    monkeypatch.setattr(default_root_guard, "_FORBIDDEN_TEXTS", (str(tmp_path), str(tmp_path)))
+    target = tmp_path / "canary.md"
+    for attempt in (
+        lambda: open(target),
+        lambda: os.open(target, os.O_RDONLY),
+        lambda: open(os.fsencode(target)),
+        lambda: open(f"{tmp_path}//./canary.md"),
+        lambda: target.read_text(),
+    ):
+        with pytest.raises(AssertionError, match="athenaeum#2183 guard"):
+            attempt()
