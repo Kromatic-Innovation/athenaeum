@@ -665,7 +665,7 @@ jobs:
       - name: Check documentation links and anchors
         run: python scripts/check_doc_links.py
 
-      # athenaeum#3230, athenaeum#3355 — the files that list today's layering
+      # athenaeum#3230, athenaeum#3355, athenaeum#3358 — the files that list today's layering
       # violations only shrink. Fail a pull request that adds a line to one unless
       # the PR carries the `layering-exception` label. Compared with the merge base
       # of the PR head and its base branch. Labels are read from the event payload,
@@ -684,7 +684,8 @@ jobs:
             --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" \
             --allow-additions "$HAS_EXCEPTION_LABEL" \
             tests/fixtures/tier_exceptions.txt \
-            tests/fixtures/seam_contract_baseline.txt
+            tests/fixtures/seam_contract_baseline.txt \
+            tests/fixtures/private_import_baseline.txt
 
   # athenaeum#3481 — storage-wave lane scope. A wave lane (storage epic
   # athenaeum#3221) may change only its own modules and tests; until this job

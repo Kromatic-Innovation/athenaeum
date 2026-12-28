@@ -52,6 +52,13 @@ off the module (``from athenaeum import spend`` then ``spend.read_ledger``); the
 rule is a filter over that list. The uses that break the rule today are listed in
 ``tests/fixtures/seam_contract_baseline.txt``, which only shrinks in the same way.
 
+Private names (athenaeum#3358): a module may not take a name that starts with an
+underscore from a module in a different tier. This is a second filter over
+:func:`scan_name_uses`, so reading ``pii._x`` off the module counts like importing it.
+Dunder names are ignored, and so is an underscore in the module's own name. Two seam
+groups share tier 3, so between them only the seam contract applies. Today's cases are
+listed in ``tests/fixtures/private_import_baseline.txt``, which only shrinks too.
+
 Not seen by the name scan: a name reached through a computed ``getattr``, a module
 object passed to another function or stored on an object, and the strings in the
 package root's ``_LAZY_EXPORTS``.
@@ -79,6 +86,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TIER_MAP_PATH = FIXTURES / "tier_map.txt"
 TIER_EXCEPTIONS_PATH = FIXTURES / "tier_exceptions.txt"
 SEAM_BASELINE_PATH = FIXTURES / "seam_contract_baseline.txt"
+PRIVATE_BASELINE_PATH = FIXTURES / "private_import_baseline.txt"
 
 #: The group name a module of each tier carries in the map. Tier 3 carries
 #: one of :data:`SEAM_GROUPS` instead.
@@ -602,13 +610,20 @@ def declared_names(tree: ast.Module) -> tuple[frozenset[str], str | None]:
     return frozenset(names), None
 
 
-#: One line of the seam baseline: (importer, target module, name).
-SeamEntry = tuple[str, str, str]
+#: One line of the seam or private-name baseline: (importer, target module, name).
+NameEntry = tuple[str, str, str]
+
+
+def _parse_name_entry(line: str) -> NameEntry | None:
+    """``importer -> target : name`` as a triple, or ``None`` when a part is missing."""
+    importer, _, rest = (p.strip() for p in line.partition("->"))
+    target, _, name = (p.strip() for p in rest.partition(":"))
+    return (importer, target, name) if importer and target and name else None
 
 
 @dataclass
 class SeamBaseline:
-    entries: dict[str, set[SeamEntry]] = field(
+    entries: dict[str, set[NameEntry]] = field(
         default_factory=lambda: {g: set() for g in SEAM_GROUPS}
     )
     errors: list[str] = field(default_factory=list)
@@ -618,7 +633,7 @@ def parse_seam_baseline(text: str) -> SeamBaseline:
     """Parse ``seam_contract_baseline.txt``: ``importer -> target : name`` lines."""
     result = SeamBaseline()
     section: str | None = None
-    order: dict[str, list[SeamEntry]] = {g: [] for g in SEAM_GROUPS}
+    order: dict[str, list[NameEntry]] = {g: [] for g in SEAM_GROUPS}
     for number, line in _content_lines(text):
         where = f"seam_contract_baseline.txt:{number}"
         if line.startswith("[") and line.endswith("]"):
@@ -627,15 +642,13 @@ def parse_seam_baseline(text: str) -> SeamBaseline:
                 result.errors.append(f"{where}: unknown section {line}")
                 section = None
             continue
-        importer, _, rest = (p.strip() for p in line.partition("->"))
-        target, _, name = (p.strip() for p in rest.partition(":"))
-        if section is None or not (importer and target and name):
+        entry = _parse_name_entry(line)
+        if section is None or entry is None:
             result.errors.append(
                 f"{where}: expected `importer -> target : name` under one of "
                 f"{', '.join(f'[{g}]' for g in SEAM_GROUPS)}: {line!r}"
             )
             continue
-        entry = (importer, target, name)
         if entry in result.entries[section]:
             result.errors.append(f"{where}: listed twice: {line}")
         result.entries[section].add(entry)
@@ -650,9 +663,9 @@ def seam_violations(
     uses: Iterable[NameUse],
     placements: Mapping[str, Placement],
     declared: Mapping[str, frozenset[str]],
-) -> dict[str, dict[SeamEntry, list[str]]]:
+) -> dict[str, dict[NameEntry, list[str]]]:
     """Group -> entry -> where, for each use that a seam module does not offer."""
-    found: dict[str, dict[SeamEntry, list[str]]] = {g: {} for g in SEAM_GROUPS}
+    found: dict[str, dict[NameEntry, list[str]]] = {g: {} for g in SEAM_GROUPS}
     for use in uses:
         importer, target = placements.get(use.importer), placements.get(use.target)
         if importer is None or target is None or target.tier != SEAM_TIER:
@@ -710,6 +723,78 @@ def test_code_outside_a_seam_uses_only_its_declared_names() -> None:
         parse_seam_baseline(SEAM_BASELINE_PATH.read_text(encoding="utf-8")),
     )
     assert not failures, "Seam contract violations:\n  " + "\n  ".join(failures) + _HOW_TO_FIX_SEAM
+
+
+# --- Private names across tiers (athenaeum#3358) ---------------------------
+
+
+def parse_private_baseline(text: str) -> tuple[set[NameEntry], list[str]]:
+    """Parse ``private_import_baseline.txt``: its entries, and what is wrong with it."""
+    entries: list[NameEntry] = []
+    errors: list[str] = []
+    for number, line in _content_lines(text):
+        where = f"private_import_baseline.txt:{number}"
+        entry = _parse_name_entry(line)
+        if entry is None:
+            errors.append(f"{where}: expected `importer -> target : name`: {line!r}")
+            continue
+        if entry in entries:
+            errors.append(f"{where}: listed twice: {line}")
+        entries.append(entry)
+    if entries != sorted(entries):
+        errors.append("private_import_baseline.txt: lines are not sorted")
+    return set(entries), errors
+
+
+def private_name_uses(
+    uses: Iterable[NameUse], placements: Mapping[str, Placement]
+) -> dict[NameEntry, list[str]]:
+    """Entry -> where, for each underscore-private name taken from another tier."""
+    found: dict[NameEntry, list[str]] = {}
+    for use in uses:
+        importer, target = placements.get(use.importer), placements.get(use.target)
+        if importer is None or target is None or importer.tier == target.tier:
+            continue
+        if use.name.startswith("_"):
+            entry = (use.importer, use.target, use.name)
+            found.setdefault(entry, []).append(f"{use.path}:{use.line}")
+    return found
+
+
+def evaluate_private_names(src: Path, tier_map: TierMap, baseline: str) -> list[str]:
+    """Cross-tier private names under ``src`` beyond the baseline, and stale lines."""
+    listed, failures = parse_private_baseline(baseline)
+    found = private_name_uses(scan_name_uses(src), tier_map.placements)
+    for entry in sorted(set(found) - listed):
+        importer, target, name = entry
+        failures.append(
+            f"new private name use: {_describe(tier_map, importer, target)} : {name} "
+            f"at {', '.join(found[entry])}"
+        )
+    for importer, target, name in sorted(listed - set(found)):
+        failures.append(f"stale baseline line: {importer} -> {target} : {name}")
+    return failures
+
+
+_HOW_TO_FIX_PRIVATE = (
+    "\nA name that starts with an underscore belongs to its own module: use a public name, "
+    "or rename it if other tiers should use it. Delete a stale line from "
+    "tests/fixtures/private_import_baseline.txt. That file only shrinks: a pull request "
+    "that adds a line needs the `layering-exception` label."
+)
+
+
+def test_no_new_private_name_is_taken_across_tiers() -> None:
+    """No module takes an underscore-private name from another tier beyond the
+    baseline, and no baseline line is stale."""
+    failures = evaluate_private_names(
+        SRC,
+        parse_tier_map(TIER_MAP_PATH.read_text(encoding="utf-8")),
+        PRIVATE_BASELINE_PATH.read_text(encoding="utf-8"),
+    )
+    assert not failures, (
+        "Private names used across tiers:\n  " + "\n  ".join(failures) + _HOW_TO_FIX_PRIVATE
+    )
 
 
 # --- The checker itself, on synthetic input -------------------------------
@@ -1131,6 +1216,58 @@ def test_seam_baseline_lines_are_checked() -> None:
         f"{name}:6: listed twice: a -> provider : x",
         f"{name}:7: {expected}: 'a -> provider'",
         f"{name}: [provider] is not sorted",
+    ]
+
+
+def _private_failures(tmp_path: Path, routine: str, baseline: str = "") -> list[str]:
+    files = {"models.py": "", "recall_mod.py": "", "routine.py": routine, "sibling.py": ""}
+    tier_map = parse_tier_map(_SYNTHETIC_MAP + "sibling 6 routines\n")
+    assert tier_map.errors == []
+    return evaluate_private_names(_tree(tmp_path, files), tier_map, baseline)
+
+
+def test_a_new_private_name_from_another_tier_is_reported(tmp_path: Path) -> None:
+    routine = """\
+from athenaeum import recall_mod
+from athenaeum.models import _clean, public
+
+
+def go():
+    from athenaeum.models import _clean
+
+    return recall_mod._rank, recall_mod.rank
+"""
+    at = "at src/athenaeum/routine.py"
+    assert _private_failures(tmp_path, routine) == [
+        "new private name use: routine (tier 6 routines) -> models (tier 0 foundation) "
+        f": _clean {at}:2, src/athenaeum/routine.py:6",
+        "new private name use: routine (tier 6 routines) -> recall_mod (tier 5 recall) "
+        f": _rank {at}:8",
+    ]
+
+
+def test_a_listed_private_name_passes_and_a_stale_line_fails(tmp_path: Path) -> None:
+    baseline = "routine -> models : _clean\nroutine -> models : _gone\n"
+    assert _private_failures(tmp_path, "from athenaeum.models import _clean\n", baseline) == [
+        "stale baseline line: routine -> models : _gone"
+    ]
+
+
+def test_same_tier_private_names_and_dunder_names_are_not_reported(tmp_path: Path) -> None:
+    routine = "from athenaeum.models import __doc__\nfrom athenaeum.sibling import _near\n"
+    assert _private_failures(tmp_path, routine) == []
+
+
+def test_private_baseline_lines_are_checked() -> None:
+    entries, errors = parse_private_baseline(
+        "# a comment\nb -> models : _x\na -> models : _x\na -> models : _x\na -> models\n"
+    )
+    name = "private_import_baseline.txt"
+    assert entries == {("a", "models", "_x"), ("b", "models", "_x")}
+    assert errors == [
+        f"{name}:4: listed twice: a -> models : _x",
+        f"{name}:5: expected `importer -> target : name`: 'a -> models'",
+        f"{name}: lines are not sorted",
     ]
 
 
