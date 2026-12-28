@@ -788,7 +788,7 @@ wb23-spend-batch,tests/test_recovery_yield.py
 wb24-metrics,tests/test_recurring_claims.py
 wx-shared,tests/test_rederive_recorded_fixture.py
 wa2-models,tests/test_refines_supersedes.py
-wb27-cli-ledgers,tests/test_refresh_after_any_command.py
+wb16-search-index,tests/test_refresh_after_any_command.py
 wb16-search-index,tests/test_refresh_both_indexes.py
 wb03-pii-attribution,tests/test_registry.py
 wb22-subjects-owner,tests/test_relatedness.py

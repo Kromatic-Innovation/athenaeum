@@ -16223,9 +16223,7 @@ def session_end(
             from athenaeum import index_refresh_owed
 
             at = _resolve_cache_dir(cache_dir), knowledge_root
-            index_refresh_owed.settle(
-                *at, index_refresh_owed.seen(*at), vector_left=full_rebuild_deferred
-            )
+            index_refresh_owed.settle(*at, index_refresh_owed.seen(*at))
             if _search.index_reuse_state(cache_dir, config=config, backend=backend)[1] == "vector":
                 # Only the vector rebuild is too slow for a session end. Outside
                 # the rebuild tracking, so the marker still stands (athenaeum#4418).

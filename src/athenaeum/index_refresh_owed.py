@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import ANY, local, page_changes, pid_alive
+from athenaeum.storage import ANY, local, page_changes
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +82,19 @@ def _update(cache_dir: Path, plan: Callable[[dict[str, Any]], dict[str, Any]]) -
         log.warning("could not update the index-refresh mark: %s", exc)
 
 
+def _runs(pid: object) -> bool:
+    """Whether the process that left a mark still runs; a server's mark names none."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True  # another user's process
+    except OSError:
+        return False
+    return True
+
+
 def record(cache_dir: Path, root: Path, *, every: bool = False) -> None:
     """Leave a mark for the knowledge folder *root*; *every* when each change leaves one."""
     where, token = _root(root), uuid.uuid4().hex
@@ -118,7 +131,7 @@ def settle(
     done = {
         token
         for token in before & marks.keys()
-        if marks[token].get("pid") == os.getpid() or not pid_alive(marks[token].get("pid") or -1)
+        if marks[token].get("pid") == os.getpid() or not _runs(marks[token].get("pid"))
     }
     if any(marks[token].get("pid") == os.getpid() for token in done):
         page_changes.settled()

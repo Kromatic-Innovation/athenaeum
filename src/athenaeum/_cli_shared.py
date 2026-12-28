@@ -620,7 +620,7 @@ def refresh_index_after_run(
     try:
         root = store.directory()
         seen = index_refresh_owed.seen(resolved, root)
-        config = load_config(store.directory())
+        config = load_config(root)
         location = None if wiki is None else location_of(store, wiki, "wiki")
         if only_update and index_is_of_another_wiki(store, resolved, location):
             # One cache, two knowledge folders: a command on the second must not replace
@@ -657,7 +657,7 @@ def refresh_index_after_run(
                 index_refresh_owed.settle(resolved, root, seen)
             return
         if only_update:
-            _update_index(store, resolved, config, location, seen, command)
+            _update_index(store, resolved, config, location, (root, seen), command)
             return
         # Here, not above: it loads the whole compile, model client included.
         from athenaeum.librarian import reindex
@@ -697,10 +697,13 @@ def _update_index(
     cache_dir: Path,
     config: dict[str, Any],
     location: str | None,
-    seen: frozenset[str],
+    owed: tuple[Path, frozenset[str]],
     command: str,
 ) -> None:
-    """The refresh of :func:`refresh_index_after_run` that never embeds the whole corpus."""
+    """The refresh of :func:`refresh_index_after_run` that never embeds the whole corpus.
+
+    *owed* is the knowledge folder and the marks seen before the refresh began.
+    """
     from athenaeum import index_rebuild_marker, index_refresh_owed
     from athenaeum.search import (
         FullRebuildNeeded,
@@ -750,7 +753,7 @@ def _update_index(
         "there.",
         file=sys.stderr,
     )
-    index_refresh_owed.settle(cache_dir, store.directory(), seen, vector_left=reason)
+    index_refresh_owed.settle(cache_dir, *owed, vector_left=reason)
 
 
 #: Seconds a refresh waits for another build of the same index before it leaves the work
@@ -794,16 +797,19 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
             raise  # the mark is left for the next pass
         except BaseException:
             if not serves:
-                _refresh_if_owed(args, root, cache_dir)
+                _refresh_if_owed(args, cache_dir)
             raise
         if serves:
             return
-        _refresh_if_owed(args, root, cache_dir)
+        _refresh_if_owed(args, cache_dir)
 
 
-def _refresh_if_owed(args: argparse.Namespace, root: Path, cache_dir: Path) -> None:
+def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
     from athenaeum import index_refresh_owed
 
+    root = _command_root(args)
+    if root is None:
+        return
     if not page_changes.pending() and not (
         _is_repairing_pass(args, root) and index_refresh_owed.seen(cache_dir, root)
     ):
