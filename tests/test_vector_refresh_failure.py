@@ -219,6 +219,7 @@ def test_rebuild_worker_retries_an_unresolved_vector_failure(
     root: Path, cache: Path
 ) -> None:
     _build(root, cache)
+    search.build_fts5_index(facade_for(root), cache)  # as every refresh does (athenaeum#4418)
     old = time.time() - 3600
     for page in (root / "wiki").glob("*.md"):
         os.utime(page, (old, old))
@@ -300,7 +301,7 @@ def test_session_start_hook_retries_a_failed_refresh(tmp_path: Path, root: Path)
             if os.environ.get("OLD_PACKAGE") and "vector_refresh_needed" in code:
                 import athenaeum.search
                 del athenaeum.search.vector_refresh_needed
-            if "build_vector_index" in code:
+            if "refresh_search_indexes" in code:
                 import chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 as onnx
                 from tests.offline_embeddings import OfflineONNXMiniLMStub as Stub
                 if os.environ.get("FAIL_EMBEDDING"):

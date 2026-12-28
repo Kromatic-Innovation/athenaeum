@@ -163,12 +163,12 @@ jobs:
       # `failure` either way, so the gate is unaffected.
       fail-fast: false
       matrix:
-        # 4. Two were enough while a shard took ~8 min. By 2026-12-25 a shard
-        # took 17 to 67 min depending on the runner, and a merge-queue group
-        # whose tests all passed was dropped because it ran past the queue's
-        # 60-minute limit. The slowest shard has to stay well under that limit
-        # on a slow runner.
-        shard: [1, 2, 3, 4]
+        # 6. The slowest shard has to stay well under the merge queue's
+        # 60-minute limit on a slow runner: a group whose tests all passed is
+        # dropped when it runs past it. That happened with 2 shards
+        # (2026-12-25, 17 to 67 min each) and again with 4 (2026-12-27: one
+        # shard took 62 min, and 21 min in another run of the same code).
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

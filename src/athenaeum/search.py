@@ -49,7 +49,9 @@ both or silently regress athenaeum#191/#427.
 
 Shell hook scripts can call the module-level convenience functions
 (``build_fts5_index``, ``query_fts5_index``, ``build_vector_index``,
-``query_vector_index``) without constructing backend objects.
+``query_vector_index``) without constructing backend objects. To bring an
+install's indexes up to date, call ``refresh_search_indexes``: the vector
+backend reads two.
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
@@ -814,18 +816,6 @@ def _extra_page_kept(
     return _passes_globs(f"{root_name}/{rel}", include, exclude)
 
 
-def _named_only(
-    stored: Any, prior: Mapping[str, Any] | None, only_files: Sequence[Path] | None
-) -> Sequence[Path] | None:
-    """*only_files*, when *prior* records every indexed page, else ``None`` (list all).
-
-    A page with a hash and no stat would be taken for a removed one.
-    """
-    if prior is None or len(prior) != len(_manifest_hashes(stored)):
-        return None
-    return only_files
-
-
 def _scan_surface(
     store: ScanStore,
     surface: str,
@@ -1280,8 +1270,22 @@ def _full_rehash_due(
     return (now - last_rehash) > (full_rehash_max_age_days * 86400.0)
 
 
+def _named_prior(manifest: dict[str, Any] | None) -> dict[str, tuple[str, str, str]]:
+    """*manifest*'s pages for a build of named files, which takes the others as recorded.
+
+    A page with a hash and no stat (its build failed) keeps both facts: it is not taken
+    for a removed one, and the next build that lists the pages still redoes it.
+    """
+    stats = _manifest_stats(manifest)
+    return {
+        name: (*stats.get(name, ("", "")), found)
+        for name, found in _manifest_hashes(manifest).items()
+    }
+
+
 def _scan_prior(
     manifest: dict[str, Any] | None,
+    beside: dict[str, Any] | None = None,
 ) -> dict[str, tuple[str, str, str]]:
     """Join a manifest's hashes + stats into the scan's ``prior`` map (athenaeum#370).
 
@@ -1292,6 +1296,11 @@ def _scan_prior(
     schema-incompatible manifest, which ``_manifest_stats`` reports as having
     no ``stats``) is omitted, so it is read and re-hashed exactly once — after
     which the write records its stat in the current schema.
+
+    *beside* is the manifest of the other index over the same pages. A name on which
+    the two disagree is omitted too: one build has read the page since, and seen a
+    change its stat does not show (a class policy, an edit that kept time and size), so
+    both read it now instead of differing until the next full re-hash (athenaeum#4418).
     """
     hashes = _manifest_hashes(manifest)
     stats = _manifest_stats(manifest)
@@ -1300,6 +1309,9 @@ def _scan_prior(
         h = hashes.get(name)
         if h is not None:
             out[name] = (version, vu, h)
+    if beside is not None:
+        for name in _delta_names(hashes, _manifest_hashes(beside)):
+            out.pop(name, None)
     return out
 
 
@@ -1437,6 +1449,42 @@ def _index_conn(cache_dir: Path, *, read_only: bool = True) -> sqlite3.Connectio
     Read-only unless asked: a reader never creates the file or its directory.
     """
     return local.sqlite("wiki_index", cache_dir=Path(cache_dir), read_only=read_only)
+
+
+#: Seconds a build waits for another one, by who asks. A build takes seconds, so the
+#: first is only reached when one hangs; a tool call must answer.
+_FTS5_LOCK_WAIT_SEC = 30.0
+FTS5_TOOL_LOCK_WAIT_SEC = 5.0
+
+
+class IndexBusy(RuntimeError):
+    """Another process is building the FTS5 index; nothing was changed."""
+
+
+@contextlib.contextmanager
+def _fts5_build_lock(cache_dir: Path, wait: float) -> Iterator[None]:
+    """Be the one writer of the FTS5 index and its manifest, or raise :class:`IndexBusy`.
+
+    An ``flock`` on a file of its own: the kernel drops it with its holder, and closing
+    the index file elsewhere in the process does not, as it does SQLite's own locks.
+    Taken last and held for one build: the run lock is always taken before it, and no
+    other lock is waited for under it but the manifest's own. Not re-entrant.
+
+    The commit of a writer that was killed is undone here only: the holder's first
+    connection that can write does it.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        with local.try_lock("fts5_build_lock", cache_dir=Path(cache_dir)) as held:
+            if held:
+                yield
+                return
+        if time.monotonic() >= deadline:
+            raise IndexBusy(
+                # No path: a tool returns this text to a remote caller too.
+                "another process is building the FTS5 index; nothing was changed, try again"
+            )
+        time.sleep(0.05)
 
 
 class FTS5Backend:
@@ -1674,30 +1722,31 @@ class FTS5Backend:
         sidecar drops this surface's entries so a still-mounted surface is
         re-indexed by the next build instead of being skipped as unchanged.
         """
-        removed = 0
-        if _index_present(cache_dir):
-            conn = _index_conn(cache_dir, read_only=False)
-            try:
-                columns = {r[1] for r in conn.execute("PRAGMA table_info(wiki)")}
-                if "surface" in columns:
-                    removed = conn.execute(
-                        "DELETE FROM wiki WHERE surface = ?", (surface,)
-                    ).rowcount
-                else:
-                    # A pre-surface (v6) index not yet rebuilt: same derivation
-                    # the build uses, applied to the filename column.
-                    doomed = [
-                        (rid,)
-                        for rid, name in conn.execute("SELECT rowid, filename FROM wiki")
-                        if surface_of(str(name)) == surface
-                    ]
-                    conn.executemany("DELETE FROM wiki WHERE rowid = ?", doomed)
-                    removed = len(doomed)
-                conn.commit()
-            finally:
-                conn.close()
-        _prune_manifest_surface(cache_dir / _FTS5_MANIFEST, surface)
-        return int(removed)
+        with _fts5_build_lock(cache_dir, _FTS5_LOCK_WAIT_SEC):
+            removed = 0
+            if _index_present(cache_dir):
+                conn = _index_conn(cache_dir, read_only=False)
+                try:
+                    columns = {r[1] for r in conn.execute("PRAGMA table_info(wiki)")}
+                    if "surface" in columns:
+                        removed = conn.execute(
+                            "DELETE FROM wiki WHERE surface = ?", (surface,)
+                        ).rowcount
+                    else:
+                        # A pre-surface (v6) index not yet rebuilt: same derivation
+                        # the build uses, applied to the filename column.
+                        doomed = [
+                            (rid,)
+                            for rid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                            if surface_of(str(name)) == surface
+                        ]
+                        conn.executemany("DELETE FROM wiki WHERE rowid = ?", doomed)
+                        removed = len(doomed)
+                    conn.commit()
+                finally:
+                    conn.close()
+            _prune_manifest_surface(cache_dir / _FTS5_MANIFEST, surface)
+            return int(removed)
 
     def build_index(
         self,
@@ -1713,6 +1762,7 @@ class FTS5Backend:
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
         only_files: Sequence[Path] | None = None,
+        lock_wait: float = _FTS5_LOCK_WAIT_SEC,
     ) -> int:
         """Scan wiki + extra intake roots and build an FTS5 index.
 
@@ -1724,7 +1774,42 @@ class FTS5Backend:
         athenaeum#308) is always a full build reflecting that date's validity windows.
         ``full_rehash_max_age_days`` (issue athenaeum#373) periodically forces a full
         re-hash on the incremental path — see :meth:`SearchBackend.build_index`.
+
+        One build at a time, across processes: a build holds the lock from reading the
+        manifest to writing it, so a manifest always describes the rows beside it. One
+        that does not get the lock within *lock_wait* seconds raises
+        :class:`IndexBusy` and has changed nothing (athenaeum#4418).
         """
+        with _fts5_build_lock(cache_dir, lock_wait):
+            return self._build_index_locked(
+                store,
+                cache_dir,
+                location=location,
+                indexed_roots=indexed_roots,
+                incremental=incremental,
+                include_globs=include_globs,
+                exclude_globs=exclude_globs,
+                as_of=as_of,
+                full_rehash_max_age_days=full_rehash_max_age_days,
+                config=config,
+                only_files=only_files,
+            )
+
+    def _build_index_locked(
+        self,
+        store: storage.StorageFacade,
+        cache_dir: Path,
+        *,
+        location: str | None,
+        indexed_roots: Iterable[IndexedRoot] | None,
+        incremental: bool,
+        include_globs: Iterable[str] | None,
+        exclude_globs: Iterable[str] | None,
+        as_of: date | None,
+        full_rehash_max_age_days: float,
+        config: dict[str, Any] | None,
+        only_files: Sequence[Path] | None,
+    ) -> int:
         wiki_res = _wiki_at(store, location)
         db_path = cache_dir / _DB_NAME
         manifest_path = cache_dir / _FTS5_MANIFEST
@@ -1808,14 +1893,18 @@ class FTS5Backend:
         now = _now()
         last_rehash = _manifest_last_full_rehash(stored)
         stale = _full_rehash_due(stored, full_rehash_max_age_days, now=now)
-        rehash_at = now if (not do_incremental or stale) else last_rehash
 
         # Issue athenaeum#370: feed the prior manifest's stats into the scan so unchanged
         # files are stat-matched instead of re-read. A full build inserts every
         # scanned record, so it must read every file — ``prior=None`` there. A
         # stale incremental build (athenaeum#373) likewise passes ``prior=None`` to force
         # a re-hash of every file.
-        prior = _scan_prior(stored) if (do_incremental and not stale) else None
+        prior = None
+        if do_incremental and only_files is not None:
+            prior = _named_prior(stored)
+        elif do_incremental and not stale:
+            prior = _scan_prior(stored, _load_manifest(cache_dir / _VECTOR_MANIFEST))
+        partial = only_files is not None and bool(prior)
         current = list(
             _scan_indexed_records(
                 wiki_res.store,
@@ -1826,16 +1915,19 @@ class FTS5Backend:
                 as_of=as_of,
                 prior=prior,
                 config=config,
-                only_files=_named_only(stored, prior, only_files),
+                only_files=only_files,
             )
         )
         current_hashes = {name: h for name, _p, h, _t, _m, _s in current}
         current_stats = {name: s for name, _p, _h, _t, _m, s in current}
+        rehash_at = last_rehash if partial or (do_incremental and not stale) else now
 
         if not do_incremental:
-            # ``fresh`` removes an existing index (and its journal files) first.
-            conn = local.sqlite("wiki_index", cache_dir=cache_dir, fresh=True)
-            try:
+            # The manifest goes first: a build that fails or is killed from here on
+            # leaves "no manifest", so the next one is full. Readers keep the old
+            # rows until the new ones replace them (athenaeum#4418).
+            _manifest_state(manifest_path).delete()
+            with local.sqlite_replace("wiki_index", cache_dir=cache_dir) as conn:
                 conn.execute(self._CREATE_SQL)
                 self._stamp_schema_version(conn)  # issue athenaeum#530 (M7)
                 conn.execute(f"CREATE TABLE {_SOURCE_TABLE} ({_SOURCE_KEY} TEXT)")
@@ -1845,9 +1937,6 @@ class FTS5Backend:
                     for name, path, _h, text, meta, _s in current
                 ]
                 conn.executemany(self._INSERT_SQL, rows)
-                conn.commit()
-            finally:
-                conn.close()
             _write_manifest(
                 manifest_path,
                 current_hashes,
@@ -1858,23 +1947,27 @@ class FTS5Backend:
 
         # Incremental path — diff and apply only the delta.
         stored_hashes = _manifest_hashes(stored)
-        added, changed, removed = _compute_delta(current_hashes, stored_hashes)
+        added, changed, _removed = _compute_delta(current_hashes, stored_hashes)
 
         # The file's time is what says when the index was last brought up to date
         # with the pages. Named files alone do not do that, so it is put back.
-        partial = _named_only(stored, prior, only_files) is not None and bool(prior)
         built_ns = local.probe(db_path).mtime_ns if partial else None
         conn = _index_conn(cache_dir, read_only=False)
         try:
             conn.execute(self._CREATE_SQL)  # defensive: table may predate a wipe
             self._stamp_schema_version(conn)  # issue athenaeum#530 (M7): keep the stamp current
-            to_delete = removed + changed
-            if to_delete:
-                conn.executemany(
-                    "DELETE FROM wiki WHERE filename = ?",
-                    [(k,) for k in to_delete],
-                )
+            # Judged by the rows, not by the manifest: a build killed before it wrote
+            # its manifest leaves rows no manifest names, and a page that is gone or
+            # private by now must not stay in the index.
             reindex = set(added) | set(changed)
+            conn.executemany(
+                "DELETE FROM wiki WHERE rowid = ?",
+                [
+                    (rowid,)
+                    for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                    if name in reindex or name not in current_hashes
+                ],
+            )
             if reindex:
                 rows = [
                     self._row_for(name, path, text, meta, config=config)
@@ -3364,7 +3457,12 @@ class VectorBackend:
         # a full (re)build embeds every scanned record and cannot use the
         # placeholder text/meta that stat-matched rows carry. A stale incremental
         # build (athenaeum#373) also passes ``prior=None`` to force a re-hash of all.
-        prior = _scan_prior(stored) if (do_incremental and not stale) else None
+        prior = None
+        if do_incremental and only_files is not None:
+            prior = _named_prior(stored)
+        elif do_incremental and not stale:
+            prior = _scan_prior(stored, _load_manifest(cache_dir / _FTS5_MANIFEST))
+        partial = only_files is not None and bool(prior)
 
         def _scan(with_prior: dict[str, tuple[str, str, str]] | None) -> tuple[
             list[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
@@ -3381,7 +3479,7 @@ class VectorBackend:
                     as_of=as_of,
                     prior=with_prior,
                     config=config,
-                    only_files=_named_only(stored, with_prior, only_files),
+                    only_files=only_files,
                 )
             )
             return (
@@ -3518,7 +3616,6 @@ class VectorBackend:
         total = int(collection.count())
         # Named files alone say nothing about the other pages: the time of the last
         # build that listed them stands, and so does what it failed to do.
-        partial = _named_only(stored, prior, only_files) is not None and bool(prior)
         _publish_manifest(
             cache_dir,
             vector_built_at(cache_dir) if partial else now,
@@ -3529,7 +3626,7 @@ class VectorBackend:
                 _SOURCE_KEY: source,
             },
             stats=current_stats,
-            last_full_rehash_at=(now if stale else last_rehash),
+            last_full_rehash_at=(now if stale and not partial else last_rehash),
             partial=partial,
         )
         _write_generation(vector_dir)  # athenaeum#489: mark this rebuild for readers
@@ -4903,6 +5000,14 @@ def full_rebuild_blocker(
     return backend_name, blocker
 
 
+class PendingPages(int):
+    """How many pages a refresh would touch."""
+
+    #: The vector index is current: only the FTS5 index beside it is not, and an FTS5
+    #: build that keeps failing need not run the vector build again each time.
+    only_fts5: bool = False
+
+
 def reindex_would_change(
     store: storage.StorageFacade,
     *,
@@ -4910,8 +5015,12 @@ def reindex_would_change(
     cache_dir: Path | None,
     config: dict[str, object],
     backend: str | None,
-) -> int | None:
+) -> PendingPages | None:
     """Cheap dry-run preview of how many pages a reindex would touch (athenaeum#370).
+
+    With the ``vector`` backend this counts a page that either index lacks, or holds
+    an older copy of: a refresh keeps both current (athenaeum#4418), so an FTS5 index
+    that is missing or behind is work to do even when the vector index is not.
 
     Diffs the current wiki against the vector/fts5 index manifest — the SAME
     ``added + changed + removed`` delta ``librarian.reindex`` would apply — but WITHOUT
@@ -5006,11 +5115,12 @@ def reindex_would_change(
     # the gate open on every tick. The build still honours it on every build
     # it actually runs, which is what the setting asks for.
     max_age_days = resolve_reindex_full_rehash_max_age_days(knowledge_root, config)
-    if (
-        stored is not None
-        and max_age_days > 0
-        and _full_rehash_due(stored, max_age_days)
-    ):
+    fts5_stored = None
+    if backend_name == "vector":
+        fts5_stored = _load_manifest(resolved_cache / _FTS5_MANIFEST)
+        if get_backend("fts5").incremental_reuse_blocker(resolved_cache, fts5_stored):
+            fts5_stored = None
+    if stored is not None and _any_rehash_due((stored, fts5_stored), max_age_days):
         logging.getLogger(__name__).info(
             "session-end: index at %s has not had a full re-hash in %s days — "
             "previewing a re-hash of the whole corpus so a stat-preserving "
@@ -5019,7 +5129,7 @@ def reindex_would_change(
             max_age_days,
         )
         stored = None
-    prior = _scan_prior(stored) if stored is not None else None
+    prior = _scan_prior(stored, fts5_stored) if stored is not None else None
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
@@ -5043,5 +5153,221 @@ def reindex_would_change(
         )
     }
     stored_hashes = _manifest_hashes(stored)
+    own = _delta_names(current_hashes, stored_hashes)
+    if backend_name != "vector":
+        return PendingPages(len(own))
+    beside = _delta_names(current_hashes, _manifest_hashes(fts5_stored))
+    pending = PendingPages(len(own | beside))
+    pending.only_fts5 = bool(beside) and not own and stored is not None
+    return pending
+
+
+def _any_rehash_due(
+    manifests: Iterable[dict[str, Any] | None], full_rehash_max_age_days: float
+) -> bool:
+    """Whether an index that exists is due its periodic full re-hash.
+
+    Two indexes over the same pages are re-hashed together, when the first is due: one
+    that re-read every page alone would see changes the other cannot (athenaeum#4418).
+    """
+    return full_rehash_max_age_days > 0 and any(
+        found is not None and _full_rehash_due(found, full_rehash_max_age_days)
+        for found in manifests
+    )
+
+
+def _delta_names(current_hashes: dict[str, str], stored_hashes: dict[str, str]) -> set[str]:
+    """Every indexed name a build would add, redo or remove."""
     added, changed, removed = _compute_delta(current_hashes, stored_hashes)
-    return len(added) + len(changed) + len(removed)
+    return {*added, *changed, *removed}
+
+
+# ---------------------------------------------------------------------------
+# Refresh every index the configured backend reads (athenaeum#4418)
+# ---------------------------------------------------------------------------
+
+#: How far the FTS5 index may trail the vector index before ``doctor`` calls it stale.
+#: A refresh builds FTS5 first, so a healthy one is always a little older.
+_FTS5_LAG_ALLOWED_SEC = 600.0
+
+
+# Not a dataclass: older copies of the hook scripts load this file by path, without
+# registering it as a module.
+class IndexRefresh(NamedTuple):
+    """What :func:`refresh_search_indexes` built."""
+
+    #: The backend the caller's searches are served from.
+    backend: str
+    #: Pages in that backend's index.
+    pages: int
+    #: Intake folders indexed besides the wiki.
+    extra_roots: int
+    #: Why ``vector`` was not built, when ``chromadb`` is not installed.
+    vector_unavailable: ImportError | None = None
+
+
+def _build_settings(store: storage.StorageFacade, config: dict[str, Any]) -> dict[str, Any]:
+    """The settings both index builds share, so that both hold the same pages."""
+    from athenaeum.config import resolve_reindex_full_rehash_max_age_days
+
+    knowledge_root = storage.root_arg(store, "knowledge_root")
+    include_globs, exclude_globs = resolve_index_globs(config)
+    return {
+        "indexed_roots": storage.resolve_indexed_surfaces(knowledge_root, config),
+        "include_globs": include_globs,
+        "exclude_globs": exclude_globs,
+        "full_rehash_max_age_days": resolve_reindex_full_rehash_max_age_days(
+            knowledge_root, config
+        ),
+        "config": config,
+    }
+
+
+def refresh_exact_name_index(
+    store: storage.StorageFacade,
+    cache_dir: Path,
+    *,
+    config: dict[str, Any],
+    wiki_location: str | None = None,
+    incremental: bool = True,
+    as_of: date | str | None = None,
+    settings: dict[str, Any] | None = None,
+) -> int | Exception:
+    """Bring the FTS5 index next to a vector index up to date.
+
+    ``recall`` finds exact names and aliases there, whatever the backend. The number
+    of pages in it, or the error, which is logged here and is the caller's to raise
+    only when no other index serves searches. After an error the old rows still answer,
+    but the manifest is gone, so that every check sees work to do.
+
+    :class:`IndexBusy` is raised: that is no fault of the index, and the caller must
+    not go on to record a refresh that did not happen.
+    """
+    try:
+        wiki_at = storage.compile_wiki(store, wiki_location)[0]
+        return build_fts5_index(
+            wiki_at.store,
+            cache_dir,
+            location=wiki_at.location,
+            incremental=incremental,
+            as_of=as_of,
+            **(settings or _build_settings(store, config)),
+        )
+    except IndexBusy:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the vector index must still be refreshed
+        with contextlib.suppress(Exception), _fts5_build_lock(cache_dir, 0.0):
+            _manifest_state(Path(cache_dir) / _FTS5_MANIFEST).delete()
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "the FTS5 index was not refreshed (%s: %s); recall may miss exact names and "
+            "aliases until the next refresh",
+            type(exc).__name__,
+            exc,
+        )
+        return exc
+
+
+def refresh_search_indexes(
+    store: storage.StorageFacade,
+    cache_dir: Path,
+    *,
+    backend: str | None = None,
+    config: dict[str, Any] | None = None,
+    wiki_location: str | None = None,
+    incremental: bool = True,
+    force_full: bool = False,
+    as_of: date | str | None = None,
+) -> IndexRefresh:
+    """Bring every index *backend* reads up to date: the one implementation.
+
+    ``fts5`` reads one index. ``vector`` reads two: its own, and the FTS5 index, for
+    keyword matches and exact names. Any other name builds FTS5. *backend* and
+    *config* default to the store's own settings.
+
+    FTS5 is built first. It takes a moment, while a vector build can run for minutes
+    and be killed by a time limit; in this order exact names are current even then.
+    An FTS5 failure is logged and does not stop the vector build. A vector failure is
+    raised, after FTS5 is done. Each index has its own manifest, written last, so
+    neither can vouch for the other.
+
+    Without ``chromadb`` the FTS5 index is the one searches use: the result says so
+    in :attr:`IndexRefresh.vector_unavailable`, and an FTS5 failure is raised.
+
+    *force_full* rebuilds *backend*'s own index in full and leaves the other one
+    incremental: it repairs a killed build of that index. ``incremental=False``
+    rebuilds both.
+    """
+    from athenaeum.config import resolve_embedding_model, resolve_search_backend
+
+    wiki_at, _wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)
+    if config is None:
+        config = storage.load_config(knowledge_root)
+    settings = _build_settings(store, config)
+    extra_roots = len(settings["indexed_roots"])
+    if (backend or resolve_search_backend(config)) != "vector":
+        pages = build_fts5_index(
+            wiki_at.store,
+            cache_dir,
+            location=wiki_at.location,
+            incremental=incremental and not force_full,
+            as_of=as_of,
+            **settings,
+        )
+        return IndexRefresh("fts5", pages, extra_roots)
+    manifests = [_load_manifest(cache_dir / name) for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)]
+    if _any_rehash_due(manifests, settings["full_rehash_max_age_days"]):
+        settings["full_rehash_max_age_days"] = -1.0  # due now, for both builds
+    exact = refresh_exact_name_index(
+        store,
+        cache_dir,
+        config=config,
+        wiki_location=wiki_location,
+        incremental=incremental,
+        as_of=as_of,
+        settings=settings,
+    )
+    try:
+        pages = build_vector_index(
+            wiki_at.store,
+            cache_dir,
+            location=wiki_at.location,
+            incremental=incremental and not force_full,
+            embedding_model=resolve_embedding_model(config),
+            as_of=as_of,
+            **settings,
+        )
+    except ImportError as exc:
+        if isinstance(exact, Exception):
+            raise exact from exc
+        return IndexRefresh("fts5", exact, extra_roots, vector_unavailable=exc)
+    return IndexRefresh("vector", pages, extra_roots)
+
+
+def fts5_behind_vector(cache_dir: str | Path) -> str | None:
+    """Why the FTS5 index is behind the vector index beside it, ``None`` when it is not.
+
+    Read from what the two builds recorded; no page is read. An FTS5 index
+    is behind when it differs from the vector index and is clearly older; one that is
+    newer waits for a vector build, which has its own checks.
+    """
+    cache = Path(cache_dir)
+    if not _index_present(cache):
+        return "there is no FTS5 index"
+    fts5 = _load_manifest(cache / _FTS5_MANIFEST)
+    if fts5 is None or local.probe(cache / f"{_DB_NAME}-journal").exists:
+        return "the last build of the FTS5 index did not finish"
+    built = vector_built_at(cache)
+    changed_ns = local.probe(cache / _DB_NAME).mtime_ns
+    if built is None or changed_ns is None:
+        return None
+    lag = built - changed_ns / 1e9
+    vector = _load_manifest(cache / _VECTOR_MANIFEST)
+    behind = _delta_names(_manifest_hashes(vector), _manifest_hashes(fts5))
+    if not behind or lag <= _FTS5_LAG_ALLOWED_SEC:
+        return None
+    return (
+        f"the FTS5 index is {int(lag // 60)} minutes older than the vector index and "
+        f"differs from it on {len(behind)} page(s)"
+    )

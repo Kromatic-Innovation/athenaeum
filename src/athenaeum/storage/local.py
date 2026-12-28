@@ -169,6 +169,7 @@ __all__ = [
     "secret",
     "spawn",
     "sqlite",
+    "sqlite_replace",
     "sqlite_set_aside",
     "state",
     "store_locations",
@@ -659,6 +660,7 @@ register_kind(
 register_kind(
     "entity_index", private=True, relpath="entity-index", shape="dir", apis=("area", "handoff")
 )
+register_kind("fts5_build_lock", private=True, relpath=".fts5-build.lock", apis=("lock",))
 register_kind("vector_write_lock", private=True, relpath=".vector-write.lock", apis=("lock",))
 register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", apis=("config",))
 
@@ -817,9 +819,6 @@ register_kind("stopwords_cache", private=False, relpath="stopwords.txt", apis=("
 register_kind("rebuild_log", private=False, relpath="rebuild.log", apis=("text",))
 register_kind("rebuild_log_previous", private=False, relpath="rebuild.log.1", apis=("text",))
 register_kind("rebuild_stamp", private=False, relpath="rebuild.stamp", apis=("text",))
-register_kind(
-    "fts5_secondary_stamp", private=False, relpath="fts5-secondary.stamp", apis=("text",)
-)
 register_kind("rebuild_lock", private=False, relpath="rebuild.lock", shape="dir", apis=("area",))
 register_kind("context_seen", private=False, relpath="context-seen-{key}.txt", apis=("text",))
 # A stamp inside the vector directory that ``wiki_vectors`` hands to a third-party callable.
@@ -2393,6 +2392,30 @@ def _connect_on_checked(
     return conn
 
 
+def _wait_out_commit(conn: sqlite3.Connection, path: Path) -> None:
+    """Give a writer in the middle of its commit a moment, when *conn* cannot see it.
+
+    Closing any descriptor of a file drops this process's locks on it, so another thread
+    here may be writing without a lock that shows. A read-only connection then takes the
+    journal for one a dead writer left and refuses to read. Nothing is repaired: that is
+    for the next writer, and until then the caller's own read says so.
+    """
+    deadline = time.monotonic() + _COMMIT_WAIT_SEC
+    while os.path.exists(path.with_name(path.name + "-journal")):
+        conn.execute("PRAGMA busy_timeout = 0")
+        try:
+            conn.execute("PRAGMA schema_version").fetchone()
+            return
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_READONLY:
+                return
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {_SQLITE_DEFAULT_WAIT_MS}")
+        if time.monotonic() > deadline:
+            return
+        time.sleep(0.02)
+
+
 def set_mtime(name: str, mtime_ns: int, *, cache_dir: Path | str | None = None) -> None:
     """Put the modification time of the SQLite file kind *name* back to *mtime_ns*.
 
@@ -2418,7 +2441,8 @@ def sqlite(
     ``read_only=True`` opens with ``mode=ro``: it never creates the database file or its
     directory and raises :class:`FileNotFoundError` when the database is absent. (For a
     database in WAL mode SQLite itself may create the ``-wal`` and ``-shm`` sidecar files
-    beside it; the database file is never written.)
+    beside it; the database file is never written.) After a writer was killed in the middle
+    of its commit, reads fail until the next writer, whose first statement undoes it.
     ``fresh=True`` removes an existing database (and its journal files) before opening.
     *busy_timeout_ms* sets ``PRAGMA busy_timeout``.
 
@@ -2439,6 +2463,7 @@ def sqlite(
             conn = _connect_on_checked(absolute, check_fd, lambda: sqlite3.connect(uri, uri=True))
         finally:
             os.close(check_fd)
+        _wait_out_commit(conn, absolute)
     else:
         _prepare_file(k, path, _anchor(k, path, cache_dir))
         if fresh:
@@ -2459,6 +2484,56 @@ def sqlite(
     if busy_timeout_ms is not None:
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     return conn
+
+
+#: What ``sqlite3.connect`` sets by default.
+_SQLITE_DEFAULT_WAIT_MS = 5000
+#: Seconds :func:`_wait_out_commit` waits.
+_COMMIT_WAIT_SEC = 0.2
+
+#: Seconds :func:`sqlite_replace` waits for the readers of the file it replaces.
+_REPLACE_WAIT_SEC = 10.0
+
+
+@contextmanager
+def sqlite_replace(
+    name: str, *, cache_dir: Path | str | None = None
+) -> Iterator[sqlite3.Connection]:
+    """An empty in-memory database whose content becomes the database *name* on a clean exit.
+
+    The file changes in one SQLite transaction: a reader sees the old content or the new,
+    never an empty or half-written file. A block that raises leaves the old content, and
+    so does a process killed during the copy, once the next writer has opened the file. The
+    caller keeps other writers out. After a clean exit nothing of
+    the old content is left in the file. A file that is not a readable database is removed
+    and written again.
+    """
+    _need(name, "sqlite", shape="file", what="sqlite_replace")
+    deadline = 0.0
+
+    def give_up(status: int, _remaining: int, _total: int) -> None:
+        # ``backup`` retries a locked file for ever.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise sqlite3.OperationalError("database is locked")
+
+    scratch = sqlite3.connect(":memory:")
+    try:
+        yield scratch
+        scratch.commit()
+        for fresh in (False, True):
+            deadline = time.monotonic() + _REPLACE_WAIT_SEC
+            conn = sqlite(name, cache_dir=cache_dir, fresh=fresh)
+            try:
+                scratch.backup(conn, progress=give_up)
+                return
+            except sqlite3.DatabaseError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                if fresh or code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                    raise
+            finally:
+                conn.close()
+    finally:
+        scratch.close()
 
 
 def sqlite_set_aside(

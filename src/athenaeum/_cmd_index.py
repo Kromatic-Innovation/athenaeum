@@ -38,6 +38,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _iso_date,
     exit_when_compile_disabled,
+    lock_held_exit,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
@@ -57,7 +58,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # reindex command (issue athenaeum#349) — rebuild the search index out-of-band.
     rebuild_parser = subparsers.add_parser(
         "reindex",
-        help="Rebuild the search index (FTS5 or vector, per config). --incremental (default) "
+        help="Rebuild the search index, per config: FTS5, or vector and the FTS5 index "
+        "recall reads beside it. --incremental (default) "
         "applies only the hash-diff delta; --full rebuilds from scratch. The incremental "
         "delta is keyed off each file's whole-content hash, not off how its frontmatter is "
         "parsed, so a page whose on-disk text has not changed since it was last indexed is "
@@ -86,7 +88,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--backend",
         choices=["fts5", "vector"],
         default=None,
-        help="Override configured backend (default: read from athenaeum.yaml)",
+        help="Override configured backend (default: read from athenaeum.yaml). fts5 builds "
+        "that index alone; vector builds both.",
     )
     reindex_mode = rebuild_parser.add_mutually_exclusive_group()
     reindex_mode.add_argument(
@@ -629,11 +632,8 @@ def _rebuild_off_corpus_index_if_live(
     """Keep the off-corpus index shard current alongside `athenaeum reindex`
     (issue athenaeum#984 Wiring AC) — the same hook `athenaeum.librarian.reindex`
     carries for `session-end`/`run`, duplicated here because this command
-    calls `build_fts5_index`/`build_vector_index` directly rather than
-    through `librarian.reindex()` (an existing duplication this command
-    already has between its two backend branches, not one this issue
-    introduces). A strict no-op when `off_corpus.enabled` is unset (the
-    default) or *as_of* is set (a historical rewind index has no
+    does not go through `librarian.reindex()`. A strict no-op when
+    `off_corpus.enabled` is unset (the default) or *as_of* is set (a historical rewind index has no
     off-corpus-shard counterpart in this issue's scope).
     """
     if as_of is not None:
@@ -646,13 +646,8 @@ def _rebuild_off_corpus_index_if_live(
 def cmd_rebuild_index(args: argparse.Namespace) -> int:
     import time
 
-    from athenaeum.config import (
-        resolve_embedding_model,
-        resolve_index_globs,
-        resolve_reindex_full_rehash_max_age_days,
-        resolve_search_backend,
-    )
-    from athenaeum.search import build_fts5_index, build_vector_index
+    from athenaeum.config import resolve_search_backend
+    from athenaeum.search import IndexBusy, refresh_search_indexes
     from athenaeum.storage import load_config
 
     # Issue athenaeum#349: `reindex` is the canonical name (the `rebuild-index`
@@ -678,8 +673,6 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`.
         backend = resolve_search_backend(cfg)
 
-    from athenaeum.storage import resolve_indexed_surfaces
-
     # Issue athenaeum#2621: pull read-only mounts before building; a failed
     # pull is reported and the last good copy is indexed.
     # An as-of rewind reads the past and pulls nothing.
@@ -693,12 +686,6 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     "indexing the last good copy.",
                     file=sys.stderr,
                 )
-    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
-    include_globs, exclude_globs = resolve_index_globs(cfg)
-    embedding_model = resolve_embedding_model(cfg)
-    full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
-        knowledge_root, cfg
-    )
     incremental = not getattr(args, "full", False)
 
     # Issue athenaeum#308: an as-of index reflects a past date's validity windows and is
@@ -746,81 +733,47 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 # be partial under a manifest that reads as reusable.
                 incremental = False
                 mode = "full"
-            if backend == "vector":
-                try:
-                    count = build_vector_index(
-                        store,
-                        cache_dir,
-                        indexed_roots=indexed_roots,
-                        incremental=incremental,
-                        include_globs=include_globs,
-                        exclude_globs=exclude_globs,
-                        embedding_model=embedding_model,
-                        as_of=as_of,
-                        full_rehash_max_age_days=full_rehash_max_age_days,
-                        config=cfg,
-                    )
-                except ImportError as exc:
+            if backend in ("vector", "fts5"):
+                built = refresh_search_indexes(
+                    store,
+                    cache_dir,
+                    backend=backend,
+                    config=cfg,
+                    incremental=not getattr(args, "full", False),
+                    force_full=bool(force_full),
+                    as_of=as_of,
+                )
+                if built.vector_unavailable is not None:
                     # Issue athenaeum#2592: the shipped `athenaeum.yaml` comment
-                    # promises "a default install without [chromadb] degrades to
-                    # fts5 at query time with one logged warning, no traceback"
-                    # (config.py's `_DEFAULTS["search_backend"]` docstring, same
-                    # promise restated in the generated yaml's `search_backend`
-                    # comment block). `VectorBackend.query` already honors that
-                    # at QUERY time (search.py) -- `reindex` must honor it too,
-                    # or a fresh install that only ever gets as far as the README
-                    # quick start never builds any index at all for the
-                    # query-time fallback to read. Degrade to fts5 here, loud
-                    # (never silent) and successful, instead of erroring.
+                    # promises that a default install without [chromadb] degrades
+                    # to fts5 with one warning, no traceback. `VectorBackend.query`
+                    # honors that at query time; so does this command, loudly, or a
+                    # fresh install would have no index for the fallback to read.
                     print(
                         f'[warn] search_backend="vector" is configured but '
-                        f"chromadb is not installed ({exc}); falling back to "
-                        "the fts5 backend for this reindex -- install the "
+                        f"chromadb is not installed ({built.vector_unavailable}); falling "
+                        "back to the fts5 backend for this reindex -- install the "
                         "vector extra (pip install athenaeum[vector]) for "
                         "semantic search.",
                         file=sys.stderr,
                     )
-                    backend = "fts5"
-                else:
-                    print(
-                        f"Vector index rebuilt{as_of_note} ({mode}): {count} pages "
-                        f"(wiki + {len(indexed_roots)} extra root(s))"
-                    )
-                    _rebuild_off_corpus_index_if_live(
-                        cfg,
-                        store,
-                        cache_dir,
-                        as_of,
-                        incremental,
-                    )
-                    _reindex_summary(command, backend, mode, count, t0, 0)
-                    return 0
-
-            if backend == "fts5":
-                count = build_fts5_index(
-                    store,
-                    cache_dir,
-                    indexed_roots=indexed_roots,
-                    incremental=incremental,
-                    include_globs=include_globs,
-                    exclude_globs=exclude_globs,
-                    as_of=as_of,
-                    full_rehash_max_age_days=full_rehash_max_age_days,
-                    config=cfg,
-                )
+                    backend = built.backend
                 _rebuild_off_corpus_index_if_live(
                     cfg, store, cache_dir, as_of, incremental
                 )
+                label = "Vector" if backend == "vector" else "FTS5"
                 print(
-                    f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
-                    f"(wiki + {len(indexed_roots)} extra root(s))"
+                    f"{label} index rebuilt{as_of_note} ({mode}): {built.pages} pages "
+                    f"(wiki + {built.extra_roots} extra root(s))"
                 )
-                _reindex_summary(command, backend, mode, count, t0, 0)
+                _reindex_summary(command, backend, mode, built.pages, t0, 0)
                 return 0
 
             print(f"Unknown search backend: {backend}", file=sys.stderr)
             _reindex_summary(command, backend, mode, 0, t0, 1)
             return 1
+    except IndexBusy as exc:
+        return lock_held_exit(exc)
     finally:
         lock.release()
 
