@@ -6742,6 +6742,32 @@ Resolve ``triage.max_usd_per_run``: the dollar limit of one run.
 Default 1.00. ``0`` reads nothing. Anything that is not a finite number of
 zero or more raises ``ValueError``.
 
+### `resolve_triage_min_agreement`
+
+- **YAML path:** `triage.min_agreement`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `0.95`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.min_agreement``: the share of answers that must agree.
+
+Default 0.95. A lower value is raised to the default, with a warning.
+Anything that is not a number, or is over 1, raises ``ValueError``.
+
+### `resolve_triage_min_answers`
+
+- **YAML path:** `triage.min_answers`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `40`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``triage.min_answers``: the fewest answers the share is taken over.
+
+Default 40. A lower value is raised to the default, with a warning.
+Anything that is not a whole number raises ``ValueError``.
+
 ### `resolve_triage_researcher`
 
 - **YAML path:** `triage.researcher`

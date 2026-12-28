@@ -109,6 +109,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum doctor` has a row `exact_name_index`. It warns when the FTS5 index beside a vector index is missing, or is older and differs from it (athenaeum#4418).
 - `athenaeum triage run` has a page reader, off by default (`triage.researcher: page-reader`, or `--researcher page-reader`). A model reads the pages each `merge`, `coordinate` and `question` item names and stores a recommendation with quotes, or a decline; it answers nothing. A run stops at `triage.max_items_per_run` (50, or `--limit`) and `triage.max_usd_per_run` (1.00), and at the usual spend limits. `--dry-run` calls no model. See [decisions](docs/guides/decisions.md#turning-on-the-page-reader) (athenaeum#4355).
+- `athenaeum triage labels` and `athenaeum triage measure` measure how often the page reader's recommendation matches the operator's own answer, per kind of item. `labels` lists the items that were open in an earlier copy of the store and that a person has answered since; after you prune that list, `measure` runs the page reader on them against the copy, which is opened read-only, and stores one row per item in `wiki/_triage_agreement.jsonl`. `athenaeum triage report` shows the figures and whether the bar is met: 95% of at least 40 answers. `triage.min_agreement` and `triage.min_answers` can raise that bar and not lower it. Nothing acts on the figures yet. See [decisions](docs/guides/decisions.md#measuring-how-often-the-page-reader-agrees-with-you) (athenaeum#4360).
 
 ### Fixed
 

@@ -967,6 +967,7 @@ wb11-fold-repair,tests/test_trailing_prose_3644.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py
+wb07-decisions-verdicts,tests/test_triage_agreement.py
 wb07-decisions-verdicts,tests/test_triage_evidence.py
 wb07-decisions-verdicts,tests/test_triage_kinds.py
 wb07-decisions-verdicts,tests/test_triage_recommendations.py
