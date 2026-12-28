@@ -15,8 +15,8 @@ Every doubt goes against the researcher:
   counts as a disagreement when it differs.
 - A disagreement whose class, confidence or merge safety is not known counts in
   every figure it could belong to.
-- A row that cannot be read may be a disagreement, so the bar is not met while
-  there is one.
+- A line that cannot be read may be a disagreement, and an overturn whose
+  sample is gone may belong to any figure, so no bar is met while there is one.
 
 A row holds an id, a kind, classes, a researcher version, flags and dates. It
 holds no page text, no question text and no answer text.
@@ -180,11 +180,9 @@ def read_evidence(store: StorageFacade, *, unsaved: Iterable[Mapping[str, Any]] 
     audits: dict[str, Mapping[str, Any]] = {}
     reviews: dict[str, Mapping[str, Any]] = {}
     for line in ledger_lines(store, CALIBRATION_LEDGER_FILENAME):
-        if TRIAGE_TIER_NAME not in line:
-            continue
         record = _parsed(line)
         if not isinstance(record, dict):
-            damaged += 1
+            damaged += 1  # what is left of it need not say that it was an overturn
         elif record.get("tier") != TRIAGE_TIER_NAME:
             continue
         elif record.get("kind") == AUDIT_KIND:
@@ -281,6 +279,7 @@ def agreement(
     share = Fraction(str(resolve_triage_min_agreement(config)))
     met = (
         not evidence.damaged
+        and not evidence.unattributed
         and counted >= resolve_triage_min_answers(config)
         and len(agreed) >= share * counted
     )

@@ -275,7 +275,7 @@ def _print_agreement(figures: dict[str, Any]) -> None:
     if figures["audits_overturned_unattributed"]:
         print(
             f"  {figures['audits_overturned_unattributed']} overturned audit(s) "
-            "cannot be traced to a kind"
+            "cannot be traced to a kind, so no bar is met"
         )
     if figures["rows_of_other_versions"]:
         print(f"  {figures['rows_of_other_versions']} row(s) of another model or prompt")

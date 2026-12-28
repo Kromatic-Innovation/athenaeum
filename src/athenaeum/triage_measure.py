@@ -175,6 +175,8 @@ def open_snapshot(root: Path, live: StorageFacade) -> Iterator[StorageFacade]:
     """The store copy at *root*, read-only. Raises :class:`SnapshotRefused`."""
     if not storage.local.probe(root / "wiki").is_dir:
         raise SnapshotRefused(f"{root} is not a copy of a store: it has no wiki folder")
+    if not all(storage.is_within_path(root / name, root) for name in ("wiki", "raw")):
+        raise SnapshotRefused("the snapshot's wiki or raw folder is a link that leaves it")
     live_root = live.directory()
     if storage.is_within_path(root, live_root) or storage.is_within_path(live_root, root):
         raise SnapshotRefused("the snapshot must be a separate copy, outside the live store")
@@ -598,9 +600,13 @@ def compare_answers(
 
 
 class _Recommendations:
-    """The recommendations a store has held, whoever made them."""
+    """The recommendations a store has held, whoever made them.
+
+    ``results`` are all rows, with the declines.
+    """
 
     def __init__(self, *stores: StorageFacade) -> None:
+        self.results: dict[str, list[dict[str, Any]]] = {}
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self._damaged: list[str] = []
         for store in stores:
@@ -611,7 +617,9 @@ class _Recommendations:
                     row = None
                 if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                     self._damaged.append(line)
-                elif "decline_reason" not in row:
+                    continue
+                self.results.setdefault(row["id"], []).append(row)
+                if "decline_reason" not in row:
                     self.rows.setdefault(row["id"], []).append(row)
 
     def seen_by(self, decision_id: str, answered_at: str) -> bool:
@@ -629,14 +637,16 @@ def live_comparison(
     """The rows the live store's own answers add to its agreement ledger.
 
     One for each recommendation a person answered after it was stored, always
-    marked as seen. An answer that names another item state than the one the
-    recommendation was shown on is not compared. One where the state is not
-    recorded is: such a row can only count against the researcher.
+    marked as seen. An answer applies only to the item as it then was, so it is
+    compared with what each researcher version last said by then, and not when
+    the ledger shows that the item had changed since. A change no pass has seen
+    is not in the ledger. The answer is compared all the same, since such a row
+    can only count against the researcher.
 
     And one that withdraws an earlier agreement when the operator's answer to
     that item is no longer the one that was measured.
     """
-    recommendations = _Recommendations(live).rows
+    recommendations = _Recommendations(live).results
     known = read_evidence(live).rows
     agreed = [r for r in known if r["outcome"] == AGREE]
     if not recommendations and not agreed:
@@ -652,16 +662,17 @@ def live_comparison(
         answered_at = _given_at(found.answer)
         answered = _moment(answered_at)
         latest: dict[str, dict[str, Any]] = {}
-        for row in stored:
+        state = ""
+        for row in stored:  # oldest first
             at = _moment(row.get("at"))
             if at is not None and answered is not None and at <= answered:
                 latest[str(row.get("researcher_version") or "")] = row
+                state = str(row.get("state_digest") or "")
         item = _bare_item(found.block)
         for version, row in latest.items():
             if (SOURCE_LIVE, decision_id, answered_at, version) in have:
                 continue
-            shown, given = row.get("shown_fingerprint"), found.answer.shown_fingerprint
-            if shown and given and shown != given:
+            if "decline_reason" in row or str(row.get("state_digest") or "") != state:
                 continue
             value = str(row.get("value") or "")
             rows.append(

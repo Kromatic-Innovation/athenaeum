@@ -46,7 +46,6 @@ from athenaeum.triage_measure import (
 from athenaeum.triage_merge_safety import merge_is_small_and_safe
 from athenaeum.triage_recommendations import (
     append_recommendation,
-    read_recommendations,
 )
 from athenaeum.triage_settings import (
     resolve_triage_min_agreement,
@@ -593,6 +592,18 @@ def test_the_snapshot_must_be_a_separate_copy_of_a_store(root: Path, live: Any) 
             pass
 
 
+@pytest.mark.parametrize("folder", ["wiki", "raw"])
+def test_a_snapshot_whose_folder_is_a_link_out_of_it_is_refused(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str], folder: str
+) -> None:
+    copy = snap(root)
+    shutil.rmtree(copy / folder)
+    (copy / folder).symlink_to(root / folder)
+    argv = ["triage", "labels", "--path", str(root), "--snapshot", str(copy)]
+    assert cli.main([*argv, "--out", str(root.parent / "l.jsonl")]) == 1
+    assert "is a link that leaves it" in capsys.readouterr().err
+
+
 def test_nothing_can_be_written_through_a_snapshot(root: Path, live: Any) -> None:
     merge(root, live)
     copy = snap(root)
@@ -962,7 +973,6 @@ def test_a_live_answer_after_a_recommendation_is_compared_and_marked_as_seen(
     recommend(root, live, client)
     assert triage_measure.live_comparison(live) == []  # nobody has answered yet
     item = items(live)["question-contradiction"]
-    assert read_recommendations(live)[0]["shown_fingerprint"] == item["fingerprint"]
     answer(root, item, verdict, shown_fingerprint=item["fingerprint"])
 
     # The report counts it before any row is stored, and stores none.
@@ -978,20 +988,38 @@ def test_a_live_answer_after_a_recommendation_is_compared_and_marked_as_seen(
     assert kept["seen_before_answering"] is True and kept["answer_class"] == "no-conflict"
 
 
+def rename_beta(root: Path, live: Any) -> dict[str, Any]:
+    """A page's title is part of a merge item, so the item is now another one."""
+    page = path_of(root, "beta")
+    page.write_text(page.read_text("utf-8").replace("name: beta", "name: bravo"), "utf-8")
+    return items(live)["merge"]
+
+
 def test_an_answer_to_another_state_of_the_item_is_not_compared(
     root: Path, live: Any, client: FakeClient
 ) -> None:
     merge(root, live)
-    recommend(root, live, client)
-    # The page's title is part of the item, so the item is now another one.
-    write(root, "beta").write_text(
-        path_of(root, "beta").read_text("utf-8").replace("name: beta", "name: bravo"), "utf-8"
+    recommend(root, live, client)  # reject
+    before = items(live)["merge"]["fingerprint"]
+    assert rename_beta(root, live)["fingerprint"] != before
+    client.replies = ['{"decline": "not-enough-evidence"}']
+    reader = triage_researcher.build_page_reader(
+        live, first=lambda *a, **k: None, config=None, max_items=50, max_usd=1.0
     )
-    item = items(live)["merge"]
-    recorded = read_recommendations(live)[0]["shown_fingerprint"]
-    assert item["fingerprint"] != recorded
-    answer(root, item, "approve", shown_fingerprint=item["fingerprint"])
+    assert run_triage(live, researcher=reader).competence_declined == 1
+    answer(root, items(live)["merge"], "approve")
     assert triage_measure.live_comparison(live) == []
+
+
+def test_a_change_that_no_pass_has_seen_does_not_hide_a_disagreement(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    merge(root, live)
+    recommend(root, live, client)
+    item = rename_beta(root, live)
+    answer(root, item, "approve", shown_fingerprint=item["fingerprint"])
+    (compared,) = triage_measure.live_comparison(live)
+    assert compared["outcome"] == "disagree"
 
 
 # -- Small and safe ----
@@ -1256,6 +1284,22 @@ def test_a_damaged_ledger_line_keeps_every_bar_unmet(
         assert (got.counted, got.met) == (40, False)
     assert cli.main(["triage", "report", "--path", str(root)]) == 0
     assert "1 ledger line(s) cannot be read" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lost", ["torn review", "missing sample"])
+def test_an_overturn_that_cannot_be_placed_keeps_every_bar_unmet(
+    root: Path, live: Any, lost: str
+) -> None:
+    for one in rows(40):
+        append_agreement(live, one)
+    audit(live, 1, "overturn")
+    ledger = root / "wiki" / "_calibration.jsonl"
+    sample, review = ledger.read_text("utf-8").splitlines()
+    cut = review[: review.index('"tier"')]
+    assert agreement(read_evidence(live), **FIGURE).met is True  # 40 of 41
+    ledger.write_text(f"{sample}\n{cut}\n" if lost == "torn review" else f"{review}\n", "utf-8")
+    got = agreement(read_evidence(live), **FIGURE)
+    assert (got.counted, got.met) == (40, False)
 
 
 def test_the_report_shows_the_figures_as_text_and_json(
