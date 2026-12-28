@@ -404,8 +404,13 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     exit code is then 1, so that nobody takes the answer for undone; the same command goes
     on from there.
     """
-    from athenaeum.coordinate_undo import ChallengeNotPossible, challenge_answer
+    from athenaeum.coordinate_undo import (
+        ChallengeNotPossible,
+        challenge_answer,
+        release_settled,
+    )
     from athenaeum.dimension_proposals import mark_proposals_stale_for_decision
+    from athenaeum.triage_measure import count_taken_back
 
     knowledge_root = _resolve_knowledge_root(args)
     cfg = load_config(knowledge_root)
@@ -418,6 +423,9 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         mark_proposals_stale_for_decision(
             store, args.answer_id, reason="coordinate answer challenged"
         )
+        # athenaeum#4361: a person has to look at whatever is left of such an answer.
+        count_taken_back(store, args.answer_id)
+        unfinished, left = release_settled(store, args.answer_id, result)
     except ChallengeNotPossible as exc:
         print(f"{exc}; run the command again", file=sys.stderr)
         return 1
@@ -429,7 +437,15 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     else:
         for line in _challenge_lines(args.answer_id, result):
             print(line)
-    return 0 if result["ok"] else 1
+        if unfinished:
+            print(
+                f"answer {args.answer_id!r} was given by triage without a person and is not "
+                "taken back in full: look at what is named here. Until then its pages are "
+                "not folded or superseded without a person"
+            )
+            for item in left:
+                print(f"  still there: {item}")
+    return 0 if result["ok"] and not unfinished else 1
 
 
 def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:

@@ -191,7 +191,8 @@ nothing and is read by the next run. A failed call, an empty reply or a reply
 that is not valid counts as a failure for that item, stores nothing and is tried
 again next run.
 
-**What it will not do.** The page reader submits no answer; the default
+**What it will not do.** The page reader submits no answer unless you turn on
+[settling without you](#letting-triage-settle-an-item-without-you); the default
 researcher still answers the `coordinate` items it can, as before. It runs only
 when you run `athenaeum triage run`, not from the nightly run. A change of
 model or prompt makes its stored results stale.
@@ -216,7 +217,8 @@ answer was about that are still on disk.
 
 `athenaeum triage report` shows sampled, reviewed and overturned in total and
 for each kind of item; a sample with no recorded kind counts as `unknown`. Two
-overturns in a quarter are flagged there.
+overturns in a quarter are flagged there, and stop triage from
+[settling anything without you](#letting-triage-settle-an-item-without-you).
 
 Audit items from other sources are answered differently: there, only the item's
 own verdict confirms.
@@ -300,7 +302,119 @@ so the figures are only as trustworthy as those who can write there.
 
 `triage report` shows all of this, also with `--json`. `triage.min_agreement` and
 `triage.min_answers` raise the bar; a value below the default is raised to it.
-Nothing acts on these figures yet.
+The bar decides whether triage may
+[settle an item without you](#letting-triage-settle-an-item-without-you).
+
+**Measuring again does not improve a figure.** Every setting in the version starts
+a new figure. An answer that another version was measured on first does not count
+as agreement with the new one, though a disagreement does. The report shows the
+results of every version it has seen, and how many agreements it leaves out for
+this reason. If you have looked at both results and want the new version to count
+those answers, accept it by name:
+
+```bash
+athenaeum triage accept-version page-reader:0123456789ab:model-name
+```
+
+It shows the results again, asks you to type the name, and needs a terminal. It
+covers what is measured so far, and nothing measured later.
+
+**Agreements that were withdrawn.** When the answer behind an agreement no longer
+stands, because you answered again or it turned out not to have been applied, the
+agreement is withdrawn for good. The report says how many, and why.
+
+**An overturned audit that does not say what it was about** keeps every bar unmet,
+because it could belong to any figure. Samples from before the kind and the
+version were recorded are like that. The report names each one. Say what it was
+about with:
+
+```bash
+athenaeum triage place-audit <audit id> --kind coordinate --researcher <version>
+```
+
+It then counts as a disagreement with that researcher for that kind of item. What
+the sample itself says cannot be changed. The command needs a terminal. Do not
+edit `wiki/_calibration.jsonl` by hand.
+
+### Letting triage settle an item without you
+
+Off by default. With the page reader on and measured, you can list the kinds of
+item it may settle by itself:
+
+```yaml
+triage:
+  researcher: page-reader
+  auto_settle: [coordinate]    # default: empty
+```
+
+Only `coordinate` can be listed. Any other kind stops the run with a message.
+`triage run` then submits a recommendation of the page reader, instead of only
+storing it, when all of this holds for that item at that moment:
+
+- The answer says that the pages of every pair are about different things
+  (`apart`), and every value in it keeps them apart. Values that differ only in case,
+  spacing, punctuation or accents written another way count as the same, and an empty
+  value, a list or a word such as `unknown` as none. An answer that gives two pages of
+  the item the same subject is never settled, because the pages could later be compared
+  as duplicates and folded.
+- The confidence is `high`.
+- The measured agreement for this kind, class, confidence and version meets the
+  bar, counted from the ledger for each item.
+- Fewer than two triage answers were overturned in the last quarter, of whatever
+  kind.
+- The answer only adds values and replaces none, to pages that have a `uid` and are
+  not marked as personal data.
+- The item and its pages have not changed since they were read, you have not
+  answered it, triage has not settled it before, and nobody has taken back an
+  answer about the pair.
+
+Otherwise the recommendation is stored for you, as before. The run says once for
+each listed kind when it cannot be settled now, with the reason and the counts, and
+how many items it left to you and why. `--dry-run` shows what would be settled.
+
+The default researcher does not need the bar. It makes no judgement: it only
+repeats values that both pages already carry. Triage works its answer out again
+rather than trust another researcher that claims to pass it on. An answer from any
+other researcher that is plugged in has to meet the conditions above.
+
+**Applying it.** A settled answer is an ordinary answer file, recorded as given by
+the agent `athenaeum-triage`. `ingest-answers` checks the conditions again before it
+writes. So the answer is not applied if the agreement has fallen since, a second
+answer was overturned, you took the kind off the list, a page changed, or you
+answered the item yourself. Your answer always goes first, whichever is newer, also
+when its file cannot be read. The item then stays open for you, and triage does not
+try it a second time. If an answer about several pairs has to stop half way, the pairs
+already written are taken back.
+
+**When agreement falls, it stops by itself.** So does a change of the model, the
+prompt or any other setting in the version, until the new version is measured.
+You change no setting for that.
+
+**Checking what it did.** Each settled answer is offered to the
+[audit sampler](#reviewing-a-sampled-triage-answer). Until you have confirmed the
+sample of an answer, none of its pages is folded or superseded without a person,
+not by an automatic merge and not by an agent's answer. You can always do it
+yourself. An answer that was never sampled is never confirmed, so raise
+`librarian.audit_sample_rate_agent_triage` if you rely on automatic merges.
+Settled answers never count as your own answers in the agreement figures.
+
+**Taking an answer back.**
+
+```bash
+athenaeum decisions challenge-coordinate <item id>
+```
+
+Run it on the machine that applied the answer: the record of what was written can
+be read only there. It is done when the command ends with exit code 0: nothing of the
+answer is left, and its pages may be folded automatically again. If anything is left,
+for example a field somebody has changed since, the command names it, ends with exit
+code 1, and the pages stay protected; run it again once that is settled. Before the
+answer is applied, the command cancels it.
+
+A challenge puts back every field and the text of a page, not the bytes of its
+frontmatter: comments, quotes and the layout may differ, as after any change
+athenaeum makes to a page. The answer you take back counts as a disagreement in the
+agreement figures. Triage leaves the question about that pair to you from then on.
 
 ## I want to answer a contradiction question
 

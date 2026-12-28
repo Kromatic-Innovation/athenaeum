@@ -29,7 +29,6 @@ from athenaeum.request_context import RequestContext
 from athenaeum.storage import LeaseLostError
 from athenaeum.storage.screen import ScreeningError
 from athenaeum.triage import (
-    ACTION_ABSORBED,
     ACTION_ESCALATED,
     ACTION_FAILED,
     ACTION_PREPARED,
@@ -527,15 +526,18 @@ def _dead_answer(kstore: Any, kind: str, verdict: str, fingerprint: str) -> None
     assert apply_decision_answers(kstore).applied == 0
 
 
-def test_a_refused_answer_file_does_not_block_absorption(root: Path, kstore: Any) -> None:
+def test_a_refused_answer_file_does_not_block_a_resolution(root: Path, kstore: Any) -> None:
     _page(root, "alpha")
     _question(root)
     _dead_answer(kstore, "question", "old", "sha256:" + "0" * 64)
 
+    # The item is offered, not skipped. What a plugged-in researcher resolves is then
+    # refused, because it cannot pass the check of athenaeum#4361.
     report = run_triage(kstore, researcher=lambda *a, **k: TriageResolution("Yes.", "x"))
 
-    assert [o.action for o in report.outcomes] == [ACTION_ABSORBED]
-    assert apply_decision_answers(kstore).applied == 1
+    assert [(o.action, o.error_code) for o in report.outcomes] == [
+        (ACTION_REFUSED, "kind_not_listed")
+    ]
 
 
 def test_a_refused_answer_file_does_not_block_a_recommendation_or_its_withdrawal(
