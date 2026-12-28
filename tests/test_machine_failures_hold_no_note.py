@@ -141,14 +141,10 @@ def test_a_full_disk_leaves_an_earlier_count_alone(
     _run(root)
     fake.error = _oserror(errno.ENOSPC)
     _run(root, minutes=61)
-    assert {(e["failures"], e["last_error"]) for e in _ledger(root).values()} == {
-        (1, "ValueError")
-    }
+    assert {(e["failures"], e["last_error"]) for e in _ledger(root).values()} == {(1, "ValueError")}
 
 
-def test_no_later_phase_starts_on_a_full_disk(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_later_phase_starts_on_a_full_disk(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[str] = []
     monkeypatch.setattr(librarian, "_run_auto_memory_phase", lambda ctx: started.append("am"))
     monkeypatch.setattr(librarian, "_run_wiki_scans", lambda ctx: started.append("scans"))
@@ -215,9 +211,7 @@ def test_one_closed_page_waits_and_keeps_no_other_note_back(
     assert _notes(root) == []
 
 
-def test_a_closed_wiki_folder_stops_the_pass(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_closed_wiki_folder_stops_the_pass(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeCompile(monkeypatch, _oserror(errno.EACCES))
 
     def refuse(*args: Any, **kwargs: Any) -> None:
@@ -233,7 +227,11 @@ def test_a_closed_wiki_folder_stops_the_pass(
 
 @pytest.mark.parametrize(
     "error",
-    [ValueError("bad note"), _oserror(errno.ENAMETOOLONG), AccessDenied("wiki", "x.md", "not mounted")],
+    [
+        ValueError("bad note"),
+        _oserror(errno.ENAMETOOLONG),
+        AccessDenied("wiki", "x.md", "not mounted"),
+    ],
     ids=["value", "name-too-long", "store-refusal"],
 )
 def test_a_note_that_cannot_be_compiled_is_still_held(
@@ -306,9 +304,7 @@ def test_doctor_reports_held_notes(root: Path, monkeypatch: pytest.MonkeyPatch) 
     assert check.detail.startswith("1 note(s) held") and "ValueError" in check.detail
 
 
-def test_doctor_says_what_the_machine_refused(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_doctor_says_what_the_machine_refused(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeCompile(monkeypatch, _oserror(errno.ENOSPC))
     _run(root)
     check = check_held_notes(_store_over(root), {})
