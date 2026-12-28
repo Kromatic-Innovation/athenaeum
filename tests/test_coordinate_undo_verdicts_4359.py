@@ -436,6 +436,52 @@ def test_an_answer_about_another_pair_that_does_not_carry_the_verdict_is_reopene
     assert make_pair_key(ID_A, "page-c") in pairs
 
 
+def _refined_then_answered(store: Any, lock: Any, other: str) -> tuple[Path, Path, str]:
+    """A refines C because of the first answer; then a person answers the subject of A and C."""
+    a, _b = two_pages(store, FULL, FULL)
+    c = _third(store, "launch", **FULL)
+    first = answer(store, lock, APART)
+    assert _pass(store, a, c, lock)["verdict"] == "specialization"
+    assert meta_of(a)["refines"] == ["page-c"]
+    _answer_pair(store, lock, ID_A, "page-c", {"subject": {ID_A: "one", "page-c": other}})
+    return a, c, first
+
+
+def test_an_answer_that_separates_a_pair_outlives_the_relation_it_replaced(
+    store: Any, tmp_path: Path
+) -> None:
+    """The `refines:` goes, but the person is not asked about the pair again (athenaeum#4448)."""
+    pair = make_pair_key(ID_A, "page-c")
+    with RunLock(tmp_path) as lock:
+        a, c, first = _refined_then_answered(store, lock, "two")
+        result = challenge_answer(store, first, lock=lock)
+        assert "refines" not in meta_of(a)
+        assert {"page": ID_A, "fields": ["refines"], "of": "page-c"} in result["values"]["removed"]
+        assert result["values"]["status"] == "taken-back"
+        assert pair not in result["pairs"]
+        entry = lookup_pair(store, pair)
+        assert entry is not None and not entry.stale and entry.verdict == "distinct"
+        assert _pass(store, a, c, lock)["skipped"] == "fresh"
+    assert open_questions(store) == []
+
+
+@pytest.mark.parametrize("why", ["its value is gone", "it did not decide"])
+def test_a_pair_whose_answer_does_not_separate_it_is_reopened_with_its_relation(
+    store: Any, tmp_path: Path, why: str
+) -> None:
+    pair = make_pair_key(ID_A, "page-c")
+    with RunLock(tmp_path) as lock:
+        other = "two" if why == "its value is gone" else "one"
+        a, c, first = _refined_then_answered(store, lock, other)
+        if why == "its value is gone":
+            edit(c, subject="one")
+        assert pair in challenge_answer(store, first, lock=lock)["pairs"]
+        assert "refines" not in meta_of(a)
+        entry = lookup_pair(store, pair)
+        assert entry is not None and entry.stale
+        assert _pass(store, a, c, lock)["skipped"] != "fresh"
+
+
 def test_the_file_of_the_challenged_answer_does_not_count_as_an_answer_on_its_way(
     store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
