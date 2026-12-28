@@ -21,7 +21,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.coordinate_undo import WRITE_KIND, challenge_answer
 from athenaeum.decision_answers import apply_decision_answers
-from athenaeum.erasure import purge_erasure_key
+from athenaeum.erasure import ErasureKeyError, purge_erasure_key
 from athenaeum.models import stamp_tombstone
 from athenaeum.resolution_claims import list_active_resolution_claims
 from athenaeum.storage.runlock import RunLock
@@ -483,8 +483,77 @@ def test_a_follow_up_that_the_answer_raised_is_replaced_not_doubled(
         (follow_up,) = open_questions(store)
         _challenge(store, lock, decision_id)
         assert _compare(store, a, b, lock)["verdict"] == VERDICT_UNDERDETERMINED
-    (asked,) = open_questions(store)
-    assert asked.id != follow_up.id and decision_id in asked.description
+        (asked,) = open_questions(store)
+        assert asked.id != follow_up.id and decision_id in asked.description
+        # The item asked again can be answered, and may raise a follow-up of its own.
+        give(store, asked.id, {"subject": {ID_A: "launch", ID_B: "launch"}})
+        outcomes = {o.decision_id: o for o in apply_decision_answers(store, lock=lock).outcomes}
+        assert outcomes[asked.id].applied, outcomes[asked.id]
+        assert len(open_questions(store)) == 1
+
+
+def test_a_pair_that_a_later_answer_decided_is_compared_again(store: Any, tmp_path: Path) -> None:
+    """The second answer's verdict rests on the first one's value too, but does not name it."""
+    a, b = two_pages(
+        store, {"claimed_scope": "the spring launch"}, {"claimed_scope": "the autumn launch"}
+    )
+    with RunLock(tmp_path) as lock:
+        first = answer(store, lock, {"subject": {ID_A: "launch", ID_B: "launch"}})
+        answer(store, lock, APART)
+        result = challenge_answer(store, first, lock=lock)
+        assert "subject" not in meta_of(a)
+        assert (result["marked_stale"], result["pairs"]) == (1, [PAIR])
+        assert _compare(store, a, b, lock)["skipped"] != "fresh"
+
+
+def test_a_key_that_cannot_be_read_now_stops_the_challenge(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A locked keychain is not a lost key: nothing is written, so it can be run again."""
+    a, b = two_pages(store)
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, APART)
+    before = [a.read_bytes(), b.read_bytes(), rows(store)]
+
+    def locked(self: Any) -> bytes:
+        raise ErasureKeyError("locked")
+
+    argv = ["decisions", "challenge-coordinate", answer_id, "--path", str(tmp_path)]
+    with monkeypatch.context() as patch:
+        patch.setattr("athenaeum.erasure.LocalFileKeySource.load", locked)
+        assert main(argv) == 1
+    assert "nothing was changed" in capsys.readouterr().err
+    assert [a.read_bytes(), b.read_bytes(), rows(store)] == before
+    assert main(argv) == 0
+    assert "claimed_scope" not in meta_of(a)
+
+
+def test_a_page_that_stays_busy_can_be_challenged_again(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = two_pages(store)
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, APART)
+        with monkeypatch.context() as patch:
+            patch.setattr(coordinate_undo, "_ATTEMPTS", 0)
+            values = _challenge(store, lock, answer_id)
+        assert values["status"] == "unfinished" and len(values["kept"]) == 2
+        assert _challenge(store, lock, answer_id)["status"] == "taken-back"
+    assert "claimed_scope" not in meta_of(a)
+
+
+def test_a_proposal_drafted_from_the_answer_is_marked_stale(store: Any, tmp_path: Path) -> None:
+    two_pages(store)
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, APART)
+    with pytest.MonkeyPatch.context() as patch:
+        marked: list[str] = []
+        patch.setattr(
+            "athenaeum.dimension_proposals.mark_proposals_stale_for_decision",
+            lambda _store, decision_id, **_kw: marked.append(decision_id),
+        )
+        assert main(["decisions", "challenge-coordinate", answer_id, "--path", str(tmp_path)]) == 0
+    assert marked == [answer_id]
 
 
 # -- what cannot be undone --------------------------------------------------------------

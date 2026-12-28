@@ -403,7 +403,8 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     pages and fields, never a value. A field that could not be put back is named with the
     reason; that is a report, not a failure, so the exit code stays 0.
     """
-    from athenaeum.coordinate_undo import challenge_answer
+    from athenaeum.coordinate_undo import ChallengeNotPossible, challenge_answer
+    from athenaeum.dimension_proposals import mark_proposals_stale_for_decision
 
     knowledge_root = _resolve_knowledge_root(args)
     cfg = load_config(knowledge_root)
@@ -413,6 +414,12 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
         return lock
     try:
         result = challenge_answer(store, args.answer_id, lock=lock, config=cfg)
+        mark_proposals_stale_for_decision(
+            store, args.answer_id, reason="coordinate answer challenged"
+        )
+    except ChallengeNotPossible as exc:
+        print(f"{exc}; run the command again", file=sys.stderr)
+        return 1
     finally:
         lock.release()
 
@@ -430,6 +437,8 @@ def _challenge_lines(answer_id: str, result: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     if values["status"] == "already-challenged":
         lines.append(f"answer {answer_id!r} was already challenged; no page was changed")
+    elif values["status"] == "unfinished":
+        lines.append(f"answer {answer_id!r} is not fully taken back yet: run the command again")
     elif values["status"] == "not-recorded":
         lines.append(
             f"the values that answer {answer_id!r} wrote were not restored: it was applied "

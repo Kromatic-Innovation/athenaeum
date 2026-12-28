@@ -571,7 +571,8 @@ listed as `NOT restored` with the reason, when:
   purged since. A later change then cannot be ruled out.
 
 A second challenge of the same answer changes nothing and says so. If a challenge
-is interrupted, run it again. An answer applied by a version that did not yet
+is interrupted, or the key cannot be read (exit code 1, nothing changed), run it
+again. An answer applied by a version that did not yet
 record what it wrote only gets its verdicts marked; the command says that the
 values were not restored, and you correct the pages by hand.
 

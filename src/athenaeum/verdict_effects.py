@@ -170,7 +170,7 @@ from athenaeum.config import (
     resolve_auto_supersession_enabled,
     resolve_reversible_verdict_auto_apply_enabled,
 )
-from athenaeum.coordinate_undo import challenged_pairs
+from athenaeum.coordinate_undo import challenged_pairs, pairs_to_ask_again
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
 from athenaeum.models import (
     TOMBSTONE_STATUS,
@@ -1138,7 +1138,7 @@ def queue_coordinate_batch(
         # `decision_framing.answerable_as("coordinate")` to route an answer
         # to the dedicated applier instead of the free-text question path.
         decision_kind="coordinate",
-        asked_again=set(challenged),
+        asked_again=pairs_to_ask_again(store, pair_keys, location=location),
     )
     return EffectResult(
         verdict=VERDICT_UNDERDETERMINED,

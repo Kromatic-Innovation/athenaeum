@@ -43,7 +43,6 @@ Layering: tier 6 (routines). The ledger step stays in
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.comparator import DECIDED_BY
 from athenaeum.config import StorageConfigError
 from athenaeum.erasure import ErasureKeyError, erasure_content_hash, key_source_from_config
 from athenaeum.models import (
@@ -72,6 +72,7 @@ from athenaeum.resolution_claims import (
 from athenaeum.verdicts import (
     challenge_coordinate_answer,
     iter_live_entries,
+    mark_pairs_stale,
     page_id_for_path,
     select_stale_for_coordinate_challenged,
 )
@@ -79,16 +80,17 @@ from athenaeum.verdicts import (
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from athenaeum.dimensions import Dimension
     from athenaeum.storage import RunLock, StorageFacade
-
-log = logging.getLogger(__name__)
+    from athenaeum.verdicts import VerdictEntry
 
 __all__ = [
     "WRITE_KIND",
+    "ChallengeNotPossible",
     "PageWrite",
     "WriteNotRecorded",
     "challenge_answer",
     "challenged_pairs",
     "is_challenged_file",
+    "pairs_to_ask_again",
     "record_answer_writes",
 ]
 
@@ -108,6 +110,10 @@ _COPY_GONE = "the copy of the earlier value is no longer in the undo area"
 _WIDER = "more people may read the page now than when it held the earlier value"
 _NO_KEY = "the key that the record was made with is gone, so a later change cannot be ruled out"
 _BUSY = "the page kept changing while it was being written"
+
+
+class ChallengeNotPossible(RuntimeError):
+    """The challenge cannot be carried out now; nothing was changed, so it can be repeated."""
 
 
 class WriteNotRecorded(RuntimeError):
@@ -290,6 +296,24 @@ def challenged_pairs(
         for pair in row["challenged_pairs"] or ()
         if pair in wanted
     }
+
+
+def pairs_to_ask_again(
+    store: StorageFacade, pairs: Iterable[str], *, location: str | None = None
+) -> set[str]:
+    """Those of *pairs* whose last challenge no later answer has followed.
+
+    Only for these does a new question replace the open ones. An answer that is being
+    applied has already recorded its writes, so the follow-up it raises never replaces the
+    item that is being answered.
+    """
+    waiting: set[str] = set()
+    for row in _rows(store, location):
+        if _challenge_row(row):
+            waiting |= {str(pair) for pair in row["challenged_pairs"] or ()}
+        elif row.get("kind") == WRITE_KIND:
+            waiting.discard(str(row.get("pair") or ""))
+    return waiting & set(pairs)
 
 
 def is_challenged_file(
@@ -570,12 +594,9 @@ def _take_back(
     return out
 
 
-def _challenge_key(store: StorageFacade, config: dict[str, Any] | None) -> bytes | None:
-    try:
-        return key_source_from_config(config, store).load()
-    except ErasureKeyError as exc:
-        log.warning("coordinate_undo: the key of the write records cannot be read: %s", exc)
-        return None
+def _follows_the_pages(entry: VerdictEntry) -> bool:
+    """Whether the verdict was read from the pages, and not ruled by a person."""
+    return bool(entry.basis.coord_origins) or entry.decided_by == DECIDED_BY
 
 
 def challenge_answer(
@@ -594,6 +615,7 @@ def challenge_answer(
     hold a value. ``status`` is
 
     - ``taken-back``: the record of the answer was followed (``kept`` may not be empty);
+    - ``unfinished``: a page kept changing while it was written; run it again;
     - ``already-challenged``: nothing was changed;
     - ``not-recorded``: the answer was applied before the values were recorded, so only the
       verdicts are marked;
@@ -638,9 +660,31 @@ def challenge_answer(
         for row in rows
     )
     values: dict[str, Any] = {"restored": [], "removed": [], "unchanged": [], "kept": []}
+    also_stale: dict[str, str] = {}
     if mine:
-        status = "taken-back"
-        values = dict(_take_back(store, location, entries, _challenge_key(store, config)))
+        try:
+            key = key_source_from_config(config, store).load()
+        except (ErasureKeyError, StorageConfigError) as exc:
+            # A key that is locked away now is not a key that is gone.
+            raise ChallengeNotPossible(
+                f"the key of the recorded writes cannot be read, so nothing was changed: {exc}"
+            ) from exc
+        values = dict(_take_back(store, location, entries, key))
+        busy = any(item.get("reason") == _BUSY for item in values["kept"])
+        status = "unfinished" if busy else "taken-back"
+        settled = {
+            item["page"] for name in ("restored", "removed", "unchanged") for item in values[name]
+        }
+        # A later answer about the same pair decided it on this answer's values as well,
+        # and its verdict does not name this answer.
+        rests_on_it = {
+            str(entry.row.get("pair") or "") for entry in mine if entry.row.get("page") in settled
+        } - pairs
+        also_stale = {
+            pair: f"values of the challenged coordinate answer {answer_id!r} were taken back"
+            for pair in rests_on_it
+            if pair in current and _follows_the_pages(current[pair])
+        }
         pairs |= {str(entry.row.get("pair") or "") for entry in mine}
     elif last >= 0:
         status = "already-challenged"
@@ -648,6 +692,7 @@ def challenge_answer(
         status = "not-recorded"
     else:
         status = "unknown"
+    marked = mark_pairs_stale(store, also_stale, lock=lock, location=location)
     if status in ("taken-back", "not-recorded"):
         # After the pages: until this row is there, a second run finishes the first. Before
         # the verdicts: a question that is asked again has to see it.
@@ -667,4 +712,6 @@ def challenge_answer(
             ],
         )
     result = challenge_coordinate_answer(store, answer_id, lock=lock, location=location)
+    result["marked_stale"] += marked
+    result["pairs"] = sorted({*result["pairs"], *also_stale})
     return {**result, "values": {"status": status, **values}}
