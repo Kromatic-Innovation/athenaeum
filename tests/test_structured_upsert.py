@@ -936,10 +936,10 @@ def _no_llm_loop(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 def _stuck_ledger(root: Path) -> dict:
     """The stuck-file ledger, read through a store opened after the loop run closed its own."""
-    from athenaeum.librarian import _load_stuck_ledger
+    from athenaeum.run_bookkeeping import load_stuck_ledger
 
     with scratch_store(root) as opened:
-        return _load_stuck_ledger(opened)
+        return load_stuck_ledger(opened)
 
 
 def test_refused_raw_attempts_increment_and_threshold_marks_it_stuck(

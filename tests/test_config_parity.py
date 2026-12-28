@@ -34,8 +34,9 @@ import athenaeum.resolutions as resolutions_mod
 import athenaeum.tiers as tiers_mod
 from athenaeum.cli import main
 from athenaeum.config import _DEFAULTS, DEFAULT_CLASSIFY_MODEL
-from athenaeum.librarian import DEFAULT_MAX_FILES, librarian_max_files, run
+from athenaeum.librarian import run
 from athenaeum.models import AutoMemoryFile, RawFile
+from athenaeum.run_settings import DEFAULT_MAX_FILES, librarian_max_files
 from athenaeum.storage import facade_for, load_config
 
 # ---------------------------------------------------------------------------

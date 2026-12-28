@@ -245,7 +245,7 @@ def resolve_corrections_max_escalations_per_run(config: dict[str, Any] | None) -
 def resolve_corrections_runtime_share(config: dict[str, Any] | None) -> float:
     """§10.2 ``librarian.corrections.runtime_share`` (default 0.05).
 
-    Mirrors :func:`athenaeum.librarian.librarian_entity_runtime_share`'s
+    Mirrors :func:`athenaeum.run_settings.librarian_entity_runtime_share`'s
     coercion rules: only ``0 < share < 1`` reserves anything; a bool
     (int-subclass guard), non-numeric, or out-of-range value falls back to
     the default rather than disabling the reserve — unlike the entity

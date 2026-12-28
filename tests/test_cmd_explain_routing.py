@@ -6,7 +6,7 @@ model, and batch values for a given config are IDENTICAL to what the real
 per-knob resolvers return for that same config -- not merely that the
 command runs without raising. Each test below resolves the ground truth by
 calling the underlying resolvers directly (:func:`athenaeum.provider.resolve_provider`,
-each knob's own model getter, :func:`athenaeum.librarian.librarian_batch_knob`)
+each knob's own model getter, :func:`athenaeum.run_settings.librarian_batch_knob`)
 and compares against ``resolve_routing_table``'s output, so a future change
 that lets the command's own values drift from what ``athenaeum run`` (or
 ``athenaeum drain``'s preflight, etc.) actually uses fails this suite.
@@ -105,7 +105,11 @@ llm:
     def test_batch_eligibility_and_resolution_matches_librarian_batch_knob(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        from athenaeum.librarian import BATCHABLE_KNOBS, librarian_batch_knob, librarian_batch_mode
+        from athenaeum.run_settings import (
+            BATCHABLE_KNOBS,
+            librarian_batch_knob,
+            librarian_batch_mode,
+        )
 
         monkeypatch.delenv("ATHENAEUM_BATCH_MODE", raising=False)
         knowledge = _write_config(

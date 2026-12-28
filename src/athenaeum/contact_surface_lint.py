@@ -73,7 +73,7 @@ sweep itself finds; this sweep calls the pure, non-parking
 ``check_contact_attribution`` seam directly (design §4.1: parking is the
 WRITER's job, and this module is not one), so it never adds to that pool
 itself. The cap is the issue's own named knob,
-:func:`athenaeum.librarian.librarian_max_api_calls` (the general run-wide
+:func:`athenaeum.run_settings.librarian_max_api_calls` (the general run-wide
 LLM-call budget, default 800) -- deliberately NOT
 ``resolve_attribution_max_escalations_per_run`` (default 25), which design
 §13's cost table sizes for a *continuous nightly trickle* through a

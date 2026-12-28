@@ -15,7 +15,7 @@ skip: a stuck file stays on disk and is merely skipped in place (an
 unbounded-content processing FAILURE may be transient, so leaving it for
 inspection costs nothing); a bound violation is a measured RESOURCE fact, and
 crossing the consecutive-run threshold means the file has already cost
-:data:`athenaeum.librarian.DEFAULT_QUARANTINE_THRESHOLD` (or its configured
+:data:`athenaeum.run_settings.DEFAULT_QUARANTINE_THRESHOLD` (or its configured
 override) nights of budget for zero durable progress. Removing it from the
 discovery set is what actually stops the bleed; the athenaeum#663 skip alone would
 not, since a skip-in-place file is still discovered and checked every run.

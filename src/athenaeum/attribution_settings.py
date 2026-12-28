@@ -334,7 +334,7 @@ def resolve_attribution_max_escalations_per_run(config: dict[str, Any] | None) -
     with a large parked backlog pays a bounded increment per run instead of
     one model call per suspect. ``<= 0`` disables the phase entirely (the
     same "a non-positive value means off" escape hatch
-    :func:`athenaeum.librarian.librarian_max_runtime` uses for its own
+    :func:`athenaeum.run_settings.librarian_max_runtime` uses for its own
     deadline).
 
     Env ``ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`` > yaml

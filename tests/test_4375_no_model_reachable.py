@@ -16,12 +16,13 @@ import httpx
 import pytest
 
 from athenaeum import provider
-from athenaeum.librarian import _stuck_backoff_window_open, run
+from athenaeum.librarian import run
 from athenaeum.provider import (
     ClaudeCliLoginRefusedError,
     ClaudeCliNotLoggedInError,
     is_model_access_error,
 )
+from athenaeum.run_bookkeeping import stuck_backoff_window_open
 from athenaeum.status import status
 from athenaeum.stuck_ledger import load_stuck_ledger, write_stuck_ledger
 from tests.test_batch_mode import (
@@ -163,7 +164,7 @@ def test_a_note_set_aside_for_good_is_said_to_wait_for_an_edit(
 
 def test_a_wait_longer_than_the_calendar_is_still_a_wait() -> None:
     entry = {"failures": 99, "last_failed": "2026-08-30T12:00:00Z"}
-    assert _stuck_backoff_window_open(entry, base_seconds=3600, now=T0)
+    assert stuck_backoff_window_open(entry, base_seconds=3600, now=T0)
 
 
 def test_a_login_failure_leaves_an_earlier_count_and_wait_alone(

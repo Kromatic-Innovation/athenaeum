@@ -580,7 +580,7 @@ entirely -- it qualifies on a single mention."""
 def resolve_mention_density_min_occurrences(config: dict[str, Any] | None = None) -> int:
     """Resolve ``librarian.mention_density_min_occurrences`` (issue athenaeum#1168).
 
-    Mirrors :func:`athenaeum.librarian.librarian_stuck_file_threshold`'s
+    Mirrors :func:`athenaeum.run_settings.librarian_stuck_file_threshold`'s
     validation contract: must be ``>= 1`` (a threshold below 1 would gate
     nothing); non-numeric, non-positive, or bool values fall back to
     :data:`DEFAULT_MENTION_DENSITY_MIN_OCCURRENCES`. ``bool`` is rejected

@@ -40,7 +40,7 @@ reacting to a delivered SIGTERM/SIGINT. Every internal deadline-check path —
 `RunContext.stop_on_deadline`, the entity-loop `deadline_tripped` finalize
 branch, and every `RunDeadlineExceeded` catch site — returns `75`
 (`EXIT_GRACEFUL_PARTIAL`) instead. Both constants are defined in
-`src/athenaeum/librarian.py` next to `DEFAULT_MAX_RUNTIME`.
+`src/athenaeum/librarian.py`.
 
 ## `75` also collides with `EXIT_LOCK_HELD` (issue athenaeum#1379)
 

@@ -25,7 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import batch_state, compile_file, storage
+from athenaeum import batch_state, compile_file, compile_io, storage
 from athenaeum import librarian as librarian_mod
 from athenaeum.compile_file import _apply_tier3_results, process_one
 from athenaeum.librarian import RunContext, run
@@ -635,8 +635,8 @@ class TestBatchKnowledgeScope3919:
 
 
 _RUN_HELPERS = (
-    librarian_mod._wiki_res,
-    librarian_mod._raw_res,
+    compile_io.run_wiki,
+    compile_io.run_raw,
     librarian_mod._knowledge_store,
 )
 
@@ -665,5 +665,5 @@ def test_the_run_helpers_return_the_context_stores(tmp_path: Path) -> None:
     ctx.wiki_res = storage.Resolved(store, "surface-a")
     ctx.raw_res = storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
     assert librarian_mod._knowledge_store(ctx) is store
-    assert librarian_mod._wiki_res(ctx) is ctx.wiki_res
-    assert librarian_mod._raw_res(ctx) is ctx.raw_res
+    assert compile_io.run_wiki(ctx) is ctx.wiki_res
+    assert compile_io.run_raw(ctx) is ctx.raw_res

@@ -37,9 +37,6 @@ from athenaeum.intake_audit import raise_unclaimed_files
 from athenaeum.librarian import (
     _LIBRARIAN_ROUTED_KNOBS,
     _ROUTED_KNOB_PHASE_LABELS,
-    BATCHABLE_KNOBS,
-    DEFAULT_MAX_FILES,
-    DEFAULT_MAX_RUNTIME,
     DEGRADED_NO_API_KEY_PREFIX,
     EXIT_GRACEFUL_PARTIAL,
     REASON_SKIPPED_DEADLINE,
@@ -55,10 +52,15 @@ from athenaeum.librarian import (
     _run_raw_retention_phase,
     _run_rule_proposal_phase,
     _run_wiki_dedup_phase,
+)
+from athenaeum.provider import ProviderConfigError
+from athenaeum.run_settings import (
+    BATCHABLE_KNOBS,
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_RUNTIME,
     librarian_batch_knob,
     unbatchable_knobs_enabled,
 )
-from athenaeum.provider import ProviderConfigError
 from athenaeum.run_summary_log import SCAN_INPUTS_FIELD
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.store_support import run_roots
@@ -2031,9 +2033,9 @@ class TestRootRouting:
     def test_a_store_and_a_surface_location_reach_the_surface_wiki(self, store) -> None:
         """A helper given a store and a surface's ``location=`` reads and writes that
         surface's wiki, never the store's default one (athenaeum#3919)."""
-        from athenaeum.librarian import (
-            _load_quarantine_candidates,
-            _write_quarantine_candidates,
+        from athenaeum.run_bookkeeping import (
+            load_quarantine_candidates,
+            write_quarantine_candidates,
         )
         from athenaeum.storage import root_arg
 
@@ -2041,9 +2043,9 @@ class TestRootRouting:
         assert surface != store.directory("wiki")
         assert root_arg(store, "wiki_root", location="excluded") == surface
         ledger = {"raw/a.md": {"violations": 2}}
-        _write_quarantine_candidates(store, ledger, location="excluded")
-        assert _load_quarantine_candidates(store, location="excluded") == ledger
-        assert _load_quarantine_candidates(store) == {}
+        write_quarantine_candidates(store, ledger, location="excluded")
+        assert load_quarantine_candidates(store, location="excluded") == ledger
+        assert load_quarantine_candidates(store) == {}
 
     def test_the_knowledge_stores_default_wiki_is_the_store(self, tmp_path: Path, store) -> None:
         from athenaeum import storage

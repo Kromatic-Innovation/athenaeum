@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from athenaeum import run_bookkeeping
 from athenaeum.config import resolve_quarantine_max_attempts
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.quarantine import (
@@ -341,7 +342,7 @@ def _inventory() -> list[tuple[str, str, str]]:
         verdicts.EPOCH_REGISTRY_FILENAME,
         corrections.PARKED_CORRECTIONS_FILENAME,
         subject_population.SUBJECT_REGISTRY_FILENAME,
-        librarian.QUARANTINE_CANDIDATE_MANIFEST_NAME,
+        run_bookkeeping.QUARANTINE_CANDIDATE_MANIFEST_NAME,
         page_recompile_apply.JOURNAL_FILENAME,
         f"{verdict_effects.FOLD_EVIDENCE_DIRNAME}/pair-key.md",
     ):

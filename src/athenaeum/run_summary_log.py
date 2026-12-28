@@ -518,8 +518,8 @@ REGRESSION_ALERT_RATIO = 3.0
 #: baseline of 1-2 runs is noise, not a trend worth alerting on.
 REGRESSION_MIN_SAMPLES = 5
 
-#: Stable, greppable WARNING prefix — mirrors ``ZERO_YIELD_PREFIX`` /
-#: ``STUCK_FILE_PREFIX`` / ``QUARANTINE_FILE_PREFIX`` in ``librarian.py``
+#: Stable, greppable WARNING prefix — mirrors ``ZERO_YIELD_PREFIX`` in ``librarian.py``
+#: and ``STUCK_FILE_PREFIX`` / ``QUARANTINE_FILE_PREFIX`` in ``run_bookkeeping.py``
 #: (the existing convention this instrument surfaces through, per the
 #: issue's "look at how existing warnings surface" instruction) so an
 #: operator's nightly log sweep can grep this alongside the other run-state

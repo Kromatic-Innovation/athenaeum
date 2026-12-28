@@ -17,7 +17,7 @@ threshold — a file failing on run 1 was immediately retry-eligible on run 2
 ``stuck_threshold``. AC2 ("retries between attempts are spaced by
 exponential backoff, not by the run cadence") had no code behind it at all.
 This file covers the fix: :func:`_stuck_backoff_seconds` /
-:func:`_stuck_backoff_window_open` (the pure backoff math),
+:func:`stuck_backoff_window_open` (the pure backoff math),
 :func:`librarian_stuck_file_backoff_base_seconds` (env > yaml > default
 precedence, mirroring every sibling threshold resolver), and the entity
 loop's new backoff-skip branch, end to end through a real ``run()``.
@@ -32,14 +32,16 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.librarian import (
+from athenaeum.librarian import run
+from athenaeum.run_bookkeeping import (
+    _stuck_backoff_seconds,
+    load_stuck_ledger,
+    stuck_backoff_window_open,
+)
+from athenaeum.run_settings import (
     DEFAULT_STUCK_FILE_BACKOFF_BASE_SECONDS,
     DEFAULT_STUCK_FILE_THRESHOLD,
-    _load_stuck_ledger,
-    _stuck_backoff_seconds,
-    _stuck_backoff_window_open,
     librarian_stuck_file_backoff_base_seconds,
-    run,
 )
 from athenaeum.storage import facade_for
 from tests.test_batch_mode import (
@@ -145,7 +147,7 @@ class TestStuckBackoffSeconds:
 
 
 # ---------------------------------------------------------------------------
-# _stuck_backoff_window_open — the ledger-entry-vs-now check
+# stuck_backoff_window_open — the ledger-entry-vs-now check
 # ---------------------------------------------------------------------------
 
 
@@ -153,14 +155,14 @@ class TestStuckBackoffWindowOpen:
     def test_open_immediately_after_failure(self) -> None:
         now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
         entry = {"failures": 1, "last_failed": "2026-08-30T12:00:00Z"}
-        assert _stuck_backoff_window_open(entry, base_seconds=3600, now=now) is True
+        assert stuck_backoff_window_open(entry, base_seconds=3600, now=now) is True
 
     def test_closes_once_the_window_elapses(self) -> None:
         entry = {"failures": 1, "last_failed": "2026-08-30T12:00:00Z"}
         just_before = datetime(2026, 8, 30, 12, 59, 59, tzinfo=timezone.utc)
         just_after = datetime(2026, 8, 30, 13, 0, 1, tzinfo=timezone.utc)
-        assert _stuck_backoff_window_open(entry, base_seconds=3600, now=just_before) is True
-        assert _stuck_backoff_window_open(entry, base_seconds=3600, now=just_after) is False
+        assert stuck_backoff_window_open(entry, base_seconds=3600, now=just_before) is True
+        assert stuck_backoff_window_open(entry, base_seconds=3600, now=just_after) is False
 
     def test_later_failure_has_a_longer_window(self) -> None:
         # 2nd failure: window is 7200s, not 3600s -- 90 minutes after the
@@ -168,25 +170,25 @@ class TestStuckBackoffWindowOpen:
         entry = {"failures": 2, "last_failed": "2026-08-30T12:00:00Z"}
         ninety_min_later = datetime(2026, 8, 30, 13, 30, 0, tzinfo=timezone.utc)
         assert (
-            _stuck_backoff_window_open(entry, base_seconds=3600, now=ninety_min_later)
+            stuck_backoff_window_open(entry, base_seconds=3600, now=ninety_min_later)
             is True
         )
 
     def test_missing_last_failed_fails_open(self) -> None:
         now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
-        assert _stuck_backoff_window_open({"failures": 1}, base_seconds=3600, now=now) is (
+        assert stuck_backoff_window_open({"failures": 1}, base_seconds=3600, now=now) is (
             False
         )
 
     def test_unparseable_last_failed_fails_open(self) -> None:
         now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
         entry = {"failures": 1, "last_failed": "not-a-timestamp"}
-        assert _stuck_backoff_window_open(entry, base_seconds=3600, now=now) is False
+        assert stuck_backoff_window_open(entry, base_seconds=3600, now=now) is False
 
     def test_zero_base_seconds_is_always_open(self) -> None:
         now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
         entry = {"failures": 1, "last_failed": "2026-08-30T12:00:00Z"}
-        assert _stuck_backoff_window_open(entry, base_seconds=0, now=now) is False
+        assert stuck_backoff_window_open(entry, base_seconds=0, now=now) is False
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +236,7 @@ class TestBackoffEndToEnd:
         )
         assert calls["n"] == 1, "still in backoff -- process_one must NOT be called again"
         assert stats2["backoff_skipped_files"] != []
-        ref = next(iter(_load_stuck_ledger(_store_over(root))))
+        ref = next(iter(load_stuck_ledger(_store_over(root))))
         assert stats2["backoff_skipped_files"] == [ref]
         # Not yet "stuck" -- only 1 real failure recorded so far.
         assert stats2["stuck_files"] == []

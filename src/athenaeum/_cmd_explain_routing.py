@@ -13,7 +13,7 @@ command that prints it. This module changes NO routing behaviour: every
 value below comes from calling the SAME resolvers a real ``athenaeum run``
 calls (:func:`athenaeum.librarian._resolve_run_models` for models,
 :func:`athenaeum.provider.resolve_provider` for providers,
-:func:`athenaeum.librarian.librarian_batch_knob` for batch eligibility) --
+:func:`athenaeum.run_settings.librarian_batch_knob` for batch eligibility) --
 see ``tests/test_cmd_explain_routing.py`` for the test asserting this
 command's resolved values equal those resolvers' own return values for the
 same config, which is what makes "matches what a real run actually uses"
@@ -79,15 +79,11 @@ def resolve_routing_table(config: dict[str, object] | None) -> list[dict[str, ob
     logic (issue athenaeum#1176).
     """
     from athenaeum.config import resolve_model_rates
-    from athenaeum.librarian import (
-        BATCHABLE_KNOBS,
-        _resolve_run_models,
-        librarian_batch_knob,
-        librarian_batch_mode,
-    )
+    from athenaeum.librarian import _resolve_run_models
     from athenaeum.models import _rates_for_model, configure_model_rates, model_has_price
     from athenaeum.prompt_registry import KNOBS
     from athenaeum.provider import resolve_provider
+    from athenaeum.run_settings import BATCHABLE_KNOBS, librarian_batch_knob, librarian_batch_mode
 
     models_by_knob = dict(_resolve_run_models(config))
     # Mirrors the athenaeum#783 run-startup preflight: install the operator's

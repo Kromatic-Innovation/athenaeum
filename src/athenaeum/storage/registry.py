@@ -1953,13 +1953,13 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="store-durable",
         location="wiki root",
-        source_ref="librarian.py QUARANTINE_CANDIDATE_MANIFEST_NAME",
+        source_ref="run_bookkeeping.py QUARANTINE_CANDIDATE_MANIFEST_NAME",
         face="store",
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_quarantine_candidates.json",
         owners=(
-            "librarian.py:QUARANTINE_CANDIDATE_MANIFEST_NAME",
+            "run_bookkeeping.py:QUARANTINE_CANDIDATE_MANIFEST_NAME",
         ),
     ),
     ArtifactDeclaration(

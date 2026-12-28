@@ -43,7 +43,7 @@ that knob's provider or model affects every function that shares it.
 | Rule-proposal drafting (`rule_proposals.build_rule_proposal_request_params`, athenaeum#1174) | `rule_proposals` | no |
 
 Only `classify` and `write` are ever batched by a run (`BATCHABLE_KNOBS` in
-`librarian.py`). `batch_transport.py`'s `execute_batch` has three call sites: those
+`run_settings.py`). `batch_transport.py`'s `execute_batch` has three call sites: those
 two in `batch.py`, and `athenaeum audit --batch`, which bills as `classify`. Setting
 `librarian.batch.<knob>` on any other knob is a config error the run refuses
 to start with, not a silent no-op.
@@ -180,7 +180,7 @@ Add `--json` for machine-readable output (one object per knob: `knob`,
 **This command changes nothing** — no LLM call, no file processed, no
 config written. It calls the exact same resolvers a real `athenaeum run`
 calls (`provider.resolve_provider`, the per-knob model getters via
-`librarian._resolve_run_models`, `librarian.librarian_batch_knob`) for the
+`librarian._resolve_run_models`, `run_settings.librarian_batch_knob`) for the
 same `athenaeum.yaml` + environment, so its output is guaranteed to match
 what a real run actually uses rather than being a second, potentially
 drifting description of the routing rules — see

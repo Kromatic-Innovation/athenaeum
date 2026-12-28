@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import athenaeum.librarian as lib
+from athenaeum import run_bookkeeping
 from athenaeum.cli import main
 from athenaeum.librarian import RawTargetError, ingest, resolve_raw_targets
 from athenaeum.models import RawFile
@@ -436,11 +437,11 @@ class TestPerFileOutcomes:
             uuid8="aabbccdd",
             reader=content_reader,
         )
-        lib._write_stuck_ledger(
+        run_bookkeeping.write_stuck_ledger(
             _store(root),
             {
                 raw.ref: {
-                    "hash": lib._stuck_content_hash(raw),
+                    "hash": run_bookkeeping.stuck_content_hash(raw),
                     "failures": 99,
                     "last_action": "x",
                     "last_error": "boom",

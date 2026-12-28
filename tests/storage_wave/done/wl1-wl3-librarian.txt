@@ -2,5 +2,6 @@
 compile_file
 compile_io
 librarian
+run_bookkeeping
 tier0_marks
 wiki_index

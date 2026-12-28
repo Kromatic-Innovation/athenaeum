@@ -20,8 +20,8 @@ Reuses, never re-derives:
   over the operator's ``librarian-run-summary`` log lines (same instrument
   artifact 2 uses).
 - **nightly call budget / nightly window** — the ACTUAL configured values,
-  :func:`athenaeum.librarian.librarian_max_api_calls` (default 800) and
-  :func:`athenaeum.librarian.librarian_max_runtime` (default 3600s) — never
+  :func:`athenaeum.run_settings.librarian_max_api_calls` (default 800) and
+  :func:`athenaeum.run_settings.librarian_max_runtime` (default 3600s) — never
   hardcoded a second time here.
 - **comparator pair rate** — defaults from artifact 1's
   :class:`athenaeum.shadow_linkage.ShadowLinkageResult` (an operator passes
@@ -65,10 +65,10 @@ from typing import Any, Literal
 from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import observed_calls_per_file
 from athenaeum.intake import discover_raw_files
-from athenaeum.librarian import librarian_max_api_calls, librarian_max_runtime
 from athenaeum.measurement_docs import append_measurement_section
 from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
+from athenaeum.run_settings import librarian_max_api_calls, librarian_max_runtime
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
 from athenaeum.storage import StorageFacade, content_reader_for, load_config

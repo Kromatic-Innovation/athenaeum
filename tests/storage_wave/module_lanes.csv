@@ -228,6 +228,7 @@ retire_tombstone,wb09-retire-erasure
 retraction_cascade,wb07-decisions-verdicts
 rule_proposals,wb18-relevance-rules
 rules,wb18-relevance-rules
+run_bookkeeping,wl1-wl3-librarian
 run_settings,wa1-config
 run_summary_log,wb23-spend-batch
 schedule,wb25-ops-host

@@ -312,7 +312,8 @@ def _refresh_status_figures(
     """Keep what a default ``status`` and ``doctor`` show (athenaeum#4255). Not after
     a run its deadline stopped, and never past the deadline."""
     from athenaeum.doctor import refresh_kept_figures
-    from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, librarian_max_runtime
+    from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL
+    from athenaeum.run_settings import librarian_max_runtime
     from athenaeum.storage import load_config
 
     if rc == EXIT_GRACEFUL_PARTIAL:

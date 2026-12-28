@@ -741,7 +741,7 @@ librarian's shadow-escalation phase escalates in one run, so a store
 with a large parked backlog pays a bounded increment per run instead of
 one model call per suspect. ``<= 0`` disables the phase entirely (the
 same "a non-positive value means off" escape hatch
-`athenaeum.librarian.librarian_max_runtime` uses for its own
+`athenaeum.run_settings.librarian_max_runtime` uses for its own
 deadline).
 
 Env ``ATHENAEUM_ATTRIBUTION_MAX_ESCALATIONS_PER_RUN`` > yaml
@@ -1350,7 +1350,7 @@ is retried before it falls through to the ordinary §8.1 handoff.
 
 §10.2 ``librarian.corrections.runtime_share`` (default 0.05).
 
-Mirrors `athenaeum.librarian.librarian_entity_runtime_share`'s
+Mirrors `athenaeum.run_settings.librarian_entity_runtime_share`'s
 coercion rules: only ``0 < share < 1`` reserves anything; a bool
 (int-subclass guard), non-numeric, or out-of-range value falls back to
 the default rather than disabling the reserve — unlike the entity
@@ -1969,7 +1969,7 @@ Resolve ``librarian.intake_runtime_floor``.
 
 Reserves a MINIMUM share of ``max_runtime`` for the intake path that
 feeds C4 (auto-memory C2 cluster / C3 merge / C4 contradiction-detect /
-resolve) — the phase `athenaeum.librarian.librarian_entity_runtime_share`
+resolve) — the phase `athenaeum.run_settings.librarian_entity_runtime_share`
  *caps* the entity phase against, but never itself
 *guarantees* anything to the phases after it. needs an
 honest per-contract LLM schema-mismatch rate and cannot compute one: the
@@ -2007,7 +2007,7 @@ negative value, via `_env_number`, which WARNs on a genuinely
 malformed value rather than swallowing it silently). AC7: a floor ``>= 1.0``
 (reserving the WHOLE window or more) is REFUSED, not clamped — it falls
 through to disabled exactly like any other out-of-range value, mirroring
-`athenaeum.librarian.librarian_entity_runtime_share`'s own
+`athenaeum.run_settings.librarian_entity_runtime_share`'s own
 ``0 < share < 1`` guard. Refusing (rather than clamping to some
 less-than-1 ceiling) means a misconfigured floor can never invert the
 starvation this issue fixes by starving the ENTITY phase instead — the
@@ -4696,7 +4696,7 @@ Precedence: environment variable ``ATHENAEUM_LLM_PROVIDER`` > yaml
 
 Resolve a model id from env > yaml ``models.<knob>`` > code default.
 
-Mirrors `athenaeum.librarian.librarian_max_api_calls`:
+Mirrors `athenaeum.run_settings.librarian_max_api_calls`:
 the env var wins over the yaml key so an operator can swap a model for a
 single run without editing config, and the yaml key is read only when
 the operator actually set it — no seed in ``_DEFAULTS``.
@@ -6946,7 +6946,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_DECAY_DAILY_HORIZON_DAYS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_DISABLED` | `src/athenaeum/context.py`, `src/athenaeum/killswitch.py` |
-| `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/config.py` |
 | `ATHENAEUM_FREETEXT_EDIT_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_FREETEXT_EDIT_THINKING` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/schedule_interval.py` |
@@ -6969,9 +6969,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PRINCIPALS` | `src/athenaeum/config.py` |
-| `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
-| `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/config.py` |
 | `ATHENAEUM_REASONING_T1_LLM_PROVIDER` | `src/athenaeum/provider.py` |
 | `ATHENAEUM_REASONING_T1_MAX_TOKENS` | `src/athenaeum/reasoning_tiers.py` |
 | `ATHENAEUM_REASONING_T1_MODEL` | `src/athenaeum/reasoning_tiers.py` |
@@ -6998,16 +6998,16 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RULE_PROPOSALS_MAX_TOKENS` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_THINKING` | `src/athenaeum/rule_proposals.py` |
-| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
+| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/run_bookkeeping.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
-| `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/config.py` |
 | `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
 | `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/init.py`, `src/athenaeum/spend.py` |
-| `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/librarian.py` |
-| `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/config.py` |
+| `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/config.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MAX_TOKENS` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/init.py`, `src/athenaeum/query_topics.py` |
@@ -7016,9 +7016,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TRIAGE_MODEL` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_TRIAGE_THINKING` | `src/athenaeum/triage_researcher.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
-| `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
 | `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/drain_advisor.py`, `src/athenaeum/init.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |
+| `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/config.py`, `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |
