@@ -1309,7 +1309,7 @@ class _Settling:
         kind = item_kind(source) or ""
         if kind not in self.kinds:
             return gate.NOT_LISTED, "", ""
-        if not self._measured or type(value) is not str or type(confidence) is not str:
+        if not self._measured:
             return gate.NOT_THE_READER, "", ""
         given = answer_class(source, value, config=config) or ""
         if why := gate.not_eligible(kind, given, confidence, config):
