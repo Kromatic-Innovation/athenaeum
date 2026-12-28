@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import contact_patterns, pii, pii_attribution
 from athenaeum.models import render_frontmatter
 
 
@@ -780,7 +780,8 @@ class TestScrubCompiledContactTokensEnforceMode:
         entry = next(
             e
             for e in pii.contact_classification_entries(meta)
-            if pii.normalize_identifier(str(e.get("identifier", ""))) == "new@example.org"
+            if contact_patterns.normalize_identifier(str(e.get("identifier", "")))
+            == "new@example.org"
         )
         assert entry["usage_class"] == pii.USAGE_CLASS_UNCLASSIFIED
 

@@ -222,15 +222,15 @@ call them as classifier inputs. None is replaced.
 | `src/athenaeum/sensitivity.py:phone_matches` | none | Phone recognizer. |
 | `src/athenaeum/screening.py:screen_intake` | none | Returns the `access:` level to stamp on raw intake. |
 | `src/athenaeum/screening.py:is_medical` | none | Medical-signal detector. |
-| `src/athenaeum/pii.py:find_inline_emails` | wb02-pii | Email detector shared by the lint, the scrubbers and the outbound lint. |
+| `src/athenaeum/contact_patterns.py:find_inline_emails` | wb02-pii | Email detector shared by the lint, the scrubbers and the outbound lint. |
 | `src/athenaeum/pii.py:find_inline_phones` | wb02-pii | Phone detector, same consumers. |
 | `src/athenaeum/pii.py:classify_contact_value` | wb02-pii | Classifies a contact value's usage. |
 | `src/athenaeum/pii.py:name_field_pii_values` | wb02-pii | The name-field carve-out. |
 | `src/athenaeum/pii.py:scan_corpus_pii` | wb02-pii | `lint-pii` scan. Its findings become the step 5 evidence that the seam leaks nothing. |
 | `src/athenaeum/pii.py:adjudicate_corpus_pii` | wb02-pii | Splits lint findings against the allowlist. |
-| `src/athenaeum/pii.py:is_pii_flagged` | wb02-pii | Reads the `pii` flag on a page. |
+| `src/athenaeum/contact_patterns.py:is_pii_flagged` | wb02-pii | Reads the `pii` flag on a page. |
 | `src/athenaeum/pii.py:mask_contact_address` | wb02-pii | Masks an address for display and logs. Display-only callers: `src/athenaeum/pii_attribution.py:_build_queue_item`, `src/athenaeum/retire_targets.py:plan_pageless_retirement`, `src/athenaeum/drops.py:safe_excerpt`. |
-| `src/athenaeum/pii.py:detect_hard_bounce_fact`, `src/athenaeum/pii.py:detect_bounce_verdict_fact`, `src/athenaeum/pii.py:detect_do_not_email_fact` | wb02-pii | Bounce and do-not-email fact detectors over text. |
+| `src/athenaeum/contact_patterns.py:detect_hard_bounce_fact`, `src/athenaeum/contact_patterns.py:detect_bounce_verdict_fact`, `src/athenaeum/pii.py:detect_do_not_email_fact` | wb02-pii | Bounce and do-not-email fact detectors over text. |
 | `src/athenaeum/pii_attribution.py:_build_child_c_indexes` and `src/athenaeum/pii_attribution.py:_value_occurrences` | wb03-pii-attribution | Token detection for the attribution checks. |
 | `src/athenaeum/erasure.py:classify_inference_taint` | wb09-retire-erasure | Decides a page is derivation-tainted. Keeps deciding; stops deciding where the bytes go. Becomes a classifier input in step 3. |
 | `src/athenaeum/erasure.py:classify_by_provenance` | wb09-retire-erasure | Decides content is erasure-class by provenance. Same as above. |

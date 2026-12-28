@@ -81,7 +81,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import pii, pii_attribution, storage
+from athenaeum import contact_patterns, pii, pii_attribution, storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import (
     ConflictError,
@@ -174,7 +174,7 @@ def _value_key(field_name: str, value: Any) -> str:
     if field_name == "phones":
         digits = re.sub(r"\D", "", text)
         return digits or text.lower()
-    return pii.normalize_identifier(text)
+    return contact_patterns.normalize_identifier(text)
 
 
 def _field_values(meta: Mapping[str, Any], field_name: str) -> list[str]:
@@ -210,7 +210,7 @@ def _fact_entries(meta: Mapping[str, Any], fact_field: str) -> list[dict[str, An
 
 
 def _fact_identifier(entry: Mapping[str, Any]) -> str:
-    return pii.normalize_identifier(str(entry.get("identifier", "") or ""))
+    return contact_patterns.normalize_identifier(str(entry.get("identifier", "") or ""))
 
 
 def _missing_facts(
@@ -240,7 +240,7 @@ def _facts_not_on(
 
 
 def _identifier_keys(*metas: Mapping[str, Any]) -> set[str]:
-    """``pii.normalize_identifier`` of every value across ``FOLD_FIELDS`` on *metas*.
+    """``contact_patterns.normalize_identifier`` of every value across ``FOLD_FIELDS`` on *metas*.
 
     The orphan test's identifier universe (issue athenaeum#2196, AC1): a
     per-address fact entry (:data:`_PER_IDENTIFIER_FACT_FIELDS`) whose
@@ -256,7 +256,7 @@ def _identifier_keys(*metas: Mapping[str, Any]) -> set[str]:
     for meta in metas:
         for field_name in FOLD_FIELDS:
             for value in _field_values(meta, field_name):
-                key = pii.normalize_identifier(value)
+                key = contact_patterns.normalize_identifier(value)
                 if key:
                     keys.add(key)
     return keys
@@ -747,7 +747,7 @@ def _plan_canonical_fold(
     )
     if minted:
         merged["uid"] = canonical_uid
-        merged[pii.PII_FLAG] = True
+        merged[contact_patterns.PII_FLAG] = True
     return _CanonicalPlan(
         path=canonical_path,
         version=version,

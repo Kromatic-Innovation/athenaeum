@@ -94,7 +94,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import pii, pii_attribution, storage
+from athenaeum import contact_patterns, pii, pii_attribution, storage
 from athenaeum.contact_record_repair import plan_contact_record_repair
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.storage import BackendKeyError, local, read_file
@@ -208,7 +208,7 @@ def _field_source_type_for(meta: dict[str, Any], identifier: str) -> str:
     raw = meta.get("field_sources")
     if not isinstance(raw, dict):
         return "unsourced"
-    wanted = pii.normalize_identifier(identifier)
+    wanted = contact_patterns.normalize_identifier(identifier)
     for field_name in pii.RECORDABLE_CONTACT_FIELDS:
         entries = raw.get(field_name)
         if not isinstance(entries, list):
@@ -216,7 +216,7 @@ def _field_source_type_for(meta: dict[str, Any], identifier: str) -> str:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            if pii.normalize_identifier(str(entry.get("value", ""))) != wanted:
+            if contact_patterns.normalize_identifier(str(entry.get("value", ""))) != wanted:
                 continue
             source = entry.get("source")
             if isinstance(source, dict):
@@ -315,7 +315,7 @@ def scan_contact_surface(
             records_scanned += 1
             meta = pii.read_bounce_record(path)
             for identifier in _record_identifiers(meta):
-                key = pii.normalize_identifier(identifier)
+                key = contact_patterns.normalize_identifier(identifier)
                 if not key:
                     continue
                 if holder_counts:
@@ -383,7 +383,7 @@ def run_attribution_sweep(
     two attribution-log rows for one logical pair. The issue's own AC says
     "over every (value, uid) pair on the surface", and a pair visited twice
     is still ONE pair, so a per-uid ``seen`` set of normalized values
-    (:func:`athenaeum.pii.normalize_identifier` -- the one normaliser this
+    (:func:`athenaeum.contact_patterns.normalize_identifier` -- the one normaliser this
     seam already uses everywhere else, not a second one) keeps each pair to
     exactly one verdict, first-record-wins (the same "first match in scan
     order wins" convention :class:`~athenaeum.pii.ExcludedRecordIndex`
@@ -421,7 +421,7 @@ def run_attribution_sweep(
         for path in idx.all_by_uid(uid):
             meta = pii.read_bounce_record(path)
             for identifier in _record_identifiers(meta):
-                normalized = pii.normalize_identifier(identifier)
+                normalized = contact_patterns.normalize_identifier(identifier)
                 if not normalized or normalized in seen_values:
                     continue
                 seen_values.add(normalized)

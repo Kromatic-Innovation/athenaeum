@@ -92,13 +92,13 @@ def handle_matches(
     if not isinstance(registry_entities, _Registry):
         matches = _carrying(registry_entities, key, value)
         return _typed(registry_entities, matches, declared_type) or matches
-    from athenaeum import pii
+    from athenaeum import contact_patterns
 
     # Spaces around a handle are not part of it, and an address matches
     # whatever its case, as on the contact records.
     said: Callable[[str], str] = str.strip
     if key in ADDRESS_HANDLE_KEYS:
-        said = pii.normalize_identifier
+        said = contact_patterns.normalize_identifier
     value = said(value)
     live = registry_entities.current()
     found = _carrying(live, key, value, said=said)

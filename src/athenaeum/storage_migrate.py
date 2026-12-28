@@ -43,8 +43,8 @@ mirroring the read / transform / write split ``authority.py`` /
 
 Detection is obtained through :func:`athenaeum.sensitivity.classify` (issue
 athenaeum#992) — the ``email``/``phone`` shipped recognisers, which iterate the same
-compiled patterns :mod:`athenaeum.pii` defines, rather than importing
-:func:`athenaeum.pii.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
+compiled patterns :mod:`athenaeum.contact_patterns` defines, rather than importing
+:func:`athenaeum.contact_patterns.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
 by name. :data:`~athenaeum.pii.DURABLE_IDENTIFIER_FIELDS` is still consumed
 directly, since that is identity/field policy, not detection.
 
@@ -83,11 +83,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum import pii_attribution, storage
+from athenaeum.contact_patterns import (
+    PII_FLAG,
+)
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pii import (
     DURABLE_IDENTIFIER_FIELDS,
     PII_ENTITY_CLASS,
-    PII_FLAG,
     PiiAllowlistEntry,
     allowlist_reason,
     coerce_pii_allowlist,
@@ -120,7 +122,7 @@ def _classified_values(
 ) -> list[str]:
     """Values a single named recogniser matched in *text*, in order, deduped.
 
-    The migrated replacement for a direct ``athenaeum.pii.find_inline_emails``/
+    The migrated replacement for a direct ``athenaeum.contact_patterns.find_inline_emails``/
     ``find_inline_phones`` call (issue athenaeum#992): routes through
     :func:`athenaeum.sensitivity.classify` instead of importing a detector
     function by name, so a deployment's own ``sensitivity:`` config (not just
@@ -131,7 +133,7 @@ def _classified_values(
     ``TestSensitivityRegistryEndToEnd`` in ``tests/test_storage_migrate_pii.py``).
 
     Dedup is order-preserving, matching the contract
-    :func:`~athenaeum.pii.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
+    :func:`~athenaeum.contact_patterns.find_inline_emails`/:func:`~athenaeum.pii.find_inline_phones`
     already had — :func:`athenaeum.sensitivity.classify` itself reports one
     match per occurrence (no dedup, per its built-ins' span contract), so this
     wrapper is what keeps this module's caller-visible behaviour unchanged.
@@ -330,7 +332,8 @@ def _migratable_emails(
     addresses, …) via :func:`~athenaeum.pii.is_service_address` (issue athenaeum#507): a
     naïve sweep that migrated those would damage the page (a broken clone URL /
     calendar ref) while archiving no real PII. Order and dedup follow
-    :func:`_classified_values`, which mirrors :func:`~athenaeum.pii.find_inline_emails`'s
+    :func:`_classified_values`, which mirrors
+    :func:`~athenaeum.contact_patterns.find_inline_emails`'s
     contract exactly. Remaining candidates are then split via
     :func:`_split_allowlisted` (issue athenaeum#1275): an adjudicated value is
     returned separately, never as migratable.
