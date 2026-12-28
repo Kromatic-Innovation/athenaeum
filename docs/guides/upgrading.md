@@ -514,11 +514,18 @@ fields. `athenaeum doctor` already checks this, read-only, so run it once after
   writers will refuse until it is declared. The `fix:` line names the command.
 - `[WARN] undeclared_vault_data` (exit `0`): the mapping is covered, but a field
   held in that location still has no rule. The report lists locations, field
-  names and record counts, never values.
+  names and record counts, never values. Fields athenaeum itself writes on those
+  records, such as `contact_of`, `field_sources` or `updated_at`, are not listed:
+  there is nothing to declare for them.
 - `[OK] undeclared_vault_data`: nothing to declare.
 
 To declare it, run `athenaeum storage status --suggest-routes` and paste the
-printed `storage.routes` entries into `athenaeum.yaml`. `doctor` itself never
+printed `storage.routes` entries into `athenaeum.yaml`. An entry printed for a
+field in a `[WARN]` also keeps that field off pages of the named type from then
+on. Some fields get no entry, for example a `name`, which has to stay on the
+page, or a field in a location that several page types share. For those, the
+`fix:` line and `--suggest-routes` both say why, and what to do instead: write
+the rule by hand, or delete the field from the records. `doctor` itself never
 refuses to run and never changes a file.
 
 ## I want to know why `serve --profile remote` now refuses to start

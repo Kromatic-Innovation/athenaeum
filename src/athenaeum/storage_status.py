@@ -351,7 +351,16 @@ def format_suggest_routes(status: dict[str, Any]) -> list[str]:
         if replaced:
             lines.append("")
             lines.append("and remove these keys, which the rules replace: " + ", ".join(replaced))
-    else:
+    if undeclared["covering_routes_text"]:
+        if lines:
+            lines.append("")
+        lines.append(
+            "storage.routes entries that declare the fields no rule covers yet. With one "
+            "added, athenaeum also keeps the field off pages of that type from now on:"
+        )
+        lines.append("")
+        lines.extend(undeclared["covering_routes_text"].splitlines())
+    if not lines:
         lines.append("storage.routes entries to add: (none)")
     lines.append("")
     lines.append("Fields held outside the corpus that no rule covers:")
@@ -359,4 +368,9 @@ def format_suggest_routes(status: dict[str, Any]) -> list[str]:
         lines.append("  (none)")
     for row in undeclared["uncovered_fields"]:
         lines.append(f"  {row['location']}: {row['field']} ({row['records']} record(s))")
+    if undeclared["no_route"]:
+        lines.append("")
+        lines.append("No entry is printed for:")
+        for row in undeclared["no_route"]:
+            lines.append(f"  {row['location']}: {row['field']}: {row['reason']}")
     return lines

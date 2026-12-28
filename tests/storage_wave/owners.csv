@@ -659,6 +659,7 @@ wb24-metrics,tests/test_ordinary_night_table.py
 wb16-search-index,tests/test_orjson_not_reached.py
 wb27-cli-ledgers,tests/test_outbound_pii.py
 wb27-cli-ledgers,tests/test_oversize_merge_2078.py
+wb21-storage-ops,tests/test_own_record_fields.py
 wx-shared,tests/test_owner.py
 wb05-mcp-memory,tests/test_owner_memory_bridge_2690.py
 wb22-subjects-owner,tests/test_owner_page_end_to_end.py

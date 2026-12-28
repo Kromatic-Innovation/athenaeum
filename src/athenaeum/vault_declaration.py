@@ -22,20 +22,28 @@ rules that were removed, so the printed ``storage.routes`` entries reproduce the
 previous behaviour exactly. Athenaeum never edits the configuration: it prints.
 Nothing here moves, rewrites or deletes a record.
 
+A field the scan reports either gets an entry that covers it
+(:func:`covering_routes`) or a sentence saying why there is none and what to do
+(athenaeum#4481). The fields athenaeum itself writes on a record
+(:data:`athenaeum.pii.OWN_RECORD_FIELDS`) are never reported.
+
 Layering: L3 service. Imports :mod:`athenaeum.pii` (L3) and
 :mod:`athenaeum.storage` / :mod:`athenaeum.config` below it.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from athenaeum import pii, storage
+from athenaeum.schemas import WikiBase
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
     SUGGEST_ROUTES_COMMAND,
+    StorageConfigError,
     UndeclaredMapping,
     UndeclaredVaultDataError,
     available_adapters,
@@ -49,6 +57,8 @@ __all__ = [
     "EXIT_UNDECLARED_VAULT_DATA",
     "SuggestedRoute",
     "UncoveredField",
+    "UnroutableField",
+    "covering_routes",
     "previous_field_list",
     "refusal_message",
     "refuse_if_undeclared",
@@ -85,12 +95,23 @@ class SuggestedRoute:
 class UncoveredField:
     """A field held in a location outside the corpus that no rule covers.
 
-    Counts and names only: never a value.
+    Counts and names only: never a value. ``page_types`` holds the ``type`` of
+    the records that name one; a contact record names none.
     """
 
     location: str
     field: str
     records: int
+    page_types: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class UnroutableField:
+    """An uncovered field no printed entry can cover: why, and what to do instead."""
+
+    location: str
+    field: str
+    reason: str
 
 
 def _record_meta(path: Path) -> dict[str, Any]:
@@ -294,8 +315,9 @@ def scan_undeclared_fields(
     """Every field held outside the corpus that no rule covers, with its record count.
 
     Scans each location outside the corpus. A record whose ``type`` a rule
-    sends there whole is a page, covered as a whole. Bookkeeping keys are the
-    record's own machinery and never count. Names and counts only. Read-only.
+    sends there whole is a page, covered as a whole. The fields athenaeum's own
+    writers put on the record (:func:`athenaeum.pii.own_record_fields`) never
+    count. Names and counts only. Read-only.
     """
     covered = _covered_fields(config)
     whole = _whole_page_types(config)
@@ -314,22 +336,137 @@ def scan_undeclared_fields(
             continue
         roots_seen.add(resolved)
         counts: dict[str, int] = {}
+        types: dict[str, set[str]] = {}
         for path in pii.iter_contact_records(root):
             meta = _record_meta(path)
-            if str(meta.get("type") or "") in whole.get(name, set()):
+            page_type = str(meta.get("type") or "")
+            if page_type in whole.get(name, set()):
                 continue
+            own = pii.own_record_fields(meta)
             for field, value in meta.items():
                 key = str(field)
-                if key in pii.EXCLUDED_RECORD_BOOKKEEPING_FIELDS:
+                if key in own:
                     continue
                 if key in covered.get(name, set()):
                     continue
                 if value is None or value == [] or value == "":
                     continue
                 counts[key] = counts.get(key, 0) + 1
+                if page_type:
+                    types.setdefault(key, set()).add(page_type)
         for field, records in sorted(counts.items()):
-            out.append(UncoveredField(location=name, field=field, records=records))
+            out.append(
+                UncoveredField(
+                    location=name,
+                    field=field,
+                    records=records,
+                    page_types=tuple(sorted(types.get(field, ()))),
+                )
+            )
     return tuple(out)
+
+
+#: Fields a page needs on it: what names the entity, what every page may carry
+#: about itself, and its access label. No entry is printed for one of these, since
+#: a rule would take it off every page of that type.
+_PAGE_ONLY_FIELDS: frozenset[str] = (
+    pii.DURABLE_IDENTIFIER_FIELDS | frozenset(WikiBase.model_fields) | {"access"}
+)
+
+#: A field name that reads back unchanged from the printed YAML list.
+_PLAIN_FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_YAML_WORDS = frozenset({"yes", "no", "on", "off", "true", "false", "null", "y", "n"})
+
+_REMOVE_INSTEAD = "delete the field from those records if you do not need it there"
+
+
+def _field_rule_types(config: dict[str, Any] | None) -> dict[str, tuple[str, ...]]:
+    """Location -> the page types that already have a field rule to it, sorted."""
+    found: dict[str, set[str]] = {}
+    for route in configured_routes(config):
+        if route.fields is None or route.page_type in (None, "*"):
+            continue
+        for location in route.to:
+            found.setdefault(location, set()).add(str(route.page_type))
+    return {location: tuple(sorted(types)) for location, types in found.items()}
+
+
+def _with_rule(
+    config: dict[str, Any] | None, page_type: str, field: str, location: str
+) -> dict[str, Any]:
+    """*config* with one more field rule, as if the operator had pasted it."""
+    merged = dict(config or {})
+    table = dict(merged.get("storage") or {})
+    rule = {"page_type": page_type, "fields": [field], "to": [location]}
+    table["routes"] = [*(table.get("routes") or []), rule]
+    merged["storage"] = table
+    return merged
+
+
+def _no_route_reason(
+    item: UncoveredField, page_types: tuple[str, ...], config: dict[str, Any] | None
+) -> str | None:
+    """Why no entry covers *item*, with what to do instead; ``None`` when one does."""
+    if item.field in _PAGE_ONLY_FIELDS:
+        return (
+            "it belongs on the page, and a rule would take it off every page of that "
+            f"type; {_REMOVE_INSTEAD}"
+        )
+    if not _PLAIN_FIELD_RE.fullmatch(item.field) or item.field.lower() in _YAML_WORDS:
+        return (
+            "its name needs quoting in YAML; write the rule by hand with the name in "
+            f"quotes, or {_REMOVE_INSTEAD}"
+        )
+    if len(page_types) != 1 or not set(item.page_types) <= set(page_types):
+        named = (
+            "no page type has a field rule to that location"
+            if not page_types
+            else "the location has field rules for " + ", ".join(page_types)
+        )
+        held = (
+            f" and the records are of type {', '.join(item.page_types)}" if item.page_types else ""
+        )
+        return (
+            f"{named}{held}, so the page type to name is not known; write "
+            f"`- {{page_type: <type>, fields: [{item.field}], to: [{item.location}]}}` "
+            f"with the type whose pages hold it, or {_REMOVE_INSTEAD}"
+        )
+    try:
+        configured_routes(_with_rule(config, page_types[0], item.field, item.location))
+    except StorageConfigError as exc:
+        return f"another setting already places it ({exc}); {_REMOVE_INSTEAD}"
+    return None
+
+
+def covering_routes(
+    config: dict[str, Any] | None, uncovered: tuple[UncoveredField, ...]
+) -> tuple[tuple[SuggestedRoute, ...], tuple[UnroutableField, ...]]:
+    """The entries that cover *uncovered*, and the fields that get none, with why.
+
+    An entry is given only when the configuration leaves one answer: exactly one
+    page type already has a field rule to the location, and *config* with the
+    entry added is one athenaeum accepts. Reads the configuration only.
+    """
+    types = _field_rule_types(config)
+    fields: dict[tuple[str, str], list[str]] = {}
+    left: list[UnroutableField] = []
+    for item in uncovered:
+        candidates = types.get(item.location, ())
+        reason = _no_route_reason(item, candidates, config)
+        if reason is None:
+            fields.setdefault((candidates[0], item.location), []).append(item.field)
+        else:
+            left.append(UnroutableField(item.location, item.field, reason))
+    routes = tuple(
+        SuggestedRoute(
+            page_type=page_type,
+            fields=tuple(names),
+            location=location,
+            surface_class=page_type,
+        )
+        for (page_type, location), names in fields.items()
+    )
+    return routes, tuple(left)
 
 
 def undeclared_report(
@@ -338,11 +475,17 @@ def undeclared_report(
 ) -> dict[str, Any]:
     """Both halves as one plain dict, for ``doctor`` and ``storage status``.
 
-    ``undeclared`` is true when either half finds something.
+    ``undeclared`` is true when either half finds something. Every uncovered
+    field is in ``covering_routes`` or in ``no_route``, except one in a location
+    whose mapping has no rule yet: ``suggested_routes`` comes first there.
     """
     mappings = undeclared_vault_mappings(config)
     uncovered = scan_undeclared_fields(config, store)
     routes = suggested_routes(config, store, mappings)
+    unmapped = {m.location for m in mappings}
+    covering, no_route = covering_routes(
+        config, tuple(u for u in uncovered if u.location not in unmapped)
+    )
     return {
         "undeclared": bool(mappings or uncovered),
         "mappings": [{"surface_class": m.surface_class, "location": m.location} for m in mappings],
@@ -359,6 +502,14 @@ def undeclared_report(
             for r in routes
         ],
         "suggested_routes_text": suggested_routes_text(routes) if routes else "",
+        "covering_routes": [
+            {"page_type": r.page_type, "fields": list(r.fields or ()), "to": [r.location]}
+            for r in covering
+        ],
+        "covering_routes_text": suggested_routes_text(covering) if covering else "",
+        "no_route": [
+            {"location": n.location, "field": n.field, "reason": n.reason} for n in no_route
+        ],
     }
 
 

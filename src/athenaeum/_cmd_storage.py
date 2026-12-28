@@ -432,7 +432,8 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Print the storage.routes entries that keep the previous behaviour for "
             "undeclared vault data, and each location, field name and record count "
-            "no rule covers (no values). Never edits athenaeum.yaml."
+            "no rule covers (no values), with the entry that covers it or why there "
+            "is none. Never edits athenaeum.yaml."
         ),
     )
 
