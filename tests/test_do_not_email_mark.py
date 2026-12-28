@@ -36,9 +36,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from athenaeum.librarian import process_one, tier0_do_not_email_mark
+from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
+from athenaeum.tier0_marks import tier0_do_not_email_mark
 from tests.store_support import wiki_index, wiki_store
 
 

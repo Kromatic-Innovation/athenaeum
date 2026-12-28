@@ -38,7 +38,7 @@ import stat
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -3032,20 +3032,22 @@ class StorageFacade:
             replaced=replaced,
         )
 
-    def forget_undo(self, ref: Ref) -> list[str]:
+    def forget_undo(self, ref: Ref, *, pages: Iterable[bytes | None] = ()) -> list[str]:
         """Remove every undo copy this store filed for *ref*; return the removed ids.
 
         For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
         the delete files an undo copy like any other, and an erased object's bytes must
         not outlive the erasure in the undo area (athenaeum#3790). Gated as ``erase`` on the
-        ref's locations: removing a copy is as destructive as an erasure.
+        ref's locations: removing a copy is as destructive as an erasure. *pages* holds the
+        bytes of the erased page: copies with its uid go too, whatever its name was then.
         """
         plan = self._plan("erase", ref, None)
         if plan is None:
             return []
         removed: list[str] = []
+        uids = {_undo.page_uid(data) for data in pages} - {""}
         for location, key in plan[1]:
-            removed += self._forget_undo_at(location, key)
+            removed += self._forget_undo_at(location, key, uids)
         return removed
 
     def _physical_of(self, location: str, key: Key) -> str | None:
@@ -3058,22 +3060,27 @@ class StorageFacade:
             return None
         return os.path.join(root, str(rel_path(key)))
 
-    def _forget_undo_at(self, location: str, key: Key) -> list[str]:
-        """Remove every undo entry filed for *key* at *location*, matched by its reference
-        or by its on-disk path (an entry filed by path alone has no reference)."""
+    def _forget_undo_at(
+        self, location: str, key: Key, uids: Collection[str] = ()
+    ) -> list[str]:
+        """Remove every undo entry filed for *key* at *location*, matched by its reference,
+        by its on-disk path (an entry filed by path alone has no reference), or by *uids*."""
         return _undo.forget_undo_for(
             Ref(key.namespace, key.name, None, location),
             self._physical_of(location, key),
             cache_dir=self._cache_dir,
+            uids=uids,
         )
 
-    def _forget_undo_path(self, path: str) -> list[str]:
-        """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
+    def _forget_undo_path(self, path: str, pages: Iterable[bytes | None] = ()) -> list[str]:
+        """Remove every undo entry filed for the file at the absolute *path* (an erasure),
+        or for a page with the uid of one of *pages* (its bytes), whatever its name was then."""
+        uids = {_undo.page_uid(data) for data in pages} - {""}
         try:
             ref: Ref | None = self.ref_for_path(path)
         except ValueError:
             ref = None
-        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir)
+        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir, uids=uids)
 
     def _screen_apply(
         self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
@@ -3890,6 +3897,11 @@ class StorageFacade:
             )
 
         target_pairs = {(location, key) for location, key in targets}
+        uids: set[str] = set()
+        for location, key in targets:
+            with contextlib.suppress(BackendKeyError, NotFoundError):
+                uids.add(_undo.page_uid(self._locations[location].backend.read(key)))
+        uids.discard("")
         held = self._take_lease(caller, TXN_LEASE)  # a fresh hold replays orphaned journals first
         try:
             with _txn.write_barrier():
@@ -3945,7 +3957,7 @@ class StorageFacade:
             held.release()
         # An undo copy holds the bytes from before the erasure: none may outlive it.
         for location, key in targets:
-            self._forget_undo_at(location, key)
+            self._forget_undo_at(location, key, uids)
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count

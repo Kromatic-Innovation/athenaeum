@@ -98,6 +98,7 @@ from athenaeum.storage import (  # noqa: F401  (the first three are this module'
     off_corpus_adapter_for,
     off_corpus_root_for,
     off_corpus_store_for,
+    page_uid,
 )
 
 log = logging.getLogger(__name__)
@@ -323,6 +324,22 @@ def merge_ranked_hits(
     return merged[:top_k]
 
 
+def _record_bytes(
+    config: dict[str, Any] | None,
+    knowledge_store: storage.StorageFacade,
+    surface: str,
+    relpath: str,
+) -> bytes | None:
+    """The record at *relpath*, or ``None``: its uid finds the undo copies filed under
+    another name (athenaeum#4359)."""
+    legacy = off_corpus_store(config, knowledge_store)
+    assert legacy is not None
+    try:
+        return legacy.read(StoreKey(surface=surface, key=relpath))
+    except (FileNotFoundError, storage.NotFoundError):
+        return None  # any other failure stops the erasure before it deletes anything
+
+
 def erase_off_corpus_record(
     config: dict[str, Any] | None,
     knowledge_store: storage.StorageFacade,
@@ -367,10 +384,11 @@ def erase_off_corpus_record(
     surface_root = off_corpus_root(config, knowledge_store)  # refuses one inside the root
     assert surface_root is not None
     _off_corpus_location(knowledge_store, surface_root)
+    erased = _record_bytes(config, knowledge_store, adapter.name, relpath)
     if store is not None:
         deleted = store.pages.delete(relpath, location=adapter.name)
         # An erasure: the delete's undo copy must not outlive it (athenaeum#3790).
-        store.forget_undo(store.pages.ref(relpath, location=adapter.name))
+        store.forget_undo(store.pages.ref(relpath, location=adapter.name), pages=[erased])
     else:
         legacy = off_corpus_store(config, knowledge_store)
         assert legacy is not None
@@ -382,6 +400,7 @@ def erase_off_corpus_record(
             Ref("pages", relpath, None, adapter.name),
             cache_dir=cache_dir,
             path=None if surface is None else surface / relpath,
+            uids={page_uid(erased)} - {""},
         )
     build_off_corpus_index(
         config,

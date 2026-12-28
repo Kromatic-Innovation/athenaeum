@@ -1306,7 +1306,7 @@ def _cross_type_guard(
     path: Path, declared_type: str, *, dry_run_pages: DryRunPageOverlay | None = None
 ) -> Path | None:
     """Reject a target resolving to a page of a DIFFERENT type than declared
-    (mirrors ``librarian.tier0_handle_upsert``'s same guard).
+    (mirrors ``tier0_marks.tier0_handle_upsert``'s same guard).
 
     Consults *dry_run_pages* FIRST (issue athenaeum#873): a dry-run create
     mints its page only in the overlay, never on disk, so a later record's
@@ -2450,7 +2450,7 @@ def _process_correction_record(
         # Issue athenaeum#971: gate the create branch's declared ``type`` the
         # same way the two other deterministic (non-LLM) create/upsert paths
         # already do — ``intake.py``'s tier0_passthrough eligibility check
-        # and ``librarian.py``'s tier0_handle_upsert (both: unrecognized type
+        # and ``tier0_marks.py``'s tier0_handle_upsert (both: unrecognized type
         # -> reject, i.e. this record is not eligible here and must fall
         # through to a higher tier). This is the closer precedent than
         # ``tiers.py``'s post-LLM tier-2 classify path, which COERCES an

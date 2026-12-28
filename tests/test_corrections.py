@@ -1263,7 +1263,7 @@ class TestCreateTypeGate971:
     """Issue athenaeum#971 AC3: the create branch's declared ``type`` gets the
     same unknown-type handling as the two other deterministic (non-LLM)
     create/upsert paths (``intake.py`` tier0_passthrough,
-    ``librarian.py`` tier0_handle_upsert) — reject-and-escalate
+    ``tier0_marks.py`` tier0_handle_upsert) — reject-and-escalate
     (``disposition="raised-tier"``), never silently mint a page under an
     unrecognized or athenaeum#970-folded type.
     """

@@ -4,7 +4,7 @@
 Covers the acceptance criteria that span more than one module:
 
 - ``TestTier0BounceMarkEligibility`` — the deterministic gate in
-  ``librarian.tier0_bounce_mark`` declines (falls through) unless every
+  ``tier0_marks.tier0_bounce_mark`` declines (falls through) unless every
   required signal is present, mirroring ``tier0_handle_upsert``'s shape.
 - ``TestNormalIntakePath`` — a hard-bounce fact submitted through the SAME
   ``remember()`` MCP call every other fact uses is recognized, with no new
@@ -27,12 +27,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.librarian import process_one, tier0_bounce_mark
+from athenaeum.librarian import process_one
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade_for
+from athenaeum.tier0_marks import tier0_bounce_mark
 from tests.store_support import unopened_store, wiki_index, wiki_store
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
@@ -298,7 +299,7 @@ def test_the_batch_transport_runs_the_bounce_mark(
     caplog: pytest.LogCaptureFixture,
     fails: bool,
 ) -> None:
-    from athenaeum import librarian
+    from athenaeum import tier0_marks
     from tests import test_batch_deadline_4159 as deadline
     from tests.test_4222_batch_request_errors import _setup_batch
 
@@ -314,7 +315,7 @@ def test_the_batch_transport_runs_the_bounce_mark(
         def refuse(*_args: object, **_kwargs: object) -> None:
             raise OSError("no")
 
-        monkeypatch.setattr(librarian, "tier0_bounce_mark", refuse)
+        monkeypatch.setattr(tier0_marks, "tier0_bounce_mark", refuse)
 
     rc = deadline._run(root)
 

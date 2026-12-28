@@ -554,6 +554,70 @@ This removes the link from both pages (whichever side(s) still carry it)
 so the pair becomes proposable again on the next run. Leave off `--apply`
 to see what would change first.
 
+## I want to take back an answer about where a page belongs
+
+An answer to a `coordinate` item writes values such as `claimed_scope:` or
+`subject:` into the pages it names. To take such an answer back:
+
+```bash
+athenaeum decisions challenge-coordinate <answer-id>
+```
+
+`<answer-id>` is the id of the item you answered. It works the same for your own
+answers and for an agent's. The command:
+
+- puts back the value each field held before the answer, or removes the field if
+  there was none, together with its `field_sources` entry;
+- marks every verdict that athenaeum reached on those values as stale, also one
+  about another pair of pages, and takes back what it did because of them: a
+  `refines:` it wrote is removed, a question it asked is withdrawn, and the
+  contested mark that came with the question is lifted. A batch keeps its other
+  pairs. A verdict that somebody gave by answering a question stands, and so does
+  an answer that keeps a pair apart by itself;
+- lets the next comparison decide afresh. If it still has to ask, it does so once,
+  in an item that names the challenged answer, unless an open item already asks
+  about the pair.
+
+The output names pages, fields and questions, never a value.
+
+**What is left.** A field that has changed since the answer, or that a later answer
+wrote, is not the answer's any more: it is left as it is and named. (Challenge the
+later answer too, in any order, and the field goes back to what it held before
+both.) Everything else that is left makes the challenge `partial`: the exit code is
+1, `--json` says `"ok": false`, and the same command goes on from there once the
+reason is gone. That is so when:
+
+- the page is folded or not found, or two pages carry its `uid`. A page that was
+  only renamed is found by its `uid`;
+- the answer replaced a value, and the copy of the old one has aged out of the
+  [undo area](../design/undo-window.md) (`librarian.undo_window_days`, 7 by default)
+  or was removed because the page was redacted. Set the field by hand. A field that
+  the answer *added* can be removed at any time;
+- the page has no `uid`, so nobody can tell whether it was redacted under another
+  name, or more people may read it now than when it held the old value;
+- athenaeum folded or superseded a page on the answered values: undo that with
+  `athenaeum decisions unfold`;
+- somebody gave a `refines:` that athenaeum wrote a source of its own, or has
+  answered a question that would be withdrawn and the answer is not applied yet;
+- the pages have a `refines:` between them and nothing says who wrote it, as when an
+  earlier version did. Remove it, or give `refines` an entry in `field_sources` if it
+  is right;
+- the key of the record is missing, as on another machine than the one that applied
+  the answer. If the key is there but cannot be read, nothing is changed.
+
+If athenaeum itself changed the field since, for example by widening a scope in a
+merge, that counts as a change too, and the output does not tell the two apart.
+
+A page that was deleted for good cannot be told from one that is away for a while, so
+such a challenge stays `partial`.
+
+A second challenge of an answer that is fully taken back changes nothing and says
+so. An answer applied by a version that did not yet record what it wrote only gets
+its verdicts marked: the command says so and exits with 1, and you correct the pages
+by hand. A dismissal wrote nothing, so there is nothing to take back.
+
+To undo a merge or a supersession, use `athenaeum decisions unfold`.
+
 ## See also
 
 - Guides — [Daily operation](daily-operation.md) · [Per-turn recall via hooks](sidecar.md)

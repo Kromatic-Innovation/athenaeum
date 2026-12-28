@@ -1283,7 +1283,7 @@ def process_batch_run(
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
     ``tier0_marks`` is the synchronous transport's Tier 0 steps after the
-    structured upsert (:func:`athenaeum.librarian.tier0_marks`), handed in because
+    structured upsert (:func:`athenaeum.tier0_marks.tier0_marks`), handed in because
     this module does not import the librarian. A file it answers for is done with
     no model call (athenaeum#4298).
 
