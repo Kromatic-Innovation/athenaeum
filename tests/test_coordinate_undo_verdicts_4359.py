@@ -23,7 +23,7 @@ from athenaeum.comparator import (
     page_from_path,
     record_comparison,
 )
-from athenaeum.coordinate_record import WRITE_KIND
+from athenaeum.coordinate_record import DERIVED_KIND, WRITE_KIND
 from athenaeum.coordinate_undo import challenge_answer
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.erasure import ERASURE_KEY_FILENAME
@@ -187,6 +187,25 @@ def test_a_pair_that_a_person_has_ruled_on_is_not_reopened(store: Any, tmp_path:
         entry = lookup_pair(store, pair)
     assert entry is not None and not entry.stale and entry.decided_by == "human:q1"
     assert meta_of(a)["refines"] == ["page-c"]
+
+
+@pytest.mark.parametrize("written", ["Page A", "Page-A", ID_A])
+def test_a_relation_a_person_wrote_in_other_words_is_not_the_engines(
+    store: Any, tmp_path: Path, written: str
+) -> None:
+    """The engine adds nothing next to it, so there is nothing of the engine's to remove."""
+    a, b = two_pages(store, FULL, {**FULL, "refines": [written]})
+    with RunLock(tmp_path) as lock:
+        answer_id = answer(store, lock, scope("launch", "launch/eu"))
+        page_a, page_b = page_from_path(a), page_from_path(b)
+        outcome = CompareOutcome(
+            verdict="specialization", specific_side="b", comparator_version="v1.gate2"
+        )
+        ledger_outcome(store, page_a, page_b, outcome, lock=lock)
+        apply_verdict_effect(page_a, page_b, outcome, store=store, path_a=a, path_b=b, config=None)
+        assert [r for r in rows(store) if r["kind"] == DERIVED_KIND] == []
+        assert _challenge(store, lock, answer_id)["status"] == "taken-back"
+    assert meta_of(b)["refines"] == [written]
 
 
 def test_a_relation_that_a_standing_verdict_also_rests_on_stays(store: Any, tmp_path: Path) -> None:

@@ -129,7 +129,9 @@ read, the purge raises `UndoError` instead of reporting that no copy is left.
 Both `erase_file` and `redact_file` require the `erase` authorization on the file's location
 before they change anything, as `StorageFacade.forget_undo` does: removing a file's undo
 history is as destructive as erasing it, so a caller allowed only to write or delete cannot
-use them to opt out of the copy.
+use them to opt out of the copy. The copies matched by `uid` go wherever the page was when
+they were filed, also at another location of the store: they hold the same page, and leaving
+one behind would undo the erasure.
 
 One gap remains. A few explicit callers (listed under "Explicit copies that remain" below)
 accept a `cache_dir` argument and file their copy in that directory's undo area. An erasure

@@ -35,7 +35,7 @@ from athenaeum.comparator import _json_safe_dates
 from athenaeum.config import StorageConfigError
 from athenaeum.dimensions import coordinate_value
 from athenaeum.erasure import ErasureKeyError, erasure_content_hash, key_source_from_config
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import parse_frontmatter, slugify
 from athenaeum.pending_merges import _write_coordinate
 from athenaeum.resolution_claims import (
     RESOLUTION_CLAIMS_VERSION,
@@ -283,9 +283,13 @@ def record_derived_relation(
     this verdict as well. One that somebody else wrote is not the engine's to take back."""
     meta = page_meta((storage.read_file(path) or b"").decode("utf-8", errors="replace"))
     uid = str(meta.get("uid") or "")
-    if target in _listed(meta.get(field)) and not any(
+    # By slug, as the writer of the relation and its removal compare: an entry somebody
+    # spelled in another way is theirs, and the writer adds nothing next to it.
+    wanted = slugify(target)
+    if wanted in {slugify(name) for name in _listed(meta.get(field))} and not any(
         row.get("kind") == DERIVED_KIND
-        and (row.get("uid"), row.get("field"), row.get("of")) == (uid, field, target)
+        and (row.get("uid"), row.get("field")) == (uid, field)
+        and slugify(str(row.get("of"))) == wanted
         and (uid or row.get("page") == page_id)
         for row in read_rows(store, location)
     ):
