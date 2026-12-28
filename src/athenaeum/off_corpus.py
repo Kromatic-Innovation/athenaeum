@@ -331,8 +331,8 @@ def _record_bytes(
     assert legacy is not None
     try:
         return legacy.read(StoreKey(surface=surface, key=relpath))
-    except (OSError, storage.NotFoundError):
-        return None
+    except (FileNotFoundError, storage.NotFoundError):
+        return None  # any other failure stops the erasure before it deletes anything
 
 
 def erase_off_corpus_record(
