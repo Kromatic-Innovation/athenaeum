@@ -303,3 +303,52 @@ def test_a_held_delete_does_not_take_the_other_file(tmp_path: Path) -> None:
     assert _pass(root) == 0
     assert _left(root) == ["b"]
     assert not (root / ARCHIVE).exists()
+
+
+def _marked(root: Path, *blocks: str, below: str) -> Path:
+    """A queue a pass was killed on right after marking *blocks*, then *below* typed in."""
+    _store(root)
+    queue = root / QUEUE
+    text = "\n\n---\n\n".join(blocks)
+    queue.write_text(f"# Pending Questions\n\n{text}\n", encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(answer_ingest, "_add_to_archive", _killed)
+        with pytest.raises(Killed):
+            _pass(root)
+    lines = queue.read_text(encoding="utf-8").splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("**Archiving**"))
+    lines[at + 1 : at + 1] = ["", below]
+    queue.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
+def test_words_below_the_mark_of_a_delete_do_not_delete_the_other_file(tmp_path: Path) -> None:
+    pair = _question("a", "x", "forget_a", "**Member paths**: notes/b.md\n")
+    root = _marked(tmp_path / "k", pair, below="LATER words.")
+    queue = root / QUEUE
+    assert _left(root) == ["b"]
+    assert _pass(root) == 0
+    held = queue.read_text(encoding="utf-8")
+    assert "**Write-back**: held" in held and "LATER words." in held
+    assert "notes/a.md, notes/b.md" in held
+
+    assert _pass(root) == 0
+    assert queue.read_text(encoding="utf-8") == held
+    # Another question's rewrite of the queue, and a further edit, change nothing.
+    more = _question("one", "x", "RULING one.")
+    queue.write_text(f"{held.replace('LATER', 'EVEN LATER')}\n---\n\n{more}\n", encoding="utf-8")
+    assert _pass(root) == 1
+    assert _pass(root) == 0
+    assert _left(root) == ["b"]
+
+
+def test_a_longer_answer_to_another_question_leaves_the_earlier_ruling(tmp_path: Path) -> None:
+    root = _store(tmp_path / "k")
+    blocks = [
+        _question("one", "x", "Yes."),
+        _question("again", "x", "Yes.\n\nBut May.", note="one"),
+    ]
+    for block in blocks:
+        (root / QUEUE).write_text(f"# Pending Questions\n\n{block}\n", encoding="utf-8")
+        _pass(root)
+    assert (root / "raw/notes/one.md").read_text(encoding="utf-8").count("> Yes.") == 2

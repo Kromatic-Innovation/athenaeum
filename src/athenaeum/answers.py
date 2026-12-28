@@ -442,6 +442,8 @@ class PendingQuestion:
     # on disk then. No answer as old as that is applied to it.
     reopened_at: str = ""
     refused_answers: tuple[str, ...] = ()
+    #: The answer a killed pass had applied when words were added below its mark.
+    applied_answer: str = ""
     # Issue athenaeum#4194: ``<page id>=<hash>`` of both pages of a comparator
     # direction question as asked; "" on a block that predates it.
     pages_as_asked: str = ""

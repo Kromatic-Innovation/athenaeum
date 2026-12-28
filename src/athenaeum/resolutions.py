@@ -3172,14 +3172,14 @@ def enact_resolution(
 _ANNOTATION_MARKER = "> [!note] Ratified annotation (athenaeum#197)"
 
 
-def _annotate_body(body: str, note: str) -> str:
+def _annotate_body(body: str, note: str, *, replaces: str = "") -> str:
     """Append a non-destructive annotation footnote to a memory body.
 
     Never deletes existing content — the disambiguation is recorded as a
     trailing callout so the original passage round-trips untouched. A note that
     already stands among the callouts at the end of the body is not added again: a
-    pass killed after writing it leaves the question to be answered once more. If
-    words were added to that answer since, the longer one takes its place.
+    pass killed after writing it leaves the question to be answered once more.
+    *replaces* is the note that pass wrote, when words were added to the answer since.
     """
     note = (note or "").strip()
     if not note:
@@ -3189,9 +3189,8 @@ def _annotate_body(body: str, note: str) -> str:
         return body
     opening = f"\n{_ANNOTATION_MARKER}\n> "
     text, *notes = body.split(opening)
-    kept = [old for old in notes if not note.startswith(f"{old.strip()}\n")]
-    if len(kept) < len(notes):
-        body = opening.join([text, *kept])
+    if replaces and replaces in (old.strip() for old in notes):
+        body = opening.join([text, *(old for old in notes if old.strip() != replaces)])
     sep = "" if body.endswith("\n") else "\n"
     return f"{body}{sep}{callout}"
 
