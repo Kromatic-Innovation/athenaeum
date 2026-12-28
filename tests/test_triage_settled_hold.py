@@ -314,3 +314,74 @@ def test_without_settled_answers_no_ledger_is_read(root: Path, live: Any) -> Non
     page = write(root, "alpha")
     (root / "wiki" / "_calibration.jsonl").write_text("not a record\n", "utf-8")
     assert held_by([page, path_of(root, "beta")]) == ""
+
+
+# -- A held answer to a question about two notes ----
+
+
+def _which_is_right(
+    root: Path, live: Any, verdict: str, answerer: dict[str, str] | None
+) -> tuple[Path, Path, str]:
+    a, b = two(root)
+    queue = root / "wiki" / "_pending_questions.md"
+    queue.write_text(
+        f'# Pending Questions\n\n## [2026-01-02] Entity: "alpha" (from {a})\n'
+        "- [ ] Which one is right?\n\n**Conflict type**: factual\n"
+        f"**Description**: the two differ\n\n**Member paths**: {b}\n",
+        "utf-8",
+    )
+    [question] = parse_pending_questions(queue)
+    write_decision_answer(
+        live,
+        decision_id=question.id,
+        decision_type="question",
+        verdict=verdict,
+        answerer=answerer,
+    )
+    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+    return a, b, question.id
+
+
+def _marked(*pages: Path) -> bool:
+    found = [p.read_text("utf-8") for p in pages if p.exists()]
+    marks = ("superseded_by:", "deprecated:")
+    return len(found) < len(pages) or any(mark in text for text in found for mark in marks)
+
+
+@pytest.mark.parametrize("verdict", ["keep_b", "archive", "forget_a"])
+def test_a_held_verdict_waits_in_the_queue_and_is_named(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str], verdict: str
+) -> None:
+    append_settled(live, ANSWER)
+    a, b, question_id = _which_is_right(root, live, verdict, AGENT)
+    queue = root / "wiki" / "_pending_questions.md"
+    for again in (False, True):
+        if again:
+            assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+        said = capsys.readouterr().out
+        assert "1 held" in said and f"held {question_id}: " in said and "settled-1" in said
+        assert not _marked(a, b)
+        assert question_id in {q.id for q in parse_pending_questions(queue)}
+    # Nothing is lost: it is carried out once a person has confirmed the settled answer.
+    record_audit_review(live, audit_id=sample(live), human_verdict="confirm")
+    assert cli.main(["ingest-answers", "--path", str(root)]) == 0
+    assert _marked(a, b)
+    assert question_id not in {q.id for q in parse_pending_questions(queue)}
+
+
+@pytest.mark.parametrize("verdict", ["keep_b", "archive"])
+def test_a_persons_verdict_is_carried_out_on_a_held_page(
+    root: Path, live: Any, verdict: str
+) -> None:
+    append_settled(live, ANSWER)
+    a, b, _ = _which_is_right(root, live, verdict, None)
+    assert _marked(a, b)
+
+
+def test_a_fold_into_a_held_page_waits_although_no_source_is_held(root: Path, live: Any) -> None:
+    target = Settled(
+        "settled-1", "coordinate", "apart", "high", "reader:1", {KEYS["canonical"]: "h"}
+    )
+    append_settled(live, target)
+    agents_merge(root, live, pytest.MonkeyPatch())
+    assert not retired(root)

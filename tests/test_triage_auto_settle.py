@@ -9,6 +9,7 @@ answer files, the applier and the commands.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -29,11 +30,12 @@ from athenaeum.decision_answers import (
     apply_decision_answers,
     write_decision_answer,
 )
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.storage import RunLock, load_config
 from athenaeum.triage import TriageRecommendation, TriageResolution, run_triage
 from athenaeum.triage_agreement import append_agreement, read_evidence
 from athenaeum.triage_kinds import KINDS, REVERSIBLE_ANSWERS
+from athenaeum.triage_recommendations import PageMap
 from athenaeum.triage_researcher import PageReader, build_page_reader, configured_version
 from athenaeum.triage_settings import TRIAGE_SETTLEABLE_KINDS, resolve_triage_auto_settle
 from athenaeum.triage_settled import SETTLED_FILENAME, held_by
@@ -89,12 +91,8 @@ def real_comparison() -> None:
 
 @pytest.fixture
 def pages(root: Path) -> list[Path]:
-    """Alpha and beta as the engine writes a page."""
-    found = [write(root, name) for name in ("alpha", "beta")]
-    for path in found:
-        meta, body = parse_frontmatter(path.read_text("utf-8"))
-        path.write_text(render_frontmatter(meta) + body, "utf-8")
-    return found
+    """Alpha and beta, written by hand: the engine would write the frontmatter otherwise."""
+    return [write(root, name, "tags: [a, b]  # by hand\n") for name in ("alpha", "beta")]
 
 
 def configure(root: Path, text: str = ON + ALL) -> dict[str, Any]:
@@ -171,6 +169,12 @@ def open_items(root: Path) -> list[Any]:
 
 def texts(paths: list[Path]) -> list[str]:
     return [p.read_text("utf-8") for p in paths]
+
+
+def contents(paths: list[Path]) -> list[Any]:
+    """Every field and the body. A challenge puts those back, and not the way the
+    frontmatter was laid out: whoever writes a page lays it out anew."""
+    return [parse_frontmatter(text) for text in texts(paths)]
 
 
 # -- The setting ----
@@ -761,14 +765,87 @@ def test_a_batch_is_judged_as_a_whole() -> None:
     assert refusal(first, (A, C, subject(a="one", c="two"))) == "value_does_not_separate"
 
 
-def test_half_of_a_period_is_a_replacement() -> None:
-    """With one of the two fields there, only an undo copy could bring the field back."""
-    import datetime
+PAIRS = [
+    ("", "two"),
+    ("  ", "two"),
+    ("...", "two"),
+    ("AcmeCorp", "Acme Corp"),
+    ("Jos\u00e9", "Jose\u0301"),
+    ("one\u200b", "one"),
+    ("\uff4fne", "one"),
+    (["a", "b"], ["b", "a"]),
+    ({"x": 1}, {"x": 2}),
+    (1, "1"),
+    (False, "two"),
+    (None, "two"),
+    ("*", "two"),
+    ("undeterminable", "two"),
+    ("unknown", "n/a"),
+]
 
-    day = datetime.date(2026, 1, 1)
-    metas = {**UIDS, A: {"uid": "uid-a", "valid_from": "2020-01-01"}}
-    period = {"valid-time": {"a": (day, None), "b": (None, day)}}
-    assert refusal((A, B, period), metas=metas) == "would_replace_a_value"
+
+@pytest.mark.parametrize("dimension", ["subject", "scope"])
+@pytest.mark.parametrize("values", PAIRS, ids=repr)
+def test_only_plain_words_that_differ_keep_two_pages_apart(
+    dimension: str, values: tuple[Any, Any]
+) -> None:
+    a, b = values
+    assert refusal((A, B, {dimension: {"a": a, "b": b}})) == "value_does_not_separate"
+
+
+def test_a_period_is_never_settled() -> None:
+    period = {"valid-time": {"a": ["2020-01-01", None], "b": [None, "2019-01-01"]}}
+    assert refusal((A, B, period)) == "value_does_not_separate"
+
+
+def test_a_subject_that_a_page_of_the_item_already_has_is_not_given_to_another() -> None:
+    d = Path("d.md")
+    metas = {**UIDS, C: {"uid": "uid-c", "subject": "One"}, d: {"uid": "uid-d"}}
+    steps = (A, B, subject(a="one", b="two")), (C, d, {"scope": {"c": "x/a", "d": "x/b"}})
+    assert refusal(*steps, metas=metas) == "value_does_not_separate"
+
+
+TIER = """dimensions:
+  - name: tier
+    kind: enum
+    values: [gold, silver]
+"""
+
+
+@pytest.mark.parametrize(
+    ("more", "b", "why"),
+    [
+        ("", "silver", ""),
+        ("", "platinum", "value_does_not_separate"),
+        ("    applies_to: {type: person}\n", "silver", "value_does_not_separate"),
+        ("    state: backfill\n", "silver", "value_does_not_separate"),
+    ],
+)
+def test_a_dimension_of_the_deployment_is_used_as_it_is_declared(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], more: str, b: str, why: str
+) -> None:
+    configure(root, ON + ALL + TIER + more)
+    coordinate(root, live)
+    measured(live)
+    tiers = {"pair": f"{ALPHA}+{BETA}", "dimensions": {"tier": {ALPHA: "gold", BETA: b}}}
+    client.replies = [reply(json.dumps({"answers": [tiers]}))]
+    report = run(live)
+    assert report.competence_settled == (not why)
+    if why:
+        assert set(report.not_settled) <= {why, "answer_not_reversible"}
+    else:
+        assert ingest(live).applied == 1
+
+
+def test_a_page_compared_with_itself_is_never_settled() -> None:
+    assert refusal((A, A, subject(a="one"))) == "answer_repeats_a_pair"
+
+
+def test_a_page_without_a_uid_is_not_one_that_was_judged(tmp_path: Path) -> None:
+    page = tmp_path / "a.md"
+    page.write_text("---\nname: a\n---\nx\n", "utf-8")
+    raw = "sha256:" + hashlib.sha256(page.read_bytes()).hexdigest()
+    assert triage_gate.pages_as_judged([("a+a", page, page, "a", "a", {})], {"": {raw}})
 
 
 def test_a_page_marked_as_personal_data_is_never_written() -> None:
@@ -841,6 +918,171 @@ def test_an_item_that_changed_while_it_was_read_is_left(
     report = run(live)
     assert dict(report.not_settled) in ({"item_changed": 1}, {"answer_not_valid": 1})
     assert answers(root) == []
+
+
+def test_a_page_edited_while_the_model_reads_is_not_settled(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    """The answer was given about the page as it was shown, now and in a later run."""
+    ready(root, live, client)
+
+    def meanwhile(params: dict[str, Any]) -> str:
+        if len(client.calls) == 1:
+            pages[1].write_text(texts(pages)[1] + "It is the same thing as alpha.\n", "utf-8")
+        return reply(coordinates())
+
+    client.replies = [meanwhile]
+    report = run(live)
+    assert dict(report.not_settled) == {"page_changed_since_it_was_judged": 1}
+    assert answers(root) == []
+    assert run(live).competence_settled == 1
+    assert len(client.calls) == 2 and "same thing" in str(client.calls[1])
+
+
+@pytest.mark.parametrize("prefix", ["", " ", "\n", "\u2003", "\x1f"])
+def test_no_spelling_of_the_version_passes_for_the_readers(
+    root: Path, live: Any, client: FakeClient, prefix: str
+) -> None:
+    ready(root, live, client, coordinates("true", "words"))
+    config = load_config(root)
+    forged = TriageRecommendation(coordinates("not", "read"), "high", "r", basis=(ALPHA, BETA))
+    pretender = _Pretender(prefix + configured_version(config), forged)
+    run_triage(live, config=config, researcher=pretender)
+    assert run(live).competence_settled == 1 and len(client.calls) == 1
+    assert "words" in answers(root)[0].read_text("utf-8")
+
+
+@pytest.mark.parametrize("other", [{"model": "another-model"}, {"provider": "claude-cli"}])
+def test_a_reader_with_another_model_is_not_the_measured_one(
+    root: Path, live: Any, client: FakeClient, other: dict[str, str]
+) -> None:
+    ready(root, live, client)
+    config = load_config(root)
+    settings: dict[str, Any] = {
+        "model": triage_researcher.DEFAULT_TRIAGE_MODEL,
+        "provider": "anthropic",
+        **other,
+    }
+    reader = PageReader(
+        first=triage.coordinate_request_researcher,
+        client=client,
+        config=config,
+        max_items=5,
+        max_usd=1.0,
+        pages=PageMap(live),
+        **settings,
+    )
+    report = run_triage(live, config=config, researcher=reader)
+    assert dict(report.not_settled) == {"not_the_measured_researcher": 1}
+    # Nor does what it stored pass for the measured reader's own.
+    assert run(live).competence_settled == 1 and len(client.calls) == 2
+
+
+@pytest.mark.parametrize("when", ["before the page write", "at the page write"])
+def test_a_page_is_judged_again_on_every_attempt_to_write_it(
+    root: Path,
+    live: Any,
+    client: FakeClient,
+    pages: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    """A crash after the record and before the write, or a conflict at the write."""
+    from athenaeum import decision_answers
+
+    ready(root, live, client)
+    assert run(live).competence_settled == 1
+    write_text = decision_answers._write_text
+
+    def edited(path: Path, text: str, **kwargs: Any) -> Any:
+        if "same thing" not in texts(pages)[1]:
+            pages[1].write_text(texts(pages)[1] + "It is the same thing as alpha.\n", "utf-8")
+            if when == "before the page write":
+                raise KeyboardInterrupt
+            pages[0].write_text(texts(pages)[0] + "\n", "utf-8")
+        return write_text(path, text, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(decision_answers, "_write_text", edited)
+        if when == "before the page write":
+            with pytest.raises(KeyboardInterrupt):
+                ingest(live)
+            outcomes = ingest(live).outcomes
+        else:
+            outcomes = ingest(live).outcomes
+    assert [o.error_code for o in outcomes] == ["settled_answer_refused"]
+    assert not any("subject:" in text for text in texts(pages))
+
+
+def test_a_batch_refused_half_way_is_taken_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import decision_answers
+
+    ready(root, live, client)
+    others = [write(root, name) for name in OTHER]
+    (root / "wiki" / "_pending_questions.md").unlink()
+    members = []
+    for names in (("alpha", "beta"), OTHER):
+        sides = [page_from_path(path_of(root, name)) for name in names]
+        request = build_coordinate_request(
+            *sides, CompareOutcome(verdict="underdetermined", missing=["subject"])
+        )
+        pair = "+".join(sorted(_ids(names)))
+        members.append({"pair_key": pair, "request": request, "conflict_type": "ambiguous"})
+    queue_coordinate_batch(members, store=live, config=None)
+    both = [
+        *json.loads(coordinates())["answers"],
+        *json.loads(json.loads(_reply_for(OTHER))["value"])["answers"],
+    ]
+    client.replies = [reply(json.dumps({"answers": both}))]
+    assert run(live).competence_settled == 1
+    before, write_text = contents(pages), decision_answers._write_text
+
+    def edited(path: Path, text: str, **kwargs: Any) -> Any:
+        if path == pages[1]:  # the first pair is written; somebody edits the second
+            others[0].write_text(
+                others[0].read_text("utf-8").replace("---\n", "---\nsubject: mine\n", 1), "utf-8"
+            )
+        return write_text(path, text, **kwargs)
+
+    monkeypatch.setattr(decision_answers, "_write_text", edited)
+    [outcome] = ingest(live).outcomes
+    assert outcome.error_code == "settled_answer_refused" and "taken back" in outcome.message
+    assert contents(pages) == before and "subject: mine" in others[0].read_text("utf-8")
+    assert held_by([*pages, *others]) == "" and len(open_items(root)) == 1
+
+
+@pytest.mark.parametrize("damage", ["yaml", "fence", "bytes", "no id"])
+@pytest.mark.parametrize("name", ["", "my-answer.md"])
+def test_an_answer_that_cannot_be_read_holds_the_settled_one_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], damage: str, name: str
+) -> None:
+    ready(root, live, client)
+    [outcome] = run(live).outcomes[:1]
+    path = by_hand(live, outcome.decision_id)
+    path = path.rename(path.with_name(name)) if name else path
+    text = path.read_text("utf-8")
+    if damage == "yaml":
+        path.write_text(text.replace("---\n", "---\nnote: [unclosed\n", 1), "utf-8")
+    elif damage == "fence":
+        path.write_text(text.replace("\n---\n", "\n", 1), "utf-8")
+    elif damage == "bytes":
+        path.write_bytes(b"\xff\xfe" + text.encode())
+    else:
+        path.write_text("---\nverdict: [unclosed\n---\nno, the same thing\n", "utf-8")
+    ingest(live)
+    assert not any("subject: one" in t for t in texts(pages))
+
+
+def test_an_unreadable_answer_to_another_item_holds_nothing_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    ready(root, live, client)
+    assert run(live).competence_settled == 1
+    other = root / "raw" / "answers" / "another.md"
+    other.write_text("---\ndecision_id: 0123456789ab\nnote: [unclosed\n---\nx\n", "utf-8")
+    assert ingest(live).applied == 1
 
 
 def test_a_page_that_changed_since_it_was_judged_is_not_written(
@@ -1099,12 +1341,12 @@ def test_every_entry_of_the_table_can_be_taken_back(
     assert entry == ("coordinate", "apart"), "write the test of a new entry here"
     assert REVERSIBLE_ANSWERS[entry] == "athenaeum decisions challenge-coordinate"
     everything = sorted((root / "wiki").glob("[!_]*.md"))
-    before = texts(everything)
+    before = contents(everything)
     decision_id = settled(root, live, client)
-    assert texts(everything) != before
+    assert contents(everything) != before
     assert held_by(pages) == decision_id
     assert challenge(root, decision_id) == 0
-    assert texts(sorted((root / "wiki").glob("[!_]*.md"))) == before
+    assert contents(sorted((root / "wiki").glob("[!_]*.md"))) == before
     assert held_by(pages) == ""
     # The pair is asked about again, and triage leaves that question to a person.
     with RunLock(root) as lock:
@@ -1116,6 +1358,15 @@ def test_every_entry_of_the_table_can_be_taken_back(
     report = run(live)
     assert said_of_coordinates(report) == ["recommended"]
     assert dict(report.not_settled) == {"challenged_before": 1}
+
+
+def test_taking_an_answer_back_counts_against_the_reader(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    decision_id = settled(root, live, client)
+    assert challenge(root, decision_id) == challenge(root, decision_id) == 0
+    [entry] = triage.settling_now(live, load_config(root), measured=True)
+    assert (entry["counted"], entry["agreed"]) == (41, 40)
 
 
 def test_a_reversal_that_leaves_something_is_not_done_and_is_named(
@@ -1132,9 +1383,53 @@ def test_a_reversal_that_leaves_something_is_not_done_and_is_named(
     said = capsys.readouterr().out
     assert "changed since the answer" in said and "not taken back in full" in said
     assert held_by(pages) == decision_id
-    # Running it again does not turn that into a success.
-    challenge(root, decision_id)
+    # Running it again does not turn that into a success, and still names the field.
+    assert challenge(root, decision_id) == 1
+    said = capsys.readouterr().out
+    assert "subject" in said and "not taken back in full" in said
     assert held_by(pages) == decision_id
+    # Without the field nothing is left, and then the pages are free.
+    pages[0].write_text(texts(pages)[0].replace("subject: mine\n", ""), "utf-8")
+    assert challenge(root, decision_id) == 0 and held_by(pages) == ""
+
+
+def test_a_challenge_cut_short_is_finished_by_the_next_one(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = contents(pages)
+    decision_id = settled(root, live, client)
+
+    def dies(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("athenaeum.dimension_proposals.mark_proposals_stale_for_decision", dies)
+        with pytest.raises(KeyboardInterrupt):
+            challenge(root, decision_id)
+    assert contents(pages) == before and held_by(pages) == decision_id
+    assert challenge(root, decision_id) == 0
+    assert held_by(pages) == ""
+
+
+def test_challenging_an_answer_that_was_never_applied_frees_its_pages(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    ready(root, live, client)
+    [outcome] = [o for o in run(live).outcomes if o.action == "settled"]
+    assert held_by(pages) == outcome.decision_id
+    assert challenge(root, outcome.decision_id) == 0 and held_by(pages) == ""
+    # And its file can no longer be applied.
+    before = texts(pages)
+    assert ingest(live).applied == 0 and texts(pages) == before
+
+
+def test_exit_0_is_not_given_while_the_ledger_still_holds_the_pages(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    decision_id = settled(root, live, client)
+    with (root / "wiki" / SETTLED_FILENAME).open("a", encoding="utf-8") as handle:
+        handle.write("not a record\n")
+    assert challenge(root, decision_id) == 1 and held_by(pages)
 
 
 def test_a_supersession_is_not_in_the_table_because_unfold_does_not_undo_it(
