@@ -9,7 +9,7 @@ module covers:
 
 - ``TestDetectBounceVerdictFact`` — the recognizer in ``athenaeum.pii``.
 - ``TestTier0BounceVerdictMarkEligibility`` — the deterministic gate in
-  ``librarian.tier0_bounce_verdict_mark`` declines (falls through) unless
+  ``tier0_marks.tier0_bounce_verdict_mark`` declines (falls through) unless
   every required signal is present, mirroring ``tier0_do_not_email_mark``'s
   shape.
 - ``TestDispatchOrder`` — a note carrying an RFC 3463 ``5.x.x`` code is
@@ -40,11 +40,10 @@ from athenaeum.bounce_contract import (
 )
 from athenaeum.librarian import (
     process_one,
-    tier0_bounce_mark,
-    tier0_bounce_verdict_mark,
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
+from athenaeum.tier0_marks import tier0_bounce_mark, tier0_bounce_verdict_mark
 from tests.store_support import unopened_store, wiki_index, wiki_store
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}

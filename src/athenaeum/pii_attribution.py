@@ -3629,7 +3629,7 @@ def _build_queue_item(
 
     The value is MASKED (:func:`athenaeum.pii.mask_contact_address`) in both
     the description and ``entity_name`` -- the same discipline
-    ``librarian._record_correspondent_contact`` already applies, and for the
+    ``tier0_marks.record_correspondent_contact`` already applies, and for the
     same reason: ``_pending_questions.md`` lives in the wiki, so the raw
     value must never reach it (design §8.1). The masked form is
     deliberately NOT a syntactically valid address either, so the rendered
@@ -5141,7 +5141,7 @@ def attribution_class_has_valid_calibration(
 #: :func:`build_attribution_context` called it UNCONDITIONALLY on every
 #: build, and several real callers build a fresh context once per raw
 #: file/record inside a run-length loop
-#: (``librarian._record_correspondent_contact``, the tier-3 scrub wiring
+#: (``tier0_marks.record_correspondent_contact``, the tier-3 scrub wiring
 #: in ``librarian.py``, ``corrections.py``'s batch-file path), so a
 #: multi-file run re-read the calibration YAML and both observe-report
 #: ledgers for all five classes, and re-logged up to five WARNINGs, once

@@ -12,7 +12,7 @@ and before the C2 cluster pass):
   fires at all — ``stamp_claim_kind``'s own idempotency).
 - AC3: the stamped ``claim_kind`` round-trips through the intake path so a
   fresh :func:`athenaeum.librarian.discover_auto_memory_files` (and, for the
-  entity-schema sibling path, :func:`athenaeum.librarian.tier0_passthrough`)
+  entity-schema sibling path, :func:`athenaeum.intake.tier0_passthrough`)
   reads it back via :func:`athenaeum.models.parse_claim_kind` — a real
   integration across the discover -> stamp -> re-read boundary, not a
   same-process field check.

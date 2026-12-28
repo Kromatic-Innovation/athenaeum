@@ -84,14 +84,13 @@ import inspect
 import json
 import logging
 import os
-import re
 import signal
 import sys
 import time
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, ParamSpec, TypeVar, cast
 
@@ -120,11 +119,6 @@ from athenaeum.adapter_provenance import (
 )
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.authority import AuthorityManifest, load_authority_manifest
-from athenaeum.bounce_contract import (
-    check_tier0_bounce_conformance,
-    check_tier0_bounce_verdict_conformance,
-)
-from athenaeum.bounce_join import WIKI_BOUNCED_FIELD
 from athenaeum.clock import now_iso
 from athenaeum.clusters import (
     EMBEDDER_CHROMADB_DEFAULT,
@@ -136,12 +130,19 @@ from athenaeum.clusters import (
     resolve_rotation_retention,
     write_cluster_report,
 )
+from athenaeum.compile_io import (
+    STORAGE_REFUSALS,
+    path_exists,
+    read_bytes,
+    read_text,
+    require_given,
+    resolved_path,
+    write_page_text,
+    write_text,
+)
 from athenaeum.compile_routing import (
     PERSON_ENTITY_TYPE,
-    CorrespondentRef,
     classify_route,
-    correspondent_from_raw,
-    resolve_correspondent_page,
     resolved_correspondent_uid,
 )
 from athenaeum.compiled_exempt import load_exempt
@@ -220,7 +221,6 @@ from athenaeum.erasure import key_source_from_config
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
-    Tier0Outcome,
     check_raw_retention,
     discover_auto_memory_files,
     discover_raw_files,
@@ -267,7 +267,6 @@ from athenaeum.models import (
     configure_model_rates,
     parse_access,
     parse_frontmatter,
-    render_frontmatter,
     reset_blank_identity_pages,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
@@ -294,20 +293,12 @@ from athenaeum.person_hints import (
     cap_hint_claims,
     owner_uid_from_config,
 )
-from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
-    OBSERVED_CONTACT_OTHER_ENTITY,
-    OBSERVED_CONTACT_RECORD_WITHOUT_UID,
     PII_ENTITY_CLASS,
     PLACEMENT_FILED,
     PLACEMENT_MERGE_PROPOSED,
-    DoNotEmailFact,
     ExcludedRecordIndex,
-    HardBounceFact,
-    detect_do_not_email_fact,
-    mark_bounced,
-    mask_contact_address,
-    record_observed_contact_value,
 )
 from athenaeum.progress import DeadlineWatch, PhaseHeartbeat
 from athenaeum.provider import (
@@ -390,7 +381,6 @@ from athenaeum.storage import (
     MISSING,
     STORE_RAW_DIRNAME,
     BackendError,
-    DiscardedPlacement,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
     ReadOnlySurfaceError,
     StorageConfigError,
@@ -402,7 +392,6 @@ from athenaeum.storage import (
     load_config,
     load_entity_index,
     load_schema_list,
-    note_discard,
     note_vault_page,
     open_history_store,
     refuse_read_only_write,
@@ -427,6 +416,7 @@ from athenaeum.structured_upsert import (
     tier0_structured_upsert,
 )
 from athenaeum.t1_census import get_t1_census, reset_t1_census
+from athenaeum.tier0_marks import record_correspondent_contact, tier0_marks
 from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
@@ -469,12 +459,6 @@ log = logging.getLogger(__name__)
 # ``remove_file``. Every refusal a storage door can raise is an ``OSError`` here,
 # so the ``except OSError`` guards that wrapped the old direct calls still hold.
 # ---------------------------------------------------------------------------
-
-_STORAGE_REFUSALS = (
-    _storage.BackendKeyError,
-    _storage.ConflictError,
-    _storage_local.LocalRefusal,
-)
 
 #: The locations a store alone stands for: a surface's root needs its directory passed.
 _DEFAULT_LOCATIONS = (None, _storage.DEFAULT_ADAPTER_NAME)
@@ -605,23 +589,6 @@ def _wiki_store(ctx: Any) -> Any:
     return _knowledge_store(ctx)
 
 
-def _require(function: str, **given: Any) -> None:
-    """Raise ``TypeError`` as Python does for a required argument left at ``MISSING``.
-
-    A parameter after a converted one gets the ``MISSING`` default so the old call
-    forms (the root passed by its old keyword) keep working (athenaeum#3917).
-    """
-    missing = [name for name, value in given.items() if value is MISSING]
-    if missing:
-        names = ", ".join(repr(name) for name in missing)
-        raise TypeError(f"{function}() missing required argument(s): {names}")
-
-
-def _path_exists(path: Path) -> bool:
-    """Whether *path* exists (symlinks followed)."""
-    return _storage_local.probe(path).exists
-
-
 def _path_is_file(path: Path) -> bool:
     """Whether *path* is a regular file (symlinks followed)."""
     return _storage_local.probe(path).is_file
@@ -636,55 +603,18 @@ def _file_stamp(path: Path) -> Any:
     """The ``size`` / ``mtime_ns`` stamp of the regular file at *path*; ``OSError`` if none."""
     try:
         found = _storage.dir_view(path.parent).files.stamp(path.name)
-    except _STORAGE_REFUSALS as exc:
+    except STORAGE_REFUSALS as exc:
         raise OSError(str(exc)) from exc
     if found is None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
     return found
 
 
-def _read_bytes(path: Path) -> bytes:
-    """The bytes of the file at *path*; ``OSError`` when it is absent or refused."""
-    try:
-        data = _storage.read_file(path)
-    except _STORAGE_REFUSALS as exc:
-        raise OSError(str(exc)) from exc
-    if data is None:
-        raise FileNotFoundError(2, "No such file or directory", str(path))
-    return data
-
-
-def _read_text(path: Path) -> str:
-    """The text of the file at *path* (UTF-8, universal newlines, as ``read_text``)."""
-    text = _read_bytes(path).decode("utf-8")
-    return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Atomically replace the file at *path* with *text* (parents created)."""
-    try:
-        _storage.write_file(path, text.encode("utf-8"))
-    except _STORAGE_REFUSALS as exc:
-        raise OSError(str(exc)) from exc
-
-
-def _write_page_text(path: Path, text: str) -> None:
-    """Atomically replace the page at *path* with *text*, byte for byte."""
-    name = path.name
-    if not name.endswith(".md") or name.startswith(("_", ".")):
-        _write_text(path, text)
-        return
-    try:
-        _storage.dir_view(path.parent).pages.put(name, text.encode("utf-8"))
-    except _STORAGE_REFUSALS as exc:
-        raise OSError(str(exc)) from exc
-
-
 def _remove_path(path: Path) -> None:
     """Remove the file at *path*; a missing file is an error as for ``unlink``."""
     try:
         removed = _storage.remove_file(path)
-    except _STORAGE_REFUSALS as exc:
+    except STORAGE_REFUSALS as exc:
         raise OSError(str(exc)) from exc
     if not removed:
         raise FileNotFoundError(2, "No such file or directory", str(path))
@@ -1217,7 +1147,7 @@ def _maybe_pull_before_run(
     )
     if (
         _own_repository(knowledge_root) is not None
-        and _resolved(knowledge_root) not in integrated
+        and resolved_path(knowledge_root) not in integrated
     ):
         git_pull(
             knowledge_root,
@@ -1229,7 +1159,7 @@ def _maybe_pull_before_run(
     for repo, surfaces in _surface_sync_repos(
         store, config, surface_sync
     ).items():
-        if _resolved(repo) in integrated:
+        if resolved_path(repo) in integrated:
             continue
         # branch=None: a surface repo syncs its OWN current branch/upstream.
         # ``librarian.push_branch`` names the knowledge repo's branch and must
@@ -1289,7 +1219,7 @@ def _push_after_run(
         _push_surface_repos(
             store, config=config, surface_sync=surface_sync, skip=integrated
         )
-    if _resolved(knowledge_root) in integrated:
+    if resolved_path(knowledge_root) in integrated:
         return  # pushed (or reported) by the integrate sequence, athenaeum#2935
     if head_at_start is None:
         log.info(
@@ -1323,7 +1253,7 @@ def _push_surface_repos(
     for repo, surfaces in _surface_sync_repos(
         store, config, surface_sync, for_push=True
     ).items():
-        if skip and _resolved(repo) in skip:
+        if skip and resolved_path(repo) in skip:
             continue
         start = surface_sync.heads_at_start.get(repo)
         if start is None:
@@ -1386,14 +1316,9 @@ def _own_repository(repo_dir: Path, remote: str = "origin") -> Any:
     (the old code required a ``.git`` in the root itself).
     """
     top = _storage.repository_root(repo_dir)
-    if top is None or _resolved(top) != _resolved(repo_dir):
+    if top is None or resolved_path(top) != resolved_path(repo_dir):
         return None
     return _storage.repository(repo_dir, remote=remote)
-
-
-def _resolved(path: Path) -> Path:
-    """*path* with symlinks followed and made absolute (no filesystem read)."""
-    return _storage_local.probe(path).resolved
 
 
 def _integrate_before_compile(
@@ -1427,7 +1352,7 @@ def _integrate_before_compile(
             surface_sync.record((plan.label,), "sync-mode", "skipped", "local-setting-ignored")
         if not plan.decision.integrate:
             continue
-        handled.add(_resolved(plan.repo))
+        handled.add(resolved_path(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "integrate", "skipped", "detached-head")
             continue
@@ -1462,7 +1387,7 @@ def _settings_with_held_filing(
         roots = plan.settings.page_roots
         declaration = None
         for root in roots:
-            declaration = load_store_declaration(_resolved(plan.repo / root.rel))
+            declaration = load_store_declaration(resolved_path(plan.repo / root.rel))
             if isinstance(declaration, StoreDeclaration):
                 break
         if not isinstance(declaration, StoreDeclaration):
@@ -1512,7 +1437,7 @@ def _filing_checks_after_push(
         roots = plan.settings.page_roots
         declaration = None
         for root in roots:
-            declaration = load_store_declaration(_resolved(plan.repo / root.rel))
+            declaration = load_store_declaration(resolved_path(plan.repo / root.rel))
             if isinstance(declaration, StoreDeclaration):
                 break
         if not isinstance(declaration, StoreDeclaration):
@@ -1549,7 +1474,7 @@ def _integrate_push(
     knowledge_root = root_arg(store, "knowledge_root")
     handled: set[Path] = set()
     for plan in _integrate_plans(store, config, surface_sync):
-        handled.add(_resolved(plan.repo))
+        handled.add(resolved_path(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "push", "skipped", "detached-head")
             continue
@@ -1564,7 +1489,7 @@ def _integrate_push(
         _report_sync(surface_sync, plan, report)
         if outcome.ok:
             log.info("Pushed %s to %s", plan.label, plan.settings.remote)
-            if _resolved(plan.repo) == _resolved(knowledge_root):
+            if resolved_path(plan.repo) == resolved_path(knowledge_root):
                 push_state.write_state(_resolve_cache_dir(None), consecutive=0, last_reason="")
         else:
             detail = f": {outcome.detail}" if outcome.detail else ""
@@ -1572,7 +1497,7 @@ def _integrate_push(
                 plan.settings.remote,
                 plan.branch,
                 f"push: failed, reason: {outcome.reason}{detail}",
-                track_failure_streak=_resolved(plan.repo) == _resolved(knowledge_root),
+                track_failure_streak=resolved_path(plan.repo) == resolved_path(knowledge_root),
             )
     return handled
 
@@ -1858,1176 +1783,6 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     return result
 
 
-def tier0_handle_upsert(
-    raw: RawFile,
-    index: EntityIndex,
-    store: _storage.StorageFacade = MISSING,
-    valid_types: list[str] = MISSING,
-    dry_run: bool = False,
-    *,
-    person_registry: "PersonRegistry | None" = None,
-    config: dict[str, object] | None = None,
-    location: str | None = None,
-) -> tuple[WikiEntity, bool] | None:
-    """Deterministically merge a pre-structured seed's source-handle keys onto
-    an EXISTING entity page, LLM-free (issue athenaeum#486).
-
-    *person_registry* (issue athenaeum#1183, keyword-only, ``None`` default):
-    when supplied AND the seed declares ``type: person``, entity resolution
-    below (both the uid-declared and the name/alias-fallback branch) resolves
-    against :class:`~athenaeum.person_registry.PersonRegistry` instead of
-    *index* — a person page is demoted out of *index*'s name/alias keys by
-    athenaeum#1183 (see :data:`athenaeum.models.DEMOTED_NAME_MATCH_TYPES`), so
-    ``index.lookup(name)`` can no longer find one. The merge/write mechanics
-    below this resolution step are UNCHANGED either way: they operate on
-    whatever ``existing_path`` was resolved to, on disk, exactly as before.
-    ``None`` (every pre-athenaeum#1183 caller) leaves a ``type: person`` seed on
-    the original *index*-resolved path, byte-for-byte unchanged.
-
-    athenaeum#454 seeds source handles (athenaeum#453's schema) by writing raw intake that carries
-    ``uid``/``type``/``name`` plus the source-handle frontmatter keys. When the
-    entity is NEW, :func:`tier0_passthrough` promotes it verbatim and the handles
-    land as frontmatter. When it already EXISTS, tier0 declines (uid in index,
-    the idempotency gate) and — before this path existed — the raw fell through
-    to the Tier 2/3 LLM tiers, which classify the handle block as prose and fold
-    it into the page body. The structured ``source_handles`` schema (athenaeum#453) was
-    lost, so ``registry.json`` could not resolve the seeded entity and athenaeum#454's
-    "seed via raw intake, no hand-edit" acceptance was unreachable.
-
-    This path applies the seed's populated source-handle keys directly onto the
-    existing page's frontmatter, verbatim — never through the LLM — so a re-seed
-    onto a known entity lands as frontmatter, exactly like a first seed does
-    through tier0 passthrough.
-
-    Entity resolution (issue athenaeum#692): a seed rarely knows the wiki's internal
-    ``uid`` — an agent or athenaeum#454 source-handle seed names the company but supplies
-    only ``type``/``name`` plus the handle keys. When the raw declares a ``uid``
-    it is used directly (the athenaeum#486 path); when it does not, the EXISTING entity is
-    resolved deterministically by name/alias via the index, and the handles are
-    upserted onto that page. Before athenaeum#692 the uid-less shape fell through to the
-    LLM tiers, which flattened the handle block into the page body as prose and
-    lost the athenaeum#453 schema — the bug this closes.
-
-    Eligibility (ALL required, else return ``None`` so the caller falls through
-    to Tier 1/2/3 with today's behaviour intact): frontmatter parses;
-    ``type``/``name`` are non-empty; ``type`` is in the allowlist; the raw
-    carries at least one *populated* source handle; and the entity ALREADY
-    exists — resolved by ``uid`` when the raw declares one, otherwise by
-    name/alias (matching an entity-format page of the same ``type``). A
-    pre-structured raw that carries no source handle (an ordinary note re-intake)
-    is left to the LLM tiers untouched. A handle seed that resolves to no
-    existing entity (or a cross-type / non-entity page) is logged at WARNING and
-    declined — it fails loudly rather than silently degrading to body prose.
-
-    Idempotent (AC #4 — "re-running the same seed is a no-op"): the write is
-    gated on an actual source-handle delta. When the seed introduces no new or
-    changed handle value, the page is left byte-for-byte unchanged and this
-    returns ``(entity, False)`` — no rewrite, no ``updated`` bump. When a handle
-    is added or changed, the page is rewritten with the merged frontmatter (and
-    ``updated`` stamped to today) and ``(entity, True)`` is returned.
-    """
-    _require("tier0_handle_upsert", valid_types=valid_types)
-    meta, _ = parse_frontmatter(raw.content)
-    if not meta:
-        return None
-    uid = str(meta.get("uid", "") or "").strip()
-    etype = str(meta.get("type", "") or "").strip()
-    name = str(meta.get("name", "") or "").strip()
-    # type + name are always required; uid is resolved by name below when the
-    # seed does not self-declare one (issue athenaeum#692).
-    if not etype or not name:
-        return None
-    if etype not in valid_types:
-        return None
-
-    incoming = collect_handles(meta)
-    if not incoming:
-        # Not a handle seed — leave it to the LLM tiers unchanged.
-        return None
-
-    target_registry = person_registry if etype == PERSON_TYPE else None
-
-    if uid:
-        if target_registry is not None:
-            _entry = target_registry.get_by_uid(uid)
-            existing_path = _entry.path if _entry is not None else None
-        else:
-            existing_path = index.get_by_uid(uid)
-        if existing_path is None or not _path_exists(existing_path):
-            # New entity — tier0_passthrough owns it; nothing to upsert onto.
-            return None
-    else:
-        # athenaeum#692: a source-handle seed that carries the handle frontmatter +
-        # ``type``/``name`` but NO internal ``uid`` (the normal shape — an agent
-        # or seed naming a company does not know its wiki uid). Before this, such
-        # a raw fell through to the LLM tiers and its handle block was flattened
-        # into the page BODY as prose, silently losing the athenaeum#453 schema. Resolve
-        # the EXISTING entity deterministically by name/alias and upsert onto it,
-        # exactly as the uid-bearing path does.
-        if target_registry is not None:
-            registry_resolved = target_registry.lookup(name)
-            if registry_resolved is None or not registry_resolved.uid:
-                log.warning(
-                    "  T0 handle-upsert: seed for %r (%s) carries source handles "
-                    "%s but names no existing person-registry entry and declares "
-                    "no uid — not placed as frontmatter; fix the seed's name/uid",
-                    name,
-                    etype,
-                    sorted(incoming),
-                )
-                return None
-            uid, existing_path = registry_resolved.uid, registry_resolved.path
-            if not _path_exists(existing_path):
-                log.warning(
-                    "  T0 handle-upsert: seed for %r (%s) matched person-registry "
-                    "entry %s, but that page no longer exists on disk — source "
-                    "handles %s not placed",
-                    name,
-                    etype,
-                    existing_path.name,
-                    sorted(incoming),
-                )
-                return None
-        else:
-            resolved = index.lookup(name)
-            if resolved is None:
-                # Names no existing entity — this deterministic path only UPSERTS
-                # onto an existing page (creating a new entity is tier0_passthrough's
-                # job, which requires a uid). Fail LOUDLY rather than let the handle
-                # block degrade to prose downstream (the actual athenaeum#692 defect).
-                log.warning(
-                    "  T0 handle-upsert: seed for %r (%s) carries source handles "
-                    "%s but names no existing entity and declares no uid — not "
-                    "placed as frontmatter; fix the seed's name/uid",
-                    name,
-                    etype,
-                    sorted(incoming),
-                )
-                return None
-            resolved_uid, existing_path = resolved.uid, resolved.path
-            if (
-                not resolved_uid
-                or not _path_exists(existing_path)
-                or not index.has_entity_format(existing_path)
-            ):
-                # Matched a name-only (non-entity-format) page — no uid to key on and
-                # not a source-handle target. Surface it, then leave it unchanged.
-                log.warning(
-                    "  T0 handle-upsert: seed for %r (%s) matched a non-entity page "
-                    "%s — source handles %s not placed; fix the seed's name/uid",
-                    name,
-                    etype,
-                    existing_path.name,
-                    sorted(incoming),
-                )
-                return None
-            uid = resolved_uid
-
-    existing_meta, existing_body = parse_frontmatter(
-        _read_text(existing_path)
-    )
-    if not existing_meta:
-        return None
-
-    # Guard against a cross-type upsert: a name can resolve to a same-named
-    # entity of a different type. Only upsert when the existing page's type
-    # matches the seed's declared type (a uid-bearing seed is trusted as before).
-    existing_type = str(existing_meta.get("type", "") or "").strip()
-    if existing_type and existing_type != etype:
-        log.warning(
-            "  T0 handle-upsert: seed for %r declares type %s but the matched "
-            "page %s is type %s — source handles not placed",
-            name,
-            etype,
-            existing_path.name,
-            existing_type,
-        )
-        return None
-
-    # Merge the seed's populated handle keys onto the existing frontmatter, in
-    # cleaned/canonical form (so the compiled page matches athenaeum#453's schema and the
-    # registry resolves it). Only keys the seed actually populates are touched.
-    existing_handles = collect_handles(existing_meta)
-    changed = any(existing_handles.get(key) != value for key, value in incoming.items())
-
-    merged_meta = dict(existing_meta)
-    for key, value in incoming.items():
-        merged_meta[key] = value
-
-    existing_aliases = existing_meta.get("aliases")
-    existing_tags = existing_meta.get("tags")
-    entity = WikiEntity(
-        uid=uid,
-        type=etype,
-        name=name,
-        aliases=[
-            str(a)
-            for a in (existing_aliases if isinstance(existing_aliases, list) else [])
-            if a
-        ],
-        access=str(existing_meta.get("access", "internal")),
-        tags=[
-            str(t)
-            for t in (existing_tags if isinstance(existing_tags, list) else [])
-            if t
-        ],
-        created=str(existing_meta.get("created", date.today().isoformat())),
-        updated=str(existing_meta.get("updated", date.today().isoformat())),
-        body=existing_body,
-    )
-
-    if not changed:
-        # True no-op: the handles already match. Do not rewrite (byte-for-byte
-        # stable across re-seeds), do not bump ``updated``.
-        return entity, False
-
-    updated_today = date.today().isoformat()
-    merged_meta["updated"] = updated_today
-    entity.updated = updated_today
-
-    # Schema-gate the merged frontmatter before write — same guarantee tier0
-    # passthrough gives. Source-handle keys ride through via extra="allow".
-    validate_wiki_meta(merged_meta, declared_types=valid_types, config=config)
-
-    if dry_run:
-        return entity, True
-
-    # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
-    # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
-    # raw (never the "handled, delete it" no-op outcome).
-    require_writable_path(
-        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
-    )
-
-    _write_page_text(
-        existing_path,
-        render_frontmatter(merged_meta) + "\n" + existing_body,
-    )
-    return entity, True
-
-
-def tier0_bounce_mark(
-    raw: RawFile,
-    store: _storage.StorageFacade = MISSING,
-    config: dict[str, object] | None = None,
-    dry_run: bool = False,
-    excluded_index: ExcludedRecordIndex | None = None,
-    *,
-    location: str | None = None,
-) -> HardBounceFact | None:
-    """Deterministically recognize + mark a hard-bounce fact, LLM-free (issue athenaeum#765).
-
-    A hard-bounce fact arrives as an ORDINARY free-text raw-intake note — the
-    same ``remember()`` call every other fact uses. No new intake schema, no
-    ``type:`` field, no dedicated code path: this is just one more
-    decline-or-apply branch in the SAME tier dispatch every raw file already
-    goes through in :func:`process_one`, mirroring :func:`tier0_handle_upsert`'s
-    shape (deterministic, eligibility-gated, ``None`` falls through to
-    Tier 1/2/3 with today's behaviour intact).
-
-    Eligibility (ALL required, else ``None``):
-
-    - the raw's OWN frontmatter carries a non-empty ``observed_at`` and
-      ``source`` — both PRE-EXISTING generic per-claim fields (athenaeum#424,
-      athenaeum#90) every ``remember()`` call can already carry, not a new
-      schema; and
-    - the body text is recognized by :func:`athenaeum.pii.detect_hard_bounce_fact`
-      — exactly one email-shaped identifier plus a ``5.x.x`` hard-bounce
-      diagnostic. A ``4.x`` (transient) diagnostic, or a note naming zero or
-      several addresses, never matches and is left for the LLM tiers.
-
-    On a match, the mark is written to the identifier's contact record on
-    the PII/contacts surface (:func:`athenaeum.pii.mark_bounced`) unless
-    *dry_run*, mirroring :func:`tier0_handle_upsert`'s dry-run posture
-    (detect and report, never write).
-
-    The eligibility decision itself lives in
-    :func:`athenaeum.bounce_contract.check_tier0_bounce_conformance`, which
-    this function calls and then does nothing but write on top of (issue athenaeum#854).
-    That is deliberate: the same decision is published as a read-only
-    conformance check a producer can run BEFORE submitting a batch
-    (``athenaeum bounce-contract``, ``docs/extending/tier0-bounce-note-contract.md``),
-    and sharing one code path is what stops the published contract from
-    drifting away from the gate it describes. Behaviour here is unchanged —
-    a non-conforming note still falls through to Tier 1/2/3 with no error.
-
-    Args:
-        excluded_index: The batch's shared
-            :class:`~athenaeum.pii.ExcludedRecordIndex`, threaded straight
-            through to :func:`~athenaeum.pii.mark_bounced` (issue athenaeum#883).
-            It is built ONCE at the ``ctx.raw_files`` compile-loop level and
-            passed DOWN — never built here, which would rebuild it once per
-            raw file and defeat the fix entirely. ``None`` (every existing
-            caller, and every test calling this directly) keeps today's
-            unindexed per-call scan and today's behaviour exactly.
-    """
-    check = check_tier0_bounce_conformance(raw.content)
-    if not check.conforms:
-        return None
-
-    # `conforms` is exactly the conjunction the eligibility list above states,
-    # so these three are populated together and never None here.
-    fact = check.fact
-    assert (
-        fact is not None and check.observed_at is not None and check.source is not None
-    )
-    source: str | dict[str, Any] = check.source
-
-    if dry_run:
-        return fact
-
-    # A bounce names an address, not an owner: no uid, so no field rule applies. The
-    # store says where the contact records of the ``pii`` class are kept.
-    contacts_dest = _storage.record_destination(store, config, page_type=PII_ENTITY_CLASS)
-    mark_bounced(
-        contacts_dest,
-        fact.identifier,
-        diagnostic=fact.diagnostic,
-        observed_at=check.observed_at,
-        source=source,
-        index=excluded_index,
-    )
-    return fact
-
-
-def tier0_bounce_verdict_mark(
-    raw: RawFile,
-    index: EntityIndex,
-    store: _storage.StorageFacade = MISSING,
-    dry_run: bool = False,
-    *,
-    config: dict[str, object] | None = None,
-    location: str | None = None,
-) -> tuple[WikiEntity, bool] | None:
-    """Deterministically stamp a verified-undeliverable, non-RFC bounce
-    verdict onto an EXISTING wiki page's ``bounced:`` frontmatter field
-    (issue athenaeum#1341 — a narrow, scoped REVERSAL of athenaeum#852's
-    read-only stance on that field).
-
-    **Why athenaeum#852's read-only stance is reversed, narrowly.**
-    athenaeum#852 decided the wiki ``bounced:`` field
-    (:data:`athenaeum.bounce_join.WIKI_BOUNCED_FIELD`) is written by "a
-    producer outside athenaeum" and athenaeum only ever reads it, via
-    :func:`athenaeum.bounce_join.wiki_bounced_value`, reached from
-    :func:`athenaeum.bounce_divergence.compute_divergence`, from the public
-    :func:`athenaeum.deliverability_for_page` consumer API
-    (:mod:`athenaeum.bounce_join`, issue athenaeum#2470) and via this
-    module's own frontmatter reads, below. That held because
-    every non-RFC verdict already had SOME producer. It no longer holds for
-    one narrow class: voltaire's historical bounce-bio backfill normalizes
-    the verifalia verdicts it recognizes into RFC 3463-conforming notes
-    (caught by :func:`tier0_bounce_mark` above), but explicitly leaves a bare
-    SMTP ``550``/``552`` reply — and any other verified-permanent, non-RFC
-    verdict — un-normalized, because "a separate, athenaeum-side structured
-    path handles those, not this one." Before this function, that path did
-    not exist: such a note fell through Tier 0 entirely and compiled as
-    ordinary LLM-reasoned prose, silently losing the structured fact. This
-    function is that path — scoped to exactly the verdict class athenaeum#852
-    left an actual gap for, nothing broader.
-
-    **WIKI surface only — never PII.** This function takes no
-    contacts-root/excluded-surface argument at all (mirroring
-    :func:`tier0_do_not_email_mark`'s own hard constraint) and never calls
-    :func:`athenaeum.pii.mark_bounced`. :mod:`athenaeum.bounce_join`'s
-    ``hard_bounced`` (PII, RFC ``5.x.x`` only) vs. ``wiki_verdict`` (wiki,
-    opaque union) separation is exactly what a verified-but-non-RFC verdict
-    is supposed to land on — the wiki half — and this function writes
-    nothing else. It never promotes a verdict written here into a PII mark;
-    nothing in this codebase reads ``bounced:`` back into
-    :func:`~athenaeum.pii.mark_bounced` either.
-
-    Eligibility is
-    :func:`athenaeum.bounce_contract.check_tier0_bounce_verdict_conformance`,
-    which this function calls and then does nothing but write on top of —
-    same drift-prevention shape as :func:`tier0_bounce_mark` sharing
-    :func:`~athenaeum.bounce_contract.check_tier0_bounce_conformance`. A note
-    already carrying an RFC ``5.x.x`` code is declined by that check
-    directly (not merely left unclaimed by dispatch order), so calling this
-    function out of order, or directly in a test, cannot double-write a note
-    :func:`tier0_bounce_mark` already claimed.
-
-    **Target-page resolution mirrors :func:`tier0_do_not_email_mark`
-    exactly** (issue athenaeum#692's uid-then-name-fallback): the raw's own
-    ``uid`` frontmatter, when present, pins the EXACT target page (an
-    unresolvable pin FAILS LOUDLY — logged at WARNING, declines — rather than
-    silently falling back to name/alias resolution); otherwise the detected
-    address is resolved by name/alias against an existing entity-format page.
-    Either way this is an UPSERT onto an EXISTING page only — a brand-new
-    address is left to the LLM tiers, it never creates a page.
-
-    Idempotent: once the target page already carries a non-empty
-    ``bounced:`` value — whichever producer wrote it, this function included
-    on an earlier run — this is a no-op (``(entity, False)``, no rewrite):
-    existing evidence, from any producer, is never overwritten by a later,
-    possibly differently-worded verdict about the same address. Otherwise
-    ``bounced:`` is set to the verbatim diagnostic line the verdict was found
-    on, and ``(entity, True)`` is returned.
-
-    Respects *dry_run* exactly like :func:`tier0_bounce_mark` /
-    :func:`tier0_do_not_email_mark`: detect and report, never write.
-    """
-    check = check_tier0_bounce_verdict_conformance(raw.content)
-    if not check.conforms:
-        return None
-
-    # `conforms` is exactly the conjunction the eligibility list above
-    # states, so these are populated together and never None here.
-    fact = check.fact
-    assert (
-        fact is not None and check.observed_at is not None and check.source is not None
-    )
-
-    meta, _ = parse_frontmatter(raw.content)
-    pinned_uid = str(meta.get("uid", "") or "").strip()
-    if pinned_uid:
-        existing_path = index.get_by_uid(pinned_uid)
-        if existing_path is None or not _path_exists(existing_path):
-            log.warning(
-                "  T0 bounce-verdict: note pins uid %r but it does not "
-                "resolve to an existing page — mark NOT placed; falling "
-                "through would silently degrade to body prose (fix the "
-                "note's uid)",
-                pinned_uid,
-            )
-            return None
-        resolved_uid = pinned_uid
-    else:
-        resolved = index.lookup(fact.identifier)
-        if resolved is None:
-            # Names no existing entity — this deterministic path only
-            # UPSERTS onto an existing page; a brand-new address is left to
-            # the LLM tiers, matching tier0_do_not_email_mark's fallback shape.
-            log.info(
-                "  T0 bounce-verdict: verdict for %r names no existing "
-                "entity and pins no uid — leaving to LLM tiers",
-                fact.identifier,
-            )
-            return None
-        resolved_uid, existing_path = resolved.uid, resolved.path
-        if (
-            not resolved_uid
-            or not _path_exists(existing_path)
-            or not index.has_entity_format(existing_path)
-        ):
-            log.warning(
-                "  T0 bounce-verdict: verdict for %r matched a non-entity "
-                "page %s — mark not placed",
-                fact.identifier,
-                existing_path.name,
-            )
-            return None
-
-    existing_meta, existing_body = parse_frontmatter(
-        _read_text(existing_path)
-    )
-    if not existing_meta:
-        return None
-
-    already_verdicted = bool(
-        str(existing_meta.get(WIKI_BOUNCED_FIELD, "") or "").strip()
-    )
-
-    existing_type = str(existing_meta.get("type", "") or "").strip()
-    existing_name = str(existing_meta.get("name", "") or "").strip()
-    existing_aliases = existing_meta.get("aliases")
-    existing_tags = existing_meta.get("tags")
-    entity = WikiEntity(
-        uid=resolved_uid,
-        type=existing_type,
-        name=existing_name,
-        aliases=[
-            str(a)
-            for a in (existing_aliases if isinstance(existing_aliases, list) else [])
-            if a
-        ],
-        access=str(existing_meta.get("access", "internal")),
-        tags=[
-            str(t)
-            for t in (existing_tags if isinstance(existing_tags, list) else [])
-            if t
-        ],
-        created=str(existing_meta.get("created", date.today().isoformat())),
-        updated=str(existing_meta.get("updated", date.today().isoformat())),
-        body=existing_body,
-    )
-
-    if already_verdicted:
-        # True no-op: some producer (possibly this one, on an earlier run)
-        # already recorded a bounced: value. Do not rewrite, do not clobber
-        # existing evidence with a possibly-differently-worded verdict.
-        return entity, False
-
-    merged_meta = dict(existing_meta)
-    merged_meta[WIKI_BOUNCED_FIELD] = fact.diagnostic
-
-    updated_today = date.today().isoformat()
-    merged_meta["updated"] = updated_today
-    entity.updated = updated_today
-
-    # Schema-gate the merged frontmatter before write — same guarantee
-    # tier0_do_not_email_mark gives, and (like that sibling) BEFORE the
-    # dry-run short-circuit, so a dry-run preview also catches a schema
-    # violation rather than reporting success on a merge that would fail to
-    # write.
-    validate_wiki_meta(merged_meta, config=config)
-
-    if dry_run:
-        return entity, True
-
-    # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
-    # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
-    # raw (never the "handled, delete it" no-op outcome).
-    require_writable_path(
-        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
-    )
-
-    _write_page_text(
-        existing_path,
-        render_frontmatter(merged_meta) + "\n" + existing_body,
-    )
-    return entity, True
-
-
-def tier0_do_not_email_mark(
-    raw: RawFile,
-    index: EntityIndex,
-    store: _storage.StorageFacade = MISSING,
-    dry_run: bool = False,
-    *,
-    config: dict[str, object] | None = None,
-    location: str | None = None,
-) -> tuple[WikiEntity, bool] | None:
-    """Deterministically stamp ``do_not_email: true`` onto an EXISTING wiki
-    page's frontmatter from a free-text opt-out statement, LLM-free (issue
-    athenaeum#1121).
-
-    Frontmatter is schema-driven and never LLM-authored (the Tier-3 prompts
-    explicitly forbid the model from touching it), so a do-not-email
-    statement compiled through the ordinary LLM tiers can only ever land as
-    body prose — reading, to a human, as an unambiguous opt-out, and reading,
-    to :func:`athenaeum.pii.do_not_email_state` (the sole structured
-    consumer), as unmarked. This tier-0 step closes that gap the same way
-    :func:`tier0_handle_upsert` closes the equivalent gap for source-handle
-    seeds: a deterministic merge onto an EXISTING page's frontmatter,
-    schema-gated by :func:`validate_wiki_meta`, idempotent, LLM-free.
-
-    Recognition is :func:`athenaeum.pii.detect_do_not_email_fact` — exactly
-    one email-shaped token plus a recognized do-not-email instruction or
-    reported-opt-out phrase, and NOT a hard-bounce report (that shape belongs
-    to :func:`tier0_bounce_mark` exclusively). A statement that does not
-    conform declines (``None``) and falls through to Tier 1/2/3 with today's
-    behaviour intact — nothing here is a new intake schema or a new
-    ``type:`` field.
-
-    Target-page resolution mirrors :func:`tier0_handle_upsert`'s shape
-    exactly (issue athenaeum#692's uid-then-name-fallback), because a bare
-    reported-opt-out statement about an address usually resolves, by name,
-    to an ADDRESS-NAMED page — which is frequently not the page the read
-    path actually consults for that person. A producer that already knows
-    the correct target page pins it explicitly:
-
-    - the raw's own frontmatter carries a ``uid`` → that EXACT page is the
-      target, no name/alias resolution involved. A pinned uid that does not
-      resolve to an existing page FAILS LOUDLY (logged at WARNING, declines)
-      rather than falling through to the LLM tiers and silently degrading to
-      body prose — the exact defect this issue exists to close, so silently
-      falling through here would reproduce it in a new place.
-    - no ``uid`` → resolve the detected email address by name/alias against
-      an existing entity-format page, exactly as :func:`tier0_handle_upsert`
-      does for a uid-less handle seed. No match declines and falls through
-      to Tier 1/2/3 unchanged (a statement about a brand-new address is not
-      this function's job — it does not create pages).
-
-    Never writes to the excluded/PII contacts surface (athenaeum#960 forbids
-    backfill there; athenaeum#1039's guard flags it) — the wiki page is the
-    sole authoring surface for this mark.
-
-    Idempotent: once ``do_not_email`` is already truthy on the existing
-    page, this is a no-op (``(entity, False)``, no rewrite, no ``updated``
-    bump) — provenance is recorded on first write and never overwritten by
-    a later, possibly differently-worded statement about the same address.
-    Otherwise ``do_not_email: true``, ``do_not_email_reason`` (the
-    statement's own wording), and ``do_not_email_date`` (the raw's
-    ``observed_at``, when present) are merged onto the existing frontmatter
-    and ``(entity, True)`` is returned.
-    """
-    meta, body_text = parse_frontmatter(raw.content)
-    fact: DoNotEmailFact | None = detect_do_not_email_fact(body_text)
-    if fact is None:
-        return None
-
-    pinned_uid = str(meta.get("uid", "") or "").strip()
-    if pinned_uid:
-        existing_path = index.get_by_uid(pinned_uid)
-        if existing_path is None or not _path_exists(existing_path):
-            log.warning(
-                "  T0 do-not-email: statement pins uid %r but it does not "
-                "resolve to an existing page — mark NOT placed; falling "
-                "through would silently degrade to body prose (fix the "
-                "statement's uid)",
-                pinned_uid,
-            )
-            return None
-        resolved_uid = pinned_uid
-    else:
-        resolved = index.lookup(fact.identifier)
-        if resolved is None:
-            # Names no existing entity — this deterministic path only
-            # UPSERTS onto an existing page; a brand-new address is left to
-            # the LLM tiers, matching tier0_handle_upsert's uid-less
-            # fallback shape.
-            log.info(
-                "  T0 do-not-email: statement for %r names no existing "
-                "entity and pins no uid — leaving to LLM tiers",
-                fact.identifier,
-            )
-            return None
-        resolved_uid, existing_path = resolved.uid, resolved.path
-        if (
-            not resolved_uid
-            or not _path_exists(existing_path)
-            or not index.has_entity_format(existing_path)
-        ):
-            log.warning(
-                "  T0 do-not-email: statement for %r matched a non-entity "
-                "page %s — mark not placed",
-                fact.identifier,
-                existing_path.name,
-            )
-            return None
-
-    existing_meta, existing_body = parse_frontmatter(
-        _read_text(existing_path)
-    )
-    if not existing_meta:
-        return None
-
-    already_marked = bool(existing_meta.get("do_not_email"))
-
-    existing_type = str(existing_meta.get("type", "") or "").strip()
-    existing_name = str(existing_meta.get("name", "") or "").strip()
-    existing_aliases = existing_meta.get("aliases")
-    existing_tags = existing_meta.get("tags")
-    entity = WikiEntity(
-        uid=resolved_uid,
-        type=existing_type,
-        name=existing_name,
-        aliases=[
-            str(a)
-            for a in (existing_aliases if isinstance(existing_aliases, list) else [])
-            if a
-        ],
-        access=str(existing_meta.get("access", "internal")),
-        tags=[
-            str(t)
-            for t in (existing_tags if isinstance(existing_tags, list) else [])
-            if t
-        ],
-        created=str(existing_meta.get("created", date.today().isoformat())),
-        updated=str(existing_meta.get("updated", date.today().isoformat())),
-        body=existing_body,
-    )
-
-    if already_marked:
-        # True no-op: already marked, provenance already recorded. Do not
-        # rewrite, do not touch the existing reason/date.
-        return entity, False
-
-    merged_meta = dict(existing_meta)
-    merged_meta["do_not_email"] = True
-    merged_meta["do_not_email_reason"] = fact.reason
-    observed_at = meta.get("observed_at")
-    if observed_at is not None:
-        merged_meta["do_not_email_date"] = str(observed_at)
-
-    updated_today = date.today().isoformat()
-    merged_meta["updated"] = updated_today
-    entity.updated = updated_today
-
-    # Schema-gate the merged frontmatter before write — same guarantee
-    # tier0_handle_upsert gives, and (like that sibling) BEFORE the dry-run
-    # short-circuit, so a dry-run preview also catches a schema violation
-    # rather than reporting success on a merge that would fail to write.
-    validate_wiki_meta(merged_meta, config=config)
-
-    if dry_run:
-        return entity, True
-
-    # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
-    # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
-    # raw (never the "handled, delete it" no-op outcome).
-    require_writable_path(
-        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
-    )
-
-    _write_page_text(
-        existing_path,
-        render_frontmatter(merged_meta) + "\n" + existing_body,
-    )
-    return entity, True
-
-
-#: :func:`_pick_correspondent_entity` decline reasons (issue athenaeum#2209).
-#: Carried on :class:`_CorrespondentPick` rather than pre-rendered into text
-#: so the caller — the only place that knows the masked address — builds the
-#: final escalation description.
-_DECLINE_SEVERAL_NO_MATCH = "several_no_match"
-_DECLINE_NAME_MISMATCH = "name_mismatch"
-_DECLINE_LOCAL_PART_MISMATCH = "local_part_mismatch"
-
-#: Characters a human name or an email local part may use as word
-#: separators. Stripped entirely when normalizing for a match (so
-#: ``jane.doe``, ``jane_doe`` and ``janedoe`` all collapse to ``janedoe``),
-#: and split on when tokenizing a page's name into words.
-_NAME_MATCH_SEPARATORS_RE = re.compile(r"[.\-_\s]+")
-
-
-@dataclass(frozen=True)
-class _CorrespondentPick:
-    """Result of :func:`_pick_correspondent_entity`.
-
-    ``entity`` is the matched page, or ``None`` when nothing may be
-    recorded. ``decline_kind``/``decline_names`` are set only when ``entity``
-    is ``None`` and the caller must escalate — they carry enough structured
-    context for the caller to render a tailored description without this
-    function needing to know about masking or :class:`EscalationItem` at all.
-    """
-
-    entity: WikiEntity | None
-    decline_kind: str = ""
-    decline_names: tuple[str, ...] = ()
-
-
-def _normalize_for_local_part_match(text: str) -> str:
-    """Casefold *text* with every name/local-part separator stripped out.
-
-    Shared normalization for both sides of the C2 (design §10.1 step 3)
-    comparison: ``Jane-Doe``, ``jane.doe``, ``jane_doe`` and ``janedoe`` all
-    collapse to ``janedoe``.
-    """
-    return _NAME_MATCH_SEPARATORS_RE.sub("", text).casefold()
-
-
-def _accepted_local_part_forms(name: str) -> set[str]:
-    """The local-part strings that count as naming *name*, per issue athenaeum#2209.
-
-    Two forms, built from *name*'s whitespace/separator-delimited tokens:
-
-    - the full token join, normalized (covers "full name", ``first.last``
-      and ``firstlast`` as ONE check, since normalizing strips the
-      separator that is the only difference between them);
-    - ``flast`` — the first token's initial plus the LAST token, normalized.
-      For three-or-more tokens this uses the FIRST and LAST tokens only, per
-      the issue's rule; the middle token(s) still count toward the full join.
-
-    A single token alone (just a first name, or just a last name) is
-    deliberately never one of these forms — :func:`_pick_correspondent_entity`
-    relies on that to decline a first-name-only local part.
-    """
-    tokens = [t for t in _NAME_MATCH_SEPARATORS_RE.split(name.strip()) if t]
-    if not tokens:
-        return set()
-    forms = {_normalize_for_local_part_match("".join(tokens))}
-    if len(tokens) >= 2:
-        flast = tokens[0][0] + tokens[-1]
-        forms.add(_normalize_for_local_part_match(flast))
-    return forms
-
-
-def _local_part_matches_name(
-    local_part: str, name: str, aliases: list[str] | None = None
-) -> bool:
-    """True when *local_part* name-matches *name* or one of *aliases*.
-
-    Strips a ``+tag`` suffix before comparing (``jane.doe+work`` matches
-    exactly as ``jane.doe`` would) and never matches an empty local part.
-    """
-    bare_local = local_part.split("+", 1)[0]
-    normalized_local = _normalize_for_local_part_match(bare_local)
-    if not normalized_local:
-        return False
-    forms = set(_accepted_local_part_forms(name))
-    for alias in aliases or ():
-        forms |= _accepted_local_part_forms(alias)
-    return normalized_local in forms
-
-
-def _pick_correspondent_entity(
-    created_people: list[WikiEntity],
-    ref: CorrespondentRef,
-) -> _CorrespondentPick:
-    """Which newly-created person page is the correspondent, or a decline.
-
-    Implements design ``docs/design/attribution-verification.md`` §10.1
-    steps 2-3 (step 1 — the resolved-correspondent check — runs in the
-    caller, :func:`_record_correspondent_contact`, before this is ever
-    called, because it needs an :class:`~athenaeum.models.EntityIndex` this
-    function does not take):
-
-    - a non-empty ``correspondent_name`` must exact-match (case-insensitive)
-      a created page's ``name`` or one of its ``aliases`` — EVEN WHEN only
-      one page was created. This is the fix: the old shortcut returned the
-      sole created page unconditionally, which is exactly wrong for an intro
-      email (the correspondent is the introducer, who already has a page;
-      the one page created is the introducee's). No match declines, for one
-      page or several.
-    - with no name and exactly one created page, the address's local part
-      must name-match that page (:func:`_local_part_matches_name`) — a first
-      name alone does not count.
-    - with no name and SEVERAL created pages, there is nothing to
-      disambiguate with: decline. Unchanged from before this issue
-      (athenaeum#1948's own behavior).
-
-    Attaching an address to the wrong person is precisely the failure mode
-    athenaeum#1948 exists to stop, so every ambiguous case declines the write.
-    """
-    if not created_people:
-        return _CorrespondentPick(entity=None)
-
-    display_name = ref.display_name.strip()
-    if display_name:
-        wanted = display_name.casefold()
-        matches = [
-            e
-            for e in created_people
-            if e.name.strip().casefold() == wanted
-            or wanted in {a.strip().casefold() for a in e.aliases}
-        ]
-        if len(matches) == 1:
-            return _CorrespondentPick(entity=matches[0])
-        return _CorrespondentPick(
-            entity=None,
-            decline_kind=_DECLINE_NAME_MISMATCH,
-            decline_names=tuple(sorted(e.name for e in created_people)),
-        )
-
-    if len(created_people) == 1:
-        candidate = created_people[0]
-        local_part = ref.address.split("@", 1)[0]
-        if _local_part_matches_name(local_part, candidate.name, candidate.aliases):
-            return _CorrespondentPick(entity=candidate)
-        return _CorrespondentPick(
-            entity=None,
-            decline_kind=_DECLINE_LOCAL_PART_MISMATCH,
-            decline_names=(candidate.name,),
-        )
-
-    return _CorrespondentPick(
-        entity=None,
-        decline_kind=_DECLINE_SEVERAL_NO_MATCH,
-        decline_names=tuple(sorted(e.name for e in created_people)),
-    )
-
-
-def _record_correspondent_contact(
-    result: ProcessingResult,
-    *,
-    raw: "RawFile | None",
-    created_people: list[WikiEntity],
-    escalations: list[EscalationItem],
-    store: _storage.StorageFacade | None = None,
-    index: EntityIndex,
-    config: dict[str, object] | None,
-    excluded_index: ExcludedRecordIndex | None,
-    location: str | None = None,
-    knowledge_store: _storage.StorageFacade | None = None,
-) -> None:
-    """Record the correspondent's address on a page this compile just created.
-
-    Closes the half of athenaeum#859/#884 that was never built (issue
-    athenaeum#1948). That design put the ``email -> contact record -> uid ->
-    wiki page`` resolution inside the librarian, so a correction keyed on an
-    address resolves at tier 0 and no external caller needs the uid. But a
-    correspondent met for the FIRST time has no contact record for that chain
-    to walk: the correction raises a tier, the prose half creates the person
-    page, and nothing ever writes the address down. Every later correction for
-    the same person therefore resolves to zero again
-    (``email-handle-no-match``) and pays another tier escalation,
-    indefinitely — measured at 34 of 40 raised-tier corrections from one
-    submitter.
-
-    So: at the moment a person page is created from a note whose frontmatter
-    names the correspondent's address, record that address on the page's
-    excluded contact record. This is the one point in the pipeline where the
-    raw note's frontmatter and the uid it just landed on are both in hand —
-    the same property that makes this function's neighbour,
-    :func:`~athenaeum.adapter_provenance.record_adapter_provenance_for_pages`,
-    live here too.
-
-    Three properties worth stating because each is a thing this must NOT do:
-
-    - **The address never touches the wiki.** It goes to
-      :func:`~athenaeum.pii.record_observed_contact_value` and lands only on
-      the excluded surface, with provenance pointing at the raw file and usage
-      class :data:`~athenaeum.pii.USAGE_CLASS_OBSERVED`. The page body and the
-      page frontmatter are not modified here at all.
-    - **A contested address is never claimed.** Ownership is checked before
-      anything is written (see that function's docstring); a decline writes
-      nothing and escalates, which leaves the ambiguous case resolving exactly
-      as it does today.
-    - **This never creates a page.** It only ever annotates a page some other
-      part of this function already decided to write — the athenaeum#884
-      zero-match carve-out (a bare ``handle: {email}`` must never auto-create
-      a person) is untouched, because the create decision is upstream and the
-      significance gate stays voltaire's.
-
-    **athenaeum#2209 — the correspondent shortcut.** Before anything else, this
-    checks whether the address already resolves to an EXISTING page via
-    :func:`~athenaeum.compile_routing.resolve_correspondent_page` (design
-    ``docs/design/attribution-verification.md`` §10.1 step 1). When it does,
-    no created page is the correspondent — the address already has an
-    owner — and this records and escalates NOTHING. That is the fix for an
-    intro email: the correspondent (the ``From`` address) is the introducer,
-    who usually already has a page, so the one page a compile creates is the
-    introducee's. The old shortcut handed the introducer's address to
-    whichever single page got created, regardless of whose it actually was.
-    Every escalation raised below shows the address masked
-    (:func:`~athenaeum.pii.mask_contact_address`, design §8.1) in both its
-    description and its ``entity_name`` — never the raw value, because
-    ``_pending_questions.md`` lives in the wiki.
-
-    Fail-open, like every other observability/annotation write on this path: a
-    surface write that raises is logged and swallowed, never allowed to fail a
-    compile whose wiki writes have already landed. The step-1 resolve call
-    below is wrapped the same way even though
-    :func:`~athenaeum.compile_routing.resolve_correspondent_page` already
-    catches internally — belt and suspenders, since this function must never
-    propagate.
-
-    *knowledge_store* is the store of the knowledge root the wiki sits in, which the
-    correspondent lookup and the attribution check read the contacts surface through;
-    :func:`_apply_tier3_results` passes the store it runs under. ``None`` reads it
-    through *store*, which is then the knowledge root (athenaeum#3919).
-    """
-    if raw is None:
-        return
-    identity_store = knowledge_store if knowledge_store is not None else store
-    try:
-        root_arg(identity_store, "knowledge_root")
-    except Exception:  # fail-open: a refused argument records nothing
-        log.warning(
-            "  Could not resolve the knowledge root for %s; correspondent address "
-            "not recorded (athenaeum#3917)",
-            raw.ref,
-            exc_info=True,
-        )
-        return
-    ref = correspondent_from_raw(raw)
-    if not ref.address:
-        return
-
-    masked = mask_contact_address(ref.address)
-
-    resolved_page: Path | None = None
-    try:
-        resolved_page = resolve_correspondent_page(
-            ref,
-            index=index,
-            store=identity_store,
-            config=config,
-            excluded_index=excluded_index,
-        )
-    except Exception:
-        log.warning(
-            "  Could not resolve correspondent address for %s; routing guard "
-            "disabled for this file (issue athenaeum#2209)",
-            raw.ref,
-            exc_info=True,
-        )
-        resolved_page = None
-
-    if resolved_page is not None:
-        # Design §10.1 step 1: the address already has an owner. Record
-        # nothing, and — unlike every decline below — raise no escalation;
-        # there is no question for a human here.
-        log.info(
-            "  Correspondent address for %s already resolves to %s; "
-            "recording nothing (issue athenaeum#2209)",
-            raw.ref,
-            resolved_page,
-        )
-        return
-
-    pick = _pick_correspondent_entity(created_people, ref)
-    entity = pick.entity
-    if entity is None:
-        if pick.decline_kind == _DECLINE_SEVERAL_NO_MATCH:
-            description = (
-                f"Raw file names correspondent {masked} but created "
-                f"{len(pick.decline_names)} person pages "
-                f"({', '.join(pick.decline_names)}); cannot tell which one "
-                "the address belongs to, so it was not recorded on any of "
-                "them (issue athenaeum#1948)."
-            )
-        elif pick.decline_kind == _DECLINE_NAME_MISMATCH:
-            description = (
-                f"Raw file names correspondent {masked} as "
-                f"{ref.display_name!r}, but no created person page's name "
-                f"or alias matches it (created: "
-                f"{', '.join(pick.decline_names)}); the address was not "
-                "recorded on any of them (issue athenaeum#2209)."
-            )
-        elif pick.decline_kind == _DECLINE_LOCAL_PART_MISMATCH:
-            description = (
-                f"Raw file names correspondent {masked}; the address's "
-                "local part does not name-match the one person page this "
-                f"file created ({pick.decline_names[0]!r}), so it was not "
-                "recorded (issue athenaeum#2209)."
-            )
-        else:
-            return
-        escalations.append(
-            EscalationItem(
-                raw_ref=raw.ref,
-                entity_name=ref.display_name or masked,
-                conflict_type="ambiguous",
-                description=description,
-            )
-        )
-        return
-
-    # athenaeum#3168: the one point this writer asks where the address goes. A
-    # rule with `to: []` discards it: no record, no attribution log row, no
-    # parked suspect, nothing derived from the address. The page is unchanged.
-    # A routing misconfiguration is not caught here: a refusal from the store
-    # propagates, never read as "no rule" (athenaeum#3526).
-    try:
-        contacts_dest = _storage.field_destination(
-            identity_store, config, uid=entity.uid, field="emails", page_type=entity.type
-        )
-    except DiscardedPlacement as discarded:
-        note_discard(discarded.rule)
-        return
-    if contacts_dest is None:
-        # No rule places the address: the contact record is kept where the
-        # contact records of the `pii` class are kept, as it always was.
-        contacts_dest = _storage.record_destination(
-            identity_store, config, page_type=PII_ENTITY_CLASS
-        )
-    try:
-        # Issue athenaeum#2210: the attribution seam runs HERE, in the
-        # caller, before `record_observed_contact_value` is invoked at all —
-        # not inside that function. `pii` must not import the L3 sibling
-        # `pii_attribution` in any form (that module already imports `pii`
-        # at module scope; a reverse edge, even function-local/deferred,
-        # would close a 2-node import cycle — see pii.py's own note on
-        # `record_observed_contact_value`). Passes the `EntityIndex` this
-        # pass already has in hand; the child-C indexes (athenaeum#2215)
-        # are memoized against that SAME index object's identity
-        # (`pii_attribution._cached_child_c_indexes`), so passing it here
-        # still costs no second O(corpus) scan per correspondent. The
-        # target of this write is always a freshly created PERSON page
-        # (`created_people`/`_pick_correspondent_entity` only ever select
-        # from person pages this compile just made), so `target_type` is
-        # hardcoded rather than threaded through from a page read.
-        attribution_context = pii_attribution.build_attribution_context(
-            identity_store,
-            config,
-            excluded_index=excluded_index,
-            entity_index=index,
-        )
-        av_verdict = pii_attribution.check_contact_attribution(
-            ref.address,
-            target_uid=entity.uid,
-            target_name=entity.name,
-            target_type="person",
-            source_ref=raw.ref,
-            writer=pii_attribution.WRITER_OBSERVED_CONTACT,
-            context=attribution_context,
-        )
-        withheld = pii_attribution.should_enforce_verdict(av_verdict, attribution_context)
-        if av_verdict.disposition != pii_attribution.DISPOSITION_PASS:
-            pii_attribution.park_suspect(
-                attribution_context,
-                ref.address,
-                av_verdict,
-                target_uid=entity.uid,
-                target_name=entity.name,
-                writer=pii_attribution.WRITER_OBSERVED_CONTACT,
-                source_ref=raw.ref,
-                shadow=not withheld,
-            )
-        if withheld:
-            # Withheld under the resolved attribution mode (design §9.1,
-            # issue athenaeum#2220): D1-narrow in every mode, or — under
-            # `enforce`/an `auto`-enforced class — any other suspect
-            # verdict. Never mint, never classify: this writer's write
-            # primitive is not even called.
-            log.info(
-                "  Correspondent address for %s (uid %s) is withheld under "
-                "the current attribution mode; not recorded (issue "
-                "athenaeum#2220)",
-                entity.name,
-                entity.uid,
-            )
-            return
-        written = record_observed_contact_value(
-            contacts_dest,
-            ref.address,
-            uid=entity.uid,
-            name=entity.name,
-            source=raw.ref,
-            observed_at=ref.observed_at,
-            # The batch index covers one surface; a rule that places the address
-            # elsewhere resolves by a scan of that place instead.
-            index=(
-                excluded_index
-                if excluded_index is not None
-                and _resolved(excluded_index.contacts_root) == _resolved(contacts_dest.root)
-                else None
-            ),
-        )
-    except Exception:
-        log.warning(
-            "  Could not record correspondent address for %s (uid %s) from %s",
-            entity.name,
-            entity.uid,
-            raw.ref,
-            exc_info=True,
-        )
-        return
-
-    if written.outcome == OBSERVED_CONTACT_OTHER_ENTITY:
-        escalations.append(
-            EscalationItem(
-                raw_ref=raw.ref,
-                entity_name=entity.name,
-                conflict_type="ambiguous",
-                description=(
-                    f"Correspondent address {masked} on {raw.ref} already "
-                    f"belongs to {'/'.join(written.uids)} on the contacts "
-                    f"surface, but this file created person page "
-                    f"{entity.uid}. No contact record was written (issue "
-                    "athenaeum#1948)."
-                ),
-            )
-        )
-        return
-    if written.outcome == OBSERVED_CONTACT_RECORD_WITHOUT_UID:
-        escalations.append(
-            EscalationItem(
-                raw_ref=raw.ref,
-                entity_name=entity.name,
-                conflict_type="ambiguous",
-                description=(
-                    f"Correspondent address {masked} on {raw.ref} is already "
-                    "on the contacts surface but no record says whose it "
-                    f"is, so it was not claimed for the person page "
-                    f"{entity.uid} this file created (issue athenaeum#1948)."
-                ),
-            )
-        )
-        return
-    if written.path is not None:
-        result.correspondent_contacts_recorded += 1
-        log.info(
-            "  Recorded correspondent address for %s (uid %s) from %s",
-            entity.name,
-            entity.uid,
-            raw.ref,
-        )
-
-
 def _compile_root(ctx: Any) -> Path:
     """The folder of the store whose location is the run's wiki.
 
@@ -3183,8 +1938,8 @@ def _apply_tier3_results(
     ``excluded_index`` (issue athenaeum#1948, keyword-only, ``None`` default)
     is the compile run's shared
     :class:`~athenaeum.pii.ExcludedRecordIndex`, threaded in for
-    :func:`_record_correspondent_contact` below — the one thing in this
-    function that reads or writes the excluded contacts surface. ``None``
+    :func:`~athenaeum.tier0_marks.record_correspondent_contact` — the one thing in
+    this function that reads or writes the excluded contacts surface. ``None``
     keeps the unindexed per-call behaviour (a fresh surface scan), exactly as
     :func:`~athenaeum.pii.record_observed_contact_value` documents; it never
     disables the recording itself.
@@ -3341,7 +2096,7 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             continue
-        _write_page_text(_update_path, _update_content)
+        write_page_text(_update_path, _update_content)
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
 
@@ -3492,7 +2247,7 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             continue
-        _write_page_text(page_path, rendered)
+        write_page_text(page_path, rendered)
         if _create_vault is None:
             index.register(entity, root=_create_root)
         else:
@@ -3516,7 +2271,7 @@ def _apply_tier3_results(
     # contact record (it is not in `_created_people`, so it cannot). Any
     # escalation it appends is picked up by the `escalations` handling below,
     # which has not run yet.
-    _record_correspondent_contact(
+    record_correspondent_contact(
         result,
         raw=raw,
         created_people=_created_people,
@@ -3583,95 +2338,6 @@ def _apply_tier3_results(
             config=config if config is not None else load_config(knowledge_root),
             store=store,
         )
-
-
-def tier0_marks(
-    raw: RawFile,
-    index: EntityIndex,
-    store: _storage.StorageFacade,
-    valid_types: list[str],
-    *,
-    config: dict[str, Any] | None,
-    dry_run: bool = False,
-    person_registry: "PersonRegistry | None" = None,
-    excluded_index: ExcludedRecordIndex | None = None,
-    location: str | None = None,
-) -> Tier0Outcome | None:
-    """The Tier 0 steps after the structured upsert, for both transports.
-
-    In order: source-handle upsert (athenaeum#486), hard-bounce mark
-    (athenaeum#765), bounce verdict (athenaeum#1341), do-not-email mark
-    (athenaeum#1121). The first step that takes the file answers; ``None`` means
-    none did, and the file goes on to the other tiers unchanged. No step calls a
-    model.
-    """
-    try:
-        upsert = tier0_handle_upsert(
-            raw,
-            index,
-            store,
-            valid_types,
-            dry_run=dry_run,
-            person_registry=person_registry,
-            config=config,
-            location=location,
-        )
-        if upsert is not None:
-            entity, changed = upsert
-            log.info(
-                "  T0 handle-upsert: %s → %s (%s)",
-                entity.name,
-                entity.filename,
-                "source handles merged" if changed else "no handle delta, no-op",
-            )
-            return Tier0Outcome(uid=entity.uid if changed else "")
-
-        # Anything that does not conform (ambiguous identifier, a 4.x code,
-        # missing observed_at/source) falls through; see the step's docstring.
-        bounce_fact = tier0_bounce_mark(
-            raw,
-            store,
-            config=config,
-            dry_run=dry_run,
-            excluded_index=excluded_index,
-            location=location,
-        )
-        if bounce_fact is not None:
-            log.info(
-                "  T0 bounce-mark: %s marked non-deliverable on the contacts surface",
-                bounce_fact.identifier,
-            )
-            return Tier0Outcome()
-
-        # A note with an RFC 5.x.x code was claimed by the bounce mark above.
-        verdict = tier0_bounce_verdict_mark(
-            raw, index, store, dry_run=dry_run, config=config, location=location
-        )
-        if verdict is not None:
-            entity, changed = verdict
-            log.info(
-                "  T0 bounce-verdict: %s → %s (%s)",
-                entity.name,
-                entity.filename,
-                "bounced: stamped" if changed else "already carries a bounced: value, no-op",
-            )
-            return Tier0Outcome(uid=entity.uid if changed else "")
-
-        opt_out = tier0_do_not_email_mark(
-            raw, index, store, dry_run=dry_run, config=config, location=location
-        )
-        if opt_out is not None:
-            entity, changed = opt_out
-            log.info(
-                "  T0 do-not-email: %s → %s (%s)",
-                entity.name,
-                entity.filename,
-                "do_not_email stamped" if changed else "already marked, no-op",
-            )
-            return Tier0Outcome(uid=entity.uid if changed else "")
-    except ReadOnlySurfaceError as exc:
-        return Tier0Outcome(refusal=exc)
-    return None
 
 
 @_under_call_config
@@ -3776,7 +2442,7 @@ def process_one(
     does not thread a manifest) disables the check entirely -- matching an
     empty/absent ``never_ingest_classes`` manifest key exactly.
     """
-    _require(
+    require_given(
         "process_one",
         client=client,
         valid_types=valid_types,
@@ -4012,8 +2678,8 @@ def process_one(
     uid_bound_action: EntityAction | None = None
     if uid_bind_value:
         bound_path = index.get_by_uid(uid_bind_value)
-        if bound_path is not None and _path_exists(bound_path):
-            bound_meta, _ = parse_frontmatter(_read_text(bound_path))
+        if bound_path is not None and path_exists(bound_path):
+            bound_meta, _ = parse_frontmatter(read_text(bound_path))
             bound_name = str((bound_meta or {}).get("name", "") or "").strip()
             file_name = str(raw_meta.get("name", "") or "").strip()
             # AC3: the merge still binds by uid even when the names differ --
@@ -5132,7 +3798,7 @@ def _run_reresolve_pass(
     from athenaeum.tiers import reresolve_open_questions
 
     pending_path = knowledge_root / "wiki" / "_pending_questions.md"
-    if not _path_exists(pending_path):
+    if not path_exists(pending_path):
         return 0
     try:
         return reresolve_open_questions(
@@ -6051,10 +4717,10 @@ def _load_quarantine_candidates(
     genuinely-over-bound file gets one more run before it quarantines."""
     wiki_root = root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not _path_exists(path):
+    if not path_exists(path):
         return {}
     try:
-        data = json.loads(_read_text(path))
+        data = json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
     files = data.get("files") if isinstance(data, dict) else None
@@ -6087,11 +4753,11 @@ def _write_quarantine_candidates(
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(wiki_root.parent, config):
         if not ledger:
-            if _path_exists(path):
+            if path_exists(path):
                 _remove_path(path)
             return
         payload = {"updated": now_iso(), "files": ledger}
-        _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _record_bound_violation(
@@ -6797,7 +5463,7 @@ def _clear_stale_deferred_manifest(
         return
     wiki_root = root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
-    if _path_exists(stale):
+    if path_exists(stale):
         _remove_path(stale)
 
 
@@ -6940,7 +5606,7 @@ def _write_deferred_manifest(
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(wiki_root.parent, config):
-        _write_text(path, "\n".join(lines))
+        write_text(path, "\n".join(lines))
     return path
 
 
@@ -8827,7 +7493,7 @@ def _run_preconditions(ctx: RunContext) -> int | None:
             _degraded_phases_without_key(),
         )
 
-    if not _path_exists(ctx.wiki_root) and not ctx.skip_entity_tiers:
+    if not path_exists(ctx.wiki_root) and not ctx.skip_entity_tiers:
         log.error("Wiki root does not exist: %s", ctx.wiki_root)
         return 1
 
@@ -10829,7 +9495,7 @@ def _entity_page_type(entity_path: Path | None) -> str:
     if entity_path is None:
         return ""
     try:
-        meta, _ = parse_frontmatter(_read_text(entity_path))
+        meta, _ = parse_frontmatter(read_text(entity_path))
     except (OSError, UnicodeDecodeError):
         return ""
     return str(meta.get("type") or "").strip()
@@ -10866,7 +9532,7 @@ def _with_do_not_email_line(text: str) -> str | None:
 def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
     """Copy the mark to *page*; a page that cannot take it is named and left."""
     try:
-        text = _read_bytes(page).decode("utf-8")
+        text = read_bytes(page).decode("utf-8")
         meta, _ = parse_frontmatter(text.replace("\r\n", "\n"))
         if meta and pii.do_not_email_state(None, meta).marked:
             return
@@ -10878,7 +9544,7 @@ def _mark_page_do_not_email(ctx: RunContext, page: Path, uid: str) -> None:
         if ctx.dry_run:
             log.info("do-not-email: would mark the page of uid %s", uid)
             return
-        _write_page_text(page, marked)
+        write_page_text(page, marked)
         if pii.DO_NOT_EMAIL_FIELD in meta:  # not marked above, so it said no
             log.warning(
                 "do-not-email: the page %s of uid %s said false; replaced, because the "
@@ -11023,7 +9689,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
     """
     pending_path = ctx.wiki_root / "_pending_questions.md"
     max_escalations = resolve_corrections_max_escalations_per_run(ctx.config)
-    if _path_exists(pending_path):
+    if path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
         # corrections.open_correction_ids — that function used to import
         # athenaeum.answers itself, but answers now imports corrections
@@ -11275,7 +9941,7 @@ def _note_correction_backlog(ctx: RunContext, summary: dict[str, Any]) -> None:
 
 def _scan_store_id(ctx: RunContext) -> str:
     """A short, stable name for the store this run scans (its resolved root)."""
-    return hashlib.sha256(str(_resolved(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(str(resolved_path(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
 
 
 #: An unchanged store is still re-scanned once this many intervals have
@@ -12145,13 +10811,13 @@ def _prioritize_caller_scoped_raw(
     resolved: set[Path] = set()
     for p in changed or ():
         try:
-            resolved.add(_resolved(p))
+            resolved.add(resolved_path(p))
         except OSError:  # pragma: no cover - defensive (unresolvable path)
             continue
 
     def _is_callers(raw: RawFile) -> bool:
         try:
-            return _resolved(raw.path) in resolved
+            return resolved_path(raw.path) in resolved
         except OSError:  # pragma: no cover - defensive
             return raw.path in resolved
 
@@ -12177,7 +10843,7 @@ def _raw_target_ref(
     """
     try:
         raw_root = root_arg(store, "raw_root", location=location)
-        return _resolved(path).relative_to(_resolved(raw_root)).as_posix()
+        return resolved_path(path).relative_to(resolved_path(raw_root)).as_posix()
     # A refusal is caught on purpose (see above); AccessDenied is an OSError already.
     except (_storage.AccessDenied, ValueError, OSError, TypeError):
         return str(path)
@@ -12588,9 +11254,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             ctx.raw_files, _ = _prioritize_caller_scoped_raw(
                 ctx.raw_files, ctx.entity_changed_paths, targeted=True
             )
-            _discovered = {_resolved(r.path) for r in _targeted_named}
+            _discovered = {resolved_path(r.path) for r in _targeted_named}
             for _named in sorted(ctx.entity_changed_paths or ()):
-                if _resolved(_named) in _discovered:
+                if resolved_path(_named) in _discovered:
                     continue
                 if _path_is_file(_named):
                     ctx.note_outcome(
@@ -17420,7 +16086,7 @@ def _glob_raw_names(
         return []
     try:
         listed = _storage.dir_view(root).files.list(start, recursive=deep)
-    except _STORAGE_REFUSALS:
+    except STORAGE_REFUSALS:
         return []
     for meta in listed:
         name = meta.key.name
@@ -17452,9 +16118,9 @@ def resolve_raw_targets(
     glob character (which cannot be checked before expansion), or a match whose
     real path (symlinks followed) lies outside.
     """
-    _require("resolve_raw_targets", targets=targets)
+    require_given("resolve_raw_targets", targets=targets)
     raw_root = root_arg(store, "raw_root", location=location)
-    root = _resolved(raw_root)
+    root = resolved_path(raw_root)
     files: set[Path] = set()
     unmatched: list[str] = []
     for target in targets:
@@ -17480,7 +16146,7 @@ def resolve_raw_targets(
         # athenaeum#3311); a relative one is lexically normalised first, so a
         # ``..`` that climbs out is refused even when it would land back inside.
         checked = (
-            _resolved(anchored) if base.is_absolute() else Path(os.path.normpath(anchored))
+            resolved_path(anchored) if base.is_absolute() else Path(os.path.normpath(anchored))
         )
         try:
             checked.relative_to(root)
@@ -17507,7 +16173,7 @@ def resolve_raw_targets(
         )
         matched: list[Path] = []
         for hit in hits:
-            real = _resolved(Path(hit))
+            real = resolved_path(Path(hit))
             try:
                 real.relative_to(root)
             except ValueError:
@@ -17601,8 +16267,8 @@ def _ingest_raw_targets(
     if files:
         for fpath in files:
             try:
-                rel = fpath.relative_to(_resolved(knowledge_root)).as_posix()
-                before[rel] = hashlib.sha256(_read_bytes(fpath)).hexdigest()
+                rel = fpath.relative_to(resolved_path(knowledge_root)).as_posix()
+                before[rel] = hashlib.sha256(read_bytes(fpath)).hexdigest()
             except (ValueError, OSError):
                 continue
         run_stats: dict[str, Any] = {}
@@ -17630,7 +16296,7 @@ def _ingest_raw_targets(
                     "reason": "run ended before this file",
                 }
             )
-    processed = [rel for rel in before if not _path_exists(_resolved(knowledge_root) / rel)]
+    processed = [rel for rel in before if not path_exists(resolved_path(knowledge_root) / rel)]
     if exit_code == 0 and not dry_run and processed:
         stamp = dict(_load_ingest_manifest(manifest_path) or {})
         stamp_stats = dict(_load_ingest_manifest_stats(manifest_path))
@@ -17712,7 +16378,7 @@ def _raw_hash_snapshot(
     raw_root = root_arg(raw_store, "raw_root", location=raw_location)
     knowledge_root = root_arg(store, "knowledge_root")
     snapshot: dict[str, str] = {}
-    if not _path_exists(raw_root):
+    if not path_exists(raw_root):
         return snapshot
     raw_view = _storage.dir_view(raw_root)
     for fpath in sorted(
@@ -17748,7 +16414,7 @@ def _raw_hash_snapshot(
                 out_stats[rel] = (mtime_ns, size)
             continue
         try:
-            data = _read_bytes(fpath)
+            data = read_bytes(fpath)
         except OSError:
             continue
         if session is not None:
@@ -17900,7 +16566,7 @@ def _auto_memory_hash_snapshot(
     snapshot: dict[str, str] = {}
     for am in auto_memory_files:
         try:
-            data = _read_bytes(am.path)
+            data = read_bytes(am.path)
         except OSError:
             continue
         try:
@@ -17969,10 +16635,10 @@ def _auto_memory_changed_paths(
     for rel, h in current.items():
         prior_h = stored.get(rel)
         if prior_h is None or prior_h != h:
-            changed.add(_resolved(knowledge_root / rel))
+            changed.add(resolved_path(knowledge_root / rel))
     for rel in stored:
         if rel not in current:
-            changed.add(_resolved(knowledge_root / rel))
+            changed.add(resolved_path(knowledge_root / rel))
     return changed
 
 
@@ -18157,7 +16823,7 @@ def _classify_ingest_backlog(
         )
         pending, set_aside = classify_waiting(
             files,
-            claimable={_resolved(r.path): r.ref for r in raws},
+            claimable={resolved_path(r.path): r.ref for r in raws},
             held=held,
             extra_roots=extra_roots,
             exempt_refs=load_exempt(store),
@@ -18215,11 +16881,11 @@ def _split_raws_by_takeable(
                 and _stuck_backoff_window_open(entry, base_seconds=base, now=now)
             ):
                 busy.add(raw.ref)
-        held = {_resolved(r.path) for r in raws if r.ref in busy}
-        return {_resolved(r.path) for r in raws} - held, held
+        held = {resolved_path(r.path) for r in raws if r.ref in busy}
+        return {resolved_path(r.path) for r in raws} - held, held
     except (OSError, ValueError, TypeError) as exc:
         log.warning("ingest: could not tell which waiting files are held (%s)", exc)
-        return {_resolved(r.path) for r in raws}, set()
+        return {resolved_path(r.path) for r in raws}, set()
 
 
 def _merge_set_aside(
@@ -18365,10 +17031,10 @@ def ingest(
     added = [k for k in before if k not in baseline]
     changed = [k for k, h in before.items() if k in baseline and baseline[k] != h]
     # athenaeum#4159: a file no phase will compile is not waiting work.
-    raw_base = _resolved(raw_root)
+    raw_base = resolved_path(raw_root)
     located: dict[str, tuple[Path, tuple[str, ...]]] = {}
     for rel in (*added, *changed):
-        path = _resolved(knowledge_root / rel)
+        path = resolved_path(knowledge_root / rel)
         inside = path.is_relative_to(raw_base)
         located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
     pending, found_aside, jsonl = _classify_ingest_backlog(
@@ -18386,7 +17052,7 @@ def ingest(
     authority = resolve_authority_manifest_path(knowledge_root, config)
     policy = _policy_digest(
         config,
-        _read_bytes(authority) if authority is not None and _path_is_file(authority) else b"",
+        read_bytes(authority) if authority is not None and _path_is_file(authority) else b"",
         policy_hash_token(wiki_at.store, location=wiki_at.location),
     )
     excluded: dict[str, str] = {}
@@ -18492,11 +17158,11 @@ def ingest(
     # simply never match and no exclusion logic is duplicated here.
     entity_changed: set[Path] = set()
     for rel in (*added, *changed):
-        abspath = _resolved(knowledge_root / rel)
+        abspath = resolved_path(knowledge_root / rel)
         entity_changed.add(abspath)
         for root in indexed_roots:
             try:
-                abspath.relative_to(_resolved(root))
+                abspath.relative_to(resolved_path(root))
             except ValueError:
                 continue
             auto_changed.add(abspath)
@@ -18568,7 +17234,7 @@ def ingest(
     if am_compiled is not None:
         # A symlinked knowledge root: the phase may have keyed a file by the
         # resolved path, which is this same stamp key once made relative.
-        real_root = _resolved(knowledge_root)
+        real_root = resolved_path(knowledge_root)
         am_compiled = {
             Path(k).relative_to(real_root).as_posix()
             if Path(k).is_absolute() and Path(k).is_relative_to(real_root)
@@ -18576,7 +17242,7 @@ def ingest(
             for k, v in am_compiled.items()
         }
     store_settled = set(run_stats.get("store_intake_settled") or ())
-    extra_roots = [_resolved(r) for r in indexed_roots]
+    extra_roots = [resolved_path(r) for r in indexed_roots]
     handled: dict[str, str] = {}
     aside: dict[str, str] = {}
     for rel, owner in pending.items():
@@ -18608,7 +17274,7 @@ def ingest(
     ]
     remaining = len(still)
     if session is None:
-        still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
+        still += [OWNER_ENTITY for p in jsonl_paths if path_exists(p)]
     waiting = _counts(still)
     takeable = len(still)
     if recorded and (still or session is not None):
@@ -18624,7 +17290,7 @@ def ingest(
                 for r in pending
                 if r not in processed and r not in handled and r not in aside
             ]
-            left += [_resolved(p) for p in jsonl_paths if _path_exists(p)]
+            left += [resolved_path(p) for p in jsonl_paths if path_exists(p)]
             takeable = sum(1 for path in left if path not in held_paths)
         else:
             # A session's own delta says nothing of other sessions' files.

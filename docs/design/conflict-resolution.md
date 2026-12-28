@@ -21,7 +21,7 @@ GitHub permalinks below all anchor on `b0ee25c`.
 
 ---
 
-## 1. `librarian.py:tier0_passthrough`
+## 1. `intake.py:tier0_passthrough`
 
 - **File:** [`src/athenaeum/librarian.py` lines 304–388](https://github.com/Kromatic-Innovation/athenaeum/blob/b0ee25c/src/athenaeum/librarian.py#L304-L388)
 - **Trigger:** Runs first in `process_one()` for every raw-intake file. Promotes

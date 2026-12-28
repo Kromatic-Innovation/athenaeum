@@ -92,7 +92,7 @@ log = logging.getLogger(__name__)
 #: ``docs/design/deprecated-email-tracking.md``'s Q3), with athenaeum
 #: reading it and never writing it (issue athenaeum#852). athenaeum#1341
 #: reverses that read-only stance for a narrow, bounded verdict vocabulary:
-#: :func:`athenaeum.librarian.tier0_bounce_verdict_mark` now writes
+#: :func:`athenaeum.tier0_marks.tier0_bounce_verdict_mark` now writes
 #: ``bounced:`` deterministically for a verified-undeliverable, non-RFC bounce
 #: verdict recognized in raw intake. Other producers still write it too —
 #: athenaeum is not the sole writer, just no longer read-only.

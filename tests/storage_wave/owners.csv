@@ -275,7 +275,7 @@ wa2-models,tests/test_bounce_identifier_resolution.py
 wb22-subjects-owner,tests/test_bounce_join.py
 wb22-subjects-owner,tests/test_bounce_join_public_api.py
 wl1-wl3-librarian,tests/test_bounce_mark.py
-wa2-models,tests/test_bounce_verdict_mark.py
+wl1-wl3-librarian,tests/test_bounce_verdict_mark.py
 wb07-decisions-verdicts,tests/test_bound_merge_read_path.py
 wb07-decisions-verdicts,tests/test_budget_deferred.py
 wb04-pending-merges,tests/test_build_collision_triage_fixtures.py
@@ -430,7 +430,7 @@ wb07-decisions-verdicts,tests/test_direction_answers_4194.py
 wa2-models,tests/test_disambiguation.py
 wb07-decisions-verdicts,tests/test_distinct_reopen_4226.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
-wa2-models,tests/test_do_not_email_mark.py
+wl1-wl3-librarian,tests/test_do_not_email_mark.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
 wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py
@@ -982,7 +982,7 @@ wb03-pii-attribution,tests/test_unbound_store_write_surfaces.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
-wa2-models,tests/test_undo_history_none_writers_3790.py
+wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
 wb11-fold-repair,tests/test_unfold.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb29-uncovered-modules,tests/test_usage_report.py

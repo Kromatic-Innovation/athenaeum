@@ -602,7 +602,7 @@ def test_a_refusal_is_not_a_bad_file(
         "record-read": (pii, "read_bounce_record", _refused),
         "page-index": (models.EntityIndex, "read_page_record", _refused),
         "page-wrapped": (models.EntityIndex, "read_page_record", wrapped),
-        "page-write": (librarian, "_write_page_text", _refused),
+        "page-write": (librarian, "write_page_text", _refused),
     }[step]
     monkeypatch.setattr(target, name, fake)
 
@@ -624,7 +624,7 @@ def test_the_deadline_stops_each_step(
     target, name = {
         "records": (pii, "read_bounce_record"),
         "pages": (models.EntityIndex, "read_page_record"),
-        "writes": (librarian, "_write_page_text"),
+        "writes": (librarian, "write_page_text"),
     }[step]
     real = getattr(target, name)
     calls: list[int] = []

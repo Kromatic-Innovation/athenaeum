@@ -1,3 +1,5 @@
 # Storage wave lane WL1-WL3: librarian (athenaeum#3272, athenaeum#3273, athenaeum#3274).
+compile_io
 librarian
+tier0_marks
 wiki_index

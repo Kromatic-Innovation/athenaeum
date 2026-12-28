@@ -22,7 +22,7 @@ from the plan:
 - **Q3 and Q5 specified a bespoke `type: email_bounce` intake schema.** That
   pattern was cut as not generalizable; the reporter uses the existing
   free-text `remember()` call instead, and Q3 below now describes the exact
-  frontmatter/`sources` shape the shipped `librarian.tier0_bounce_mark`
+  frontmatter/`sources` shape the shipped `tier0_marks.tier0_bounce_mark`
   requires to recognize it.
 
 > **How this mark relates to the wiki `bounced:` field consumers read:**
@@ -316,7 +316,7 @@ Rules of the contract:
    athenaeum#768):**
    this is NOT "the librarian's normal classification pass" in the LLM
    sense — it is a new, LLM-free **Tier 0** branch,
-   `librarian.tier0_bounce_mark`, that runs before Tier 1/2/3 in
+   `tier0_marks.tier0_bounce_mark`, that runs before Tier 1/2/3 in
    `process_one` and short-circuits them entirely on a match (mirroring
    `tier0_handle_upsert`'s shape). It requires, deterministically:
    - the raw file's own frontmatter carries a non-empty `observed_at` **and**
@@ -420,7 +420,7 @@ remains the session-directory selector), `observed_at` embedded in the
 note's own frontmatter set to the marker's date, and `content` embedding the
 address and diagnostic — so backfill and live bounces flow through one code
 path, not two, and both are recognized by the same deterministic
-`librarian.tier0_bounce_mark` gate described in Q3 (not an LLM classification
+`tier0_marks.tier0_bounce_mark` gate described in Q3 (not an LLM classification
 pass). Because raw intake is append-only, re-running the backfill is safe:
 `pii.mark_bounced` treats each `remember()` call as an independent, idempotent
 upsert, same as any duplicate report.

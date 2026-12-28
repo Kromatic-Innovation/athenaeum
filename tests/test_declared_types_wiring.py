@@ -86,7 +86,7 @@ def test_structured_upsert_passes_declared_types(
 def test_handle_upsert_passes_declared_types(
     tmp_path: Path, content_reader, open_test_store
 ) -> None:
-    from athenaeum.librarian import tier0_handle_upsert
+    from athenaeum.tier0_marks import tier0_handle_upsert
 
     wiki = tmp_path / "wiki"
     page = _page(wiki)

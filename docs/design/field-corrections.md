@@ -88,7 +88,7 @@ Corrections are **patches the librarian applies**, not pages a writer submits.
 
 ### 1.3 The precedent this generalizes
 
-`librarian.tier0_handle_upsert` (athenaeum#486, athenaeum#692) already does deterministic, LLM-free,
+`tier0_marks.tier0_handle_upsert` (athenaeum#486, athenaeum#692) already does deterministic, LLM-free,
 field-level merge onto an *existing* page: it resolves the target by `uid` or by
 name/alias through the `EntityIndex`, gates the write on an actual delta (so a re-submit
 is byte-for-byte a no-op), schema-validates the merged frontmatter, and writes atomically.
