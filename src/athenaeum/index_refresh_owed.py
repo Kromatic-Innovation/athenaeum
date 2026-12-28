@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import ANY, local, page_changes
+from athenaeum.storage import ANY, local, page_changes_settled
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ def settle(cache_dir: Path, seen: str | None) -> None:
 
     A mark that changed since *seen* belongs to a later change and stays.
     """
-    page_changes.settled()
+    page_changes_settled()
     if seen is None or current(cache_dir) != seen:
         return
     try:

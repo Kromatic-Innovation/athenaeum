@@ -754,12 +754,11 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
     The command has released the run lock by now, so nothing waits for the refresh.
     """
     from athenaeum import index_refresh_owed
-    from athenaeum.storage import page_changes
 
     given = getattr(args, "cache_dir", None)
     cache_dir = resolve_cache_dir(Path(given) if given else None)
     serves = args.command in _SERVERS
-    with page_changes.recording(lambda: index_refresh_owed.record(cache_dir), every=serves):
+    with storage.recording_page_changes(lambda: index_refresh_owed.record(cache_dir), every=serves):
         try:
             yield
         except KeyboardInterrupt:
@@ -775,10 +774,9 @@ def refreshing_index(args: argparse.Namespace) -> Iterator[None]:
 
 def _refresh_if_owed(args: argparse.Namespace, cache_dir: Path) -> None:
     from athenaeum import index_refresh_owed
-    from athenaeum.storage import page_changes
 
     root = _command_root(args)
-    if not page_changes.pending() and not (
+    if not storage.page_change_pending() and not (
         _is_repairing_pass(args, root) and index_refresh_owed.owed(cache_dir)
     ):
         return

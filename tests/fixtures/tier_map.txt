@@ -417,7 +417,7 @@ storage.loading 3 storage
 storage.local 0 foundation
 storage.markers 3 storage
 storage.off_corpus_route 3 storage
-storage.page_changes 0 foundation
+storage.page_changes 3 storage
 storage.paths 0 foundation
 storage.place 3 storage
 storage.placement 3 storage
