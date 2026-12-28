@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import cli
+from athenaeum import cli, triage_settled
 from athenaeum.calibration import read_calibration_ledger, record_audit_review
 from athenaeum.decision_answers import write_decision_answer
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
@@ -24,8 +24,20 @@ from athenaeum.triage_settled import (
 )
 from tests.conftest import init_git_repo
 from tests.test_triage_agreement import client, isolated, live, root  # noqa: F401
-from tests.test_triage_auto_settle import NONE, ON, configure, pages, ready, run, settled
+from tests.test_triage_auto_settle import (
+    NONE,
+    ON,
+    challenge,
+    configure,
+    ingest,
+    pages,
+    ready,
+    run,
+    settled,
+    texts,
+)
 from tests.test_triage_evidence import KEYS, item_of, merge, path_of, write
+from tests.test_triage_evidence import fold as fold_question
 from tests.test_triage_researcher import FakeClient
 from tests.test_triage_settled_hold import AGENT, ANSWER, TOOL, sample
 
@@ -126,16 +138,22 @@ def test_a_person_can_confirm_what_a_nameless_tool_confirmed(
     assert confirm(root, "settled-1") == 0 and held_by([page]) == ""
 
 
-def _fold(root: Path, live: Any, answerer: dict[str, str] | None) -> None:
+def _fold(
+    root: Path,
+    live: Any,
+    answerer: dict[str, str] | None,
+    draft: str = "",
+    into: str = "",
+) -> None:
     init_git_repo(root / "wiki")
     kept = write(root, "canonical")
-    draft = kept.read_text("utf-8").replace("---\n", "---\nsubject: one\n", 1)
     merge(
         root,
         live,
-        merge_target_name=kept.stem,
-        write_kind="fold-into-existing",
-        draft_merged_body=draft,
+        merge_target_name=into or kept.stem,
+        write_kind="create-merged" if into else "fold-into-existing",
+        draft_merged_body=draft
+        or kept.read_text("utf-8").replace("---\n", "---\nsubject: one\n", 1),
     )
     write_decision_answer(
         live,
@@ -161,6 +179,159 @@ def test_a_hold_follows_the_value_into_the_page_a_person_keeps(
     assert kept.name in report(root, capsys)[1][0]["pages"]
     terminal.append("yes")
     assert confirm(root, "settled-1") == 0 and held_by([kept]) == ""
+
+
+@pytest.mark.parametrize("uid", ["uid: 99999999\n", ""])
+def test_a_hold_follows_whatever_uid_the_draft_gives_the_kept_page(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], uid: str
+) -> None:
+    decision_id = settled(root, live, client)
+    _fold(root, live, None, f"---\n{uid}type: concept\nname: canonical\nsubject: one\n---\nx\n")
+    kept = path_of(root, "canonical")
+    assert "folded_into" in texts(pages)[0] and "subject: one" in kept.read_text("utf-8")
+    assert held_by([kept]) == decision_id
+    if uid:
+        assert held_by([kept.rename(kept.with_name("moved.md"))]) == decision_id
+
+
+def test_a_hold_follows_into_a_page_that_a_merge_creates(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    decision_id = settled(root, live, client)
+    draft = "---\nuid: 99999999\ntype: concept\nname: both\nsubject: one\n---\nBoth.\n"
+    _fold(root, live, None, draft, into="alpha and beta")
+    created = root / "wiki" / "alpha-and-beta.md"
+    assert "subject: one" in created.read_text("utf-8") and held_by([created]) == decision_id
+
+
+@pytest.mark.parametrize("into", ["", "alpha and beta"])
+def test_a_fold_whose_hold_cannot_be_recorded_is_not_made(
+    root: Path,
+    live: Any,
+    client: FakeClient,
+    pages: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    into: str,
+) -> None:
+    settled(root, live, client)
+    append = triage_settled._append
+
+    def full(store: Any, row: Any) -> None:
+        if "followed" in row:
+            raise OSError(28, "No space left on device")
+        append(store, row)
+
+    monkeypatch.setattr(triage_settled, "_append", full)
+    before = texts(pages)
+    _fold(root, live, None, into=into)
+    assert texts(pages) == before and "subject" not in path_of(root, "canonical").read_text("utf-8")
+    assert not (root / "wiki" / "alpha-and-beta.md").exists()
+    assert item_of(live, "merge")  # and the proposal waits
+
+
+def test_an_overturn_after_the_fold_holds_the_kept_page_again(root: Path, live: Any) -> None:
+    write(root, "alpha", "subject: one\n")
+    write(root, "beta")
+    append_settled(live, ANSWER)
+    audit_id = sample(live)
+    record_audit_review(live, audit_id=audit_id, human_verdict="confirm")
+    _fold(root, live, AGENT)
+    kept = path_of(root, "canonical")
+    assert "subject: one" in kept.read_text("utf-8") and held_by([kept]) == ""
+    record_audit_review_again(root)
+    assert held_by([kept]) == "settled-1"
+
+
+def record_audit_review_again(root: Path) -> None:
+    """The same audit, now overturned: another person's review, or one put right."""
+    ledger = root / "wiki" / "_calibration.jsonl"
+    line = json.loads(ledger.read_text("utf-8").splitlines()[-1])
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**line, "human_verdict": "overturn", "overturned": True}) + "\n")
+
+
+@pytest.mark.parametrize("value", ["", "subject: mine\n"])
+def test_the_hold_ends_once_the_value_is_off_the_kept_page(
+    root: Path,
+    live: Any,
+    client: FakeClient,
+    pages: list[Path],
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    decision_id = settled(root, live, client)
+    [audit] = [r for r in read_calibration_ledger(live) if r["kind"] == "audit"]
+    _fold(root, live, None)
+    record_audit_review(live, audit_id=audit["id"], human_verdict="overturn")
+    kept = path_of(root, "canonical")
+    capsys.readouterr()
+    assert challenge(root, decision_id) == 1 and held_by([kept]) == decision_id
+    said = capsys.readouterr().out
+    assert f"still there: {kept.stem}: subject" in said and "run it again" in said
+    kept.write_text(kept.read_text("utf-8").replace("subject: one\n", value), "utf-8")
+    assert challenge(root, decision_id) == 0 and held_by([kept, *pages]) == ""
+
+
+def test_a_damaged_ledger_does_not_hide_the_rest_of_the_report(
+    root: Path, live: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(root, "alpha")
+    append_settled(live, ANSWER)
+    with (root / "wiki" / SETTLED_FILENAME).open("a", encoding="utf-8") as handle:
+        handle.write('{"id": \n')
+    capsys.readouterr()
+    assert cli.main(["triage", "report", "--path", str(root)]) == 0
+    said = capsys.readouterr().out
+    assert "agreement with the operator" in said and SETTLED_FILENAME in said
+    assert cli.main(["triage", "report", "--path", str(root), "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["held"] is None and "agreement" in found
+
+
+def test_no_page_is_looked_up_while_nothing_was_settled(
+    root: Path, live: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import decision_answers
+
+    for name in ("alpha", "beta"):
+        write(root, name)
+    init_git_repo(root / "wiki")
+    fold_question(root, live)
+    item = item_of(live)
+
+    def looked(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a page was looked up")
+
+    monkeypatch.setattr(decision_answers, "_find_page_path_by_id", looked)
+    write_decision_answer(
+        live, decision_id=item["id"], decision_type="question", verdict="approve", channel=TOOL
+    )
+    assert decision_answers.apply_decision_answers(live).applied == 1
+
+
+def test_a_half_written_answer_that_is_refused_names_the_way_back(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import decision_answers
+
+    ready(root, live, client)
+    [outcome] = [o for o in run(live).outcomes if o.action == "settled"]
+    write_text = decision_answers._write_text
+
+    def dies(path: Path, text: str, **kwargs: Any) -> Any:
+        if path == pages[1]:
+            raise KeyboardInterrupt
+        return write_text(path, text, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(decision_answers, "_write_text", dies)
+        with pytest.raises(KeyboardInterrupt):
+            ingest(live)
+    pages[1].write_text(texts(pages)[1] + "It is the same thing.\n", "utf-8")
+    [refused] = [o for o in ingest(live).outcomes if o.decision_type == "coordinate"]
+    assert not refused.applied and "subject: one" in texts(pages)[0]
+    assert f"decisions challenge-coordinate {outcome.decision_id}" in refused.message
+    assert challenge(root, outcome.decision_id) == 0 and "subject" not in texts(pages)[0]
 
 
 def test_a_hold_follows_two_pages_of_one_person_that_are_merged(root: Path, live: Any) -> None:
