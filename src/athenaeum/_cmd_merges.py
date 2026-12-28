@@ -71,11 +71,11 @@ from athenaeum._cli_shared import (
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.models import _FM_RE
 from athenaeum.pending_merges import (
-    _is_file,
-    _list_files,
-    _read_text,
-    _resolved,
     _universal_newlines,
+    is_file,
+    list_files,
+    read_file_text,
+    resolved_path,
 )
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import BackendKeyError, facade_for, load_config, local
@@ -141,8 +141,8 @@ def _resolve_wiki_page(store: StorageFacade, ref: str) -> Path | None:
             candidates.append(wiki_root / f"{ref}.md")
         candidates.append(p)
     for c in candidates:
-        if _is_file(c):
-            return _resolved(c)
+        if is_file(c):
+            return resolved_path(c)
     return None
 
 
@@ -162,7 +162,7 @@ def _resolve_page_by_uid(store: StorageFacade, ref: str) -> list[Path]:
     try:
         matches = [
             m
-            for m in _list_files(storage.dir_view(wiki_root), recursive=False)
+            for m in list_files(storage.dir_view(wiki_root), recursive=False)
             if fnmatch.fnmatchcase(m.name, f"{ref}-*.md")
         ]
     except (OSError, local.LocalRefusal, BackendKeyError):
@@ -171,14 +171,14 @@ def _resolve_page_by_uid(store: StorageFacade, ref: str) -> list[Path]:
         if m.name.startswith("_"):
             continue
         try:
-            meta, _ = parse_frontmatter(_read_text(m))
+            meta, _ = parse_frontmatter(read_file_text(m))
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         if not isinstance(meta, dict) or str(meta.get("uid", "")).strip() != ref:
             continue
         if is_tombstone(meta):
             continue
-        live.append(_resolved(m))
+        live.append(resolved_path(m))
     return live
 
 
@@ -272,7 +272,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
             if not by_uid:
                 return f"{flag} {ref!r} is not an existing wiki page under {wiki_root}"
             found = by_uid[0]
-        found_meta, _ = parse_frontmatter(_read_text(found))
+        found_meta, _ = parse_frontmatter(read_file_text(found))
         if is_tombstone(found_meta):
             return (
                 f"{flag} {ref!r} is a tombstone ({found.name} has `status: folded`); "
@@ -285,7 +285,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         return _fail(resolved_into)
     into_path = resolved_into
 
-    into_meta, _ = parse_frontmatter(_read_text(into_path))
+    into_meta, _ = parse_frontmatter(read_file_text(into_path))
     name = into_meta.get("name") if isinstance(into_meta, dict) else None
     if not name or not str(name).strip():
         return _fail(
@@ -379,7 +379,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         # resolve back to the canonical's own file at approve time.
         stem_path = wiki_root / f"{slugify(stem)}.md"
         if (
-            _resolved(stem_path) != into_path
+            resolved_path(stem_path) != into_path
             or classify_write_kind(stem, _store()) != "fold-into-existing"
         ):
             return _fail(
@@ -476,7 +476,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     # canonical's frontmatter verbatim, and a draft that carries frontmatter
     # must keep the canonical's identity (``uid:``) or it is refused here,
     # at proposal time, rather than degrading a page at approve time.
-    canonical_text = _read_text(into_path)
+    canonical_text = read_file_text(into_path)
     if args.draft_file:
         draft_path = Path(args.draft_file).expanduser()
         if not local.probe(draft_path).is_file:
@@ -607,7 +607,7 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
     """
     from athenaeum.declared_relationships import DeclaredRelationshipFacts, identity_slugs
     from athenaeum.models import parse_frontmatter, render_frontmatter, slugify
-    from athenaeum.pending_merges import _cas_rewrite
+    from athenaeum.pending_merges import cas_rewrite
 
     wiki_root = _resolve_wiki_root(args)
 
@@ -642,7 +642,7 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
         return _fail("--a and --b name the same page")
 
     def _meta_and_identity(path: Path) -> tuple[dict, set[str]]:
-        meta, _ = parse_frontmatter(_read_text(path))
+        meta, _ = parse_frontmatter(read_file_text(path))
         if not isinstance(meta, dict):
             meta = {}
         name = meta.get("name")
@@ -709,9 +709,9 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
             return rewrite
 
         if changed_a:
-            _cas_rewrite(path_a, _revoke(identity_b))
+            cas_rewrite(path_a, _revoke(identity_b))
         if changed_b:
-            _cas_rewrite(path_b, _revoke(identity_a))
+            cas_rewrite(path_b, _revoke(identity_a))
 
     if args.json:
         sys.stdout.write(json.dumps(plan) + "\n")
@@ -752,7 +752,9 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     from athenaeum.pending_merges import revalidate_pending_merges
     from athenaeum.queue_tombstones import reopen_pairs, retire_tombstoned_items
 
-    knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
+    knowledge_root = resolved_path(
+        (getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    )
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
@@ -907,7 +909,9 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
     """
     from athenaeum.pending_merges_pii import scrub_pending_merges
 
-    knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
+    knowledge_root = resolved_path(
+        (getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    )
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
     config = load_config(knowledge_root)
     if getattr(args, "apply", False):
@@ -1031,7 +1035,9 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
     """
     from athenaeum.recompare import recompare_pending_merges
 
-    knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
+    knowledge_root = resolved_path(
+        (getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    )
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
     limit = getattr(args, "limit", 0) or None
@@ -1246,7 +1252,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
         return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
 
     try:
-        meta, _body = parse_frontmatter(_read_text(path))
+        meta, _body = parse_frontmatter(read_file_text(path))
     except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
         msg = f"cannot read {path.name}: {exc}"
         return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)

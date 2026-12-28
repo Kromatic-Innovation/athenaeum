@@ -22,7 +22,7 @@ phase, called independently from :mod:`athenaeum.librarian`, means a
 wiki-dedup failure can never suppress this detector and vice versa.
 
 This module only DETECTS and CLASSIFIES. Resolution reuses the existing
-decision-queue and fold machinery in :mod:`athenaeum.pending_merges` — see
+decision-queue and fold machinery in :mod:`athenaeum.merge_resolution` — see
 :func:`resolve_name_collisions`, which is the only function here that
 writes anything.
 """
@@ -58,6 +58,7 @@ from athenaeum.merge_drop_guard import (
     listed,
     value_key,
 )
+from athenaeum.merge_resolution import resolve_merge, same_file
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -68,9 +69,7 @@ from athenaeum.models import (
 from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
-    _same_file,
     parse_pending_merges,
-    resolve_merge,
     supersede_pending_merges,
     write_pending_merge,
 )
@@ -686,7 +685,7 @@ def _fold_target_matches_canonical(
     wiki_dir = store.directory("wiki", location=location)
     try:
         target_path = wiki_dir / f"{slugify(canonical.path.stem)}.md"
-        return _same_file(target_path, canonical.path)
+        return same_file(target_path, canonical.path)
     except (OSError, TypeError):
         return False
 
@@ -827,7 +826,7 @@ def resolve_name_collisions(
     is true (``librarian.reversible_verdict_auto_apply_enabled`` — the SAME
     operator opt-in :mod:`athenaeum.auto_apply` gates its own reversible
     fold-on-duplicate apply with), the pair is folded immediately via
-    :func:`~athenaeum.pending_merges.resolve_merge` with
+    :func:`~athenaeum.merge_resolution.resolve_merge` with
     ``auto_applied=True`` — the identical non-human-approved marker (issue
     athenaeum#602) both :mod:`athenaeum.auto_apply` and this function's own
     pre-existing ``unambiguous``/*auto_merge* branch already use — so the
@@ -865,7 +864,7 @@ def resolve_name_collisions(
     ``write_pending_merge`` at all) disables the hook entirely.
 
     Issue athenaeum#1170 AC3-AC6, entirely via the EXISTING decision-queue and
-    fold machinery in :mod:`athenaeum.pending_merges` — this function writes
+    fold machinery in :mod:`athenaeum.merge_resolution` — this function writes
     no new merge/fold logic of its own:
 
     - For EVERY collision (ambiguous and unambiguous alike),
@@ -892,7 +891,7 @@ def resolve_name_collisions(
       i.e. the unified decision queue, with no new queue plumbing (AC5).
     - **Unambiguous** collisions, only when *auto_merge* is true and not
       *dry_run*, are resolved immediately via
-      :func:`~athenaeum.pending_merges.resolve_merge` with
+      :func:`~athenaeum.merge_resolution.resolve_merge` with
       ``auto_applied=True`` — the non-human-approve marker
       (issue athenaeum#602). This dispatches to
       ``resolve_merge``'s ``fold-into-existing`` write path, which performs
@@ -909,7 +908,7 @@ def resolve_name_collisions(
 
     Concurrency (issue athenaeum#947 AC3, extended by athenaeum#1170): this
     function's approve path reaches
-    :func:`athenaeum.pending_merges._apply_fold_into_existing`, whose own
+    :func:`athenaeum.merge_resolution._apply_fold_into_existing`, whose own
     docstring's concurrency contract now also names this caller — see that
     docstring for why the run lock covers it. In production this function is
     only ever called from :func:`athenaeum.librarian._run_name_collision_phase`,

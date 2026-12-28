@@ -31,12 +31,11 @@ from typing import Any
 
 import pytest
 
+from athenaeum.merge_resolution import _apply_fold_into_existing, resolve_merge
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
-    _apply_fold_into_existing,
     parse_pending_merges,
-    resolve_merge,
     write_pending_merge,
 )
 from athenaeum.provenance import read_merge_provenance
@@ -840,7 +839,7 @@ class TestProvenanceRecording:
     ) -> None:
         """athenaeum#3225: a screened write stores other bytes than it was given; the
         recorded hash is the stored page's, the basis ``unfold`` compares against."""
-        from athenaeum import pending_merges as pm
+        from athenaeum import merge_resolution, pending_merges
         from athenaeum.content_hashing import content_hash
 
         wiki = tmp_path / "wiki"
@@ -851,14 +850,15 @@ class TestProvenanceRecording:
         _write_wiki_page(src_a, name="Old A", body="a\n")
         init_git_repo(wiki)
 
-        real_write = pm._write_text
+        real_write = pending_merges.write_text
 
         def screened(path: Path, text: str, **kw: object) -> object:
             if path.name == "canonical.md":
                 text = text.replace("old-a", "[[vault:alias-1]]")
             return real_write(path, text, **kw)
 
-        monkeypatch.setattr(pm, "_write_text", screened)
+        for owner in (pending_merges, merge_resolution):
+            monkeypatch.setattr(owner, "write_text", screened)
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,

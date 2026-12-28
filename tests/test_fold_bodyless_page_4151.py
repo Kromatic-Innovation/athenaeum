@@ -9,14 +9,15 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pending_merges, storage
+from athenaeum import merge_resolution, storage
 from athenaeum._cmd_repair import add_repair_subparser
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import (
     has_unreadable_frontmatter,
     parse_frontmatter,
     parse_frontmatter_selective,
 )
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.unfold import UNFOLD_DIRECT, UNFOLD_QUEUED, unfold_page
@@ -107,7 +108,7 @@ def test_the_rejection_stamp_is_not_stacked_on_an_unreadable_page(tmp_path: Path
     _store, wiki = _setup(tmp_path, canonical=BROKEN)
     page = wiki / "ada-example.md"
 
-    assert not pending_merges._add_merge_rejection_declaration(page, "Other", wiki)
+    assert not merge_resolution._add_merge_rejection_declaration(page, "Other", wiki)
     assert page.read_text(encoding="utf-8") == BROKEN
 
 
@@ -116,7 +117,7 @@ def test_a_page_stored_unreadable_refuses_the_fold_and_puts_the_canonical_back(
 ) -> None:
     store, wiki = _setup(tmp_path)
     canonical = wiki / "ada-example.md"
-    real = pending_merges._write_text
+    real = merge_resolution.write_text
     armed = [True]
 
     def stores_other_bytes(path: Path, text: str, **kwargs: Any) -> str:
@@ -124,7 +125,7 @@ def test_a_page_stored_unreadable_refuses_the_fold_and_puts_the_canonical_back(
             text = BROKEN
         return real(path, text, **kwargs)
 
-    monkeypatch.setattr(pending_merges, "_write_text", stores_other_bytes)
+    monkeypatch.setattr(merge_resolution, "write_text", stores_other_bytes)
 
     result = _approve(store, wiki, DRAFT)
 
@@ -139,7 +140,7 @@ def test_an_edit_right_after_step_one_is_not_overwritten_by_the_restore(
 ) -> None:
     store, wiki = _setup(tmp_path)
     canonical = wiki / "ada-example.md"
-    real = pending_merges._write_text
+    real = merge_resolution.write_text
     armed = [True]
 
     def someone_edits_after(path: Path, text: str, **kwargs: Any) -> str:
@@ -149,7 +150,7 @@ def test_an_edit_right_after_step_one_is_not_overwritten_by_the_restore(
             canonical.write_text(BROKEN, encoding="utf-8")
         return version
 
-    monkeypatch.setattr(pending_merges, "_write_text", someone_edits_after)
+    monkeypatch.setattr(merge_resolution, "write_text", someone_edits_after)
 
     result = _approve(store, wiki, DRAFT)
 
@@ -234,13 +235,13 @@ def test_a_source_made_unreadable_mid_fold_is_not_tombstoned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, wiki = _setup(tmp_path)
-    real = pending_merges._rewrite_inbound_wikilinks
+    real = merge_resolution.rewrite_inbound_wikilinks
 
     def edit_then_rewrite(*args: Any, **kwargs: Any) -> Any:
         (wiki / "src-a.md").write_text(BROKEN, encoding="utf-8")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(pending_merges, "_rewrite_inbound_wikilinks", edit_then_rewrite)
+    monkeypatch.setattr(merge_resolution, "rewrite_inbound_wikilinks", edit_then_rewrite)
 
     result = _approve(store, wiki, DRAFT)
 

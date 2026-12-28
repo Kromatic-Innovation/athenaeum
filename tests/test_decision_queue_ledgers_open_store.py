@@ -47,6 +47,7 @@ _GROUP = (
     "decisions.py",
     "entity_rename.py",
     "fingerprint.py",
+    "merge_resolution.py",
     "pending_merges.py",
     "provenance.py",
     "resolution_claims.py",
@@ -152,7 +153,7 @@ def _revoke_merge_rejection(root: Path) -> tuple[list[str], set[tuple[str, str]]
         "decisions", "revoke-merge-rejection", "--path", str(root), "--apply",
         "--a", "a", "--b", "b",
     ]  # fmt: skip
-    return argv, {("pending_merges.py", "_write_text")}
+    return argv, {("pending_merges.py", "write_text")}
 
 
 def _decisions_answer(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
@@ -173,7 +174,7 @@ def _ingest_merges(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
         "**Decision**: approve\n"
     )
     (root / "wiki" / "_pending_merges.md").write_text(resolved, encoding="utf-8")
-    return ["ingest-merges", "--path", str(root)], {("pending_merges.py", "_write_text")}
+    return ["ingest-merges", "--path", str(root)], {("pending_merges.py", "write_text")}
 
 
 def _ingest_answers(root: Path) -> tuple[list[str], set[tuple[str, str]]]:

@@ -26,7 +26,7 @@ module picks removal from the tree, for three reasons:
 1. It is the EXISTING precedent this codebase already uses for exactly this
    shape of removal (:func:`athenaeum.retire`'s move-then-retire pass,
    :func:`athenaeum.corrections.retire_batch`, and the freshest example,
-   :func:`athenaeum.pending_merges._apply_fold_into_existing`, brought up to
+   :func:`athenaeum.merge_resolution._apply_fold_into_existing`, brought up to
    the two-commit convention in athenaeum#947). Following it here, rather than
    inventing a tombstone shape, is what "do not invent a new one" (the
    athenaeum#904 design brief) asks for.
@@ -48,7 +48,7 @@ leaves every page in place. Within the undo window
 :func:`athenaeum.storage.restore_undo`; after it, recovery is through the storage
 medium (a git store's own history, the synced folder's version history, a backup). The
 sweep has no restore command of its own. On a git store the removal is also the
-two-commit shape of :func:`athenaeum.pending_merges._apply_fold_into_existing`: Commit A
+two-commit shape of :func:`athenaeum.merge_resolution._apply_fold_into_existing`: Commit A
 snapshots the kill-list's CURRENT on-disk content before anything is touched, Commit B
 is the removal commit. That history is the medium's own backup, no longer a gate:
 :func:`apply_sweep` does not refuse on a store without a repository.
@@ -815,7 +815,7 @@ def apply_sweep(
     Every page is copied into the shared undo area first, on every storage
     medium; a copy that cannot be written leaves the page in place. On a git
     store the removal is also the two-commit shape of
-    :func:`athenaeum.pending_merges._apply_fold_into_existing` (Commit A
+    :func:`athenaeum.merge_resolution._apply_fold_into_existing` (Commit A
     provenance snapshot, Commit B removal); a synced folder or a plain
     directory has no commits and its pages are removed once their undo copies
     exist. No medium refuses the sweep. A no-op when the kill-list is empty.

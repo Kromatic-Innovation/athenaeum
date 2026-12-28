@@ -10,9 +10,9 @@ it decides via :func:`athenaeum.auto_apply.enact_verdict_effect` — a
 UNLESS it is AUTHORIZED to auto-apply (issue athenaeum#716 —
 ``librarian.reversible_verdict_auto_apply_enabled`` on, plus a fresh
 verdict-ledger basis), in which case the fold actually executes through
-:mod:`athenaeum.pending_merges`'s real fold machinery — see
+:mod:`athenaeum.merge_resolution`'s real fold machinery — see
 :mod:`athenaeum.auto_apply`'s own docstring for the composition and why
-neither :mod:`athenaeum.verdict_effects` nor :mod:`athenaeum.pending_merges`
+neither :mod:`athenaeum.verdict_effects` nor :mod:`athenaeum.merge_resolution`
 imports the other. ``specialization`` writes ``refines:``, ``contradiction``
 routes to supersession-or-queue, ``underdetermined``/``distinct`` are
 ledger-only. Factoring rule: this module owns the WIKI-VS-WIKI clustering
@@ -1002,7 +1002,7 @@ def _split_rejected_pairs(
     Cooldown-aware (issue athenaeum#2077/#2107, pre-existing) via
     :func:`athenaeum.prior_rulings.rejection_still_binds` -- the same
     shared check the ``propose-fold`` guard and the fold-apply preflight
-    in :mod:`athenaeum.pending_merges` now also use (issue athenaeum#2546
+    in :mod:`athenaeum.merge_resolution` now also use (issue athenaeum#2546
     review finding), so all three sites decay identically: a pair with a
     queued-and-resolved rejection whose ``librarian.
     rejected_merge_cooldown_days`` has lapsed is left for the pair loop's

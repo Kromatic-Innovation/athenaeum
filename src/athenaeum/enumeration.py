@@ -51,6 +51,10 @@ its existing behaviour: the index never drops it for its ``valid_until``
 the decay sweep removes it from the live tree. A caller that wants only
 current relationships filters on a field, for example with a predicate.
 
+**Pages left out by the recall globs are listed (issue athenaeum#4447).**
+``recall.include_globs`` and ``recall.exclude_globs`` say which pages the index
+holds. The same pass over unindexed files lists the ones they leave out.
+
 **Type values and field names (AC 3).** Permitted type values are derived
 from :func:`athenaeum.entity_schema.resolve_entity_classes` — the SAME
 resolver ``recall``'s dynamic tool-schema description and the ``entity_schema``
@@ -129,6 +133,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from athenaeum.config import resolve_index_globs
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
@@ -503,12 +508,15 @@ def enumerate_entities(
     # then narrow to this type's candidates with a plain indexed WHERE — never
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
+    include_globs, exclude_globs = resolve_index_globs(config)
     try:
         backend.build_index(
             store,
             cache_dir,
             location=location,
             indexed_roots=indexed_roots_list,
+            include_globs=include_globs,
+            exclude_globs=exclude_globs,
             config=config,
             lock_wait=FTS5_TOOL_LOCK_WAIT_SEC,
         )
@@ -520,7 +528,8 @@ def enumerate_entities(
     # The index drops a page whose ``valid_until`` is past (recall's
     # athenaeum#308 validity window), but on a company or person page that
     # date usually marks when a RELATIONSHIP ended, and an ended relationship
-    # is still a fact a listing must return. Those pages come from a
+    # is still a fact a listing must return. Those pages, and the ones the
+    # recall globs leave out of the index (athenaeum#4447), come from a
     # second, read-only pass over just the files the index leaves out.
     indexed_candidates = set(candidate_filenames)
     candidate_filenames = candidate_filenames + [

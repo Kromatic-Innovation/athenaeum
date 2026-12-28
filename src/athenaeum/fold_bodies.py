@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Where a folded page's body goes: the shared undo area (athenaeum#3619, epic athenaeum#3582).
 
-A fold (:func:`athenaeum.pending_merges._apply_fold_into_existing`) tombstones each
+A fold (:func:`athenaeum.merge_resolution._apply_fold_into_existing`) tombstones each
 folded-away source page. The tombstone is a redirect: ``status: folded`` and
 ``folded_into`` are metadata a correct recall result depends on. The page's *body* is
 content, so it does not stay in the wiki tree. Before the stub is written, the whole
@@ -16,7 +16,7 @@ whether the store is git: the copy is written first, on every medium, and when i
 be written the caller must leave the page's body where it is.
 
 Layering: records tier. Imports the storage seam and :mod:`athenaeum.config` only, so
-:mod:`athenaeum.pending_merges` (the fold writer) and :mod:`athenaeum.unfold` (the undo)
+:mod:`athenaeum.merge_resolution` (the fold writer) and :mod:`athenaeum.unfold` (the undo)
 share one definition.
 """
 

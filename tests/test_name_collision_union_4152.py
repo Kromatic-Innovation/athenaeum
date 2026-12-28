@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.name_collisions import resolve_name_collisions
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.pending_merges import parse_pending_merges
 from tests.conftest import init_git_repo
 from tests.store_support import queue_store
 
