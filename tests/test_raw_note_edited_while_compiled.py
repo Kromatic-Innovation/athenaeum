@@ -5,12 +5,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import anthropic
 import pytest
 
 from athenaeum.librarian import run
 from athenaeum.models import ProcessingResult
 from tests.test_batch_mode import (
+    _clean_env,
+    _FakeClient,
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _scripted_responder,
+    _seed_root,
     _store_over,
 )
 from tests.test_librarian_deadline import _seed_knowledge_root
@@ -45,3 +50,26 @@ def test_a_note_added_to_while_compiled_is_kept_for_the_next_run(
     run(_store_over(root), max_api_calls=100, max_runtime=0)
     assert "LATE" in seen[-1]
     assert not edited.exists()
+
+
+def test_a_batch_compile_keeps_a_note_added_to_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contents = ["Standalone fact about WidgetAlpha gadget.\n", "Acme Corp shipped a product.\n"]
+    root = _seed_root(tmp_path, "batch", contents, with_acme=True)
+    edited = sorted((root / "raw/sessions").glob("*.md"))
+    _clean_env(monkeypatch)
+
+    def respond(params):
+        for path in edited:
+            if "LATE" not in path.read_text(encoding="utf-8"):
+                path.write_text(path.read_text(encoding="utf-8") + "LATE\n", encoding="utf-8")
+        return _scripted_responder(params)
+
+    client = _FakeClient(respond, allow_sync=False)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: client)
+
+    assert run(_store_over(root), batch_mode=True) == 0
+
+    assert client.batches.submitted
+    assert all("LATE" in path.read_text(encoding="utf-8") for path in edited)
