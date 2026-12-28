@@ -489,7 +489,7 @@ def _process_start(pid: int) -> str | None:
         ).stdout.split(None, 1)
     except (OSError, subprocess.SubprocessError):
         return None
-    if len(out) != 2 or out[0].startswith("Z"):
+    if len(out) != 2 or out[0][0] == "Z":
         return None
     return re.sub(r"[^A-Za-z0-9]+", "-", out[1].strip())
 
