@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import cli, triage, triage_gate, triage_measure, triage_researcher
+from athenaeum import cli, provider, triage, triage_gate, triage_measure, triage_researcher
 from athenaeum.answers import parse_pending_questions
 from athenaeum.calibration import (
     read_calibration_ledger,
@@ -963,7 +963,7 @@ def test_no_spelling_of_the_version_passes_for_the_readers(
     assert "words" in answers(root)[0].read_text("utf-8")
 
 
-@pytest.mark.parametrize("other", [{"model": "another-model"}, {"provider": "claude-cli"}])
+@pytest.mark.parametrize("other", [{"model": "another-model"}, {"provider": "another"}])
 def test_a_reader_with_another_model_is_not_the_measured_one(
     root: Path, live: Any, client: FakeClient, other: dict[str, str]
 ) -> None:
@@ -971,7 +971,7 @@ def test_a_reader_with_another_model_is_not_the_measured_one(
     config = load_config(root)
     settings: dict[str, Any] = {
         "model": triage_researcher.DEFAULT_TRIAGE_MODEL,
-        "provider": "anthropic",
+        "provider": provider.resolve_provider(config, knob="triage"),
         **other,
     }
     reader = PageReader(
@@ -1247,6 +1247,65 @@ def test_a_persons_waiting_answer_keeps_triage_away(
     report = run(live)
     assert dict(report.not_settled) == {"answer_waiting": 1}
     assert len(answers(root)) == 1
+
+
+def test_an_answer_ingest_would_refuse_still_keeps_triage_away(
+    root: Path, live: Any, client: FakeClient
+) -> None:
+    """It waits for nothing, but it says that a person is dealing with the item."""
+    ready(root, live, client)
+    write_decision_answer(
+        live,
+        decision_id=open_items(root)[0].id,
+        decision_type="coordinate",
+        verdict=coordinates("mine", "yours"),
+        shown_fingerprint="sha256:" + "0" * 64,
+    )
+    report = run(live)
+    assert dict(report.not_settled) == {"answer_waiting": 1} and len(answers(root)) == 1
+
+
+def test_the_answer_names_the_item_as_it_is_shown_when_it_is_submitted(
+    root: Path, live: Any, client: FakeClient, pages: list[Path]
+) -> None:
+    """A presentation stored while the model reads changes the fingerprint, not the item."""
+    ready(root, live, client)
+    [source] = triage.collect_unframed_decisions(live)
+
+    def meanwhile(params: dict[str, Any]) -> str:
+        note = {"value": "dismiss", "confidence": "low", "rationale": "Another tool's."}
+        assert triage._set_recommendation(live, source, note)
+        return reply(coordinates())
+
+    client.replies = [meanwhile]
+    assert run(live).competence_settled == 1
+    assert ingest(live).applied == 1
+
+
+def test_another_answer_than_the_deterministic_one_is_not_exempt(
+    root: Path, live: Any
+) -> None:
+    write(root, "alpha", "subject: one\n")
+    write(root, "beta", "subject: two\n")
+    coordinate(root, live)
+    other = TriageResolution(coordinates("three", "four"), ref="coordinate-resupply")
+    report = run_triage(live, researcher=lambda *a, **k: other)
+    assert [(o.action, o.error_code) for o in report.outcomes] == [("refused", "kind_not_listed")]
+
+
+@pytest.mark.parametrize("change", ["value", "answerer"])
+def test_an_answer_file_changed_after_it_was_settled_is_judged_again(
+    root: Path, live: Any, client: FakeClient, pages: list[Path], change: str
+) -> None:
+    ready(root, live, client)
+    assert run(live).competence_settled == 1
+    [path] = answers(root)
+    text = path.read_text("utf-8")
+    old, new = ("two", "one") if change == "value" else ("kind: agent", "kind: human")
+    assert old in text
+    path.write_text(text.replace(old, new), "utf-8")
+    [outcome] = ingest(live).outcomes
+    assert not outcome.applied and "subject" not in texts(pages)[0]
 
 
 # -- What is recorded ----

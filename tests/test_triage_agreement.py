@@ -37,6 +37,7 @@ from athenaeum.triage_agreement import (
     agreement_report,
     agreement_row,
     append_agreement,
+    placement_row,
     read_evidence,
 )
 from athenaeum.triage_kinds import KINDS, item_kind
@@ -1817,6 +1818,15 @@ def test_a_disagreement_counts_whoever_was_measured_first(live: Any) -> None:
     assert (got.counted, got.agreed) == (1, 0)
 
 
+def test_a_recommendation_another_version_made_on_the_live_item_does_not_use_it_up(
+    live: Any,
+) -> None:
+    """Only a measurement does. The item was not seen before it was answered."""
+    append_agreement(live, row(1, "disagree", source="live", researcher_version=OLDER))
+    append_agreement(live, row(1))
+    assert agreement(read_evidence(live), **FIGURE).agreed == 1
+
+
 def test_an_answer_that_was_only_listed_is_not_used_up(live: Any) -> None:
     for state in ("unmeasured", "left-out"):
         append_agreement(live, row(1, state, researcher_version=OLDER))
@@ -1963,6 +1973,11 @@ def test_what_a_sample_says_cannot_be_replaced(
     record_audit_review(live, audit_id=record["id"], human_verdict="overturn")
     argv = ["triage", "place-audit", record["id"], "--path", str(root)]
     assert cli.main([*argv, "--researcher", present(root)]) == 1
+    # A row that says otherwise, however it got there, changes nothing that is recorded.
+    other = placement_row(record["id"], kind="merge", researcher_version="coordinate-resupply")
+    append_agreement(live, other)
+    assert [a["item_kind"] for a in read_evidence(live).overturned] == ["coordinate"]
+    (root / "wiki" / AGREEMENT_FILENAME).unlink()
     terminal.append("yes")
     assert cli.main([*argv, "--kind", "merge"]) == 0
     [placed] = read_evidence(live).overturned
