@@ -798,9 +798,9 @@ STRUCTURED_UPSERT_PROTECTED_KEYS = frozenset({"uid", "type", "created", "access"
 #: Provenance keys the ``remember`` MCP tool itself stamps onto a write's
 #: frontmatter when its caller omits ``sources`` (issue athenaeum#2587):
 #: ``source`` is the wiki-level scalar default
-#: (``mcp_server._DEFAULT_INFERRED_SOURCE`` / ``_REMOTE_INFERRED_SOURCE``),
+#: (``remember.DEFAULT_INFERRED_SOURCE`` / ``mcp_server._REMOTE_INFERRED_SOURCE``),
 #: and ``model``/``originSessionId`` are the extras
-#: ``mcp_server._default_inferred_extras`` adds alongside it. A pre-structured
+#: ``remember._default_inferred_extras`` adds alongside it. A pre-structured
 #: raw that arrives this way (the common, caller-unchanged path) carries all
 #: three whether or not the type's own config declares them, so every
 #: structured-upsert type accepts them unconditionally rather than requiring

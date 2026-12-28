@@ -216,6 +216,7 @@ relatedness,wb22-subjects-owner
 relevance_classify,wb18-relevance-rules
 relevance_policy,wb18-relevance-rules
 relevance_policy_edit,wb18-relevance-rules
+remember,wb05-mcp-memory
 repair,wb11-fold-repair
 resolution_claims,wb07-decisions-verdicts
 resolutions,wb07-decisions-verdicts

@@ -33,7 +33,6 @@ from pydantic import ValidationError as PydanticValidationError
 
 from athenaeum.config import resolve_decay_horizon_days
 from athenaeum.intake import discover_auto_memory_files
-from athenaeum.mcp_server import remember_write
 from athenaeum.merge import (
     _decay_anchor_date,
     _derive_page_valid_until,
@@ -54,6 +53,7 @@ from athenaeum.recall_service import (
     _reorder_hits_by_currency,
     recall_search,
 )
+from athenaeum.remember import remember_write
 from athenaeum.rules import CorrectionSpec, build_correction_record
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store

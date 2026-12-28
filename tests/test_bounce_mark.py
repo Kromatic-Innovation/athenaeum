@@ -28,9 +28,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.compile_file import process_one
-from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
+from athenaeum.remember import remember_write
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade_for
 from athenaeum.tier0_marks import tier0_bounce_mark

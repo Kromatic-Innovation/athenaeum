@@ -747,7 +747,7 @@ corpus — this is its first release — so the design brief is explicit that
 an invalid value is REJECTED at the write boundary
 (`athenaeum.models.coerce_bucket`, raises), not silently coerced. Every
 write-time entry point calls it: the `remember()` MCP tool
-(`athenaeum.mcp_server.remember_write`) and a shape-rule-emitted correction
+(`athenaeum.remember.remember_write`) and a shape-rule-emitted correction
 (`athenaeum.corrections.process_correction_record`). Reading an
 already-on-disk value stays fail-open, same posture as everywhere else
 (`athenaeum.models.parse_bucket`) — a hand-edited/corrupted value degrades
@@ -1107,7 +1107,7 @@ change.
 ### 10.1a Source backfill — `repair --backfill-sources` (issue athenaeum#328)
 
 A memory written through `remember()` with no `sources` gets the
-DEFAULTED scalar `source: claude:inferred` (`mcp_server._DEFAULT_INFERRED_SOURCE`).
+DEFAULTED scalar `source: claude:inferred` (`remember.DEFAULT_INFERRED_SOURCE`).
 The `repair --backfill-sources` pass re-examines each such memory against
 its origin transcript (located via `originSessionId` + `originTurn`,
 scope = the auto-memory parent dir) and matches THE CLAIM (`name`/`title`,
@@ -1273,11 +1273,11 @@ The `model-prior:<model-id>` and `agent-observed:<model>:<session-ref>`
 tiers (§10.1/§10.2) already carry which model asserted a claim and in
 which session. The bare `claude:inferred` default a caller falls into by
 supplying no `sources` at all carried neither. Two sites now fill both,
-WITHOUT changing the defaulted scalar itself (`mcp_server._DEFAULT_INFERRED_SOURCE`
+WITHOUT changing the defaulted scalar itself (`remember.DEFAULT_INFERRED_SOURCE`
 == `repair._DEFAULTED_INFERRED_SOURCE` == `"claude:inferred"`, byte-identical,
 pinned by an exact-string regression test):
 
-1. **`mcp_server.remember`'s `_DEFAULT_INFERRED_SOURCE` branch.** When
+1. **`remember.remember_write`'s `DEFAULT_INFERRED_SOURCE` branch.** When
    `sources` is `None`, `model:` and `originSessionId:` land in the SAME
    `extras` dict `_inject_provenance_frontmatter` already merges §326's
    channel-split keys through. `originSessionId` comes from
@@ -1323,7 +1323,7 @@ changed underneath it.
 | §8 claim-level temporal validity | athenaeum#308 | Slice 1: `valid_from` / `valid_until` parse + round-trip; shared `valid_until_expired` helper; currently-valid-by-default filter. **Slice 2 (shipped): resolver interval-close (§8.4) — `enact_resolution` stamps the loser's `valid_until` on `keep_a`/`keep_b` and sequential-snapshot `not_a_conflict`, only-close-never-widen.** **Slice 3 (shipped, athenaeum#354): read-time `--as-of` view (§8.5) — `recall --as-of` / `reindex --as-of` filter the compiled wiki by the upper bound + athenaeum#191 tombstones, no recompile.** **Slice 4 (shipped): per-claim compiled validity (§8.6).** **compile-as-of (shipped, athenaeum#359, §8.7): `compile --as-of --out` RE-RUNS the deterministic C3 blend into a scratch dir — resurrects members expired now but valid then; valid-time only.** athenaeum#329 generalizes the close to non-time scopes. |
 | §9 multi-dimensional scoped claims | athenaeum#329 | Buildable subset: `scope: {org, locale}` poset (trees) + time, versioned tree config (`scope.org`/`scope.locale`), three-way `scope_comparison` verdict (DISJOINT / OVERRIDE / OVERLAP) wired into `resolutions._scope_verdict_proposal`, and `scope_a`/`scope_b` resolver actions (time-dimension narrowing enactment). **Deferred (ADR):** time-nesting OVERRIDE, org/locale coordinate pinning enactment, recall `serve --scope` filter, team/multi-tenant scope-identity (athenaeum#314). |
 | §10 channel split + model + asserter | athenaeum#326 | Extend `SOURCE_TYPES` with `agent-observed` and `model-prior`; add `model:` / `on_behalf_of:` / `asserter:` claim-level frontmatter fields; extend `remember(sources=...)` with `_source_type` / `_source_ref` / `_model` / `_on_behalf_of` / `_asserter` wrapper keys; drop `model-prior:<model-id>` into the resolver's precedence taxonomy below `script:`. |
-| §10.6 model + session on the `claude:inferred` default | athenaeum#2148 | `mcp_server.remember`'s `_DEFAULT_INFERRED_SOURCE` branch stamps `model`/`originSessionId` extras; `intake.py`'s `coerce_source_type` block fills `AutoMemoryFile.model`/`.source_ref` in memory for AI-attributed defaults via `SessionRecoverer.model_for_write`/`.model_for_session`. Neither touches the `claude:inferred` scalar. |
+| §10.6 model + session on the `claude:inferred` default | athenaeum#2148 | `remember.remember_write`'s `DEFAULT_INFERRED_SOURCE` branch stamps `model`/`originSessionId` extras; `intake.py`'s `coerce_source_type` block fills `AutoMemoryFile.model`/`.source_ref` in memory for AI-attributed defaults via `SessionRecoverer.model_for_write`/`.model_for_session`. Neither touches the `claude:inferred` scalar. |
 | §12 claim kind + opinion attribution | athenaeum#327 | Add `claim_kind:` (`fact`/`observation`/`opinion`/`decision`/`policy`/`definition`) classified once at intake (`claim_kind.classify_claim_kind`, tier2-style), round-tripped by tier0; add `compare_asserters` (`same`/`different`/`unknown`) over the §10.3 identity key; add the `attribute_both` resolver action + `_stance_attribution_verdict` short-circuit + detector `stance` conflict type. An opinion is NEVER resolved by precedence; unknown asserter → keep-both fallback. |
 | §13 adapter frontmatter provenance ledger | athenaeum#1462 | New `src/athenaeum/adapter_provenance.py`: bounded `SOURCE_OBJECT_ID_KEYS`/`ADAPTER_PROVENANCE_VALUE_KEYS`, `record_adapter_provenance_for_pages` wired into `compile_file._apply_tier3_results`, `resolve_source_for_page` for the raw-file-independent join. Mechanism (b) chosen over (a); rejected-alternative reasoning in the module docstring. **CLI read surface (athenaeum#2468): `athenaeum provenance adapter --uid <uid>`.** |
 

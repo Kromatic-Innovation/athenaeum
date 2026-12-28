@@ -15,7 +15,7 @@ import pytest
 
 from athenaeum import mcp_server, sensitivity_routing
 from athenaeum.init import init_knowledge_dir
-from athenaeum.mcp_server import remember_write
+from athenaeum.remember import remember_write
 
 
 def _store(root: Path) -> Any:

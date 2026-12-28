@@ -116,7 +116,7 @@ using the writer's classification as an input.
 | `sensitivity_routing.py` `route_sensitive_values`, `_route_one`, `_route_one_field`, `_vault_targets_for_class`, `_vault_root_for_class`, `_render_vault_record`, `screen_intake_content`, `screen_raw_for_compile` (all removed) | wb21-storage-ops | The legacy screen: detected classed values, wrote each vault record itself and returned the text with pointers. | Done (athenaeum#3523): moved into the storage package as `src/athenaeum/storage/value_routing.py:screen_note_for_intake` (intake) and `src/athenaeum/storage/value_routing.py:screen_raw_for_read` (the compile read, in memory). Both take the caller's configuration and a stable ref, so their output is byte-identical to the legacy screen's. Operator ruling on athenaeum#3523: store-owned entry points, not a removal. |
 | `src/athenaeum/compile_file.py:process_one` | wl1-wl3-librarian | Called the legacy compile screen on each raw before the tiers. | Done (athenaeum#3523): calls `storage.screen_raw_for_read`. |
 | `src/athenaeum/batch.py:process_batch_run` and `src/athenaeum/batch.py:_states_for_classify_handle` | wb23-spend-batch | Same call on the batch transport. | Done (athenaeum#3523): as above. |
-| `src/athenaeum/mcp_server.py:remember_write` | wb05-mcp-memory | Called the legacy intake screen before writing. | Done (athenaeum#3523): calls `storage.value_routing.screen_note_for_intake`. |
+| `src/athenaeum/remember.py:remember_write` | wb05-mcp-memory | Called the legacy intake screen before writing. | Done (athenaeum#3523): calls `storage.value_routing.screen_note_for_intake`. |
 | `src/athenaeum/raw_screening.py:screen_raw_intake` | wb28-raw-screening | Called the legacy intake screen on raw files. | Done (athenaeum#3523): calls `storage.screen_note_for_intake`; the hold and ledger stay. |
 
 ### 4a. Reads that name a private location (not writers; no change)
@@ -335,7 +335,7 @@ is by dependency.
    `tests/test_single_marker_vocabulary.py`. Lanes wb21, wb04, wb03. First:
    steps 3 and 5 depend on one parser.
 2. **Privacy seam (3a/5): sensitivity_routing onto the facade.** Scope:
-   `sensitivity_routing.py`, `mcp_server.py` (`remember_write`),
+   `sensitivity_routing.py`, `remember.py` (`remember_write`),
    `raw_screening.py`, `librarian.py` and `batch.py` (the two
    `screen_raw_for_compile` calls). Removes the direct vault writes. Lanes wb21,
    wb05, wb28, wl1-wl3, wb23. After 1.
