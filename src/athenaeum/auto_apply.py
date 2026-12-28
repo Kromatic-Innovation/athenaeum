@@ -64,9 +64,7 @@ marker invented for this call site, per this issue's own instruction.
 :func:`athenaeum.verdict_effects._duplicate_auto_apply_authorization` are
 imported directly rather than re-derived — the same "import the sibling
 module's private single-source-of-truth helper, documented" shape already
-established in this codebase (:mod:`athenaeum.merge_resolution` imports
-:func:`athenaeum.comparator.widen_dimension`;
-:mod:`athenaeum.reasoning_screens` imports
+established in this codebase (:mod:`athenaeum.reasoning_screens` imports
 :func:`athenaeum.pending_merges._make_id`) — recomputing the two-gate
 authorization check or the canonical-side tiebreak here would risk the two
 call sites silently diverging, which the issue explicitly forbids ("do not
@@ -368,10 +366,9 @@ def enact_verdict_effect(
         # would have this auto-apply refused forever by the fold-apply
         # preflight's merge_rejected_with check, against STALE on-disk
         # frontmatter the pair loop only ever lifts in memory. Computed
-        # HERE (not inside merge_resolution.resolve_merge) because that
-        # module cannot import athenaeum.prior_rulings — see
-        # _apply_fold_into_existing's docstring for the import-cycle
-        # reason.
+        # HERE (not inside merge_resolution.resolve_merge) because this
+        # caller holds the resolved config the ruling needs, and
+        # resolve_merge takes none.
         rejection_cooldown_lapsed=not rejection_still_binds(
             store, path_a.name, path_b.name, config=config, location=location
         ),

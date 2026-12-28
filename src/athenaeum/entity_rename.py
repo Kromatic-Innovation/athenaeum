@@ -17,7 +17,7 @@ path, :mod:`athenaeum.merge_resolution`) already does when it folds a source
 page's slug into a canonical page — :func:`athenaeum.merge_resolution.
 add_aliases_to_frontmatter` and :func:`athenaeum.merge_resolution.
 rewrite_inbound_wikilinks` are imported and called directly (the same
-cross-module private-helper reuse :mod:`athenaeum.storage_migrate` already
+cross-module helper reuse :mod:`athenaeum.storage_migrate` already
 does for its own name-is-an-email rename path — see that module's
 ``apply_name_email_rename`` for the precedent this mirrors).
 
