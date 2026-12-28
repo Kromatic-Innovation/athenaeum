@@ -37,6 +37,8 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_status import build_status
 from athenaeum.vault_declaration import (
+    UncoveredField,
+    covering_routes,
     previous_field_list,
     refusal_message,
     require_declared_vault_data,
@@ -560,6 +562,119 @@ class TestReporting:
         root = _fixture(tmp_path)
         main(["recall", "Ann", "--path", str(root), "--backend", "fts5"])
         assert "warning: undeclared vault data" in capsys.readouterr().err
+
+
+DECLARED: dict[str, Any] = {
+    "storage": {
+        "mapping": {"pii": "excluded"},
+        "routes": [
+            {
+                "page_type": "person",
+                "fields": ["emails", "phones", "former_emails", "alt_emails"],
+                "to": ["excluded"],
+            }
+        ],
+    }
+}
+
+
+def _suggest(root: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    capsys.readouterr()
+    assert main(["storage", "status", "--path", str(root), "--suggest-routes"]) == 0
+    return capsys.readouterr().out
+
+
+class TestAWarningCanBeCleared:
+    """athenaeum#4481: every field doctor warns about has an entry, or a reason and a way out."""
+
+    def _root(self, tmp_path: Path, record: str, config: dict[str, Any] = DECLARED) -> Path:
+        root = _fixture(tmp_path, config)
+        (root / "excluded" / "ann.md").write_text(record, encoding="utf-8")
+        return root
+
+    def test_the_printed_entry_clears_it(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(tmp_path, "---\nuid: person-ann\npii: true\nnotes_field: kept\n---\n")
+        result = check_undeclared_vault_data(DECLARED, _store(root, DECLARED))
+        assert result.status == "warn"
+        assert "excluded: field notes_field on 1 record(s) has no rule" in result.detail
+        assert result.fix and "--suggest-routes" in result.fix and "no entry" not in result.fix
+        out = _suggest(root, capsys)
+        assert "(none)" not in out and "kept\n" not in out
+        report = build_status(DECLARED, _store(root, DECLARED))["undeclared"]
+        assert report["covering_routes_text"] in out
+        pasted = _pasted(DECLARED, report["covering_routes_text"])
+        assert check_undeclared_vault_data(pasted, _store(root, pasted)).status == "ok"
+
+    def test_a_field_with_no_entry_says_why_and_what_to_do(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(tmp_path, "---\nuid: person-ann\npii: true\nname: Ann Example\n---\n")
+        result = check_undeclared_vault_data(DECLARED, _store(root, DECLARED))
+        assert result.status == "warn"
+        fix = result.fix or ""
+        assert "excluded: field name: it belongs on the page" in fix
+        assert "delete the field from those records" in fix
+        assert "--suggest-routes" not in fix  # nothing is printed to add
+        out = _suggest(root, capsys)
+        assert "entries to add: (none)" in out
+        assert "excluded: name: it belongs on the page" in out
+        assert "Ann Example" not in out + fix + result.detail
+
+    @pytest.mark.parametrize(
+        ("field", "page_types", "extra", "why"),
+        [
+            ("no", (), [], "needs quoting"),
+            ("a, b", (), [], "needs quoting"),
+            ("access", (), [], "belongs on the page"),
+            ("iban", ("vendor",), [], "the records are of type vendor"),
+            (
+                "iban",
+                (),
+                [{"page_type": "company", "fields": ["tax_id"], "to": ["excluded"]}],
+                "field rules for company, person",
+            ),
+            (
+                "iban",
+                (),
+                [{"page_type": "person", "fields": ["iban"], "to": []}],
+                "another setting already places it",
+            ),
+        ],
+    )
+    def test_no_entry_is_guessed(
+        self, field: str, page_types: tuple[str, ...], extra: list[Any], why: str
+    ) -> None:
+        config = json.loads(json.dumps(DECLARED))
+        config["storage"]["routes"] += extra
+        item = UncoveredField("excluded", field, 1, page_types)
+        routes, (left,) = covering_routes(config, (item,))
+        assert routes == ()
+        assert why in left.reason
+        assert "delete the field from those records" in left.reason
+
+    def test_a_location_no_field_rule_names(self) -> None:
+        routes, (left,) = covering_routes({}, (UncoveredField("excluded", "secret", 1),))
+        assert routes == ()
+        assert "no page type has a field rule to that location" in left.reason
+        assert "- {page_type: <type>, fields: [secret], to: [excluded]}" in left.reason
+
+    def test_a_mapping_without_a_rule_reads_as_before(self, tmp_path: Path) -> None:
+        result = check_undeclared_vault_data(OLD_PII_CONFIG, _store(_fixture(tmp_path)))
+        assert result.status == "fail"
+        assert result.detail == (
+            "undeclared vault data: storage.mapping.pii -> excluded has no rule; "
+            "excluded: field emails on 1 record(s) has no rule; "
+            "excluded: field former_emails on 1 record(s) has no rule; "
+            "excluded: field name on 1 record(s) has no rule; "
+            "excluded: field notes_field on 1 record(s) has no rule; "
+            "excluded: field phones on 1 record(s) has no rule"
+        )
+        assert result.fix == (
+            "run `athenaeum storage status --suggest-routes` and add the printed "
+            "storage.routes entries"
+        )
 
 
 class TestInlineContactLint:
