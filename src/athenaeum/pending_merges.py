@@ -125,6 +125,7 @@ from athenaeum.store_boundary import (
     extra_surface_roots,
 )
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
+from athenaeum.undone_folds import was_undone
 
 log = logging.getLogger(__name__)
 
@@ -454,6 +455,9 @@ class PendingMerge:
     # derivation — those still use ``merge_target_name`` — this is a pure
     # display override.
     display_name: str = ""
+    # athenaeum#4462: the id this merge had when it was made before and undone; ``id`` is
+    # derived from it. ``""`` for a merge that was never undone.
+    undone_before: str = ""
     # Issue athenaeum#2514 AC2: the ``**Retired**:`` / ``**Archived**:``
     # disposition a queue-hygiene sweep stamps on a block it moves to
     # ``_pending_merges_archive.md`` without any human decision, split into
@@ -850,14 +854,33 @@ def classify_write_kind(
 _MISSING: Any = object()
 
 
-def _make_id(sources: list[str], target_name: str) -> str:
+def _make_id(sources: list[str], target_name: str, undone: str = "") -> str:
     """Stable id derived from source paths + merge target name.
 
     Stability contract: id stable across rationale/draft edits; changes
-    when the source set or target name changes.
+    when the source set or target name changes, or when the same merge is proposed
+    again after it was undone: *undone* is the id it had before (athenaeum#4462).
     """
     key = "\n".join(sorted(sources)) + "\n" + target_name.strip()
+    if undone:
+        key += "\n" + undone
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def merge_proposal_id(
+    wiki_dir: Path, sources: list[str], target_name: str
+) -> tuple[str, str]:
+    """``(id, id of the undone merge before it or "")`` for a proposal made now.
+
+    A merge that was undone keeps its id, and with it the answer that approved it. The
+    same merge proposed again is a new proposal (athenaeum#4462).
+    """
+    undone = ""
+    merge_id = _make_id(sources, target_name)
+    while was_undone(wiki_dir, merge_id):
+        undone = merge_id
+        merge_id = _make_id(sources, target_name, undone)
+    return merge_id, undone
 
 
 def _outer_draft_fence(draft_body: str) -> str:
@@ -914,8 +937,12 @@ def render_block(
     write_kind: str = "create-merged",
     embedder: str | None = None,
     display_name: str | None = None,
+    undone_before: str = "",
 ) -> str:
     """Render one pending-merge block as markdown.
+
+    ``undone_before`` (athenaeum#4462): the id this merge had when it was made and undone.
+    It gets its own ``**Undone before**:`` line, because the block's id is derived from it.
 
     Issue athenaeum#421: ``write_kind`` records the mechanical slug-collision
     classification decided at proposal time — ``create-merged`` (the target
@@ -956,6 +983,8 @@ def render_block(
         parts.append(f"**Embedder**: {one_line(embedder)}")
     if display_name:
         parts.append(f"**Display name**: {one_line(display_name)}")
+    if undone_before:
+        parts.append(f"**Undone before**: {one_line(undone_before)}")
     parts.append("**Sources**:")
     for src in sources:
         parts.append(f"- {src}")
@@ -1211,6 +1240,7 @@ def _parse_block_text(block_text: str) -> PendingMerge | None:
     auto_applied = False
     embedder = ""
     display_name = ""
+    undone_before = ""
     archived_at = ""
     archive_reason = ""
     source_digest = ""
@@ -1286,6 +1316,10 @@ def _parse_block_text(block_text: str) -> PendingMerge | None:
             in_sources = False
             display_name = s.removeprefix("**Display name**:").strip()
             continue
+        if s.startswith("**Undone before**:"):
+            in_sources = False
+            undone_before = s.removeprefix("**Undone before**:").strip()
+            continue
         if s.startswith("**Answered at**:"):
             in_sources = False
             answered_at = s.removeprefix("**Answered at**:").strip()
@@ -1319,7 +1353,7 @@ def _parse_block_text(block_text: str) -> PendingMerge | None:
     draft_body = "\n".join(draft_lines).strip("\n")
 
     return PendingMerge(
-        id=_make_id(sources, target_name),
+        id=_make_id(sources, target_name, undone_before),
         merge_target_name=target_name,
         sources=sources,
         rationale=rationale,
@@ -1342,6 +1376,7 @@ def _parse_block_text(block_text: str) -> PendingMerge | None:
         auto_applied=auto_applied,
         embedder=embedder,
         display_name=display_name,
+        undone_before=undone_before,
         answered_at=answered_at,
         archived_at=archived_at,
         archive_reason=archive_reason,
@@ -1440,7 +1475,8 @@ def write_pending_merge(
     Returns the rendered block text (without surrounding separator).
     Creates the file lazily with a ``# Pending Merges`` header. Idempotent:
     if a block with the same id already exists in the file (resolved or
-    not), nothing is appended.
+    not), nothing is appended. A merge that was undone does not count: it is
+    proposed under a new id (:func:`merge_proposal_id`, athenaeum#4462).
 
     ``replace_open`` (athenaeum#4152): when an UNRESOLVED name-collision block
     with the same id already exists and its rationale or draft differs, rewrite
@@ -1542,6 +1578,7 @@ def write_pending_merge(
             freshness_hours=audit_freshness_hours,
             now=audit_now,
         )
+    block_id, undone_before = merge_proposal_id(merges_path.parent, sources, merge_target_name)
     block = render_block(
         merge_target_name=merge_target_name,
         sources=sources,
@@ -1552,8 +1589,8 @@ def write_pending_merge(
         write_kind=write_kind,
         embedder=embedder,
         display_name=display_name,
+        undone_before=undone_before,
     )
-    block_id = _make_id(sources, merge_target_name)
 
     already_present = False
 

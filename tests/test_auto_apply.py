@@ -397,7 +397,15 @@ class TestAutoAppliedFoldIsUnfoldable:
         )
         assert effect.action == AUTO_FOLD_EXECUTED_ACTION
 
-        result = unfold_page(other_path, store=store)
+        with pytest.raises(ValueError, match="run lock"):  # athenaeum#4462
+            unfold_page(other_path, store=store)
+        assert is_tombstone(parse_frontmatter(other_path.read_text(encoding="utf-8"))[0])
+        lock = RunLock(tmp_path)
+        lock.acquire()
+        try:
+            result = unfold_page(other_path, store=store, lock=lock)
+        finally:
+            lock.release()
 
         assert result.action == UNFOLD_DIRECT
         restored_meta, _ = parse_frontmatter(other_path.read_text(encoding="utf-8"))
