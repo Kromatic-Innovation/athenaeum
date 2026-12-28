@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import gc
 import os
 import sys
 import unicodedata
@@ -417,28 +416,60 @@ def test_remove_empty_dirs_under_never_follows_a_symlink_among_created_component
 # -- descriptors ------------------------------------------------------------------------
 
 
-def _open_fds() -> int:
-    # Collect first: files an earlier test left in a reference cycle would otherwise
-    # close between two counts and change the number.
-    gc.collect()
-    return len(os.listdir("/dev/fd"))
+def _open_descriptors() -> set[tuple[int, int, int]]:
+    """Every open descriptor with the object it is open on: ``(number, st_dev, st_ino)``."""
+    found = set()
+    for name in os.listdir("/dev/fd"):
+        try:
+            st = os.fstat(int(name))
+        except OSError:  # the one the listing itself used
+            continue
+        found.add((int(name), st.st_dev, st.st_ino))
+    return found
+
+
+@contextmanager
+def no_new_descriptor() -> Iterator[None]:
+    """Fail if a descriptor opened in the block is still open after it.
+
+    Not a count: a file an earlier test left behind may be closed by the garbage
+    collector at any moment, which changes the number and would also hide a leak. A new
+    descriptor that takes over a freed number is still seen, as it is open on another
+    object.
+    """
+    before = _open_descriptors()
+    yield
+    left = _open_descriptors() - before
+    assert not left, f"left open (number, device, inode): {sorted(left)}"
+
+
+def test_the_descriptor_check_sees_a_leak_and_ignores_what_others_close(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    others = [os.open(tmp_path, DIR) for _ in range(3)]
+    with no_new_descriptor():
+        for fd in others[:2]:
+            os.close(fd)
+    leaked = -1
+    with pytest.raises(AssertionError, match="left open"), no_new_descriptor():
+        os.close(others[2])
+        leaked = os.open(tmp_path / "a", DIR)  # takes the freed number: the count is equal
+    os.close(leaked)
 
 
 def test_the_primitive_leaks_no_descriptors(tmp_path: Path) -> None:
     (tmp_path / "a" / "b").mkdir(parents=True)
     (tmp_path / "x").symlink_to(tmp_path / "a", target_is_directory=True)
     with opened(tmp_path) as rfd:
-        before = _open_fds()
-        for rel in ("a/b/f", "a/../a/f", "f"):
-            os.close(paths.resolve_beneath(rfd, rel)[0])
-        for bad in ("x/f", "../f", "a//f"):
-            with pytest.raises(PathRefused):
-                paths.resolve_beneath(rfd, bad)
-        with pytest.raises(FileNotFoundError):
-            paths.resolve_beneath(rfd, "nope/f")
-        paths.is_within(tmp_path / "a" / "f", rfd)
-        os.close(paths.open_dir_beneath(rfd, "a/b"))
-        assert _open_fds() == before
+        with no_new_descriptor():
+            for rel in ("a/b/f", "a/../a/f", "f"):
+                os.close(paths.resolve_beneath(rfd, rel)[0])
+            for bad in ("x/f", "../f", "a//f"):
+                with pytest.raises(PathRefused):
+                    paths.resolve_beneath(rfd, bad)
+            with pytest.raises(FileNotFoundError):
+                paths.resolve_beneath(rfd, "nope/f")
+            paths.is_within(tmp_path / "a" / "f", rfd)
+            os.close(paths.open_dir_beneath(rfd, "a/b"))
 
 
 def test_last_only_removes_just_the_final_directory(tmp_path: Path) -> None:
@@ -548,12 +579,11 @@ def test_an_unresolvable_path_is_refused_whether_or_not_the_root_exists(
 
 def test_a_refused_containment_question_leaks_no_descriptor(tmp_path: Path) -> None:
     """The root's descriptor was left open when the path could not be resolved."""
-    before = _open_fds()
-    for _ in range(20):
-        with pytest.raises(PathRefused):
-            paths.is_within_path(tmp_path / "nope" / ".." / "k", tmp_path / "absent-root")
-        paths.is_within_path(tmp_path / "a" / "k", tmp_path / "absent-root")
-    assert _open_fds() == before
+    with no_new_descriptor():
+        for _ in range(20):
+            with pytest.raises(PathRefused):
+                paths.is_within_path(tmp_path / "nope" / ".." / "k", tmp_path / "absent-root")
+            paths.is_within_path(tmp_path / "a" / "k", tmp_path / "absent-root")
 
 
 def test_a_refused_normalisation_leaks_no_descriptor(tmp_path: Path) -> None:
@@ -563,13 +593,12 @@ def test_a_refused_normalisation_leaks_no_descriptor(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "link").symlink_to(tmp_path / "b" / "c", target_is_directory=True)
     (tmp_path / "b" / "xx").mkdir()  # exists through the link, not through the collapse
-    before = _open_fds()
-    for _ in range(20):
-        with pytest.raises(PathRefused):
-            paths.physical_normalize(tmp_path / "a" / "link" / ".." / "xx" / "f")
-        with pytest.raises(PathRefused):
-            paths.physical_normalize(tmp_path / "missing" / ".." / "f")
-    assert _open_fds() == before
+    with no_new_descriptor():
+        for _ in range(20):
+            with pytest.raises(PathRefused):
+                paths.physical_normalize(tmp_path / "a" / "link" / ".." / "xx" / "f")
+            with pytest.raises(PathRefused):
+                paths.physical_normalize(tmp_path / "missing" / ".." / "f")
 
 
 def test_a_dotdot_path_whose_parent_is_yet_to_be_made_is_refused(tmp_path: Path) -> None:
