@@ -625,7 +625,7 @@ class TestRepairDebtInstrumentation:
         assert info["repair_debt"]["unfold_queued_fraction"] == pytest.approx(2 / 3)
 
     def test_counts_auto_applied_folds_from_merge_provenance_ledger(self, tmp_path: Path) -> None:
-        from athenaeum.provenance import record_merge_provenance
+        from athenaeum.merge_provenance import record_merge_provenance
 
         root = tmp_path / "knowledge"
         wiki = root / "wiki"

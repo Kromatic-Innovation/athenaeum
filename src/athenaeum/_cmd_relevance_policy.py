@@ -23,11 +23,8 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
 def cmd_relevance_policy(args: argparse.Namespace) -> int:
-    from athenaeum.relevance_policy import (
-        RelevancePolicyError,
-        load_relevance_policy,
-        render_policy,
-    )
+    from athenaeum.relevance_policy import RelevancePolicyError, render_policy
+    from athenaeum.relevance_policy_file import load_relevance_policy
 
     knowledge_root = _resolve_knowledge_root(args)
     # A read-only report, but an invalid storage configuration stops it (athenaeum#4109).
@@ -46,8 +43,8 @@ def cmd_relevance_policy(args: argparse.Namespace) -> int:
 
 def cmd_relevance_policy_report(args: argparse.Namespace) -> int:
     """List existing wiki pages each ``never`` rule covers. Changes nothing."""
-    from athenaeum.relevance_policy import (
-        RelevancePolicyError,
+    from athenaeum.relevance_policy import RelevancePolicyError
+    from athenaeum.relevance_policy_file import (
         load_relevance_policy,
         report_always_matches,
         report_never_matches,

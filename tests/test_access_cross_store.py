@@ -18,6 +18,7 @@ from athenaeum.access import xqueue
 from athenaeum.access.decision import AccessContext
 from athenaeum.access.policy import Policy, compile_policy
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.storage import local
 
 SECRET = "the-confidential-diagnosis-text"
@@ -360,6 +361,7 @@ def _run_dedupe(kroot: Path, cfg: dict[str, Any], cache: Path, **kw: Any) -> lis
         with lock:
             return propose_wiki_page_merges(
                 storage.facade_for(kroot, {"storage": {"history": "none"}}),
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_embed,

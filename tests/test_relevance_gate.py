@@ -11,13 +11,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.drops import iter_drops
-from athenaeum.relevance_policy import (
-    POLICY_FILENAME,
-    RelevancePolicyError,
-    filter_relevance_never,
-    gate_raw_content,
-    load_relevance_policy,
-)
+from athenaeum.relevance_policy import POLICY_FILENAME, RelevancePolicyError, gate_raw_content
+from athenaeum.relevance_policy_file import filter_relevance_never, load_relevance_policy
 from athenaeum.storage import facade_for
 from tests.reader_support import reader_over
 from tests.store_support import run_roots

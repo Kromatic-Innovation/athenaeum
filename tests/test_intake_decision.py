@@ -331,7 +331,7 @@ def test_a_decision_carries_no_fact_text():
 
 
 def test_policy_match_is_not_called_for_capture_outside_decide():
-    for name in ("relevance_policy.py", "relevance_classify.py"):
+    for name in ("relevance_policy.py", "relevance_policy_file.py", "relevance_classify.py"):
         text = (SRC / name).read_text(encoding="utf-8")
         assert not re.search(r"\bpolicy\.match\(", text), name
     assert re.search(r"\bpolicy\.match\(", (SRC / "intake_decision.py").read_text())

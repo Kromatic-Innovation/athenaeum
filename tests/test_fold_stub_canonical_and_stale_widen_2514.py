@@ -22,10 +22,10 @@ from pathlib import Path
 import pytest
 
 from athenaeum.answers import parse_pending_questions, raise_pending_question
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
 

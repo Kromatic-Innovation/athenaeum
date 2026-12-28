@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.merge_resolution import resolve_merge
 from athenaeum.name_structure import propose_qualified_name_merges
 from athenaeum.pending_merges import (
@@ -311,6 +312,7 @@ class TestAttachAsSubpageNotReproposed:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -420,6 +422,7 @@ class TestWikiDedupeHonoursRulings:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -453,6 +456,7 @@ class TestWikiDedupeHonoursRulings:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -522,7 +526,9 @@ class TestRejectedPairFilterCost:
 
         kw = {"config": self.CONFIG, "threshold": 0.8, "embedding_provider": self._embed, **kw}
         with RunLock(root) as lock:
-            return propose_wiki_page_merges(store, client=client, lock=lock, **kw)
+            return propose_wiki_page_merges(
+                store, list_pending=list_pending_decisions, client=client, lock=lock, **kw
+            )
 
     @staticmethod
     def _count_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -642,6 +648,7 @@ class TestRejectedPairFilterCost:
         with caplog.at_level("WARNING"):
             results = wiki_dedupe.propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=self.CONFIG,
                 threshold=0.8,
                 embedding_provider=lambda texts: reached.append("embed") or self._embed(texts),
@@ -665,6 +672,7 @@ class TestRejectedPairFilterCost:
 
         results = propose_wiki_page_merges(
             store,
+            list_pending=list_pending_decisions,
             config=self.CONFIG,
             threshold=0.8,
             embedding_provider=self._embed,
@@ -722,6 +730,7 @@ class TestQueuedDuplicateNamesEarlierRuling:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -809,6 +818,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -862,6 +872,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -924,6 +935,7 @@ class TestStampDoesNotOutliveCooldown:
         with lock:
             results = propose_wiki_page_merges(
                 store,
+                list_pending=list_pending_decisions,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,

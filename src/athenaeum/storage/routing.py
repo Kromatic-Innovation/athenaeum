@@ -64,7 +64,7 @@ import os
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1809,6 +1809,33 @@ def route_for(
             return RouteDecision((), placed.rule, False)
         return _decision_for_adapter_names((placed.location,), placed.rule, config)
     return RouteDecision((), None, False)
+
+
+def off_page_fields(
+    config: dict[str, Any] | None,
+) -> Callable[[str, Iterable[str]], list[str]]:
+    """A check for :func:`athenaeum.schemas.validate_wiki_meta`'s inline-contact lint.
+
+    The returned function takes a page type and field names, and gives back the names a
+    storage rule routes off that page (to a location, or to nowhere). It gives none when
+    *config* is ``None`` or the storage configuration is invalid. The schemas sit below
+    storage, so their caller hands them the rules this way (athenaeum#3353).
+    """
+
+    def off_page(page_type: str, names: Iterable[str]) -> list[str]:
+        if config is None:
+            return []
+        found: list[str] = []
+        for name in names:
+            try:
+                decision = route_for(page_type, name, config=config)
+            except StorageConfigError:
+                return []
+            if decision.targets or decision.discarded:
+                found.append(name)
+        return found
+
+    return off_page
 
 
 def surface_root_for_class(

@@ -1238,7 +1238,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "unfold_queued_fraction": None,
     }
     try:
-        from athenaeum.provenance import read_merge_provenance
+        from athenaeum.merge_provenance import read_merge_provenance
         from athenaeum.unfold import load_repair_debt_counters
 
         auto_applied_folds = sum(

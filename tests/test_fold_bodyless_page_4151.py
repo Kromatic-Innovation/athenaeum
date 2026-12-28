@@ -11,6 +11,7 @@ import pytest
 
 from athenaeum import merge_resolution, storage
 from athenaeum._cmd_repair import add_repair_subparser
+from athenaeum.merge_provenance import read_merge_provenance
 from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import (
     has_unreadable_frontmatter,
@@ -18,7 +19,6 @@ from athenaeum.models import (
     parse_frontmatter_selective,
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
-from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.unfold import UNFOLD_DIRECT, UNFOLD_QUEUED, unfold_page
 from tests.conftest import init_git_repo
@@ -415,7 +415,7 @@ def test_an_alias_added_by_hand_is_not_mistaken_for_an_untouched_page(tmp_path: 
 
 def test_last_unfold_without_a_pre_image_still_drops_the_aliases(tmp_path: Path) -> None:
     from athenaeum.config import resolve_cache_dir
-    from athenaeum.provenance import read_merge_provenance
+    from athenaeum.merge_provenance import read_merge_provenance
 
     store, wiki = _setup(tmp_path)
     canonical = wiki / "ada-example.md"
