@@ -2259,7 +2259,8 @@ def process_batch_run(
         # athenaeum#4308: not for a note that is dropped, or kept to one page, on purpose.
         unread = (
             []
-            if is_owner_only_raw(parse_frontmatter(st.raw.content)[0]) or is_structured_jsonl_raw_file(st.raw)
+            if is_owner_only_raw(parse_frontmatter(st.raw.content)[0])
+            or is_structured_jsonl_raw_file(st.raw)
             else unread_passages(st.raw.content, config)
         )
         st.address_escalations.extend(

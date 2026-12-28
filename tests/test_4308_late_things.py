@@ -102,6 +102,7 @@ def compile_note(
     answer: Any = respond,
     config: str = "",
     pages: dict[str, str] | None = None,
+    schema: dict[str, str] | None = None,
 ) -> Outcome:
     _clean_env(monkeypatch)
     monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
@@ -111,6 +112,9 @@ def compile_note(
         config += f"librarian:\n  classify_note_chars: {read}\n"
     if config:
         (root / "athenaeum.yaml").write_text(config)
+    for name, text in (schema or {}).items():
+        (root / "wiki" / "_schema").mkdir(exist_ok=True)
+        (root / "wiki" / "_schema" / name).write_text(text)
     for name, text in (pages or {}).items():
         (root / "wiki" / name).write_text(text)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
@@ -205,14 +209,23 @@ def test_a_junk_note_raises_no_question(
     assert len(out.classified) == 1 and out.asked == ""
 
 
+_DISCARD = {"config": "storage:\n  routes:\n    - page_type: concept\n      to: []\n"}
+_NEVER = {
+    "schema": {
+        "relevance-policy.md": "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
+        "| never | concept | | |\n"
+    }
+}
+
+
 @_BOTH
-def test_a_note_whose_things_are_all_of_a_discarded_type_raises_no_question(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+@pytest.mark.parametrize("dropped", [_DISCARD, _NEVER], ids=["discarded-type", "low-relevance"])
+def test_a_note_whose_things_are_all_dropped_raises_no_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, dropped: dict[str, Any]
 ) -> None:
-    config = "storage:\n  routes:\n    - match: {type: concept}\n      to: []\n"
+    out = compile_note(tmp_path, monkeypatch, note_with(16000), batch, 12000, **dropped)
 
-    out = compile_note(tmp_path, monkeypatch, note_with(16000), batch, 12000, config=config)
-
+    assert len(out.classified) == 1
     assert "Marrowgate" not in out.pages and out.asked == ""
 
 
