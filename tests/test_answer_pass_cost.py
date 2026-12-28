@@ -93,7 +93,8 @@ def test_a_pass_parses_each_merge_block_and_the_config_once(
     assert blocks[0] <= ARCHIVED + 4 * OPEN
     # A file is split again only after it is written.
     assert splits[0] <= 4 * OPEN + 4
-    assert configs[0] <= 3
+    # Two of them by the index refresh that ends the command, whatever the number of answers.
+    assert configs[0] <= 5
 
 
 def _daily(root: Path, cache: Path, capsys: pytest.CaptureFixture[str]) -> None:
