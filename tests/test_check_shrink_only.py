@@ -3,16 +3,20 @@
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "scripts"))
 
-import check_shrink_only  # noqa: E402
+_SPEC = importlib.util.spec_from_file_location(
+    "check_shrink_only", REPO / "scripts" / "check_shrink_only.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+check_shrink_only = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(check_shrink_only)
 
 LISTED = "tests/fixtures/listed.txt"
 OTHER = "tests/fixtures/other.txt"
