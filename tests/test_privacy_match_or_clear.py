@@ -210,3 +210,17 @@ def test_who_may_read_the_value_behind_a_pointer(
     # The rule now keeps its values elsewhere; a card made before is still found.
     with opened(root, removed) as store:
         assert PRIVATE_EMAIL in store.vault.resolve(text)
+
+
+@TRANSPORTS
+def test_an_undecided_value_that_starts_with_a_cleared_one_leaves_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    two_notes(root)
+    model = two_page_model()
+    longer = f"{GENERAL_EMAIL}.au"
+    model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or to {longer} instead."
+    compile_store(root, model, monkeypatch, batch=batch)
+    company = text_of(root, COMPANY_PAGE)
+    assert f"Write to {GENERAL_EMAIL} or to  instead." in company

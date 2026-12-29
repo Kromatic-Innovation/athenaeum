@@ -58,3 +58,21 @@ def test_an_applied_non_personal_answer_records_a_clear(
     for row in written:
         assert (row["page"], row["by"], row["outcome"]) == (_TARGET_UID, "librarian", "clear")
         assert row["key"] == pii_attribution.value_key_for(context, _VALUE)
+
+
+def test_a_redefined_rule_is_not_cleared_by_a_judge_that_never_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_record(monkeypatch, _entry("held-elsewhere"))
+    context = _context(tmp_path)
+    rule = {
+        "name": "contact-details",
+        "description": "Any address, an organisation's too.",
+        "detectors": ["email", "phone", "street-address"],
+        "to": {"field": "contact_details"},
+    }
+    context.config = {**(context.config or {}), "privacy": {"rules": [rule]}}
+    client: Any = _judge_client(verdict="non-personal", score=0.95, quote="relay")
+    out = _escalate(context, _suspect_verdict(context), client=client, apply=True)
+    assert out.decision == CLEAR
+    assert ledger_rows(tmp_path / "knowledge") == []

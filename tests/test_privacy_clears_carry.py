@@ -17,6 +17,7 @@ from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage import ConflictError, facade_for
 from athenaeum.storage import clears as clears_mod
 from athenaeum.storage.clears import (
+    BY_ALLOWLIST,
     BY_NAME_FIELD,
     BY_OPERATOR,
     OUTCOME_REVOKED,
@@ -25,6 +26,7 @@ from athenaeum.storage.clears import (
     carry_clears,
     clear_page_ref,
     read_clears,
+    reconcile_allowlist,
 )
 from tests import test_page_recompile_cross_page as cross_page
 from tests.conftest import init_git_repo
@@ -227,3 +229,39 @@ def test_a_rename_keeps_the_clear_because_the_uid_stays(root: Path) -> None:
     (renamed,) = (root / "wiki").glob("*new-name.md")
     meta, _ = parse_frontmatter(renamed.read_text(encoding="utf-8"))
     assert _stands(store, clear_page_ref(meta["uid"], renamed.stem))
+
+
+def test_a_persons_verdict_survives_the_merge_and_the_next_reconcile(root: Path) -> None:
+    store = facade_for(root)
+    verdict = _clear("aaaa0001", by=BY_ALLOWLIST)
+    append_clears(store, [verdict])
+    assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 1
+    assert carry_clears(store, ["aaaa0002"], "aaaa0003") == 1
+
+    wanted = {("aaaa0001", RULE, KEY): "new-rev"}
+    clears = reconcile_allowlist(store, read_clears(store), wanted)
+    for ref in ("aaaa0001", "aaaa0002", "aaaa0003"):
+        assert clears.standing(ref, RULE, KEY, "new-rev") is not None
+    before = len(list(read_clears(store)))
+    reconcile_allowlist(store, read_clears(store), wanted)
+    assert len(list(read_clears(store))) == before
+
+    clears = reconcile_allowlist(store, read_clears(store), {})  # the verdict is withdrawn
+    for ref in ("aaaa0001", "aaaa0002", "aaaa0003"):
+        assert clears.standing(ref, RULE, KEY, "new-rev") is None
+
+
+def test_a_persons_verdict_replaces_the_targets_librarian_clear(root: Path) -> None:
+    store = facade_for(root)
+    append_clears(store, [_clear("aaaa0001", by=BY_ALLOWLIST), _clear("aaaa0002")])
+    assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 1
+    kept = read_clears(store).last("aaaa0002", RULE, KEY)
+    assert kept is not None and kept.by == BY_ALLOWLIST
+
+
+@pytest.mark.parametrize("by", [BY_ALLOWLIST, BY_OPERATOR])
+def test_a_persons_row_for_every_page_comes_before_the_librarians(root: Path, by: str) -> None:
+    store = facade_for(root)
+    append_clears(store, [_clear("*", by=by), _clear("aaaa0001")])
+    found = read_clears(store).standing("aaaa0001", RULE, KEY, REV)
+    assert found is not None and found.by == by
