@@ -134,8 +134,8 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     A file that cannot be read refuses the load: it is never treated as no rule.
     """
     block = resolve_privacy_rules(config)
-    if isinstance(block, dict):
-        block.pop("rule_files", None)
+    if isinstance(block, dict) and "rule_files" in block:
+        raise PrivacyRuleError("privacy has unknown key(s) ['rule_files']. It takes rules.")
     folder = knowledge_root / _RULES_FOLDER
     if not folder.exists() and not folder.is_symlink():
         return

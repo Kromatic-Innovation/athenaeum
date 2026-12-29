@@ -511,9 +511,8 @@ def _equivalent_rule(name: str, recognizers: Sequence[str], location: str) -> st
             "name": DEFAULT_RULE_NAME,
             "description": "An email address, phone number or street address of someone.",
             "detectors": list(recognizers),
-            "to": {"field": _CONTACT_GROUP},
+            "to": {"field": _CONTACT_GROUP, "in": location},
         }
-        extra = {"storage": {"mapping": {name: location}}}
     else:
         slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
         slug = slug if _NAME_RE.match(slug) else f"class-{slug}"[:64]
@@ -524,8 +523,14 @@ def _equivalent_rule(name: str, recognizers: Sequence[str], location: str) -> st
         }
         if recognizers:
             rule["detectors"] = list(recognizers)
-        extra = {}
-    return yaml.safe_dump({"privacy": {"rules": [rule]}, **extra}, sort_keys=False).strip()
+    return yaml.safe_dump({"privacy": {"rules": [rule]}}, sort_keys=False).strip()
+
+
+#: Said with every printed rule: following it today would stop values being moved.
+_FLAGS_ONLY = (
+    "In this version a privacy rule only flags a match and moves nothing, so keep the "
+    "class route until a release says rules act on matches."
+)
 
 
 def deprecation_notices(
@@ -557,17 +562,28 @@ def deprecation_notices(
                 )
                 continue
             rule = _equivalent_rule(name, cls.recognizers, placed.location)
+            moves = f"The rule's 'in:' also moves the '{name}' fields already on pages."
+            if name == CONTACT_DETAILS_CLASS:
+                moves = "The rule's 'in:' also moves contact fields already on pages."
             if protect and name == CONTACT_DETAILS_CLASS:
-                out.append(
+                head = (
                     f"{lead}. From {CLASS_ROUTE_REMOVED_IN}, access.contact_details: protect "
-                    f"will mean this privacy rule instead: \n{rule}\nValues already stored stay "
-                    "readable."
+                    "will mean this privacy rule instead"
                 )
+                tail = "Keep the setting."
             else:
-                out.append(
+                head = (
                     f"{lead} and will be refused in {CLASS_ROUTE_REMOVED_IN}. Use a privacy "
-                    f"rule instead: \n{rule}\nValues already stored stay readable."
+                    "rule instead"
                 )
+                tail = (
+                    f"When you switch, remove the class route and set "
+                    f"sensitivity.routing.classes.{name}.action: off."
+                )
+            out.append(
+                f"{head}: \n{rule}\nValues already stored stay readable. {_FLAGS_ONLY} "
+                f"{tail} {moves}"
+            )
         return out
     except (SensitivityConfigError, ValueError, StorageConfigError):
         return []

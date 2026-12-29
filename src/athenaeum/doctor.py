@@ -2370,7 +2370,7 @@ def check_class_route_deprecation(config: dict) -> list[CheckResult]:
             "warn",
             # Line breaks kept: the printed rule is YAML to paste.
             "\n".join(notices),
-            fix="replace the class route with the privacy rule shown",
+            fix="keep the class route until rules act on matches; the rule to use then is shown",
         )
     ]
 

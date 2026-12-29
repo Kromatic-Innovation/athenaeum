@@ -1114,9 +1114,7 @@ def _locations_named_by_rules(config: dict[str, Any] | None) -> set[str]:
     """Every location a ``storage.routes`` rule names."""
     named: set[str] = set()
     for route in configured_routes(config):
-        # A privacy rule's ``in:`` says nothing about which fields a mapping keeps.
-        if route.setting is None:
-            named.update(route.to)
+        named.update(route.to)
     return named
 
 
@@ -1330,7 +1328,7 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     raw = resolve_storage_routes(config)
     if not raw and not rules:
         # No rules, but the other settings can still disagree with each other.
-        _warn_class_routes(build_placement_table((), config), config)
+        build_placement_table((), config)
         return ()
     raw = raw or []
     if not isinstance(raw, list):
@@ -1391,15 +1389,19 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     # Last, so every older refusal keeps its message: two settings placing one thing apart.
     if rules:
         routes = _with_privacy_routes(routes, rules, config, adapters)
-    _warn_class_routes(build_placement_table(routes, config), config)
+    else:
+        build_placement_table(routes, config)
     return routes
 
 
-def _warn_class_routes(table: PlacementTable, config: dict[str, Any] | None) -> None:
-    """Say once that routing by sensitivity class is deprecated (athenaeum#3998)."""
+def warn_class_routes(config: dict[str, Any] | None) -> None:
+    """Say once that routing by sensitivity class is deprecated (athenaeum#3998).
+
+    For the store's opening. A configuration that cannot be read says nothing here.
+    """
     privacy_rules.warn_deprecated(
         privacy_rules.deprecation_notices(
-            config, lambda name: table.placement_for(value_class=name)
+            config, lambda name: compile_placement(config).placement_for(value_class=name)
         )
     )
 

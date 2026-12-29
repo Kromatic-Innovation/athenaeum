@@ -93,7 +93,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
-  `athenaeum doctor` shows the same. From 0.42.0 a class route is refused
+  `athenaeum doctor` shows the same. From 0.42.0 a class route is refused. Keep
+  the route for now: in this version a rule only flags a match and moves nothing
   (athenaeum#3998).
 
 ### Added

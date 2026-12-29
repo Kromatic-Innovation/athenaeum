@@ -89,3 +89,9 @@ A `storage.routes` entry with `sensitivity_class` (with
 `sensitivity.routing.enabled`) still routes as before. athenaeum now logs a warning
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0 such a route is refused. Values already stored stay readable.
+
+**Do not remove a class route yet.** In this version a rule only flags a match and
+moves nothing, so a rule in place of the route would leave new values on the page.
+Keep the route until a release says rules act on matches. When you switch, remove
+the route and set `sensitivity.routing.classes.<class>.action: off`. The printed
+rule has `to.in`, which also moves the matching fields already on pages.

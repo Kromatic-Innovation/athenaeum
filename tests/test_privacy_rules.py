@@ -28,6 +28,7 @@ from athenaeum.storage import (
     load_config,
     placement_for,
     route_for,
+    undeclared_vault_mappings,
 )
 from tests.storage.test_placement import _contact_names_in_code
 
@@ -462,6 +463,7 @@ def test_class_route_warns_and_still_routes(
     assert list((tmp_path / "vault").rglob("*.md"))
     assert caplog.text.count("sensitivity class 'pii' routes values found in text") == 1
     assert "will be refused in 0.42.0. Use a privacy rule instead" in caplog.text
+    assert "only flags a match and moves nothing, so keep the class route" in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
 
@@ -478,7 +480,7 @@ def test_no_deprecation_warning_without_value_routing(
     tmp_path: Path, cfg: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        _load(tmp_path, cfg)
+        facade_for(tmp_path, _load(tmp_path, cfg))
     assert "deprecated" not in caplog.text
     assert check_class_route_deprecation(cfg) == []
 
@@ -488,29 +490,58 @@ def test_protect_is_told_what_it_will_mean(
 ) -> None:
     cfg = {"access": {"version": 2, "contact_details": {"protect": "excluded"}}}
     with caplog.at_level(logging.WARNING):
-        _load(tmp_path, cfg)
+        facade_for(tmp_path, _load(tmp_path, cfg))
     assert "will mean this privacy rule instead" in caplog.text
 
 
+@pytest.mark.parametrize("mapped", [False, True])
 @pytest.mark.parametrize("class_name", ["pii", "trade_secret"])
-def test_the_printed_replacement_rule_loads(tmp_path: Path, class_name: str) -> None:
-    old = _class_route_cfg()
-    old["storage"]["routes"] = [{"sensitivity_class": class_name, "to": "vault"}]
+def test_following_the_printed_advice_leaves_a_config_that_loads_and_is_quiet(
+    tmp_path: Path, class_name: str, mapped: bool
+) -> None:
+    cfg = _class_route_cfg()
+    cfg["storage"]["routes"] = [{"sensitivity_class": class_name, "to": "vault"}]
+    if mapped:
+        cfg["storage"]["mapping"] = {class_name: "vault"}
     if class_name != "pii":
-        old["sensitivity"] = {
+        cfg["sensitivity"] = {
             "routing": {"enabled": True, "classes": {"pii": {"action": "off"}}},
             "classes": {class_name: {"read_policy": {"access": "open"}}},
         }
-    table = compile_placement(old)
+    table = compile_placement(cfg)
     (message,) = privacy_rules.deprecation_notices(
-        old, lambda name: table.placement_for(value_class=name)
+        cfg, lambda name: table.placement_for(value_class=name)
     )
     printed = yaml.safe_load(message.split("instead: \n")[1].split("\nValues already")[0])
-    new = {
-        "storage": {"history": "none", "adapters": ADAPTERS, **printed.get("storage", {})},
-        "privacy": printed["privacy"],
-    }
-    _load(tmp_path, new)
+    # Exactly what the message says: add the rule, drop the route, switch the class off.
+    cfg["privacy"] = printed["privacy"]
+    del cfg["storage"]["routes"]
+    cfg["sensitivity"]["routing"].setdefault("classes", {})[class_name] = {"action": "off"}
+    loaded = _load(tmp_path, cfg)
+    assert undeclared_vault_mappings(loaded) == ()
+    table = compile_placement(loaded)
+    assert (
+        privacy_rules.deprecation_notices(
+            loaded, lambda name: table.placement_for(value_class=name)
+        )
+        == []
+    )
+
+
+def test_a_field_rule_and_a_type_route_each_keep_their_place(tmp_path: Path) -> None:
+    routes = [{"page_type": "person", "fields": ["emails"], "to": "vault2"}]
+    cfg = _load(tmp_path, _cfg(_rule(), storage={"routes": routes}))
+    for field, location in (("health_notes", "vault"), ("emails", "vault2")):
+        assert route_for("person", field, config=cfg).targets == (location,)
+        assert placement_for(cfg, page_type="person", field=field).location == location
+    assert route_for("company", "health_notes", config=cfg).targets == ("vault",)
+
+
+def test_the_file_list_key_cannot_be_written_by_hand(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg["privacy"]["rule_files"] = {"0": "x"}
+    with pytest.raises(PrivacyRuleError, match=r"unknown key\(s\) \['rule_files'\]"):
+        _load(tmp_path, cfg)
 
 
 # --- no contact literal in the placement policy -------------------------------
