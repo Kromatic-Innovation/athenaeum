@@ -39,8 +39,14 @@ storage:
 Or write one rule per file, as `privacy-rules/<any-name>.yaml` (or `.yml`) under the
 knowledge directory. The file holds the rule itself (`name`, `description`, `to`,
 ...). A file that cannot be read, or does not hold a rule, stops athenaeum from
-loading. So does any other file in that folder or in a folder inside it; only hidden
-files and files named `README*` are ignored.
+loading. So does any other file in that folder or in a folder inside it, such as a
+`.bak`, `.orig` or `.txt` copy. Only these are ignored:
+
+- hidden files and folders (the name starts with `.`)
+- names ending in `~`, and names wrapped in `#`
+- names made of digits only, such as the `4913` Vim writes
+- the Finder's `Icon` file
+- files named `README*`, unless they end in `.yaml` or `.yml`
 
 | Key | Meaning |
 |---|---|
@@ -100,7 +106,8 @@ in place of the route would leave a value found in text on the page. Keep the ro
 until a release says rules act on matches. `in:` already applies to the named
 frontmatter field of new notes.
 
-When you switch, set the class's action to `"off"`, with the quotes:
+When you switch, set the class's action to `"off"`, with the quotes. Without them
+YAML reads `off` as false, which is refused:
 
 ```yaml
 sensitivity:
@@ -114,3 +121,6 @@ entry into your existing `privacy` and `storage` sections, then remove the route
 values already stored are found through the mapping. For any other class, write a
 description in the printed rule and keep the route: switched off, it only says
 where values already stored are.
+
+A class that only `storage.mapping` places has no route: keep its mapping entry
+instead.

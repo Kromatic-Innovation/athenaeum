@@ -129,8 +129,19 @@ def _read_rule_file(path: Path, name: str) -> Any:
 
 
 def _is_note(name: str) -> bool:
-    """Whether *name* is plainly not a rule: a hidden file or a README."""
-    return name.startswith(".") or name.upper().startswith("README")
+    """Whether *name* is plainly not a rule.
+
+    A hidden file, what an editor or the Finder leaves behind (``name~``,
+    ``#name#``, a name of digits only, ``Icon``), or a README that is not YAML.
+    """
+    return (
+        name.startswith(".")
+        or name.endswith("~")
+        or (len(name) > 1 and name.startswith("#") and name.endswith("#"))
+        or (name.isascii() and name.isdigit())
+        or name == "Icon\r"
+        or (name.upper().startswith("README") and not name.lower().endswith((".yaml", ".yml")))
+    )
 
 
 def _not_a_rule(folder: Path, path: Path, why: str) -> PrivacyRuleError:
@@ -163,8 +174,7 @@ def _rule_paths(folder: Path) -> list[Path]:
                     if not _is_note(name):
                         raise _not_a_rule(folder, Path(top) / name, "is in a subfolder")
         elif path.suffix.lower() in (".yaml", ".yml"):
-            if not path.name.upper().startswith("README"):
-                found.append(path)
+            found.append(path)
         elif not _is_note(path.name):
             raise _not_a_rule(folder, path, "does not end in .yaml or .yml")
     return found
@@ -175,8 +185,8 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
 
     ``privacy.rule_files`` records which positions came from which file, for messages.
     A file that cannot be read refuses the load: it is never treated as no rule.
-    So does any entry that is not a ``.yaml`` or ``.yml`` file, apart from hidden
-    ones and ``README*``, which would otherwise be a rule nobody reads.
+    So does any entry that is not a ``.yaml`` or ``.yml`` file, apart from what
+    :func:`_is_note` names, which would otherwise be a rule nobody reads.
     """
     block = resolve_privacy_rules(config)
     if isinstance(block, dict) and "rule_files" in block:

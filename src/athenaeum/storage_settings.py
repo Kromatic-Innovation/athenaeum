@@ -776,9 +776,10 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
     ``action`` to ``"route"`` or ``"off"``; when a class block is present but
     ``action`` is unset, it defaults to ``"route"`` (defining a class and
     turning routing on is read as "protect it" unless the operator
-    explicitly opts the class out). A yaml boolean false, which is what an
-    unquoted ``off`` reads as, means ``"off"``; any other value that is not text
-    is refused (athenaeum#3998).
+    explicitly opts the class out). A yaml boolean true (an unquoted ``on`` or
+    ``yes``) means ``"route"``. A boolean false (an unquoted ``off`` or ``no``)
+    is refused, because it used to be ignored and left the class routed; so is
+    any other value that is not text (athenaeum#3998).
 
     ``access.contact_details: {protect: <location>}`` (athenaeum#3304) forces
     the contact class (:data:`CONTACT_DETAILS_CLASS`) to ``route``. With the
@@ -823,8 +824,17 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
                         if isinstance(definition, dict):
                             raw_action = definition.get("action")
                             if raw_action is False:
-                                # Unquoted ``off`` is YAML for false (athenaeum#3998).
-                                action = "off"
+                                # Unquoted ``off`` is YAML for false. It was ignored, so
+                                # reading it either way now would be a silent change.
+                                raise SensitivityRoutingConfigError(
+                                    f"sensitivity.routing.classes.{class_name}.action is "
+                                    "false (an unquoted off or no). It was ignored until "
+                                    "now and the class was still routed. Write action: "
+                                    '"off", in quotes, to stop routing it, or action: '
+                                    "route to keep it."
+                                )
+                            if raw_action is True:
+                                action = "route"
                             elif isinstance(raw_action, str):
                                 action = raw_action.strip().lower() or action
                             elif raw_action is not None:

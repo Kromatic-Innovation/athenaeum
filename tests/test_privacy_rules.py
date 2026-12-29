@@ -548,17 +548,80 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
     )
 
 
-@pytest.mark.parametrize("written, action", [("off", "off"), ('"off"', "off"), ("", "route")])
-def test_off_written_as_yaml_is_read(written: str, action: str) -> None:
-    cfg = yaml.safe_load(f"sensitivity: {{routing: {{classes: {{pii: {{action: {written}}}}}}}}}")
-    assert resolve_sensitivity_routing(cfg)["classes"]["pii"]["action"] == action
+def _routing(written: str) -> dict[str, Any]:
+    return yaml.safe_load(
+        f"sensitivity:\n  routing:\n    classes:\n      pii:\n        action: {written}\n"
+    )
 
 
-@pytest.mark.parametrize("written", ["on", "0", "[off]"])
-def test_an_action_that_is_not_text_is_refused(written: str) -> None:
-    cfg = yaml.safe_load(f"sensitivity: {{routing: {{classes: {{pii: {{action: {written}}}}}}}}}")
+@pytest.mark.parametrize(
+    "written, action",
+    [
+        ('"off"', "off"),
+        ("", "route"),
+        ("yes", "route"),
+        ("on", "route"),
+        ("true", "route"),
+        ("True", "route"),
+    ],
+)
+def test_an_action_is_read_as_it_was_before(written: str, action: str) -> None:
+    assert resolve_sensitivity_routing(_routing(written))["classes"]["pii"]["action"] == action
+
+
+@pytest.mark.parametrize("written", ["off", "no", "false", "OFF"])
+def test_an_unquoted_off_is_refused_and_says_what_happened(written: str) -> None:
+    with pytest.raises(SensitivityRoutingConfigError) as caught:
+        resolve_sensitivity_routing(_routing(written))
+    text = str(caught.value)
+    assert "sensitivity.routing.classes.pii.action" in text
+    assert "ignored until now and the class was still routed" in text
+    assert 'action: "off"' in text and "action: route" in text
+
+
+@pytest.mark.parametrize("written", ["0", "[off]", "{}", "offf"])
+def test_any_other_action_is_refused(written: str) -> None:
     with pytest.raises(SensitivityRoutingConfigError, match="is invalid"):
-        resolve_sensitivity_routing(cfg)
+        resolve_sensitivity_routing(_routing(written))
+
+
+@pytest.mark.parametrize("protect", [False, True])
+def test_advice_for_a_class_placed_only_by_mapping_names_no_route(protect: bool) -> None:
+    cfg = yaml.safe_load(
+        """
+        storage:
+          history: none
+          mapping: {trade_secret: vault}
+        sensitivity:
+          routing: {enabled: true, classes: {pii: {action: "off"}}}
+          classes: {trade_secret: {read_policy: {access: open}}}
+        """
+    )
+    cfg["storage"]["adapters"] = ADAPTERS
+    if protect:
+        cfg["access"] = {"version": 2, "contact_details": {"protect": "vault"}}
+        cfg["sensitivity"]["routing"]["classes"].pop("pii")
+    table = compile_placement(cfg)
+    messages = privacy_rules.deprecation_notices(
+        cfg, lambda name: table.placement_for(value_class=name)
+    )
+    (message,) = [m for m in messages if m.startswith("sensitivity class 'trade_secret'")]
+    assert "class route" not in message
+    assert "keep storage.mapping.trade_secret" in message
+    cfg["sensitivity"]["routing"]["classes"]["trade_secret"] = {"action": "off"}
+    assert vault_read_targets("trade_secret", cfg) == ("vault",)
+
+
+def test_advice_for_contacts_placed_only_by_mapping_names_no_route() -> None:
+    cfg = yaml.safe_load(
+        "storage: {history: none, mapping: {pii: vault}}\nsensitivity: {routing: {enabled: true}}\n"
+    )
+    cfg["storage"]["adapters"] = ADAPTERS
+    table = compile_placement(cfg)
+    (message,) = privacy_rules.deprecation_notices(
+        cfg, lambda name: table.placement_for(value_class=name)
+    )
+    assert "class route" not in message
 
 
 def test_the_printed_advice_quotes_off() -> None:
@@ -573,7 +636,9 @@ def test_the_printed_advice_quotes_off() -> None:
     assert 'action: "off"' in guide.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["health.yml", "health.YAML", "health.Yml"])
+@pytest.mark.parametrize(
+    "name", ["health.yml", "health.YAML", "health.Yml", "README-health.yaml", "readme.YML"]
+)
 def test_any_yaml_ending_is_read(tmp_path: Path, name: str) -> None:
     (tmp_path / "privacy-rules").mkdir()
     (tmp_path / "privacy-rules" / name).write_text(yaml.safe_dump(_rule()), encoding="utf-8")
@@ -601,6 +666,38 @@ def test_a_linked_folder_refuses_the_load(tmp_path: Path, name: str) -> None:
     link.parent.mkdir(parents=True)
     link.symlink_to(elsewhere, target_is_directory=True)
     with pytest.raises(PrivacyRuleError, match=f"privacy-rules/{name} is a link to a folder"):
+        _load(tmp_path, _cfg())
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "health.yaml~",
+        "health.bak~",
+        "#health.yaml#",
+        "4913",
+        "Icon\r",
+        "team/4913",
+        "team/health.yaml~",
+        "README.txt",
+    ],
+)
+def test_editor_and_finder_leftovers_are_ignored(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "privacy-rules" / name
+    path.parent.mkdir(parents=True)
+    path.write_text("not a rule", encoding="utf-8")
+    loaded = _load(tmp_path, _cfg())
+    assert [r.name for r in active_rules(loaded)] == ["contact-details"]
+
+
+@pytest.mark.parametrize(
+    "name", ["health.orig", "health.txt", "health.bak", "#health", "4913a", "team/README.yaml"]
+)
+def test_other_leftovers_still_refuse_the_load(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "privacy-rules" / name
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump(_rule()), encoding="utf-8")
+    with pytest.raises(PrivacyRuleError, match=re.escape(f"privacy-rules/{name}")):
         _load(tmp_path, _cfg())
 
 

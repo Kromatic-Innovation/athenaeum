@@ -2347,6 +2347,31 @@ def check_trust_policy(config: dict) -> CheckResult:
     )
 
 
+def check_sensitivity_routing(config: dict) -> list[CheckResult]:
+    """A FAIL row when a sensitivity routing setting cannot be read; no row otherwise.
+
+    Intake refuses such a setting, so a report without it would read as healthy
+    (athenaeum#3998).
+    """
+    from athenaeum.storage_settings import (
+        SensitivityRoutingConfigError,
+        resolve_sensitivity_routing,
+    )
+
+    try:
+        resolve_sensitivity_routing(config)
+    except SensitivityRoutingConfigError as exc:
+        return [
+            CheckResult(
+                "sensitivity_routing",
+                "fail",
+                str(exc),
+                fix="correct the setting in athenaeum.yaml, then run `athenaeum doctor` again",
+            )
+        ]
+    return []
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -3136,6 +3161,7 @@ def _checks_without_store(
             check_spend_limits(config),
             check_trust_policy(config),
             check_placement_conflicts(config),
+            *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
             check_unmarked_vault_locations(config),
         ]
@@ -3397,6 +3423,7 @@ def run_checks(
         check_spend_limits(config),
         check_trust_policy(config),
         check_placement_conflicts(config),
+        *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
