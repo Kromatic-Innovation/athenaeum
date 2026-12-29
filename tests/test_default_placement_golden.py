@@ -5,8 +5,9 @@ The golden file was written by this module from the code as it was BEFORE privac
 rules existed. It records, for each of six configurations (contact class mapped or
 unmapped; ``access.contact_details`` unset, ``readable`` and ``protect``), the
 compiled placement table, the answer for every page type and field, the text an
-intake note is screened to, and the bytes of every file a set of page writes leaves
-on disk. Regenerate only for a deliberate change of placement:
+intake note is screened to, what the engine's contact writer and compiled-body
+scrubber do for each page type, and the bytes of every file those writes and a set of
+page writes leave on disk. Each configuration is read from an ``athenaeum.yaml``. Regenerate only for a deliberate change of placement:
 ``ATHENAEUM_UPDATE_PLACEMENT_GOLDEN=1 pytest tests/test_default_placement_golden.py``.
 """
 
@@ -18,8 +19,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
-from athenaeum.storage import compile_placement, facade_for, placement_for, route_for
+from athenaeum import pii
+from athenaeum.pii_attribution import build_attribution_context, scrub_compiled_contact_tokens
+from athenaeum.storage import (
+    compile_placement,
+    facade_for,
+    field_destination,
+    load_config,
+    placement_for,
+    route_for,
+)
+from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_routing import screen_note_for_intake
 
 GOLDEN = Path(__file__).parent / "fixtures" / "privacy" / "default_placement_golden.json"
@@ -48,7 +60,7 @@ PAGES = {
     ),
     "reference": (
         "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\n"
-        "Plain notes with no contact values.\n"
+        "Plain notes. Questions go to style@example.com or +1 (555) 010-6070.\n"
     ),
 }
 
@@ -107,24 +119,82 @@ def _placements(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _is_attribution(path: Path, root: Path) -> bool:
+    return path.is_file() and "_attribution" in path.relative_to(root).parts
+
+
+def _engine_writes(store: Any, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The contact writer and the compiled-body scrubber, once per page type."""
+    out: dict[str, Any] = {}
+    context = build_attribution_context(store, cfg)
+    for index, (page_type, text) in enumerate(PAGES.items(), start=1):
+        uid = f"aaaa000{index}"
+        dest = field_destination(
+            store,
+            cfg,
+            uid=uid,
+            field="emails",
+            page_type=page_type,
+            entity_page_type=pii.entity_page_type,
+        )
+        written = None
+        if dest is not None:
+            written = pii.record_contact_value(
+                dest,
+                f"new-{page_type}@example.com",
+                uid=uid,
+                usage_class="observed",
+                source="golden",
+                observed_at="2026-01-01",
+            ).outcome
+        try:
+            scrubbed, removed = scrub_compiled_contact_tokens(
+                text.split("---\n\n", 1)[1],
+                subject_uid=uid,
+                source_ref="golden",
+                context=context,
+                target_name=page_type,
+                target_type=page_type,
+            )
+        except ScreeningError:
+            # What the unchanged code does when the suspect record has no private place.
+            scrubbed, removed = "ScreeningError", []
+        out[page_type] = {"writer": written, "scrubbed": scrubbed, "removed": sorted(removed)}
+    return out
+
+
 def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     (root / "wiki").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    cfg = load_config(root)
     store = facade_for(root, cfg)
     for page_type, text in PAGES.items():
         store.pages.put(f"{page_type}.md", text.encode("utf-8"), page_type=page_type)
+    engine = _engine_writes(store, cfg)
     files = {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for top in ("wiki", "vault", "excluded")
         for path in sorted((root / top).rglob("*"))
-        if path.is_file() and not path.name.startswith(".")
+        if path.is_file()
+        and not path.name.startswith(".")
+        and "_attribution" not in path.parts
     }
+    # Attribution records are named with a key drawn per store: record only where they are.
+    attribution = sorted(
+        {p.parent.relative_to(root).as_posix() for p in root.rglob("*") if _is_attribution(p, root)}
+    )
     intake = screen_note_for_intake(PAGES["person"], config=cfg, knowledge_root=root)
-    return {"files": files, "intake": intake}
+    return {
+        "placements": _placements(cfg),
+        "files": files,
+        "attribution_folders": attribution,
+        "intake": intake,
+        "engine": engine,
+    }
 
 
 def _snapshot(name: str, root: Path) -> dict[str, Any]:
-    cfg = SCENARIOS[name]
-    return {"placements": _placements(cfg), **_written(root, cfg)}
+    return _written(root, SCENARIOS[name])
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
