@@ -235,7 +235,6 @@ from athenaeum.storage import local as _local
 PII_ALLOWLIST_FILENAME = storage.ALLOWLIST_FILENAME
 allowlist_matches = storage.allowlist_matches
 allowlist_reason = storage.allowlist_reason
-stored_pii_allowlist = storage.stored_allowlist
 
 log = logging.getLogger(__name__)
 
