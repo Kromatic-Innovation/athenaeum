@@ -240,6 +240,10 @@ _META_ROWS: list[tuple[str, str, str, int, bool]] = [
         512,
         False,
     ),
+    # athenaeum#3999: match or clear for a value a privacy rule flagged. Text lives in
+    # src/athenaeum/prompts/privacy_decide.md; its own knob, so the model can be chosen
+    # and the spend read apart from the classify stage.
+    ("privacy_decide.privacy_decide_system", "PRIVACY_DECIDE_SYSTEM", "privacy", 2048, False),
     # athenaeum#2537: the page-recompile planner's three prompts. Text lives
     # in src/athenaeum/prompts/page_recompile_{label,plan,verify}.md, loaded
     # via importlib.resources into module-level constants -- the same

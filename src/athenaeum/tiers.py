@@ -176,6 +176,7 @@ from athenaeum.page_description import (
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
+from athenaeum.privacy_decide import settle_text
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
     UNTRUSTED_DATA_CLAUSE,
@@ -5478,7 +5479,11 @@ def _scrub_prose_compile_body(
     source_ref: str,
     attribution_context: AttributionContext | None,
 ) -> str | None:
-    """Apply the athenaeum#2216 prose-compile scrub to one compiled body.
+    """Settle the flagged values of one compiled body, then scrub what stays undecided.
+
+    :func:`athenaeum.privacy_decide.settle_text` (athenaeum#3999) keeps a cleared value and
+    puts a pointer in place of a matched one; the athenaeum#2216 prose-compile scrub then
+    takes out every email address and phone number that is still undecided.
 
     Shared by :func:`tier3_entity_from_response`, :func:`parse_merge_ops_response`
     and :func:`tier3_merge_full` — the three helpers both the synchronous and
@@ -5503,13 +5508,22 @@ def _scrub_prose_compile_body(
     """
     if attribution_context is None or body is None:
         return body
-    scrubbed, _removed = scrub_compiled_contact_tokens(
+    settled = settle_text(
         body,
+        page=subject_uid,
+        page_type=target_type,
+        page_name=target_name,
+        source_ref=source_ref,
+        context=attribution_context,
+    )
+    scrubbed, _removed = scrub_compiled_contact_tokens(
+        settled.text,
         subject_uid=subject_uid,
         source_ref=source_ref,
         context=attribution_context,
         target_name=target_name,
         target_type=target_type,
+        exempt=settled.cleared,
     )
     return scrubbed
 
