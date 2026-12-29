@@ -96,10 +96,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   private place and leaves a pointer that `include_sensitive=true` resolves. A value it
   cannot decide about does not stay on the page, and this now includes street addresses,
   also where the pattern matched ordinary text; the pointer's record holds the exact text.
-  The first compile of a page with such values costs one or two more model calls, counted
-  against the run's spend limits; `models.privacy` sets the model. An older release does
-  not resolve these pointers. See [Privacy rules](docs/guides/privacy-rules.md)
-  (athenaeum#3999).
+  Text with such values costs one more model call the first time, counted against the run's
+  spend limits; `models.privacy` sets the model. The text of a question a merge raises for
+  you goes through the same step. A value whose field a `storage.routes` entry stores nowhere
+  (`to: []`) is cut before the model is asked, and everything the detector flags is then
+  lost, look-alikes included. An older release does not resolve these pointers. See
+  [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
@@ -124,6 +126,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
+- When a run files contact values, a contact record that is not text is passed over with a
+  warning instead of stopping the run. Reads that say whether somebody may be contacted
+  still stop at such a file (athenaeum#3999).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
 

@@ -6710,9 +6710,11 @@ replaces each value recognised in free text with a fixed marker naming the
 class and saying the value was not stored, with no record written. A page
 type rule with ``to: []`` is not captured: the intake decision drops it,
 naming the rule. Each discard is counted per rule in the run summary (the
-``discard`` phase), with no value and no hash of one. Only a rule discards:
-a field, page type or class that no rule names is ordinary content. **The
-limit:** this governs what the compile run writes. A value already in a raw
+``discard`` phase), with no value and no hash of one. The same holds for a value
+that a privacy rule's detector flags on a compiled page: when any rule that flags
+it sends its field nowhere for that page, the value is cut before a model is asked
+about it. Only a rule discards: a field, page type or class that no rule names is
+ordinary content. **The limit:** this governs what the compile run writes. A value already in a raw
 file is not removed by it; that is the write-time screen and the screening
 phase.
 
