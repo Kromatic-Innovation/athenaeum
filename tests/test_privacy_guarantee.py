@@ -466,19 +466,20 @@ def check(case: Case, root: Path) -> None:
                 for p in root.rglob("*")
                 if p.is_file() and p.name not in ("athenaeum.yaml", "_pii-allowlist.yml")
             )
-            # A contact record is named after its address, with hyphens for all but letters.
-            files = re.sub(r"contact-[\w-]+\.md", "", files)
+            # A contact record is named after its address, with hyphens for all but letters,
+            # and the log names records.
+            files, logged = (re.sub(r"contact-[\w-]+\.md", "", t) for t in (files, log.text))
             for value in expected.set_aside:  # one entry stands for every spelling
                 kept = value.lower() in files.lower() or any(value in h for h in held)
                 assert kept, f"{value!r} is lost"
             left = expected.rest(0, len(case.text)).lower()
-            seen = f"{files}\n{asked}\n{log.text}".lower()
+            seen = f"{files}\n{asked}\n{logged}".lower()
             for span in expected.spans:
                 value = case.text[span.start : span.end].lower()
                 if span.dropped and value not in left:
                     assert value not in seen, f"{value!r} is stored nowhere, but was written"
             for value in [*expected.withheld, *expected.set_aside]:
-                assert value not in log.text, f"{value!r} is in the log"
+                assert value not in logged, f"{value!r} is in the log"
 
             first = len(asked)
             again = settle(page)

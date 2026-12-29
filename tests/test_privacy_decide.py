@@ -981,7 +981,7 @@ def test_an_unreadable_contact_record_stops_no_page(
     assert damaged.read_bytes() == b"\xff\xfe " + EMAIL.encode()
     # A record is made, and it is said that there may be another for the same person.
     assert "may be for the same person or value: broken-record.md" in caplog.text
-    assert EMAIL not in caplog.text
+    assert EMAIL not in caplog.text and "ada-quill" not in caplog.text
 
 
 def test_an_unreadable_record_that_is_the_place_itself_is_not_written_over(

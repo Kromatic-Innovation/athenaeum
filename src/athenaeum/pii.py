@@ -3596,9 +3596,8 @@ def record_contact_value(
             return ObservedContactWrite(outcome=OBSERVED_CONTACT_UNREADABLE)
         if not _present(target):
             log.warning(
-                "contact record %s is new, but %d record(s) cannot be read and one of them "
-                "may be for the same person or value: %s",
-                target.name,
+                "a new contact record is made, but %d record(s) cannot be read and one of "
+                "them may be for the same person or value: %s",
                 len(unreadable),
                 ", ".join(path.name for path in unreadable),
             )
