@@ -60,8 +60,16 @@ class Cards:
     """
 
     def __init__(
-        self, store: StorageFacade, config: dict[str, Any] | None, rule: PrivacyRule, key: ValueKey
+        self,
+        store: StorageFacade,
+        config: dict[str, Any] | None,
+        rule: PrivacyRule,
+        key: ValueKey,
+        *,
+        warned: set[str] | None = None,
     ) -> None:
+        #: The damaged cards a warning has named; the caller keeps it for a whole run.
+        self._warned = set() if warned is None else warned
         self._store = store
         self._config = config
         self._rule = rule
@@ -89,10 +97,12 @@ class Cards:
         except ValueError:
             # As if it were not there: a value in it gets another card. The file is left
             # for a person to look at.
-            log.warning(
-                "privacy: %s cannot be read and is passed over; repair or remove it",
-                self._name(record_id),
-            )
+            name = self._name(record_id)
+            if name not in self._warned:
+                self._warned.add(name)
+                log.warning(
+                    "privacy: %s cannot be read and is passed over; repair or remove it", name
+                )
             return None
 
     def _index(self) -> dict[str, str]:
@@ -176,18 +186,23 @@ class Cards:
         When the contact record a card names no longer has the value, the value gets a new
         card that holds it. The old card stays as it is: somebody took the value off the
         record, so pointers from before must not lead to it again.
+
+        An address that is written in another way than the card has it (``Ada@`` for
+        ``ada@``) gets an *exact* card of its own, so that every pointer gives back what
+        stood in its place.
         """
         key = self.key_of(value, exact=exact)
         card = self.find(key)
         pages = card.pages if card is not None else ()
         pages = pages if not page or page in pages else (*pages, page)
-        if card is not None and self._leads_to(card, value):
+        found = None if card is None else self._value_at(card, value)
+        if card is not None and found is not None:
             kept = replace(
                 card, pages=pages, state=STATE_MATCHED if card.state == STATE_MATCHED else state
             )
             if kept != card:
                 self._write(kept, value)
-            return kept
+            return kept if found == value else self._written_so(value, page, rule_field, state)
         made = Card(
             record_id=self._new_id(),
             rule=self._rule.name,
@@ -201,25 +216,29 @@ class Cards:
         if self._key.stored:
             self._write_index([(key, made.record_id)])
         self._index()[key] = made.record_id
+        if self._value_at(made, value) not in (value, None):
+            return self._written_so(value, page, rule_field, state)
         return made
 
-    def _leads_to(self, card: Card, value: str) -> bool:
-        """Whether a pointer to *card* still gives *value*."""
+    def _written_so(self, value: str, page: str, rule_field: str, state: str) -> Card:
+        return self.put(value, page=page, rule_field=rule_field, state=state, exact=True)
+
+    def _value_at(self, card: Card, value: str) -> str | None:
+        """What a pointer to *card*, the card of *value*, gives; ``None`` when it is gone."""
         if card.held_in is None:
-            return True
+            return card.value
         try:
             dest = location_destination(
                 self._store, self._config, location=card.held_in.location
             )
         except StorageConfigError:
-            return False
+            return None
         pages = dir_view(dest.root).pages
-        found = held_value(
+        return held_value(
             {"record_id": card.record_id, "held_in": card.held_meta(value)},
             read=pages.read,
             names=lambda: [m.key.name for m in pages.list("")],
         )
-        return found is not None
 
     def _write(self, card: Card, value: str) -> None:
         put_record(self._dest, self._name(card.record_id), card.render(value))

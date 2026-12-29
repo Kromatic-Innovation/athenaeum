@@ -51,6 +51,7 @@ from athenaeum.privacy_rules import (
     PrivacyRule,
     active_rules,
     awake_rules,
+    default_rule,
     detect,
 )
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
@@ -142,18 +143,23 @@ class UndecidedText(Exception):
 
 @dataclass(frozen=True)
 class Flagged:
-    """One value one rule flagged on a page. ``spans`` are its places in the text."""
+    """One value one rule flagged on a page. ``spans`` are its places in the text.
+
+    ``whole`` is false for what is left of an address or number after a value that is
+    stored nowhere was taken out of it.
+    """
 
     id: str
     value: str
     rule: str
     detector: str
     spans: tuple[tuple[int, int], ...]
+    whole: bool = True
 
     @property
     def exact(self) -> bool:
         """Whether only the same text is the same value: so for all but an address or number."""
-        return self.detector not in _SCRUBBED_DETECTORS
+        return self.detector not in _SCRUBBED_DETECTORS or not self.whole
 
     @property
     def norm(self) -> str:
@@ -172,11 +178,17 @@ class Outcome:
 
 @dataclass(frozen=True)
 class Settled:
-    """A settled text. ``cleared`` holds the values that may stay, normalised."""
+    """A settled text. ``cleared`` holds the values that may stay, normalised.
+
+    ``undecided`` has ``(start, end, field)`` for each address and number in ``text`` that
+    the scrubber still has to take out and set aside; ``None`` when the text was not looked
+    at, so the scrubber looks itself.
+    """
 
     text: str
     outcomes: tuple[Outcome, ...] = ()
     cleared: frozenset[str] = frozenset()
+    undecided: tuple[tuple[int, int, str], ...] | None = None
 
 
 @dataclass
@@ -185,6 +197,8 @@ class _Decider:
     config: dict[str, Any] | None
     usage: TokenUsage | None
     may_ask: Callable[[], bool]
+    #: The damaged cards this run has warned about.
+    warned: set[str] = field(default_factory=set)
 
 
 _DECIDER: ContextVar[_Decider | None] = ContextVar("athenaeum_privacy_decider", default=None)
@@ -424,16 +438,17 @@ def decide_values(
 
 # ---------------------------------------------------------------------------
 # Finding the flagged values
+#
+# The detectors read a text once, as it was written. Everything after that works on the
+# spans they gave: a second look at a text with parts taken out would miss a value whose
+# pattern needs them.
 # ---------------------------------------------------------------------------
 
 
 def _discarded(
     rule: PrivacyRule, detector: str, page_type: str | None, config: dict[str, Any] | None
 ) -> bool:
-    """Whether a setting stores the contact values of *detector* on this page nowhere.
-
-    The scrubber drops such a value without a trace; settling it would leave one.
-    """
+    """Whether a setting stores the contact values of *detector* on this page nowhere."""
     name = rule.field_of(detector)
     if detector not in _SCRUBBED_DETECTORS or page_type is None or name is None:
         return False
@@ -443,10 +458,28 @@ def _discarded(
         return False
 
 
+@dataclass(frozen=True)
+class _Span:
+    """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it."""
+
+    start: int
+    end: int
+    rule: str | None
+    detector: str
+    dropped: bool = False
+
+    @property
+    def contact(self) -> bool:
+        return self.detector in _SCRUBBED_DETECTORS
+
+    def inside(self, others: Iterable[_Span]) -> bool:
+        return any(o.start <= self.start and self.end <= o.end and self != o for o in others)
+
+
 def _widened(
     start: int,
     end: int,
-    detector: str,
+    contact: bool,
     placeholders: Sequence[tuple[int, int, str]],
     known: set[str],
 ) -> tuple[int, int] | None:
@@ -456,14 +489,14 @@ def _widened(
     over a pointer's edge takes the whole pointer along, so what it withholds still leads
     to the pointer's value. A name nobody knows may be a value, or a rule since removed: a
     hit in such a pointer moves it whole. Address and number patterns cannot reach over an
-    edge, and the scrubber looks for exactly what they match, so theirs stay as they are.
+    edge, so theirs stay as they are.
     """
     for a, b, name in placeholders:
         if end <= a or b <= start:
             continue
         if a <= start and end <= b and name in known:
             return None
-        if detector not in _SCRUBBED_DETECTORS:
+        if not contact:
             start, end = min(start, a), max(end, b)
     return start, end
 
@@ -473,53 +506,170 @@ def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) ->
     return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
 
 
-def _hits(
-    rules: Sequence[PrivacyRule],
-    text: str,
-    page_type: str | None,
-    config: dict[str, Any] | None,
-) -> tuple[list[tuple[int, int, str, str]], list[tuple[int, int, str]], bool]:
-    """``(start, end, rule, detector)`` of what *rules* flag in *text*; the places of what
-    a setting stores nowhere, with the detector's field; and whether a detector failed."""
-    placeholders = placeholder_spans(text)
-    known = _known_names(rules, config) if placeholders else set()
-    by_name = {rule.name: rule for rule in rules}
-    hits: list[tuple[int, int, str, str]] = []
-    discarded: list[tuple[int, int, str]] = []
-    failed = False
-    for hit in detect(rules, text):
-        if hit.span is None:
-            failed = True
-            continue
-        span = _widened(*hit.span, hit.detector, placeholders, known)
-        if span is None or span[1] <= span[0]:
-            continue
-        rule = by_name[hit.rule]
-        if _discarded(rule, hit.detector, page_type, config):
-            discarded.append((*span, str(rule.field_of(hit.detector))))
-        else:
-            hits.append((*span, hit.rule, hit.detector))
-    return hits, discarded, failed
+def _norm(value: str) -> str:
+    return contact_patterns.normalize_identifier(value)
 
 
-def _without_discarded(
-    rules: Sequence[PrivacyRule], text: str, page_type: str | None, config: dict[str, Any] | None
-) -> str:
-    """*text* without the values a setting stores nowhere, when a longer value holds one.
+class _Reading:
+    """A text as the detectors of *rules* read it, once.
 
-    The scrubber drops such a value from the page, but the longer one is stored first.
+    ``spans`` are the places of flagged values and of every address and number, and
+    ``places`` has for each every place its text stands, flagged there or not. With *cut*,
+    the values a setting stores nowhere are taken out: ``text`` and all positions are those
+    of what is left, and ``dropped`` names the values' fields.
     """
-    hits, discarded, _failed = _hits(rules, text, page_type, config)
-    others = {(start, end) for start, end, *_rest in hits}
-    if not any(
-        a < end and start < b and (a, b) != (start, end)
-        for a, b, _ in discarded
-        for start, end in others
-    ):
-        return text
-    for name in {(text[a:b], name): name for a, b, name in discarded}.values():
-        note_discard(route_for(page_type, name, config=config).rule)
-    return _replaced(text, {((a, b), "") for a, b, _ in discarded})
+
+    def __init__(
+        self,
+        rules: Sequence[PrivacyRule],
+        text: str,
+        page_type: str | None,
+        config: dict[str, Any] | None,
+        *,
+        cut: bool,
+    ) -> None:
+        placeholders = placeholder_spans(text)
+        known = _known_names(rules, config) if placeholders else set()
+        self._kept = [(a, b) for a, b, name in placeholders if name in known]
+        self.failed = False
+        found = self._detected(rules, text, page_type, config, placeholders, known)
+        nowhere = {_norm(text[s.start : s.end]) for s in found if s.dropped}
+        found = [replace(s, dropped=_norm(text[s.start : s.end]) in nowhere) for s in found]
+        places = {s: self._places(text, s, found) for s in found}
+
+        gone = [False] * len(text)
+        self.dropped: dict[str, str] = {}
+        for span in found if cut else ():
+            if span.dropped:
+                self.dropped[text[span.start : span.end]] = str(_CONTACT.field_of(span.detector))
+                for a, b in places[span]:
+                    gone[a:b] = [True] * (b - a)
+        at = [0]
+        for char_gone in gone:
+            at.append(at[-1] + (not char_gone))
+        self.text = "".join(c for c, char_gone in zip(text, gone, strict=True) if not char_gone)
+
+        self.spans: list[_Span] = []
+        self.places: dict[_Span, set[tuple[int, int]]] = {}
+        #: Addresses and numbers a value was taken out of: no longer one.
+        self.cut: set[_Span] = set()
+        for span in found:
+            start, end = at[span.start], at[span.end]
+            if (cut and span.dropped) or not re.search(r"\w", self.text[start:end]):
+                continue
+            new = replace(span, start=start, end=end)
+            self.spans.append(new)
+            moved = {(at[a], at[b]) for a, b in places[span] if at[a] < at[b]}
+            self.places.setdefault(new, set()).update(moved)
+            if new.contact and end - start < span.end - span.start:
+                self.cut.add(new)
+        self.items = self._items()
+
+    def _detected(
+        self,
+        rules: Sequence[PrivacyRule],
+        text: str,
+        page_type: str | None,
+        config: dict[str, Any] | None,
+        placeholders: Sequence[tuple[int, int, str]],
+        known: set[str],
+    ) -> list[_Span]:
+        by_name = {rule.name: rule for rule in rules}
+        hits = [(hit, by_name[hit.rule]) for hit in detect(rules, text)]
+        flagged = {(hit.detector, hit.span) for hit, _ in hits}
+        rest = [h for h in detect([_CONTACT], text) if (h.detector, h.span) not in flagged]
+        found: dict[_Span, None] = {}
+        for hit, rule in [*hits, *((h, None) for h in rest)]:
+            if hit.span is None:
+                self.failed = True
+                continue
+            contact = hit.detector in _SCRUBBED_DETECTORS
+            span = _widened(*hit.span, contact, placeholders, known)
+            if span is not None and span[0] < span[1]:
+                dropped = _discarded(rule or _CONTACT, hit.detector, page_type, config)
+                found[_Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
+        # The number in ``5550100177@example.com`` is a part of the address, not a value.
+        longest = {
+            s for s in found if s.contact and not s.inside(
+                o for o in found if o.contact and (o.start, o.end) != (s.start, s.end)
+            )
+        }  # fmt: skip
+        return [s for s in found if not s.contact or s in longest]
+
+    def _places(self, text: str, span: _Span, found: Sequence[_Span]) -> set[tuple[int, int]]:
+        """Every place the text of *span* stands.
+
+        Not a place inside a pointer, or inside a longer value of the same kind
+        (``ann@...`` inside ``joann@...``): that is the longer value's.
+        """
+        part = text[span.start : span.end]
+        longer = [
+            (o.start, o.end)
+            for o in found
+            if o.end - o.start > len(part)
+            and (o.detector == span.detector or (o.contact and span.contact))
+        ]
+        out = {(span.start, span.end)}
+        for at in re.finditer(f"(?={re.escape(part)})", text):
+            start, end = at.start(), at.start() + len(part)
+            if not any(a <= start and end <= b for a, b in (*self._kept, *longer)):
+                out.add((start, end))
+        return out
+
+    def _items(self) -> list[Flagged]:
+        """The flagged values to decide about; one for each value, rule and detector."""
+        slots: dict[tuple[str, str, str, bool], list[tuple[int, int]]] = {}
+        for span in self.spans:
+            if span.rule is not None and not span.dropped:
+                slot = (self.norm(span), span.rule, span.detector, span not in self.cut)
+                slots.setdefault(slot, []).append((span.start, span.end))
+        return [
+            Flagged(f"v{n}", self.text[at[0][0] : at[0][1]], rule, detector, tuple(at), whole)
+            for n, ((_, rule, detector, whole), at) in enumerate(slots.items(), start=1)
+        ]
+
+    def norm(self, span: _Span) -> str:
+        return _norm(self.text[span.start : span.end])
+
+    def groups(self, decided: Mapping[str, str]) -> Iterator[_Group]:
+        """The spans by value, with what was decided about each value.
+
+        A value stays only when every rule that flagged it clears it, so an address or
+        number that no rule in effect looks at does not.
+        """
+        by_norm: dict[str, list[_Span]] = {}
+        for span in self.spans:
+            by_norm.setdefault(self.norm(span), []).append(span)
+        for norm, spans in by_norm.items():
+            items = [i for i in self.items if i.norm == norm]
+            answers = {decided.get(i.id, UNSURE) for i in items}
+            if any(s.rule is None or s.dropped for s in spans):
+                answers.add(UNSURE)
+            decision = MATCH if MATCH in answers else CLEAR if answers == {CLEAR} else UNSURE
+            chosen = [i for i in items if decided.get(i.id, UNSURE) == decision] or items
+            yield _Group(
+                norm=norm,
+                decision=decision,
+                item=next(iter(sorted(chosen, key=lambda i: i.whole)), None),
+                field=next((_CONTACT.field_of(s.detector) for s in spans if s.contact), None),
+                places=set().union(*(self.places[s] for s in spans)),
+            )
+
+
+@dataclass(frozen=True)
+class _Group:
+    """One value: what was decided, the item that stands for it, its field when it is an
+    address or number, and every place it stands."""
+
+    norm: str
+    decision: str
+    item: Flagged | None
+    field: str | None
+    places: set[tuple[int, int]]
+
+
+#: The addresses and numbers the scrubber looks for, whatever the rules in effect are.
+_CONTACT = replace(default_rule(), detectors=tuple(sorted(_SCRUBBED_DETECTORS)))
 
 
 def _flagged(
@@ -528,23 +678,9 @@ def _flagged(
     page_type: str | None,
     config: dict[str, Any] | None,
 ) -> tuple[list[Flagged], bool]:
-    """The flagged values of *text*, and whether a detector failed on it.
-
-    A value a setting stores nowhere is not among them, whichever other rule flags it too:
-    it is left to the scrubber, which drops it.
-    """
-    hits, dropped, failed = _hits(rules, text, page_type, config)
-    discarded = {contact_patterns.normalize_identifier(text[a:b]) for a, b, _ in dropped}
-    spans: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
-    for start, end, rule, detector in hits:
-        slot = (contact_patterns.normalize_identifier(text[start:end]), rule, detector)
-        spans.setdefault(slot, []).append((start, end))
-    items = [
-        Flagged(f"v{n}", text[places[0][0] : places[0][1]], rule, detector, tuple(places))
-        for n, ((norm, rule, detector), places) in enumerate(spans.items(), start=1)
-        if norm not in discarded
-    ]
-    return items, failed
+    """The values of *text* to decide about, and whether a detector failed on it."""
+    reading = _Reading(rules, text, page_type, config, cut=True)
+    return reading.items, reading.failed
 
 
 # ---------------------------------------------------------------------------
@@ -574,8 +710,13 @@ class _Page:
 
     def cards(self, rule: str) -> Cards:
         if rule not in self._cards:
+            decider = _DECIDER.get()
             self._cards[rule] = Cards(
-                self.store, self.context.config, self.rules[rule], self.key
+                self.store,
+                self.context.config,
+                self.rules[rule],
+                self.key,
+                warned=None if decider is None else decider.warned,
             )
         return self._cards[rule]
 
@@ -876,11 +1017,8 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
     return held_in(page.uid, name, written.path, filed_here=True)
 
 
-def _withhold(page: _Page, item: Flagged, text: str, state: str) -> str:
-    """Put *text*, *item*'s value as it is written at one place, in its private place.
-
-    Returns what stands in for it on the page.
-    """
+def _withhold(page: _Page, item: Flagged, state: str) -> str:
+    """Put the value of *item* in its private place; what stands in for it on the page."""
     rule = page.rules[item.rule]
     name = rule.field_of(item.detector)
     try:
@@ -889,11 +1027,11 @@ def _withhold(page: _Page, item: Flagged, text: str, state: str) -> str:
         if (
             state == STATE_MATCHED
             and name in pii.RECORDABLE_CONTACT_FIELDS
-            and cards.find(cards.key_of(text, exact=item.exact)) is None
+            and cards.find(cards.key_of(item.value, exact=item.exact)) is None
         ):
             held_in = _file_contact(page, item, name)
         card = cards.put(
-            text,
+            item.value,
             page=page.uid,
             rule_field=name or rule.page_type or item.detector,
             state=state,
@@ -911,36 +1049,82 @@ def _withhold(page: _Page, item: Flagged, text: str, state: str) -> str:
     return card.pointer
 
 
-def _places(text: str, items: Sequence[Flagged], item: Flagged) -> list[tuple[int, int]]:
-    """Every place *item*'s value stands in *text*, flagged there or not.
+def _partly(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """Whether *a* and *b* overlap and neither is inside the other."""
+    return a[0] < b[0] < a[1] < b[1] or b[0] < a[0] < b[1] < a[1]
 
-    A place inside a longer flagged value (``ann@...`` inside ``joann@...``) is that
-    value's, not this one's.
+
+def _divided(
+    groups: Iterable[_Group],
+) -> tuple[dict[tuple[int, int], tuple[Flagged, str]], dict[tuple[int, int], str]]:
+    """Where a pointer goes, with the item and state it stands for, and what the scrubber
+    takes out, with its field.
+
+    An undecided address or number is the scrubber's. When it, or a value that may stay,
+    partly overlaps something that leaves the page, it is withheld too, so that no piece
+    of either is left. One that lies inside a withheld value is on that value's card.
     """
-    longer = [s for other in items if other.norm != item.norm for s in other.spans]
-    out = set(item.spans)
-    for token in {text[a:b] for a, b in item.spans}:
-        for found in re.finditer(re.escape(token), text):
-            start, end = found.span()
-            if not any(a <= start and end <= b and b - a > end - start for a, b in longer):
-                out.add((start, end))
-    return sorted(out)
+    withheld: dict[tuple[int, int], tuple[Flagged, str]] = {}
+    aside: dict[tuple[int, int], str] = {}
+    items: dict[tuple[int, int], Flagged] = {}
+    for group in groups:
+        item = group.item
+        for place in group.places:
+            if item is not None:
+                items.setdefault(place, item)
+            if group.decision == MATCH and item is not None:
+                withheld[place] = (item, STATE_MATCHED)
+            elif group.decision == UNSURE and group.field and (item is None or item.whole):
+                aside[place] = group.field
+            elif group.decision == UNSURE and item is not None:
+                withheld.setdefault(place, (item, STATE_UNSURE))
+    moved = True
+    while moved:
+        moved = False
+        leaving = [*withheld, *aside]
+        for place, item in items.items():
+            if place not in withheld and any(_partly(place, other) for other in leaving):
+                aside.pop(place, None)
+                withheld[place] = (item, STATE_UNSURE)
+                moved = True
+    return withheld, {
+        place: name
+        for place, name in aside.items()
+        if not any(a <= place[0] and place[1] <= b for a, b in withheld)
+    }
 
 
-def _replaced(text: str, replacements: Iterable[tuple[tuple[int, int], str]]) -> str:
-    """*text* with each span replaced; spans that overlap are replaced as one."""
+def _rewritten(
+    text: str,
+    stand_ins: Mapping[tuple[int, int], str],
+    aside: Mapping[tuple[int, int], str],
+) -> tuple[str, tuple[tuple[int, int, str], ...]]:
+    """*text* with its stand-ins, and where the places *aside* are in it.
+
+    Places that overlap are replaced as one, by all their stand-ins.
+    """
     regions: list[tuple[int, int, list[str]]] = []
-    for (start, end), stand_in in sorted(replacements):
+    for (start, end), stand_in in sorted(stand_ins.items()):
         if regions and start < regions[-1][1]:
-            a, b, stand_ins = regions[-1]
-            if stand_in not in stand_ins:
-                stand_ins.append(stand_in)
-            regions[-1] = (a, max(b, end), stand_ins)
+            a, b, there = regions[-1]
+            regions[-1] = (a, max(b, end), there if stand_in in there else [*there, stand_in])
         else:
             regions.append((start, end, [stand_in]))
-    for start, end, stand_ins in reversed(regions):
-        text = text[:start] + " ".join(stand_ins) + text[end:]
-    return text
+    out: list[str] = []
+    moved: list[tuple[int, int, str]] = []
+    at = length = 0
+    for start, end, there in [*regions, (len(text), len(text), [])]:
+        # What the scrubber takes out lies between two regions, whole or, when no rule
+        # looks for it, as the part that is left of it.
+        for (a, b), name in aside.items():
+            if a < start and at < b:
+                a, b = max(a, at), min(b, start)
+                moved.append((a - at + length, b - at + length, name))
+        for part in (text[at:start], " ".join(there)):
+            out.append(part)
+            length += len(part)
+        at = end
+    return "".join(out), tuple(sorted(moved))
 
 
 def settle_text(
@@ -954,9 +1138,10 @@ def settle_text(
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
 
-    Returns the text with a pointer for each matched value, and the values that may stay.
-    An undecided email address or phone number is left for the scrubber, which the caller
-    runs next; any other undecided value is withheld here, so none is left on the page.
+    Returns the text with a pointer for each matched value and without the values a setting
+    stores nowhere, and the values that may stay. An undecided email address or phone
+    number is left for the scrubber, which the caller runs next with
+    :attr:`Settled.undecided`; any other undecided value is withheld here.
 
     Raises:
         UndecidedText: a detector failed, or an undecided value has no place to be kept.
@@ -965,48 +1150,49 @@ def settle_text(
     if context.store is None:
         return Settled(text)
     decider = _DECIDER.get()
-    rules = awake_rules(context.config)
-    if decider is not None:
-        text = _without_discarded(rules, text, page_type, context.config)
-    items, failed = _flagged(rules, text, page_type, context.config)
-    if failed and decider is not None:
-        raise UndecidedText("a privacy detector failed, so the page was not written")
-    if not items:
-        return Settled(text)
-    if decider is None:
-        return Settled(text, cleared=_cleared(items, _standing_clears(context, page, items)))
-    state, patterns = _open_page(
-        context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
+    reading = _Reading(
+        awake_rules(context.config), text, page_type, context.config, cut=decider is not None
     )
-    decided, asked = _decide(state, items, text, patterns, decider)
-    replacements: list[tuple[tuple[int, int], str]] = []
-    by_value: dict[str, list[Flagged]] = {}
-    for item in items:
-        by_value.setdefault(item.norm, []).append(item)
-    for same in by_value.values():
-        matched = next((i for i in same if decided[i.id] == MATCH), None)
-        if matched is not None:
-            chosen, card_state = matched, STATE_MATCHED
-        elif all(decided[i.id] == CLEAR for i in same):
-            continue
-        elif any(i.detector in _SCRUBBED_DETECTORS for i in same):
-            continue
-        else:
-            chosen = next(i for i in same if decided[i.id] == UNSURE)
-            card_state = STATE_UNSURE
-        stand_ins: dict[str, str] = {}
-        for start, end in {span for i in same for span in _places(text, items, i)}:
-            written = text[start:end] if chosen.exact else chosen.value
-            if written not in stand_ins:
-                stand_ins[written] = _withhold(state, chosen, written, card_state)
-            replacements.append(((start, end), stand_ins[written]))
-    outcomes = tuple(Outcome(i.rule, i.detector, decided[i.id], i.id in asked) for i in items)
-    counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
-    log.info("privacy: page %s: %s", page, ", ".join(f"{n} {d}" for d, n in counts.items()))
-    return Settled(_replaced(text, set(replacements)), outcomes, _cleared(items, decided))
+    items = reading.items
+    if decider is None:
+        if reading.failed:
+            return Settled(text)
+        groups = list(reading.groups(_standing_clears(context, page, items) if items else {}))
+        _, aside = _divided(g for g in groups if g.field is not None)
+        return Settled(text, (), _cleared(groups), _rewritten(text, {}, aside)[1])
+    if reading.failed:
+        raise UndecidedText("a privacy detector failed, so the page was not written")
+    for name in reading.dropped.values():
+        note_discard(route_for(page_type, name, config=context.config).rule)
+    decided: dict[str, str] = {}
+    asked: frozenset[str] = frozenset()
+    stand_ins: dict[tuple[int, int], str] = {}
+    if items:
+        state, patterns = _open_page(
+            context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
+        )
+        decided, asked = _decide(
+            state, [i for i in items if i.whole], reading.text, patterns, decider
+        )
+    groups = list(reading.groups(decided))
+    withheld, aside = _divided(groups)
+    made: dict[tuple[str, str, str, str], str] = {}
+    for (start, end), (item, card_state) in sorted(withheld.items()):
+        written = reading.text[start:end]
+        slot = (item.rule, item.detector, card_state, written)
+        if slot not in made:
+            made[slot] = _withhold(state, replace(item, value=written), card_state)
+        stand_ins[start, end] = made[slot]
+    settled, undecided = _rewritten(reading.text, stand_ins, aside)
+    outcomes = tuple(
+        Outcome(i.rule, i.detector, decided.get(i.id, UNSURE), i.id in asked) for i in items
+    )
+    if outcomes:
+        counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
+        log.info("privacy: page %s: %s", page, ", ".join(f"{n} {d}" for d, n in counts.items()))
+    return Settled(settled, outcomes, _cleared(groups), undecided)
 
 
-def _cleared(items: Sequence[Flagged], decided: Mapping[str, str]) -> frozenset[str]:
-    """The values every rule that flagged them lets stay."""
-    kept = {i.norm for i in items if decided.get(i.id) == CLEAR}
-    return frozenset(kept - {i.norm for i in items if decided.get(i.id) != CLEAR})
+def _cleared(groups: Iterable[_Group]) -> frozenset[str]:
+    """The values that may stay, normalised."""
+    return frozenset(g.norm for g in groups if g.decision == CLEAR)

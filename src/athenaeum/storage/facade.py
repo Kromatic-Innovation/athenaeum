@@ -188,8 +188,8 @@ _Names = list[str]
 
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
-#: How many pointers inside one another a read follows.
-_POINTER_DEPTH = 5
+#: How many pointers inside revealed values one read of a text follows.
+_NESTED_READS = 100
 #: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
 #: as stored and are never handed a value, whatever they are entitled to (athenaeum#3524).
 _PIPELINE_SYSTEM_CALLERS = frozenset({"scheduled", "librarian"})
@@ -2481,13 +2481,14 @@ class VaultSpace:
         *,
         authorized: Callable[[str], bool] | None = None,
         owner: _screen.PageOwner | None = None,
-        depth: int = _POINTER_DEPTH,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
         A value may hold a pointer itself, when text around one was withheld later
-        (athenaeum#3999). It is followed too, each with its own check and audit row, at
-        most *depth* deep.
+        (athenaeum#3999). It is followed too, each with its own check and audit row, but
+        not to a value it is inside of, and at most :data:`_NESTED_READS` times for one
+        text: a value may hold many pointers to values that hold many. What is not
+        followed stays a pointer.
 
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
@@ -2496,17 +2497,25 @@ class VaultSpace:
         was read from (see :meth:`read`).
         """
 
-        def sub(match: re.Match[str]) -> str:
-            value = self.read(match.group(1), match.group(2), authorized=authorized, owner=owner)
-            if value is None:
-                return match.group(0)
-            if depth > 1:
-                value = self._reveal_pointers(
-                    value, authorized=authorized, owner=owner, depth=depth - 1
-                )
-            return _screen.REVEALED_MARK + value
+        left = _NESTED_READS
 
-        return _screen._POINTER_RE.sub(sub, text)
+        def reveal(part: str, following: tuple[tuple[str, str], ...]) -> str:
+            def sub(match: re.Match[str]) -> str:
+                nonlocal left
+                name, record_id = match.group(1), match.group(2)
+                if following:
+                    if (name, record_id) in following or left <= 0:
+                        return match.group(0)
+                    left -= 1
+                value = self.read(name, record_id, authorized=authorized, owner=owner)
+                if value is None:
+                    return match.group(0)
+                inner = reveal(value, (*following, (name, record_id)))
+                return _screen.REVEALED_MARK + inner
+
+            return _screen._POINTER_RE.sub(sub, part)
+
+        return reveal(text, ())
 
     def read_page(
         self,

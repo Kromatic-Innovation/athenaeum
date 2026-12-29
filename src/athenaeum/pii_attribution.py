@@ -94,7 +94,7 @@ import os
 import re
 import uuid
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -1483,13 +1483,13 @@ def scrub_compiled_contact_tokens(
     context: AttributionContext,
     target_name: str | None = None,
     target_type: str | None = None,
-    exempt: frozenset[str] = frozenset(),
+    spans: Sequence[tuple[int, int, str]] | None = None,
 ) -> tuple[str, list[str]]:
     """Remove every contact token from tier-3 compiled output (design §10.2).
 
-    *exempt* names the values a recorded decision lets stay (athenaeum#3999), normalised
-    with :func:`athenaeum.contact_patterns.normalize_identifier`. They are kept, also
-    where another token is a part of one of them, and are neither logged nor parked.
+    *spans* are the tokens to remove, as ``(start, end, field)`` in *body*, when the caller
+    has looked at the text already (athenaeum#3999): exactly those places are cut, and any
+    other token is one that a recorded decision lets stay. ``None`` looks for them here.
 
     Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
     write an address or phone number mentioned in a note into the body of
@@ -1560,8 +1560,15 @@ def scrub_compiled_contact_tokens(
     tagged_tokens = [(t, "emails") for t in email_tokens] + [
         (t, "phones") for t in phone_tokens
     ]
-    kept = [t for t, _ in tagged_tokens if contact_patterns.normalize_identifier(t) in exempt]
-    tagged_tokens = [(t, f) for t, f in tagged_tokens if t not in kept]
+    if spans is not None:
+        tagged_tokens = list(
+            dict.fromkeys(
+                (body[start:end], name)
+                for name in ("emails", "phones")
+                for start, end, field_name in sorted(spans)
+                if field_name == name
+            )
+        )
     if not tagged_tokens:
         return body, []
 
@@ -1571,8 +1578,8 @@ def scrub_compiled_contact_tokens(
     # Issue athenaeum#2220: see the docstring's "all-or-nothing gate" above.
     full_enforce = context.enforced_classes == frozenset(QUESTION_CLASSES)
 
-    scrubbed = body
     removed: list[str] = []
+    dropped: list[str] = []
     for token, record_field in tagged_tokens:
         if token in name_pii_values:
             continue
@@ -1587,7 +1594,7 @@ def scrub_compiled_contact_tokens(
                 decision = None
             if decision is not None and decision.discarded:
                 note_discard(decision.rule)
-                scrubbed = _without_token(scrubbed, token, kept)
+                dropped.append(token)
                 continue
         verdict = check_contact_attribution(
             token,
@@ -1598,8 +1605,9 @@ def scrub_compiled_contact_tokens(
             writer=WRITER_PROSE_COMPILE,
             context=context,
         )
+        filed = False
         if full_enforce and verdict.disposition == DISPOSITION_PASS:
-            pii.record_contact_value(
+            written = pii.record_contact_value(
                 context.contacts_place,
                 token,
                 uid=subject_uid,
@@ -1617,7 +1625,9 @@ def scrub_compiled_contact_tokens(
                     else None
                 ),
             )
-        else:
+            filed = written.path is not None
+        if not filed:
+            # A write the surface declined is parked too, so the token is not lost.
             # Not fully enforced: unconditional shadow=True, byte-identical
             # to this writer's pre-athenaeum#2220 behaviour (the design's
             # "every token is parked as a shadow entry" in observe mode).
@@ -1634,22 +1644,18 @@ def scrub_compiled_contact_tokens(
                 source_ref=source_ref,
                 shadow=shadow,
             )
-        scrubbed = _without_token(scrubbed, token, kept)
         removed.append(token)
 
+    gone = {*removed, *dropped}
+    if spans is not None:
+        cut = [range(a, b) for a, b, _ in spans if body[a:b] in gone]
+        out = {i for places in cut for i in places}
+        return "".join(c for i, c in enumerate(body) if i not in out), removed
+    scrubbed = body
+    for token, _ in tagged_tokens:
+        if token in gone:
+            scrubbed = scrubbed.replace(token, "")
     return scrubbed, removed
-
-
-def _without_token(text: str, token: str, kept: list[str]) -> str:
-    """*text* without *token*, except where it is part of one of the *kept* tokens.
-
-    The longest token is tried first, so a kept one that *token* starts with does not
-    stand in its way.
-    """
-    if not kept:
-        return text.replace(token, "")
-    pattern = "|".join(re.escape(t) for t in sorted([*kept, token], key=len, reverse=True))
-    return re.sub(pattern, lambda m: "" if m.group(0) == token else m.group(0), text)
 
 
 # ---------------------------------------------------------------------------

@@ -5523,7 +5523,7 @@ def _scrub_prose_compile_body(
         context=attribution_context,
         target_name=target_name,
         target_type=target_type,
-        exempt=settled.cleared,
+        spans=settled.undecided,
     )
     return scrubbed
 

@@ -54,6 +54,7 @@ from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
 from athenaeum.pii import (
     OBSERVED_CONTACT_OTHER_ENTITY,
     OBSERVED_CONTACT_RECORD_WITHOUT_UID,
+    OBSERVED_CONTACT_UNREADABLE,
     PII_ENTITY_CLASS,
     DoNotEmailFact,
     ExcludedRecordIndex,
@@ -1240,6 +1241,21 @@ def record_correspondent_contact(
                     "on the contacts surface but no record says whose it "
                     f"is, so it was not claimed for the person page "
                     f"{entity.uid} this file created (issue athenaeum#1948)."
+                ),
+            )
+        )
+        return
+    if written.outcome == OBSERVED_CONTACT_UNREADABLE:
+        escalations.append(
+            EscalationItem(
+                raw_ref=raw.ref,
+                entity_name=entity.name,
+                conflict_type="ambiguous",
+                description=(
+                    f"Correspondent address {masked} on {raw.ref} belongs in a contact "
+                    "record that cannot be read as text, so it was not recorded for the "
+                    f"person page {entity.uid} this file created. The log names the file "
+                    "(athenaeum#3999)."
                 ),
             )
         )

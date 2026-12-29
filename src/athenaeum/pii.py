@@ -170,6 +170,7 @@ Five pieces, in the order the issue settles them:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -2093,7 +2094,13 @@ class ExcludedRecordIndex:
         # athenaeum#3995: which keys each path is listed under, so a rewrite can
         # drop the keys it removed without walking every key.
         self._keys_of: dict[Path, set[tuple[bool, str]]] = {}
+        self._unreadable: list[Path] = []
         self._loaded = False
+
+    def unreadable(self) -> list[Path]:
+        """The records the scan passed over because they are not text (athenaeum#3999)."""
+        self._ensure_loaded()
+        return list(self._unreadable)
 
     def _ensure_loaded(self) -> None:
         """Scan the surface once, on first use. Idempotent."""
@@ -2122,7 +2129,11 @@ class ExcludedRecordIndex:
         Append-only per key: the first path seen for a key stays first, which
         is what makes first-match-wins survive a mid-batch :meth:`register`.
         """
-        for by_uid, key in self._record_keys(read_bounce_record(path)):
+        meta = _scanned_record(path)
+        if meta is None:
+            self._unreadable.append(path)
+            return
+        for by_uid, key in self._record_keys(meta):
             self._append(self._by_uid if by_uid else self._by_identifier, key, path)
             self._keys_of.setdefault(path, set()).add((by_uid, key))
         # A slug-keyed bounce record carries its address in `identifier:`
@@ -2350,7 +2361,7 @@ def resolve_contact_record(
     matches = [
         path
         for path in iter_contact_records(contacts_root)
-        if record_lists_identifier(read_bounce_record(path), identifier)
+        if record_lists_identifier(_scanned_record(path) or {}, identifier)
     ]
     if not matches:
         return None
@@ -2397,7 +2408,7 @@ def resolve_contact_records(
     return [
         path
         for path in iter_contact_records(contacts_root)
-        if record_lists_identifier(read_bounce_record(path), identifier)
+        if record_lists_identifier(_scanned_record(path) or {}, identifier)
     ]
 
 
@@ -2417,6 +2428,37 @@ def uid_on_record(record_path: Path) -> str | None:
     """
     uid = str(read_bounce_record(record_path).get("uid", "")).strip()
     return uid or None
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unreadable(record_path: Path) -> None:
+    log.warning(
+        "contact record %s cannot be read as text and is passed over; repair or remove it",
+        record_path.name,
+    )
+
+
+def _scanned_record(record_path: Path) -> dict[str, Any] | None:
+    """:func:`read_bounce_record` for a scan of a whole surface.
+
+    ``None`` when the file is not text. One damaged file must not stop every lookup, so it
+    is passed over, with one warning that names it.
+    """
+    try:
+        return read_bounce_record(record_path)
+    except UnicodeDecodeError:
+        _warn_unreadable(record_path)
+        return None
+
+
+def _unreadable_records(
+    contacts_root: Path, index: "ExcludedRecordIndex | None"
+) -> list[Path]:
+    """The records of a surface a scan passes over."""
+    if index is not None:
+        return index.unreadable()
+    records = iter_contact_records(contacts_root)
+    return [path for path in records if _scanned_record(path) is None]
 
 
 def read_bounce_record(record_path: Path) -> dict[str, Any]:
@@ -3201,6 +3243,9 @@ OBSERVED_CONTACT_RECORD_WITHOUT_UID = "record-without-uid"
 #: Nothing to do: a blank address or a blank uid. Never an error — the
 #: caller is a compile-time observer, and an absent field is the common case.
 OBSERVED_CONTACT_SKIPPED = "skipped"
+#: The record the value belongs in is there and is not text (athenaeum#3999). Writing it
+#: would destroy what is in it, so nothing is written.
+OBSERVED_CONTACT_UNREADABLE = "unreadable-record"
 
 
 @dataclass(frozen=True)
@@ -3543,6 +3588,20 @@ def record_contact_value(
         target = resolve_contact_record_for_uid(
             contacts_root, wanted_uid
         ) or default_uid_record_path(contacts_root, wanted_uid)
+    if unreadable := _unreadable_records(contacts_root, index):
+        if target in unreadable:
+            log.warning(
+                "contact record %s cannot be read, so nothing is written to it", target.name
+            )
+            return ObservedContactWrite(outcome=OBSERVED_CONTACT_UNREADABLE)
+        if not _present(target):
+            log.warning(
+                "contact record %s is new, but %d record(s) cannot be read and one of them "
+                "may be for the same person or value: %s",
+                target.name,
+                len(unreadable),
+                ", ".join(path.name for path in unreadable),
+            )
     existing_meta = read_bounce_record(target)
     existing_body = ""
     if _present(target):
@@ -4828,7 +4887,7 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     with internal_listing():
         for path in records:
             with scan_checks(once):
-                meta = read_bounce_record(path)
+                meta = _scanned_record(path) or {}
             if _normalize_frontmatter_uid(meta.get("uid")) == wanted:
                 matches.append(path)
     if not matches:
@@ -4914,7 +4973,7 @@ def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     once: dict[Any, Any] = {}
     for path in iter_contact_records(contacts_root):
         with scan_checks(once):
-            meta = read_bounce_record(path)
+            meta = _scanned_record(path) or {}
         uid = _normalize_frontmatter_uid(meta.get("uid"))
         if not uid:
             continue

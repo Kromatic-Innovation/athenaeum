@@ -162,12 +162,14 @@ def _refreshed(
     key: bytes | None,
     stop: Callable[[], bool] | None,
     skipped: Callable[[Path, Exception], None] | None,
+    unread: list[Path],
 ) -> _CachedRecord | None:
     """:func:`_build_record`, or ``None`` for a record to leave for another load.
 
     That is one not reached before *stop*, or one that could not be read and was handed
-    to *skipped*. With neither, this is :func:`_build_record`. A refusal of the caller
-    is never skipped.
+    to *skipped*. With neither, this is :func:`_build_record`, except that a file which is
+    not text is passed over with a warning, as by the full scan, and added to *unread*. A
+    refusal of the caller is never skipped.
     """
     if stop is not None and stop():
         return None
@@ -176,6 +178,11 @@ def _refreshed(
     except (AccessDenied, storage.NoCallerError):
         raise
     except (OSError, ValueError, RecursionError) as exc:
+        if isinstance(exc, UnicodeDecodeError):
+            unread.append(fpath)
+            if skipped is None:
+                pii._warn_unreadable(fpath)
+                return None
         if skipped is None:
             raise
         skipped(fpath, exc)
@@ -410,8 +417,10 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         by_uid: dict[str, list[Path]],
         by_digest: dict[str, list[Path]],
         erasure_key: bytes | None,
+        unread: list[Path],
     ) -> None:
         super().__init__(contacts_root)
+        self._unreadable = unread
         self._loaded = True  # the cache already did the scan.
         self._cached_by_uid = by_uid
         self._cached_digest = by_digest
@@ -533,6 +542,7 @@ def _load_for_uids(
     once = {} if once is None else once
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
+    unread: list[Path] = []
     marked: list[tuple[str, Path]] = []
     reparsed = 0
     for fpath, rel, stamp in present:
@@ -541,7 +551,7 @@ def _load_for_uids(
             record = prior[1]
         else:
             with scan_checks(once):
-                built = _refreshed(fpath, None, stop, skipped)
+                built = _refreshed(fpath, None, stop, skipped, unread)
             if built is None:
                 continue
             record = built
@@ -563,7 +573,7 @@ def _load_for_uids(
         cached is None or ((changed or removed) and (not failed or found == [""]))
     ):
         wrote = _write_cache(cache_dir, contacts_root, found[0] if keyed else "", fresh)
-    index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
+    index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None, unread)
     return index, LoadStats(
         records=len(fresh),
         reparsed=reparsed,
@@ -628,6 +638,7 @@ def load_with_stats(
 
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
+    unread: list[Path] = []
     by_digest: dict[str, list[Path]] = {}
     marked: list[tuple[str, Path]] = []
     reparsed = 0
@@ -638,7 +649,7 @@ def load_with_stats(
             record = prior[1]
         else:
             with scan_checks(once):
-                built = _refreshed(fpath, key, stop, skipped)
+                built = _refreshed(fpath, key, stop, skipped, unread)
             if built is None:
                 continue
             record = built
@@ -660,7 +671,7 @@ def load_with_stats(
     address_collisions = sum(1 for paths in by_digest.values() if len(paths) > 1)
     pii._log_collision_summary(uid_collisions, address_collisions)
 
-    index = CachedExcludedRecordIndex(contacts_root, by_uid, by_digest, key)
+    index = CachedExcludedRecordIndex(contacts_root, by_uid, by_digest, key, unread)
     return index, LoadStats(
         records=len(fresh),
         reparsed=reparsed,
