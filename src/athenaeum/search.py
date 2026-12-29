@@ -102,6 +102,7 @@ from athenaeum.models import (
 )
 from athenaeum.recall_overflow import name_key
 from athenaeum.recall_settings import RECALL_HYBRID_K_DEFAULT
+from athenaeum.request_context import current_caller
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
@@ -884,6 +885,7 @@ def _scan_indexed_records(
     prior: dict[str, tuple[str, str, str]] | None = None,
     config: dict[str, Any] | None = None,
     only_files: Sequence[Path] | None = None,
+    policy: _IntakePolicy | None = None,
 ) -> Iterator[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]]:
     """Yield ``(indexed_name, path, hash, text, meta, statrec)`` per active page.
 
@@ -947,6 +949,10 @@ def _scan_indexed_records(
     MUST be ``None``/empty for a full (re)build — a full build inserts every
     scanned record, so the placeholders would corrupt it. Callers pass
     ``prior`` only on the incremental-apply path.
+
+    *policy* is the relevance policy the raw-intake notes are filtered by
+    (athenaeum#4492), read here when ``None``. A build reads it first, so that the
+    policy it records with the index is the one it applied.
     """
     wiki_res = _wiki_at(wiki_store, wiki_location)
     wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
@@ -964,6 +970,19 @@ def _scan_indexed_records(
         roots[surface] = spec.root
         indexed_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
     store = ScanStore(wiki_dir, roots)
+
+    # Issue athenaeum#2648: a raw-intake note whose declared type/tags resolve to
+    # a relevance-policy ``never`` (and that lacks the explicit-remember marker)
+    # never enters the index, so recall and the hook cannot surface it before
+    # compile drops it. The policy is read only when there is an intake root to
+    # filter; a missing file is a no-op. A file that cannot be read keeps every
+    # raw-intake note out (athenaeum#4492): which notes it marks is unknown.
+    if policy is None and any(is_intake for _s, _n, is_intake in indexed_surfaces):
+        policy = _load_intake_relevance_policy(wiki_res.store, location=wiki_res.location)
+    if policy is not None and policy.problem is not None:
+        intake_prefixes = {name for _s, name, is_intake in indexed_surfaces if is_intake}
+        indexed_surfaces = [found for found in indexed_surfaces if not found[2]]
+        prior_map = _without_prefixes(prior_map, intake_prefixes)
 
     def _path_in_surface(key: StoreKey) -> Path:
         return roots[key.surface] / key.key
@@ -1054,17 +1073,7 @@ def _scan_indexed_records(
             yield record
 
     # -- extra roots: recursive, .md only, name-prefixed --------------------
-    # Issue athenaeum#2648: a raw-intake note whose declared type/tags resolve to
-    # a relevance-policy ``never`` (and that lacks the explicit-remember marker)
-    # never enters the index, so recall and the hook cannot surface it before
-    # compile drops it. The policy is read only when there is an intake root to
-    # filter; a missing file is a no-op and an unreadable/invalid one fails OPEN
-    # (indexed as before) so a bad policy file cannot take recall down.
-    relevance_policy = (
-        _load_intake_relevance_policy(wiki_res.store, location=wiki_res.location)
-        if any(is_intake for _s, _n, is_intake in indexed_surfaces)
-        else None
-    )
+    relevance_policy = policy.rules if policy is not None else None
     for surface, root_name, is_intake in indexed_surfaces:
         name_prefix = root_name + "/"
 
@@ -1094,7 +1103,8 @@ def _scan_indexed_records(
                 continue
             if is_intake and relevance_policy is not None and record[3]:
                 # ``record[3]`` is empty only for a version-matched placeholder
-                # row, which was already admitted by an earlier build.
+                # row, which an earlier build admitted under this same policy
+                # (:func:`_prior_under_policy`).
                 from athenaeum.relevance_policy import gate_raw_content
 
                 gate = gate_raw_content(relevance_policy, record[3])
@@ -1108,29 +1118,174 @@ def _scan_indexed_records(
             yield record
 
 
-def _load_intake_relevance_policy(
-    store: storage.StorageFacade | None = None, *, location: str | None = None
-) -> Any:
-    """The relevance policy for the index scan, or ``None`` (no-op / fail open)."""
-    import logging
+class _IntakePolicy(NamedTuple):
+    """The relevance policy as one index build applies it to raw-intake notes."""
 
+    #: The policy, or ``None`` when no rule filters anything.
+    rules: Any
+    #: What the index records: the rules' hash, or one of the two words below.
+    token: str
+    #: Why the file cannot be read, ``None`` when it can or there is none.
+    problem: str | None = None
+
+
+#: The manifest key holding :attr:`_IntakePolicy.token` (athenaeum#4492).
+_POLICY_KEY = "relevance_policy"
+_POLICY_ABSENT = "absent"
+_POLICY_UNREADABLE = "unreadable"
+_POLICY_MIXED = "mixed"
+
+
+def _require_caller() -> None:
+    """Refuse an index build of raw notes when nobody says who runs it (athenaeum#4492).
+
+    Without a caller the policy file cannot be read, and callers are explicit: a
+    build does not choose one for itself.
+    """
+    if current_caller() is None:
+        raise storage.NoCallerError(
+            "no caller is set, so relevance-policy.md cannot be read and the search "
+            "index was not built; run the build inside "
+            '`with acting_as(RequestContext.system("cli")):` '
+            "(both names are in athenaeum.request_context)"
+        )
+
+
+def _require_caller_for_intake(indexed_roots: Iterable[IndexedRoot] | None) -> None:
+    """:func:`_require_caller`, when *indexed_roots* holds a raw-intake folder.
+
+    Asked before a build changes anything.
+    """
+    for item in indexed_roots or ():
+        spec = as_indexed_surface(item)
+        if getattr(spec, "intake", False) and local.probe(spec.root).is_dir:
+            _require_caller()
+            return
+
+
+def _intake_prefixes(indexed_roots: Iterable[IndexedRoot] | None) -> set[str]:
+    """The indexed-name prefixes of the raw-intake folders in *indexed_roots*."""
+    specs = map(as_indexed_surface, indexed_roots or ())
+    return {spec.prefix for spec in specs if getattr(spec, "intake", False)}
+
+
+def _under_prefixes(name: str, prefixes: set[str]) -> bool:
+    head, sep, _rest = name.partition("/")
+    return bool(sep) and head in prefixes
+
+
+def _without_prefixes(
+    prior: dict[str, tuple[str, str, str]], prefixes: set[str]
+) -> dict[str, tuple[str, str, str]]:
+    return {n: rec for n, rec in prior.items() if not _under_prefixes(n, prefixes)}
+
+
+def _load_intake_relevance_policy(
+    store: storage.StorageFacade, *, location: str | None = None, warn: bool = True
+) -> _IntakePolicy:
+    """Read the relevance policy for an index build, as the ambient caller.
+
+    Raises with no caller set, and when that caller is refused the file: a refusal
+    says nothing about the file, so it must not strip the notes from an index every
+    caller shares.
+    """
     from athenaeum.relevance_policy_file import load_relevance_policy
 
-    log = logging.getLogger(__name__)
-    if store is None:  # no store reads as an unreadable policy: fail open
-        log.warning("relevance policy not read: no store given")
-        return None
+    _require_caller()
     res = _wiki_at(store, location)
     try:
         policy = load_relevance_policy(res.store, location=res.location)
-    except (ValueError, OSError):
-        log.warning(
-            "relevance-policy.md unreadable or invalid; raw notes are indexed "
-            "without the never filter",
-            exc_info=True,
-        )
-        return None
-    return policy if policy.rules else None
+    except storage.AccessDenied:
+        raise  # an OSError too, but it says nothing about the file
+    except (ValueError, OSError, local.LocalRefusal, storage.BackendError) as exc:
+        if warn:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "relevance-policy.md cannot be read; raw intake notes are left out of "
+                "the search index until it is fixed (%s)",
+                exc,
+            )
+        return _IntakePolicy(None, _POLICY_UNREADABLE, str(exc))
+    if not policy.rules:
+        return _IntakePolicy(None, _POLICY_ABSENT)
+    return _IntakePolicy(policy, policy.canonical_hash())
+
+
+def _policy_for_build(
+    store: storage.StorageFacade,
+    location: str | None,
+    indexed_roots: Iterable[IndexedRoot] | None,
+) -> _IntakePolicy | None:
+    """The policy for a build over *indexed_roots*, ``None`` with no intake folder."""
+    for item in indexed_roots or ():
+        spec = as_indexed_surface(item)
+        if getattr(spec, "intake", False) and local.probe(spec.root).is_dir:
+            return _load_intake_relevance_policy(store, location=location)
+    return None
+
+
+def _policy_changed(manifest: dict[str, Any] | None, policy: _IntakePolicy | None) -> bool:
+    """Whether *manifest*'s index was built under another policy than *policy*.
+
+    A manifest that records none is from a build that may have applied none. That
+    matters only when there is a policy now.
+    """
+    if manifest is None or policy is None:
+        return False
+    recorded = manifest.get(_POLICY_KEY)
+    if recorded is None:
+        return policy.token != _POLICY_ABSENT
+    return bool(recorded != policy.token)
+
+
+def _prior_under_policy(
+    prior: dict[str, tuple[str, str, str]] | None,
+    manifest: dict[str, Any] | None,
+    policy: _IntakePolicy | None,
+    indexed_roots: Iterable[IndexedRoot] | None,
+) -> dict[str, tuple[str, str, str]] | None:
+    """*prior* without the raw notes admitted under another policy.
+
+    Their files are then read again and checked (athenaeum#4492). Notes an earlier
+    policy kept out are in no manifest, so they are read on every build already.
+    """
+    if not prior or policy is None or policy.rules is None:
+        return prior
+    if not _policy_changed(manifest, policy):
+        return prior
+    return _without_prefixes(prior, _intake_prefixes(indexed_roots))
+
+
+def _policy_record(
+    policy: _IntakePolicy | None, manifest: dict[str, Any] | None, *, partial: bool
+) -> dict[str, Any]:
+    """The manifest entry for a finished build.
+
+    A *partial* build, of named files only, checked no other note: it keeps what
+    *manifest* recorded, so that the next build over all the files still checks them.
+    Under another policy than that one it records that the notes were checked under
+    more than one, so that going back to the recorded one checks them too.
+    """
+    found = policy.token if policy is not None else None
+    if partial:
+        recorded = (manifest or {}).get(_POLICY_KEY)
+        if recorded is None or found is None or found == recorded:
+            found = recorded
+        else:
+            found = _POLICY_MIXED
+    return {} if found is None else {_POLICY_KEY: found}
+
+
+def relevance_policy_problem(
+    store: storage.StorageFacade, *, wiki_location: str | None = None
+) -> str | None:
+    """Why index builds leave raw intake notes out, or ``None`` when they do not."""
+    wiki_at = storage.compile_wiki(store, wiki_location)[0]
+    found = _load_intake_relevance_policy(
+        wiki_at.store, location=wiki_at.location, warn=False
+    )
+    return found.problem
 
 
 def _compute_delta(
@@ -1892,6 +2047,7 @@ class FTS5Backend:
         that does not get the lock within *lock_wait* seconds raises
         :class:`IndexBusy` and has changed nothing (athenaeum#4418).
         """
+        _require_caller_for_intake(indexed_roots)
         with _fts5_build_lock(cache_dir, lock_wait):
             return self._build_index_locked(
                 store,
@@ -2011,12 +2167,16 @@ class FTS5Backend:
         # scanned record, so it must read every file — ``prior=None`` there. A
         # stale incremental build (athenaeum#373) likewise passes ``prior=None`` to force
         # a re-hash of every file.
+        policy = _policy_for_build(wiki_res.store, wiki_res.location, indexed_roots)
         prior = None
         if do_incremental and only_files is not None:
             prior = _named_prior(stored)
         elif do_incremental and not stale:
             prior = _scan_prior(stored, _load_manifest(cache_dir / _VECTOR_MANIFEST))
         partial = only_files is not None and bool(prior)
+        if not partial:
+            prior = _prior_under_policy(prior, stored, policy, indexed_roots)
+        record = _policy_record(policy, stored, partial=partial)
         current = list(
             _scan_indexed_records(
                 wiki_res.store,
@@ -2028,6 +2188,7 @@ class FTS5Backend:
                 prior=prior,
                 config=config,
                 only_files=only_files,
+                policy=policy,
             )
         )
         current_hashes = {name: h for name, _p, h, _t, _m, _s in current}
@@ -2052,6 +2213,7 @@ class FTS5Backend:
             _write_manifest(
                 manifest_path,
                 current_hashes,
+                record,
                 stats=current_stats,
                 last_full_rehash_at=rehash_at,
             )
@@ -2094,6 +2256,7 @@ class FTS5Backend:
         _write_manifest(
             manifest_path,
             current_hashes,
+            record,
             stats=current_stats,
             last_full_rehash_at=rehash_at,
         )
@@ -2485,11 +2648,17 @@ class FTS5Backend:
             if _listable(key.key, data)[1]:
                 found.append(key.key)
 
-        relevance_policy = (
-            _load_intake_relevance_policy(wiki_res.store, location=wiki_res.location)
-            if any(is_intake for _s, _n, is_intake in indexed_surfaces)
-            else None
-        )
+        policy = None
+        if any(is_intake for _s, _n, is_intake in indexed_surfaces):
+            try:
+                policy = _load_intake_relevance_policy(
+                    wiki_res.store, location=wiki_res.location
+                )
+            except storage.AccessDenied:  # nothing to check them by: list no note
+                indexed_surfaces = [item for item in indexed_surfaces if not item[2]]
+        if policy is not None and policy.problem is not None:
+            indexed_surfaces = [item for item in indexed_surfaces if not item[2]]
+        relevance_policy = policy.rules if policy is not None else None
         for surface, root_name, is_intake in indexed_surfaces:
 
             def _keep(rel: str, _root: str = root_name, _intake: bool = is_intake) -> bool:
@@ -3553,6 +3722,7 @@ class VectorBackend:
         rebuild in full, or embed more than :data:`ONLY_UPDATE_PAGES`, it raises
         :class:`FullRebuildNeeded` and changes nothing.
         """
+        _require_caller_for_intake(indexed_roots)
         try:
             self._get_chromadb()
             with _vector_write_lock(cache_dir, lock_wait):
@@ -3647,12 +3817,15 @@ class VectorBackend:
         # a full (re)build embeds every scanned record and cannot use the
         # placeholder text/meta that stat-matched rows carry. A stale incremental
         # build (athenaeum#373) also passes ``prior=None`` to force a re-hash of all.
+        policy = _policy_for_build(wiki_res.store, wiki_res.location, indexed_roots)
         prior = None
         if do_incremental and only_files is not None:
             prior = _named_prior(stored)
         elif do_incremental and not stale:
             prior = _scan_prior(stored, _load_manifest(cache_dir / _FTS5_MANIFEST))
         partial = only_files is not None and bool(prior)
+        if not partial:
+            prior = _prior_under_policy(prior, stored, policy, indexed_roots)
 
         def _scan(with_prior: dict[str, tuple[str, str, str]] | None) -> tuple[
             list[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
@@ -3670,6 +3843,7 @@ class VectorBackend:
                     prior=with_prior,
                     config=config,
                     only_files=only_files,
+                    policy=policy,
                 )
             )
             return (
@@ -3778,6 +3952,8 @@ class VectorBackend:
                     "embedding_model": self.embedding_model,
                     "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
                     _SOURCE_KEY: source,
+                    # A full build read every file, named files or not.
+                    **_policy_record(policy, stored, partial=False),
                 },
                 stats=current_stats,
                 last_full_rehash_at=now,
@@ -3820,6 +3996,7 @@ class VectorBackend:
                 "embedding_model": self.embedding_model,
                 "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
                 _SOURCE_KEY: source,
+                **_policy_record(policy, stored, partial=partial),
             },
             stats=current_stats,
             last_full_rehash_at=(now if stale and not partial else last_rehash),
@@ -5125,6 +5302,10 @@ def reindex_would_change(
     written (``reindex`` writes ``fts5``'s instead), always reports a
     pending change, and the athenaeum#1456 idle fast path never fires.
 
+    A raw note indexed under another relevance policy counts as pending whether or
+    not the check will remove it, so that a build runs and records the new policy
+    (athenaeum#4492).
+
     *store* and *wiki_location* are :func:`~athenaeum.librarian.reindex`'s.
     """
     wiki_at, wiki_root, knowledge_root = storage.compile_wiki(store, wiki_location)
@@ -5142,6 +5323,15 @@ def reindex_would_change(
     )
     indexed_roots = storage.resolve_indexed_surfaces(knowledge_root, config)
     include_globs, exclude_globs = resolve_index_globs(config)
+    policy = _policy_for_build(wiki_at.store, wiki_at.location, indexed_roots)
+    intake = _intake_prefixes(indexed_roots)
+    recorded = stored  # what the last build wrote, whatever is previewed below
+
+    def _unchecked(manifest: dict[str, Any] | None) -> set[str]:
+        if not _policy_changed(manifest, policy):
+            return set()
+        return {n for n in _manifest_hashes(manifest) if _under_prefixes(n, intake)}
+
     if blocker is not None and stored is not None:
         # The build will refuse to reuse this index (athenaeum#1459) and rebuild it
         # from scratch, so preview it the way the build will see it: with no
@@ -5212,13 +5402,15 @@ def reindex_would_change(
             # athenaeum#1456 made the diff GATE the reindex, where a permanent
             # non-zero delta means every idle tick rebuilds the whole index.
             config=config,
+            policy=policy,
         )
     }
     stored_hashes = _manifest_hashes(stored)
-    own = _delta_names(current_hashes, stored_hashes)
+    own = _delta_names(current_hashes, stored_hashes) | _unchecked(recorded)
     if backend_name != "vector":
         return PendingPages(len(own))
     beside = _delta_names(current_hashes, _manifest_hashes(fts5_stored))
+    beside |= _unchecked(_load_manifest(resolved_cache / _FTS5_MANIFEST))
     pending = PendingPages(len(own | beside))
     pending.only_fts5 = bool(beside) and not own and stored is not None
     return pending
@@ -5266,6 +5458,8 @@ class IndexRefresh(NamedTuple):
     extra_roots: int
     #: Why ``vector`` was not built, when ``chromadb`` is not installed.
     vector_unavailable: ImportError | None = None
+    #: Why raw intake notes were left out: the relevance policy cannot be read.
+    policy_problem: str | None = None
 
 
 def _build_settings(store: storage.StorageFacade, config: dict[str, Any]) -> dict[str, Any]:
@@ -5317,7 +5511,7 @@ def refresh_exact_name_index(
             lock_wait=lock_wait,
             **(settings or _build_settings(store, config)),
         )
-    except IndexBusy:
+    except (IndexBusy, storage.NoCallerError):
         raise
     except Exception as exc:  # noqa: BLE001 - the vector index must still be refreshed
         with contextlib.suppress(Exception), _fts5_build_lock(cache_dir, 0.0):
@@ -5383,7 +5577,19 @@ def refresh_search_indexes(
     if config is None:
         config = storage.load_config(knowledge_root)
     settings = _build_settings(store, config)
+    _require_caller_for_intake(settings["indexed_roots"])
     extra_roots = len(settings["indexed_roots"])
+
+    def _with_policy(result: IndexRefresh) -> IndexRefresh:
+        recorded = [
+            (_load_manifest(cache_dir / name) or {}).get(_POLICY_KEY)
+            for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)
+        ]
+        if _POLICY_UNREADABLE not in recorded:
+            return result
+        problem = relevance_policy_problem(store, wiki_location=wiki_location)
+        return result._replace(policy_problem=problem)
+
     configured = resolve_search_backend(config)
     if (backend or configured) != "vector":
         pages = build_fts5_index(
@@ -5397,7 +5603,7 @@ def refresh_search_indexes(
         )
         if as_of is None and configured != "vector":
             index_refresh_owed.settle(cache_dir, knowledge_root, seen)
-        return IndexRefresh("fts5", pages, extra_roots)
+        return _with_policy(IndexRefresh("fts5", pages, extra_roots))
     manifests = [_load_manifest(cache_dir / name) for name in (_FTS5_MANIFEST, _VECTOR_MANIFEST)]
     if _any_rehash_due(manifests, settings["full_rehash_max_age_days"]):
         settings["full_rehash_max_age_days"] = -1.0  # due now, for both builds
@@ -5435,7 +5641,7 @@ def refresh_search_indexes(
         built = IndexRefresh("fts5", exact, extra_roots, vector_unavailable=exc)
     if as_of is None and not isinstance(exact, Exception):
         index_refresh_owed.settle(cache_dir, knowledge_root, seen)
-    return built
+    return _with_policy(built)
 
 
 def fts5_behind_vector(cache_dir: str | Path) -> str | None:

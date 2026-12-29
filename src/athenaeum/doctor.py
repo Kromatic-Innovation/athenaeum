@@ -1534,6 +1534,30 @@ def check_exact_name_index(cache_dir: Path, config: dict[str, object] | None) ->
     )
 
 
+def check_relevance_policy(store: StorageFacade) -> CheckResult:
+    """FAIL when the relevance policy file exists and cannot be read (athenaeum#4492)."""
+    from athenaeum.search import relevance_policy_problem
+    from athenaeum.storage import NoCallerError, dir_view
+
+    name = "relevance_policy"
+    try:
+        problem = relevance_policy_problem(store)
+    except NoCallerError:
+        return CheckResult(name, "skip", "no caller is set, so the policy was not read")
+    if problem is not None:
+        return CheckResult(
+            name,
+            "fail",
+            "relevance-policy.md cannot be read, so it is not being applied and raw intake "
+            f"notes are left out of the search index: {problem}",
+            fix="fix wiki/_schema/relevance-policy.md, then run "
+            "`athenaeum reindex --path <knowledge-root>`",
+        )
+    if dir_view(store.directory("wiki")).schema.read("relevance-policy.md") is None:
+        return CheckResult(name, "skip", "no relevance policy file")
+    return CheckResult(name, "ok", "the relevance policy can be read")
+
+
 # ---------------------------------------------------------------------------
 # Check 7: last compile time -- informational only (never fails: a fresh
 # install that has never run `athenaeum run` yet is not a broken install).
@@ -3395,6 +3419,7 @@ def run_checks(
         check_search_index(resolved_cache_dir, config),
         check_exact_name_index(resolved_cache_dir, config),
         check_search_backend_package(_explicit_search_backend(store)),
+        _refusable("relevance_policy", lambda: check_relevance_policy(store)),
         check_witness_package(config, resolved_cache_dir),
         check_witness_hook_errors(config, resolved_cache_dir),
         check_index_rebuild(resolved_cache_dir),

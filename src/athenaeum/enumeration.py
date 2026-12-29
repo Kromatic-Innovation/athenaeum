@@ -517,6 +517,11 @@ def enumerate_entities(
         # would lose that location's pages; the pages themselves are read below as the
         # caller.
         refused = refused_locations(store, indexed_roots_list, location=location)
+        # A build over raw notes reads the relevance policy from the wiki
+        # (athenaeum#4492), so a caller refused that is refused the build too.
+        has_notes = any(as_indexed_surface(item).intake for item in indexed_roots_list)
+        if has_notes and store.read_refusal(location) is not None:
+            refused = refused | {location or "wiki"}
         with internal_listing() if refused else contextlib.nullcontext():
             backend.build_index(
                 store,
