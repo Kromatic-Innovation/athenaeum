@@ -714,6 +714,7 @@ except ImportError:
     print('vector index build skipped: this script needs a newer athenaeum package; upgrade it')
     sys.exit(0)
 from athenaeum.pass_memo import one_pass
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import load_config, location_of
 import logging
 wiki = Path(sys.argv[1])
@@ -727,9 +728,11 @@ try:
 except Exception as e:
     print(store_failure_message('vector index build', e), file=sys.stderr)
     sys.exit(0)
-built = refresh_search_indexes(
-    store, Path(sys.argv[2]), backend='vector', config=config, wiki_location=location
-)
+# With no caller set, relevance-policy.md cannot be read and its 'never' notes get indexed.
+with acting_as(RequestContext.system('hook')):
+    built = refresh_search_indexes(
+        store, Path(sys.argv[2]), backend='vector', config=config, wiki_location=location
+    )
 if built.vector_unavailable is not None:
     print(f'vector backend unavailable: {built.vector_unavailable}', file=sys.stderr)
 else:
@@ -1098,6 +1101,7 @@ except ImportError:
     ))
     sys.exit(0)
 from athenaeum.pass_memo import one_pass
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import load_config, location_of
 import logging
 wiki = Path(sys.argv[1])
@@ -1113,14 +1117,16 @@ except Exception as e:
     print(store_failure_output(store_failure_message('index build', e), event='SessionStart'))
     sys.exit(0)
 try:
-    built = refresh_search_indexes(
-        store,
-        Path(sys.argv[2]),
-        backend='fts5',
-        config=config,
-        wiki_location=location,
-        lock_wait=FTS5_HOOK_LOCK_WAIT_SEC,
-    )
+    # With no caller set, relevance-policy.md cannot be read and its 'never' notes get indexed.
+    with acting_as(RequestContext.system('hook')):
+        built = refresh_search_indexes(
+            store,
+            Path(sys.argv[2]),
+            backend='fts5',
+            config=config,
+            wiki_location=location,
+            lock_wait=FTS5_HOOK_LOCK_WAIT_SEC,
+        )
 except IndexBusy as e:
     # The build that is running refreshes the same index (athenaeum#4447).
     print(f'[Knowledge] FTS5 index not refreshed: {e}', file=sys.stderr)

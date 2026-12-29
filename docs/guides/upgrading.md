@@ -72,6 +72,44 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
+## I want to upgrade to 0.39.0
+
+Run `athenaeum doctor` after the upgrade, then work through each section below that
+applies to you. The full list of steps is the 0.39.0 "Upgrading from 0.38.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0390---2026-12-28). If you installed extras, name them when
+you upgrade: see
+[Upgrading an install that has extras](install.md#i-want-to-upgrade-an-install-that-has-extras).
+
+**If `athenaeum serve` is running.** Restart it. An older process does not take the new
+lock on the FTS5 index.
+
+**If you ever ran `athenaeum dedupe persons --apply`.** Check the `access` of each page
+that has `merged_from`. Earlier versions kept the surviving page's `access`, so a
+`personal` page merged into an `internal` one became `internal`. The upgrade does not
+correct such pages. Then make a new report with `--find` before you apply one again, and
+commit the store first: `--apply` now stops when the pages are not committed. See
+[finding and merging duplicate person pages](daily-operation.md#i-want-to-find-and-merge-duplicate-person-pages).
+
+**If you import from an athenaeum submodule.** Many names moved and the old paths are
+gone. Look each one up in the 0.39.0 section of the CHANGELOG. What you import from
+`athenaeum` itself is unchanged.
+
+**If a script calls `athenaeum decisions unfold` or `challenge-coordinate`.** Both exit
+with 1 when something is left to undo; run the command again. `unfold` also takes the run
+lock, so it exits with 75 while another command holds it.
+
+**If a nightly run may hang.** Other commands no longer break its lock after six hours,
+because a laptop that slept looks the same. End the run, or use `--force`.
+`librarian.lock_break_stale_after` now only decides when a warning is logged.
+
+**If you copied an example shell hook** (`session-start-recall.sh` or `rebuild-index.sh`).
+Copy it again.
+
+**If you do nothing about triage.** Nothing changes: no model reads your queue until you
+set `triage.researcher`, and nothing is settled for you until you set
+`triage.auto_settle`. See
+[Turning on the page reader](decisions.md#turning-on-the-page-reader).
+
 ## I want to upgrade to 0.38.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that
