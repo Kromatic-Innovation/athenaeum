@@ -1194,7 +1194,9 @@ def _load_intake_relevance_policy(
     _require_caller()
     res = _wiki_at(store, location)
     try:
-        policy = load_relevance_policy(res.store, location=res.location)
+        policy = load_relevance_policy(
+            res.store, location=res.location, occupied_is_error=True
+        )
     except storage.AccessDenied:
         raise  # an OSError too, but it says nothing about the file
     except (ValueError, OSError, local.LocalRefusal, storage.BackendError) as exc:

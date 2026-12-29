@@ -353,7 +353,19 @@ def _not_text(kb: Path) -> None:
     _policy(kb).write_bytes(b"\xff\xfe\x00never")
 
 
-@pytest.mark.parametrize("damage", [_broken, _not_text, _closed, _a_link])
+def _a_folder(kb: Path) -> None:
+    _set(kb, None)
+    _policy(kb).mkdir()
+
+
+def _a_dangling_link(kb: Path) -> None:
+    _set(kb, None)
+    _policy(kb).symlink_to(kb.parent / "no-such-file.md")
+
+
+@pytest.mark.parametrize(
+    "damage", [_broken, _not_text, _closed, _a_link, _a_folder, _a_dangling_link]
+)
 def test_an_unreadable_policy_leaves_raw_notes_out(
     kb: Path,
     cache: Path,
@@ -512,6 +524,36 @@ def test_a_one_file_build_under_a_reverted_policy_is_checked_again(
     _set(kb, NEVER_PERSON)
     _refresh(kb, cache, backend)
     assert _indexed(cache, backend, collection) == {PAGE, CONCEPT}
+
+
+@pytest.mark.parametrize("damage", [_a_folder, _a_dangling_link])
+def test_doctor_fails_on_something_at_the_path_that_is_not_a_file(
+    kb: Path, damage: Callable[[Path], None]
+) -> None:
+    damage(kb)
+    found = doctor.check_relevance_policy(facade_for(kb))
+    assert found.status == "fail"
+
+
+def test_doctor_skips_when_there_is_no_policy_file(kb: Path) -> None:
+    _set(kb, None)
+    assert doctor.check_relevance_policy(facade_for(kb)).status == "skip"
+
+
+def test_a_never_note_leaves_a_real_vector_index(kb: Path, cache: Path) -> None:
+    """The one test here on chromadb itself (with the suite's offline embeddings)."""
+    pytest.importorskip("chromadb")
+    _set(kb, None)
+    _refresh(kb, cache, "vector")
+
+    def held() -> set[str]:
+        found = search.VectorBackend().list_surface(cache, "claude-session")
+        return {name.rsplit("/", 1)[-1] for name in found}
+
+    assert held() == {PERSON, CONCEPT}
+    _set(kb, NEVER_PERSON)
+    _refresh(kb, cache, "vector")
+    assert held() == {CONCEPT}
 
 
 def _pending(kb: Path, cache: Path, backend: str) -> int:

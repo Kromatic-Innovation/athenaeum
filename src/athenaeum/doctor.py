@@ -1536,8 +1536,9 @@ def check_exact_name_index(cache_dir: Path, config: dict[str, object] | None) ->
 
 def check_relevance_policy(store: StorageFacade) -> CheckResult:
     """FAIL when the relevance policy file exists and cannot be read (athenaeum#4492)."""
+    from athenaeum.relevance_policy_file import load_relevance_policy
     from athenaeum.search import relevance_policy_problem
-    from athenaeum.storage import NoCallerError, dir_view
+    from athenaeum.storage import NoCallerError
 
     name = "relevance_policy"
     try:
@@ -1553,7 +1554,7 @@ def check_relevance_policy(store: StorageFacade) -> CheckResult:
             fix="fix wiki/_schema/relevance-policy.md, then run "
             "`athenaeum reindex --path <knowledge-root>`",
         )
-    if dir_view(store.directory("wiki")).schema.read("relevance-policy.md") is None:
+    if not load_relevance_policy(store).present:
         return CheckResult(name, "skip", "no relevance policy file")
     return CheckResult(name, "ok", "the relevance policy can be read")
 
