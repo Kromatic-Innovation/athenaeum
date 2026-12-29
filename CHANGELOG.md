@@ -90,6 +90,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- With a `relevance-policy.md` that cannot be read (or a folder in its place),
+  the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
+  indexed, the ones marked `never` included. Compiled pages are indexed as
+  before (athenaeum#4492).
+- Python code that builds a search index over raw intake folders must set a
+  caller: without one, `refresh_search_indexes`, `build_fts5_index` and
+  `build_vector_index` now raise `NoCallerError`. Wrap the call in
+  `with acting_as(RequestContext.system("cli")):`. Your own script or Python
+  code that passes raw intake folders without a caller stops with that error
+  (athenaeum#4492).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
@@ -112,6 +122,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   moves nothing yet. A rule's `in:` already applies to the named frontmatter field
   of new notes. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3998).
+
+### Fixed
+
+- A search index rebuild now removes a raw note the relevance policy marks
+  `never` when an earlier build let it in: after the policy changed, or after a
+  build that ran without it. With a policy in place, the first rebuild after
+  upgrading reads each indexed raw note once per index (twice with the vector
+  backend) (athenaeum#4492).
+- `athenaeum doctor` now fails on a `relevance-policy.md` that cannot be read
+  (athenaeum#4492).
 
 ## [0.39.0] - 2026-12-28
 

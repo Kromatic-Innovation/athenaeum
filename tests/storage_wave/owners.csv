@@ -809,6 +809,7 @@ wb18-relevance-rules,tests/test_relevance_explicit_remember.py
 wb18-relevance-rules,tests/test_relevance_gate.py
 wb18-relevance-rules,tests/test_relevance_hint_2654.py
 wb05-mcp-memory,tests/test_relevance_index_exclusion.py
+wa1-config,tests/test_relevance_index_policy_4492.py
 wb18-relevance-rules,tests/test_relevance_policy.py
 wb18-relevance-rules,tests/test_relevance_policy_edit.py
 wb09-retire-erasure,tests/test_relevance_removal_protection.py

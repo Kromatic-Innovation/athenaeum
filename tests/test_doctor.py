@@ -230,6 +230,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "exact_name_index",
         "vector_health",
         "search_backend_package",
+        "relevance_policy",
         "witness_package",
         "witness_hook_errors",
         "index_rebuild",

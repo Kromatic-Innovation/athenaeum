@@ -146,14 +146,14 @@ def test_no_policy_file_indexes_exactly_as_before(kb: Path, tmp_path: Path) -> N
     assert SECRET in _recall(kb, cache, SECRET)
 
 
-def test_invalid_policy_fails_open(kb: Path, tmp_path: Path) -> None:
+def test_invalid_policy_keeps_raw_notes_out(kb: Path, tmp_path: Path) -> None:
     (kb / "wiki" / "_schema" / "relevance-policy.md").write_text(
         "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| bogus | | personal | |\n"
     )
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
     _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
-    assert SECRET in _recall(kb, cache, SECRET)
+    assert "Ada keeps" not in _recall(kb, cache, SECRET)
 
 
 def test_mixed_raw_is_kept_out_whole(kb: Path, tmp_path: Path) -> None:
