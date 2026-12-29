@@ -1087,6 +1087,9 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
             print("  WARN provenance record was not written (see debug log)", file=sys.stderr)
         rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)
         return 0
+    except storage.HeldPublicWrite as exc:  # athenaeum#4002: the old page is as it was
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         lock.release()
 
