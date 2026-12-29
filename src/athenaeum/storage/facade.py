@@ -188,6 +188,8 @@ _Names = list[str]
 
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
+#: How many pointers inside one another a read follows.
+_POINTER_DEPTH = 5
 #: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
 #: as stored and are never handed a value, whatever they are entitled to (athenaeum#3524).
 _PIPELINE_SYSTEM_CALLERS = frozenset({"scheduled", "librarian"})
@@ -2479,8 +2481,13 @@ class VaultSpace:
         *,
         authorized: Callable[[str], bool] | None = None,
         owner: _screen.PageOwner | None = None,
+        depth: int = _POINTER_DEPTH,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
+
+        A value may hold a pointer itself, when text around one was withheld later
+        (athenaeum#3999). It is followed too, each with its own check and audit row, at
+        most *depth* deep.
 
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
@@ -2491,7 +2498,13 @@ class VaultSpace:
 
         def sub(match: re.Match[str]) -> str:
             value = self.read(match.group(1), match.group(2), authorized=authorized, owner=owner)
-            return match.group(0) if value is None else _screen.REVEALED_MARK + value
+            if value is None:
+                return match.group(0)
+            if depth > 1:
+                value = self._reveal_pointers(
+                    value, authorized=authorized, owner=owner, depth=depth - 1
+                )
+            return _screen.REVEALED_MARK + value
 
         return _screen._POINTER_RE.sub(sub, text)
 

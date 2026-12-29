@@ -123,19 +123,20 @@ def _older_pointer_text(sensitivity_class: str, record_id: str) -> str:
     )
 
 
-def placeholder_spans(text: str) -> list[tuple[int, int]]:
+def placeholder_spans(text: str) -> list[tuple[int, int, str]]:
     """Where *text* has a pointer or a discard marker exactly as this module writes them.
 
-    :data:`POINTER_RE` allows any prose after the record id, so what it matches may hold
-    a value somebody wrote there. What this returns cannot.
+    ``(start, end, name)`` for each, *name* being the class or rule it names. The name is
+    the one part somebody could have put a value in: the caller checks that it knows it.
+    :data:`POINTER_RE` alone allows any prose after the record id.
     """
     pointers = [
-        m.span()
+        (*m.span(), m.group(1))
         for m in POINTER_RE.finditer(text)
         if m.group(0) in (pointer_text(*m.groups()), _older_pointer_text(*m.groups()))
     ]
     markers = [
-        m.span()
+        (*m.span(), m.group(1))
         for m in _DISCARD_MARKER_RE.finditer(text)
         if m.group(0) == discard_marker(m.group(1))
     ]

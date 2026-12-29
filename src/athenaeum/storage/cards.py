@@ -4,8 +4,8 @@
 A card's id is random: a pointer is public, so nothing of the value may be in it. Whether
 a value has a card already is answered by ``_index.jsonl`` beside the cards, which maps
 the keyed hash of a value to a card; its last line for a hash counts. A card the index
-does not name, because a run stopped between the two writes, is read itself, so the index
-can be missing or damaged without a value getting two cards.
+does not name, because a run stopped between the two writes, is read itself and then
+listed, so the index can be missing or damaged without a value getting two cards.
 
 Layering: the storage seam (tier 3).
 """
@@ -13,12 +13,14 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.privacy_rules import PrivacyRule, default_rule, detect
+from athenaeum.storage.backend import ConflictError
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.place import (
     Destination,
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
     from athenaeum.storage.facade import StorageFacade
 
 __all__ = ["Cards"]
+
+log = logging.getLogger(__name__)
 
 _INDEX_FILENAME = "_index.jsonl"
 _ID_TRIES = 8
@@ -80,11 +84,21 @@ class Cards:
         if not RECORD_ID_RE.match(record_id):
             return None
         raw = dir_view(self._dest.root).pages.read(self._name(record_id))
-        return None if raw is None else card_from(raw.decode("utf-8"), self._rule.name)
+        try:
+            return None if raw is None else card_from(raw.decode("utf-8"), self._rule.name)
+        except ValueError:
+            # As if it were not there: a value in it gets another card. The file is left
+            # for a person to look at.
+            log.warning(
+                "privacy: %s cannot be read and is passed over; repair or remove it",
+                self._name(record_id),
+            )
+            return None
 
     def _index(self) -> dict[str, str]:
         if self._ids is None:
-            ids, named = self._stored_index()
+            ids, named, damaged = self._stored_index()
+            found: list[tuple[str, str]] = []
             for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
                 record_id = listed.key.name.rpartition("/")[2].removesuffix(".md")
                 card = None if record_id in named else self._read(record_id)
@@ -93,21 +107,51 @@ class Cards:
                 if card.held_in is not None:
                     # A card with the value itself is the later one (see :meth:`put`).
                     ids.setdefault(card.held_in.key, record_id)
+                    found.append((card.held_in.key, record_id))
                 else:
                     for exact in (False, True):
-                        ids[self.key_of(card.value or "", exact=exact)] = record_id
+                        key = self.key_of(card.value or "", exact=exact)
+                        ids[key] = record_id
+                        found.append((key, record_id))
             self._ids = ids
+            if self._key.stored and (found or damaged):
+                # The last line for a hash counts, so the card that counts is named last.
+                winners = [(key, ids[key]) for key, at in found if ids[key] != at]
+                self._repair([*found, *winners], damaged=damaged)
         return self._ids
 
-    def _stored_index(self) -> tuple[dict[str, str], set[str]]:
-        """``{hash: id}`` of the index file, and every id it names."""
+    def _repair(self, rows: list[tuple[str, str]], *, damaged: bool) -> None:
+        """List the cards the index file did not name. A failure only costs the next run time."""
+        try:
+            self._write_index(rows, replace_all=damaged)
+        except (ConflictError, OSError) as exc:
+            log.warning(
+                "privacy: %s/%s could not be repaired: %s",
+                self._folder,
+                _INDEX_FILENAME,
+                type(exc).__name__,
+            )
+
+    def _write_index(self, rows: list[tuple[str, str]], *, replace_all: bool = False) -> None:
+        name = f"{self._folder}/{_INDEX_FILENAME}"
+        lines = "".join(
+            json.dumps({"key": key, "id": record_id}, separators=(",", ":")) + "\n"
+            for key, record_id in rows
+        )
+        if replace_all:  # one atomic write: a reader sees the old file or the new one
+            dir_view(self._dest.root).files.put(name, lines.encode("utf-8"))
+        else:
+            append_ledger(self._dest, name, lines)
+
+    def _stored_index(self) -> tuple[dict[str, str], set[str], bool]:
+        """``{hash: id}`` of the index file, every id it names, and whether it is damaged."""
         raw = dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}")
         try:
             rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
             ids = {str(row["key"]): str(row["id"]) for row in rows}
-            return ids, {str(row["id"]) for row in rows}
+            return ids, {str(row["id"]) for row in rows}, False
         except (ValueError, KeyError, TypeError):
-            return {}, set()  # damaged: every card is read
+            return {}, set(), True  # every card is read
 
     def find(self, key: str) -> Card | None:
         """The card of the value whose hash (:meth:`key_of`) is *key*, or ``None``."""
@@ -154,8 +198,8 @@ class Cards:
             value=None if held_in and card is None else value,
         )
         self._write(made, value)
-        line = json.dumps({"key": key, "id": made.record_id}, separators=(",", ":")) + "\n"
-        append_ledger(self._dest, f"{self._folder}/{_INDEX_FILENAME}", line)
+        if self._key.stored:
+            self._write_index([(key, made.record_id)])
         self._index()[key] = made.record_id
         return made
 

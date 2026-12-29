@@ -61,6 +61,7 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
+from athenaeum.sensitivity import available_classes
 from athenaeum.storage import (
     ANY_PAGE,
     BY_ALLOWLIST,
@@ -442,6 +443,85 @@ def _discarded(
         return False
 
 
+def _widened(
+    start: int,
+    end: int,
+    detector: str,
+    placeholders: Sequence[tuple[int, int, str]],
+    known: set[str],
+) -> tuple[int, int] | None:
+    """The span to settle for a hit at *start*, *end*; ``None`` when it needs none.
+
+    A hit inside a pointer or a discard marker is part of our own text. One that reaches
+    over a pointer's edge takes the whole pointer along, so what it withholds still leads
+    to the pointer's value. A name nobody knows may be a value, or a rule since removed: a
+    hit in such a pointer moves it whole. Address and number patterns cannot reach over an
+    edge, and the scrubber looks for exactly what they match, so theirs stay as they are.
+    """
+    for a, b, name in placeholders:
+        if end <= a or b <= start:
+            continue
+        if a <= start and end <= b and name in known:
+            return None
+        if detector not in _SCRUBBED_DETECTORS:
+            start, end = min(start, a), max(end, b)
+    return start, end
+
+
+def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
+    """What a pointer may name: the rules in effect and the sensitivity classes."""
+    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+
+
+def _hits(
+    rules: Sequence[PrivacyRule],
+    text: str,
+    page_type: str | None,
+    config: dict[str, Any] | None,
+) -> tuple[list[tuple[int, int, str, str]], list[tuple[int, int, str]], bool]:
+    """``(start, end, rule, detector)`` of what *rules* flag in *text*; the places of what
+    a setting stores nowhere, with the detector's field; and whether a detector failed."""
+    placeholders = placeholder_spans(text)
+    known = _known_names(rules, config) if placeholders else set()
+    by_name = {rule.name: rule for rule in rules}
+    hits: list[tuple[int, int, str, str]] = []
+    discarded: list[tuple[int, int, str]] = []
+    failed = False
+    for hit in detect(rules, text):
+        if hit.span is None:
+            failed = True
+            continue
+        span = _widened(*hit.span, hit.detector, placeholders, known)
+        if span is None or span[1] <= span[0]:
+            continue
+        rule = by_name[hit.rule]
+        if _discarded(rule, hit.detector, page_type, config):
+            discarded.append((*span, str(rule.field_of(hit.detector))))
+        else:
+            hits.append((*span, hit.rule, hit.detector))
+    return hits, discarded, failed
+
+
+def _without_discarded(
+    rules: Sequence[PrivacyRule], text: str, page_type: str | None, config: dict[str, Any] | None
+) -> str:
+    """*text* without the values a setting stores nowhere, when a longer value holds one.
+
+    The scrubber drops such a value from the page, but the longer one is stored first.
+    """
+    hits, discarded, _failed = _hits(rules, text, page_type, config)
+    others = {(start, end) for start, end, *_rest in hits}
+    if not any(
+        a < end and start < b and (a, b) != (start, end)
+        for a, b, _ in discarded
+        for start, end in others
+    ):
+        return text
+    for name in {(text[a:b], name): name for a, b, name in discarded}.values():
+        note_discard(route_for(page_type, name, config=config).rule)
+    return _replaced(text, {((a, b), "") for a, b, _ in discarded})
+
+
 def _flagged(
     rules: Sequence[PrivacyRule],
     text: str,
@@ -453,23 +533,11 @@ def _flagged(
     A value a setting stores nowhere is not among them, whichever other rule flags it too:
     it is left to the scrubber, which drops it.
     """
-    pointers = placeholder_spans(text)
-    by_name = {rule.name: rule for rule in rules}
+    hits, dropped, failed = _hits(rules, text, page_type, config)
+    discarded = {contact_patterns.normalize_identifier(text[a:b]) for a, b, _ in dropped}
     spans: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
-    failed = False
-    discarded: set[str] = set()
-    for hit in detect(rules, text):
-        if hit.span is None:
-            failed = True
-            continue
-        start, end = hit.span
-        if end <= start or any(start < b and a < end for a, b in pointers):
-            continue
-        norm = contact_patterns.normalize_identifier(text[start:end])
-        if _discarded(by_name[hit.rule], hit.detector, page_type, config):
-            discarded.add(norm)
-            continue
-        slot = (norm, hit.rule, hit.detector)
+    for start, end, rule, detector in hits:
+        slot = (contact_patterns.normalize_identifier(text[start:end]), rule, detector)
         spans.setdefault(slot, []).append((start, end))
     items = [
         Flagged(f"v{n}", text[places[0][0] : places[0][1]], rule, detector, tuple(places))
@@ -614,7 +682,7 @@ def _open_page(
         name=name,
         source_ref=source_ref,
         rules=rules,
-        key=key or ValueKey(os.urandom(32)),
+        key=key or ValueKey(os.urandom(32), stored=False),
         clears=clears,
     )
     return page, patterns
@@ -897,7 +965,10 @@ def settle_text(
     if context.store is None:
         return Settled(text)
     decider = _DECIDER.get()
-    items, failed = _flagged(awake_rules(context.config), text, page_type, context.config)
+    rules = awake_rules(context.config)
+    if decider is not None:
+        text = _without_discarded(rules, text, page_type, context.config)
+    items, failed = _flagged(rules, text, page_type, context.config)
     if failed and decider is not None:
         raise UndecidedText("a privacy detector failed, so the page was not written")
     if not items:

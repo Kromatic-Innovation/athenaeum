@@ -27,12 +27,17 @@ def _digest(secret: bytes, value: str) -> str:
 
 
 class ValueKey:
-    """Turns a value into its keyed hash. Never shows the key."""
+    """Turns a value into its keyed hash. Never shows the key.
 
-    __slots__ = ("_secret",)
+    *stored* is false for a stand-in made because the store's key cannot be used: its
+    hashes mean nothing to a later run, so they are not written down.
+    """
 
-    def __init__(self, secret: bytes) -> None:
+    __slots__ = ("_secret", "stored")
+
+    def __init__(self, secret: bytes, *, stored: bool = True) -> None:
         self._secret = secret
+        self.stored = stored
 
     def __repr__(self) -> str:
         return "ValueKey(...)"

@@ -89,6 +89,14 @@ contact field, such as `former_emails`. When you take a value off a contact reco
 pointers to it stop resolving and stay that way. If a note brings the value in again, it is
 kept in a record of its own and gets a new pointer; it is not put back on the contact record.
 
+Text around a pointer can be withheld later, for example a whole line about pay that names
+a person's address. The new pointer's record then holds the line with the older pointer in
+it, and `include_sensitive=true` shows both values. When you remove or rename a rule, its
+pointers stay on the pages, and only the owner of the install can still resolve them.
+
+A record that cannot be read is passed over with a warning that names its file, and is left
+as it is.
+
 An email address or number whose owner is not clear is also set aside as a suspect, as
 before, so for now it is stored in two private places.
 
