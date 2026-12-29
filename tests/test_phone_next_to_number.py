@@ -84,9 +84,14 @@ def test_the_masked_excerpt_keeps_the_house_number() -> None:
 
 @pytest.mark.parametrize(("start", "piece"), [("+2", "1234 "), ("", "555-010-0177 ")])
 def test_time_grows_with_the_text_and_not_with_its_square(start: str, piece: str) -> None:
-    # 0.1 s on a laptop; checking each piece against the whole line took minutes.
-    text = start + piece * (200_000 // len(piece))
-    started = time.process_time()
-    find_inline_phones(text)
-    scan_outbound_text(text)
-    assert time.process_time() - started < 5
+    # A ratio and not a time limit: CI measures coverage, which makes every step
+    # several times slower. Four times the text is 4 when linear, 16 when square.
+    def seconds(length: int) -> float:
+        text = start + piece * (length // len(piece))
+        started = time.process_time()
+        find_inline_phones(text)
+        scan_outbound_text(text)
+        return time.process_time() - started
+
+    short = min(seconds(50_000) for _ in range(3))
+    assert seconds(200_000) < 7 * short

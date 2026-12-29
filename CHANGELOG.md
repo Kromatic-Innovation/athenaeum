@@ -127,6 +127,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   After upgrading, `athenaeum storage lint-pii` can report numbers it missed, and
   an allowlist entry that holds the old wide value (`5550100177 48`) no longer
   matches: shorten it to the phone number (athenaeum#4498).
+- Three more ways of writing a phone number are now found, everywhere a phone is
+  detected: with a 1 in front (`1-555-010-0177`, `1.555.010.0177`,
+  `1-(555) 010-0177`), whole in parentheses (`(555-010-0177)`, reported without
+  them), and a French number in pairs (`+33 1 23 45 67 89`). Some numbers that are
+  not phones look the same and can now be reported: in parentheses, an unformatted
+  ten-digit number that starts with 2 to 9 (an id, or a size in bytes), or a list
+  of three numbers with three, three and four digits; a code or a version number made of a 1 and then three,
+  three and four digits, with hyphens or dots; and a list that starts with `+33`,
+  one digit and four pairs.
+  Still missed are `1 555 010 0177` with spaces only, `(15550100177)`, and numbers
+  in pairs from other countries (`+45 12 34 56 78`). `athenaeum storage lint-pii`
+  can report numbers it missed before. `(5550100177) 48` is still reported with the
+  parentheses and the 48. A long line of unformatted numbers is also
+  checked much faster (athenaeum#4500).
 
 ### Added
 
