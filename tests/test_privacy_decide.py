@@ -873,11 +873,24 @@ def test_a_run_that_stopped_before_the_index_was_written_finds_the_card(
 def test_the_text_taken_off_the_page_can_be_read_back_exactly(store: Store) -> None:
     text = (
         "The 1989 Tiananmen Square protests, "
-        "12 McKinley Road, 12 Mckinley Road, 12 Harbour  Road and 12 Harbour\nRoad.\n"
+        "12 Harbour  Road and 12 Harbour\nRoad.\n"
     )
     settled = store.settle(text)  # no client: undecided
     assert "Tiananmen Square" not in settled.text
     assert store.facade.vault.resolve(settled.text).replace("\u2063", "") == text
+
+
+def test_two_spellings_of_a_text_are_both_read_back(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "hall-name", r"(?i)maple hall")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("halls", ["hall-name"])]}})
+    text = "Maple Hall, then MAPLE HALL, then Maple Hall."
+    client = Client(decisions({"Maple Hall": MATCH}))
+    settled = store.settle(text, client)
+    assert "hall," not in settled.text.lower()
+    assert store.facade.vault.resolve(settled.text).replace("\u2063", "") == text
+    assert len({m.group(0) for m in POINTER_RE.finditer(settled.text)}) == 2
 
 
 # -- who outranks whom -------------------------------------------------------------------
