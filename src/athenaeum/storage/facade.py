@@ -61,6 +61,7 @@ from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage import undo as _undo
+from athenaeum.storage import withheld as _withheld
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
     WRITE_OPERATIONS,
@@ -2310,8 +2311,12 @@ class VaultSpace:
         self._facade = facade
 
     def locations(self, sensitivity_class: str) -> tuple[str, ...]:
-        """The locations *sensitivity_class* is stored in, primary first."""
-        return _screen.vault_read_targets(sensitivity_class, self._facade._config)
+        """The locations *sensitivity_class* is stored in, primary first.
+
+        A pointer left by a privacy rule names the rule instead of a class
+        (athenaeum#3999).
+        """
+        return _withheld.read_locations(sensitivity_class, self._facade._config)
 
     def may_read(self, location: str, caller: RequestContext | None = None) -> bool:
         """Whether *caller* (the ambient one by default) may read the vault *location*.
@@ -2406,7 +2411,40 @@ class VaultSpace:
             return None
         if str(meta.get("sensitivity_class", "")).strip() != sensitivity_class:
             return None
+        if "held_in" in meta:
+            return self._held_value(caller, meta)
         return _screen.value_from_vault_body(body)
+
+    def _held_value(self, caller: RequestContext, card: Mapping[str, Any]) -> str | None:
+        """The value of a card whose contact record holds it (athenaeum#3999), or ``None``.
+
+        One step, to the location the card names, which is checked and audited like the
+        card's own.
+        """
+        facade = self._facade
+        held = card.get("held_in")
+        location = held.get("location") if isinstance(held, Mapping) else None
+        if not isinstance(location, str) or location not in facade._locations:
+            return None
+        if not facade._sensitive(location):
+            return None
+        try:
+            facade._gate(caller, "read", [location])
+        except AccessDenied:
+            return None
+        backend = facade._locations[location].backend
+
+        def read(name: str) -> bytes | None:
+            try:
+                return backend.read(Key("pages", name))
+            except (OSError, KeyError, ValueError):
+                return None
+
+        return _withheld.held_value(
+            card,
+            read=read,
+            names=lambda: [m.key.name for m in _backend.list_all(backend, "pages", "")],
+        )
 
     def resolve(
         self,
@@ -2666,11 +2704,13 @@ class StorageFacade:
         )
         from athenaeum import sensitivity_routing
 
-        return bool(
-            sensitivity_routing.class_read_authorized(
-                sensitivity_class, self._config, unrestricted=unrestricted
-            )
-        )
+        if sensitivity_routing.class_read_authorized(
+            sensitivity_class, self._config, unrestricted=unrestricted
+        ):
+            return True
+        # A privacy rule with no class of its name has no read policy: like a built-in
+        # class, the grant on its location decides (athenaeum#3999).
+        return _withheld.is_rule_only(sensitivity_class, self._config)
 
     def _sensitive(self, location: str) -> bool:
         return self._locations[location].adapter.sensitive

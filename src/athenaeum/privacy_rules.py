@@ -17,7 +17,7 @@ import functools
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import yaml
@@ -39,14 +39,25 @@ from athenaeum.storage_settings import (
 )
 
 __all__ = [
+    "CLEAR",
     "DEFAULT_RULE_NAME",
     "Hit",
+    "MATCH",
     "PrivacyRule",
     "PrivacyRuleError",
+    "UNSURE",
     "active_rules",
+    "awake_rules",
     "detect",
     "parse_rules",
+    "sleeping_detectors",
 ]
+
+#: What a flagged value turns out to be: this kind of information, not this kind, or
+#: undecided. An undecided value is treated as private.
+MATCH = "match"
+CLEAR = "clear"
+UNSURE = "unsure"
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +122,12 @@ class PrivacyRule:
         if self.field is None:
             return ()
         return _FIELD_GROUPS.get(self.field, (self.field,))
+
+    def field_of(self, detector: str) -> str | None:
+        """The one field a match of *detector* belongs in, ``None`` when it has none."""
+        if self.field in _FIELD_GROUPS:
+            return _GROUP_FIELD_OF_DETECTOR.get(detector)
+        return self.field
 
     @property
     def uses_default_place(self) -> bool:
@@ -331,6 +348,29 @@ def active_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
     if any(rule.name == DEFAULT_RULE_NAME for rule in written):
         return written
     return (default_rule(), *written)
+
+
+def sleeping_detectors(config: dict[str, Any] | None) -> dict[str, str]:
+    """The detectors a sensitivity class routes values by now, with the class.
+
+    While a class routes a detector's matches, every page write replaces them, whatever
+    was decided about a value. So rules do not act on such a detector.
+    """
+    try:
+        routed = _routed_classes(config)
+    except (SensitivityConfigError, ValueError):
+        return {}
+    return {detector: name for name, cls in routed.items() for detector in cls.recognizers}
+
+
+def awake_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
+    """:func:`active_rules` without the detectors that sleep; a rule left with none is out."""
+    asleep = sleeping_detectors(config)
+    rules = (
+        replace(rule, detectors=tuple(d for d in rule.detectors if d not in asleep))
+        for rule in active_rules(config)
+    )
+    return tuple(rule for rule in rules if rule.detectors)
 
 
 def detect(rules: Sequence[PrivacyRule], text: str) -> list[Hit]:
