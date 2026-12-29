@@ -133,6 +133,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     ),
     "quarantine": ("athenaeum._cmd_quarantine", "add_quarantine_subparser"),
     "drops": ("athenaeum._cmd_drops", "add_drops_subparser"),
+    "privacy": ("athenaeum._cmd_privacy", "add_privacy_subparser"),
     "receipts": ("athenaeum._cmd_receipts", "add_receipts_subparser"),
     "reconcile": ("athenaeum._cmd_reconcile", "add_reconcile_subparser"),
     "repair": ("athenaeum._cmd_repair", "add_repair_subparser"),
@@ -250,7 +251,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
          "quarantine", "repair", "reconcile", "decompose-page", "recompile",
          "relate", "correct-notes", "fold-lint", "fold-migrate", "store-link-lint",
          "raised-from-lint", "uid-collision-lint", "machine-local-check",
-         "pii-restore", "quiesce", "drain", "storage", "schema", "registry",
+         "pii-restore", "privacy", "quiesce", "drain", "storage", "schema", "registry",
          "memory-class", "description", "subject-population"),
     ),
     (
@@ -382,6 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     from athenaeum._cmd_owner import add_owner_subparser
     from athenaeum._cmd_pending import add_pending_subparsers
     from athenaeum._cmd_pii_restore import add_pii_restore_subparser
+    from athenaeum._cmd_privacy import add_privacy_subparser
     from athenaeum._cmd_provenance import add_provenance_subparser
     from athenaeum._cmd_push_metrics import add_push_metrics_subparser
     from athenaeum._cmd_quarantine import add_quarantine_subparser
@@ -459,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     # by athenaeum#2456. See docs/guides/upgrading.md for the mapping.
     add_decisions_subparser(subparsers)  # decisions
     add_audit_subparser(subparsers)  # audit (issue athenaeum#1624)
+    add_privacy_subparser(subparsers)
     add_provenance_subparser(subparsers)  # provenance adapter (issue athenaeum#2468)
     add_schema_subparser(subparsers)  # schema migrate (issue athenaeum#1628)
     add_authority_subparser(subparsers)  # authority

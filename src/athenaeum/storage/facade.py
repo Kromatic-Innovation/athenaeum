@@ -3339,6 +3339,17 @@ class StorageFacade:
             _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
             raise _hold_net.HeldPublicWrite(page, held)
 
+    def undecided_values(self, name: str, data: bytes) -> tuple[str, tuple[_hold_net.Held, ...]]:
+        """What on the page *name* with *data* nobody has decided about (athenaeum#4002).
+
+        The page's name in a report, and the counts by rule. Unlike :meth:`would_hold` it
+        also counts what the stored page has already, and reports nothing.
+        """
+        self._gate(self._caller(), "read", [DEFAULT_ADAPTER_NAME])
+        return _hold_net.uncleared(
+            self, self._config, name, data, None, routed=self._classifier is not None
+        )
+
     def would_hold(self, ref: Ref, data: bytes) -> bool:
         """Whether a ``put`` of *data* at *ref* would be held (athenaeum#4002).
 

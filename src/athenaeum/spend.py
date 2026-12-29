@@ -256,6 +256,7 @@ RUN_TYPE_ANSWERS = "answers"
 RUN_TYPE_QUERY_TOPICS = "query-topics"
 RUN_TYPE_MEMORY_CLASS_BACKFILL = "memory-class-backfill"
 RUN_TYPE_DESCRIPTION_BACKFILL = "description-backfill"
+RUN_TYPE_PRIVACY_SETTLE = "privacy-settle"
 RUN_TYPE_AUDIT = "audit"
 #: The athenaeum#188 reresolve pass's Jev-routed decision calls (issue
 #: athenaeum#1997). Separate from RUN_TYPE_ANSWERS/RUN_TYPE_LIBRARIAN so a
@@ -2956,6 +2957,7 @@ __all__ = [
     "RUN_TYPE_ANSWERS",
     "RUN_TYPE_AUDIT",
     "RUN_TYPE_DESCRIPTION_BACKFILL",
+    "RUN_TYPE_PRIVACY_SETTLE",
     "RUN_TYPE_LIBRARIAN",
     "RUN_TYPE_LIBRARIAN_TRIGGERED",
     "RUN_TYPE_MEMORY_CLASS_BACKFILL",

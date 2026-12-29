@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``athenaeum privacy settle`` and ``holds``, and the reports of held pages (athenaeum#4002)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import provider
+from athenaeum.cli import main
+from athenaeum.doctor import check_privacy_holds
+from athenaeum.storage import HeldPublicWrite, hold_rows
+from athenaeum.storage.markers import POINTER_RE
+from tests.privacy_support import (
+    MAPPED,
+    PERSON_PAGE,
+    PERSON_UID,
+    compile_store,
+    files_holding,
+    ledger_rows,
+    note,
+    opened,
+    page,
+    seed,
+    text_of,
+    two_page_model,
+)
+from tests.test_privacy_decide import Client, decisions
+
+MATCHED, CLEARED, UNSURE = "ada@home.example.com", "desk@press.example.com", "x@who.example.com"
+LINE = f"Old line. {MATCHED} and {CLEARED}."
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    pages = {
+        PERSON_PAGE: page(PERSON_UID, "person", "Ada Quill", LINE),
+        "bbbb0001-fern.md": page("bbbb0001", "company", "Fern", "They print by hand."),
+        "bbbb0002-moss.md": page("bbbb0002", "company", "Moss", f"Ask {UNSURE}."),
+    }
+    return seed(tmp_path / "k", MAPPED, pages=pages)
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> Client:
+    made = Client(decisions({MATCHED: "match", CLEARED: "clear", UNSURE: "unsure"}))
+    monkeypatch.setattr(provider, "build_llm_client", lambda *a, **k: made)
+    return made
+
+
+def test_a_dry_run_counts_and_writes_nothing(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = tree(root)
+    assert main(["privacy", "settle", "--all", "--dry-run", "--json", "--path", str(root)]) == 0
+    out = capsys.readouterr().out
+    report = json.loads(out)
+    assert {p["page"]: p["values"] for p in report["pages"]} == {PERSON_UID: 2, "bbbb0002": 1}
+    assert report["values_by_rule"] == {"contact-details/email": 3}
+    assert tree(root) == before and client.requests == [] and hold_rows() == []
+    for value in (MATCHED, CLEARED, UNSURE):
+        assert value not in out
+
+
+def test_settle_decides_about_every_page(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str]
+) -> None:
+    moss = text_of(root, "bbbb0002-moss.md")
+    assert main(["privacy", "settle", "--all", "--path", str(root)]) == 1  # one is not decided
+    out = capsys.readouterr().out
+    assert f"{PERSON_UID}: settled" in out and "bbbb0002: undecided" in out
+    text = text_of(root, PERSON_PAGE)
+    assert MATCHED not in text and CLEARED in text and POINTER_RE.search(text)
+    assert files_holding(root / "vault", MATCHED)
+    assert text_of(root, "bbbb0002-moss.md") == moss
+    for value in (MATCHED, CLEARED, UNSURE):
+        assert value not in out + json.dumps(ledger_rows(root))
+
+    # The settled page is not looked at again.
+    asked = len(client.requests)
+    assert main(["privacy", "settle", PERSON_UID, "--path", str(root)]) == 0
+    assert len(client.requests) == asked
+
+
+def test_settle_one_page_leaves_the_others(root: Path, client: Client) -> None:
+    assert main(["privacy", "settle", PERSON_UID, "--path", str(root)]) == 0
+    assert len(client.requests) == 1
+    assert UNSURE in text_of(root, "bbbb0002-moss.md")
+
+
+def test_a_settled_page_can_be_renamed(root: Path, client: Client) -> None:
+    text = text_of(root, PERSON_PAGE).encode()
+    with opened(root) as store, pytest.raises(HeldPublicWrite):
+        store.pages.put("aaaa0001-new-name.md", text)
+    assert main(["privacy", "settle", PERSON_UID, "--path", str(root)]) == 0
+    with opened(root) as store:
+        store.pages.put("aaaa0001-new-name.md", text_of(root, PERSON_PAGE).encode())
+
+
+def test_settle_without_a_model_writes_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider, "build_llm_client", lambda *a, **k: None)
+    before = tree(root)
+    assert main(["privacy", "settle", "--all", "--path", str(root)]) == 1
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("argv", [[], ["settle"], ["settle", "x", "--all"]])
+def test_a_command_that_names_no_work_says_so(root: Path, argv: list[str]) -> None:
+    assert main(["privacy", *argv]) == 2
+
+
+def _hold(root: Path) -> None:
+    with opened(root) as store:
+        for _ in range(2):
+            with pytest.raises(HeldPublicWrite):
+                store.pages.put("cccc0001-new.md", page("cccc0001", "x", "New", LINE).encode())
+
+
+def test_holds_are_listed_by_page_and_rule(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["privacy", "holds"]) == 0
+    assert "No page write was held" in capsys.readouterr().out
+    _hold(root)
+    assert main(["privacy", "holds", "--json"]) == 0
+    out = capsys.readouterr().out
+    (group,) = json.loads(out)
+    assert (group["page"], group["rule"], group["detector"]) == (
+        "cccc0001",
+        "contact-details",
+        "email",
+    )
+    assert (group["count"], group["times"]) == (2, 2)
+    assert MATCHED not in out and CLEARED not in out
+
+
+def test_doctor_names_recent_holds(root: Path) -> None:
+    assert check_privacy_holds(None) == []
+    _hold(root)
+    (row,) = check_privacy_holds(None)
+    assert row.status == "warn" and row.detail.startswith("1 page(s)")
+    assert MATCHED not in repr(row)
+
+
+def test_the_run_summary_counts_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = seed(tmp_path / "s", MAPPED)
+    note(root, 0, page("bbbb0001", "company", "Moss", f"Ask {UNSURE}."))
+    model: Any = two_page_model(**{UNSURE: "unsure"})
+    with caplog.at_level("INFO"):
+        compile_store(root, model, monkeypatch)
+    assert "privacy-holds" in caplog.text and UNSURE not in caplog.text
