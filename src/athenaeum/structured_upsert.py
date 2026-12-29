@@ -644,7 +644,7 @@ def tier0_structured_upsert(
         + (new_body if new_body is not None else existing_body)
     )
     if not dry_run:
-        if store.would_hold(store.ref_for_path(page_path), merged_text.encode("utf-8")):
+        if store.would_hold(page_path, merged_text.encode("utf-8")):
             return refuse(REASON_HELD, "the merged page has a value nobody has cleared")
         # athenaeum#2619: a refusal leaves the raw on disk like every other refusal here.
         if not admit_page_write(

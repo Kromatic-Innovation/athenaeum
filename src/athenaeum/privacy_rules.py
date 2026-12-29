@@ -72,6 +72,10 @@ _FIELD_GROUPS: dict[str, tuple[str, ...]] = {_CONTACT_GROUP: DEFAULT_CONTACT_RUL
 #: (a street address) has no field of its own.
 _GROUP_FIELD_OF_DETECTOR: dict[str, str] = {"email": "emails", "phone": "phones"}
 
+#: Detectors whose values :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens`
+#: takes off the page when they stay undecided.
+SCRUBBED_DETECTORS = frozenset(_GROUP_FIELD_OF_DETECTOR)
+
 #: Fields that stay on the page: a rule for one would take it off every page.
 #: A test holds this equal to the list ``athenaeum.vault_declaration`` uses.
 _PAGE_ONLY_FIELDS = frozenset(WikiBase.model_fields) | {

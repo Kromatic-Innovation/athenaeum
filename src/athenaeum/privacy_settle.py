@@ -22,12 +22,13 @@ from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_decide import UndecidedText, settle_text
 from athenaeum.privacy_rules import UNSURE
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     ConflictError,
     Held,
     HeldPublicWrite,
+    NotFoundError,
     StorageFacade,
     clear_page_ref,
-    dir_view,
 )
 
 __all__ = [
@@ -60,6 +61,13 @@ class PageValues:
         return sum(h.count for h in self.held)
 
 
+def _read(store: StorageFacade, name: str) -> bytes | None:
+    try:
+        return store.pages.read(name, location=DEFAULT_ADAPTER_NAME)
+    except NotFoundError:
+        return None
+
+
 def _page_ref(name: str, data: bytes) -> str:
     meta, _ = parse_frontmatter(data.decode("utf-8", "replace"))
     uid = meta.get("uid") if isinstance(meta, dict) else None
@@ -71,7 +79,7 @@ def undecided(store: StorageFacade, name: str) -> PageValues | None:
 
     The answer of the check before a write, for a page of that text under a new name.
     """
-    data = dir_view(store.directory("wiki")).pages.read(name)
+    data = _read(store, name)
     if data is None:
         return None
     shown, held = store.undecided_values(name, data)
@@ -80,11 +88,10 @@ def undecided(store: StorageFacade, name: str) -> PageValues | None:
 
 def pages_to_settle(store: StorageFacade, ref: str | None) -> Iterator[PageValues]:
     """The pages with undecided values: all, or the one whose uid or file name is *ref*."""
-    pages = dir_view(store.directory("wiki")).pages
-    for listed in pages.list():
-        name = listed.key.name
+    for listed in store.pages.list(location=DEFAULT_ADAPTER_NAME):
+        name = listed.meta.key.name
         if ref is not None:
-            data = pages.read(name)
+            data = _read(store, name)
             stem = name.rpartition("/")[2].removesuffix(".md")
             if data is None or ref not in (_page_ref(name, data), stem):
                 continue
@@ -100,11 +107,10 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
     by a pointer. When not one value could be decided, as when the model does not answer,
     the page is left as it is.
     """
-    pages = dir_view(store.directory("wiki")).pages
-    found = pages.read_versioned(page.name)
-    if found is None:
+    found = store.pages.meta(page.name, location=DEFAULT_ADAPTER_NAME)
+    data = _read(store, page.name)
+    if found is None or data is None:
         return SETTLED
-    data, version = found
     try:
         text = data.decode("utf-8")
         meta, body = parse_frontmatter(text)
@@ -118,7 +124,12 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
         )
         if any(o.decision != UNSURE for o in settled.outcomes) and settled.text != body:
             new = text[: len(text) - len(body)] + settled.text
-            pages.put(page.name, new.encode("utf-8"), expect=version)
+            store.pages.put(
+                page.name,
+                new.encode("utf-8"),
+                expect=found.version,
+                location=DEFAULT_ADAPTER_NAME,
+            )
     except (UndecidedText, HeldPublicWrite, ConflictError, UnicodeDecodeError) as exc:
         log.warning("privacy: page %s is left as it is (%s)", page.shown, type(exc).__name__)
         return UNDECIDED

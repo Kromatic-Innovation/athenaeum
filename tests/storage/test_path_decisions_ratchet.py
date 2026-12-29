@@ -59,6 +59,11 @@ Site = tuple[str, str, str]  # (file relative to storage/, enclosing function, e
 
 #: ``site -> (kind, why, count)``: *count* sites with exactly this key are allowed. Edit by hand.
 ALLOWED: dict[Site, tuple[str, str, int]] = {
+    ("hold_net.py", "uncleared", "uid.startswith('name:')"): (
+        KEY,
+        "the uid of a page, not a path: tells it from the key of a page without one",
+        1,
+    ),
     ("backends/git.py", "set_raw_hold", "Path(knowledge_root).resolve"): (
         KEY,
         "the key a hold is stored under; every lookup is by identity (_raw_hold_for)",

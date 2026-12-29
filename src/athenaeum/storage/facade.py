@@ -3350,13 +3350,18 @@ class StorageFacade:
             self, self._config, name, data, None, routed=self._classifier is not None
         )
 
-    def would_hold(self, ref: Ref, data: bytes) -> bool:
-        """Whether a ``put`` of *data* at *ref* would be held (athenaeum#4002).
+    def would_hold(self, target: Ref | Path, data: bytes) -> bool:
+        """Whether a write of *data* to *target* would be held (athenaeum#4002).
 
         For a writer that skips such a page and keeps its source. A hold is reported here
-        as the write would report it. Nothing is written.
+        as the write would report it. Nothing is written. A path that is no name of this
+        store is not held here; the write itself decides about it.
         """
         caller = self._caller()
+        try:
+            ref = target if isinstance(target, Ref) else self.ref_for_path(target)
+        except ValueError:
+            return False
         targets = self._resolve(ref, None)
         if isinstance(targets, Discard):
             return False

@@ -2400,10 +2400,7 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
     from athenaeum.storage import hold_rows
 
     since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-    try:
-        recent = [r for r in hold_rows(cache_dir) if str(r.get("at") or "") >= since]
-    except (OSError, ValueError) as exc:
-        return [CheckResult("privacy_holds", "warn", f"cannot be read ({type(exc).__name__})")]
+    recent = [r for r in hold_rows(cache_dir) if str(r.get("at") or "") >= since]
     if not recent:
         return []
     pages = {g["page"] for g in grouped_holds(recent)}

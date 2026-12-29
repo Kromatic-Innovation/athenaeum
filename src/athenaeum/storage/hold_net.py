@@ -60,6 +60,7 @@ from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey, open_value_key
 from athenaeum.storage.wiki_dir import dir_view
 from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from, card_location
+from athenaeum.storage_settings import VALUE_KEY_CLASS
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -257,7 +258,7 @@ def uncleared(
     ]
     counts = Counter((v.rule, v.detector) for v in open_values)
     if dropped:
-        counts[(STORED_NOWHERE, "contact")] += len(dropped)
+        counts[(STORED_NOWHERE, STORED_NOWHERE)] += len(dropped)
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
     return _shown(ref, (s for v in values for s in v.spellings)), tuple(held)
 
@@ -277,7 +278,7 @@ def stored_value_key(store: StorageFacade, config: dict[str, Any] | None) -> Val
     """The store's key, read only: a key that is not there is not made here."""
 
     def load() -> bytes:
-        root = resolve_adapter_for_class("pii", config).resolve_root(store.directory())
+        root = resolve_adapter_for_class(VALUE_KEY_CLASS, config).resolve_root(store.directory())
         raw = dir_view(root).files.read(_KEY_NAME)
         return b"" if raw is None else bytes.fromhex(raw.decode("utf-8").strip())
 

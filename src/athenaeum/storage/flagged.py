@@ -13,16 +13,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from athenaeum.config_core import StorageConfigError
-from athenaeum.privacy_rules import PrivacyRule, active_rules, detect
+from athenaeum.privacy_rules import SCRUBBED_DETECTORS, PrivacyRule, active_rules, detect
 from athenaeum.sensitivity import available_classes
 from athenaeum.storage.markers import placeholder_spans
 from athenaeum.storage.routing import route_for
 
 __all__ = ["SCRUBBED_DETECTORS", "flagged_spans"]
-
-#: Detectors whose values :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens`
-#: takes off the page when they stay undecided.
-SCRUBBED_DETECTORS = frozenset({"email", "phone"})
 
 
 def _discarded(

@@ -2132,14 +2132,14 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="config",
         operational_scope=None,
         location="wiki root",
-        source_ref="storage/allowed.py PII_ALLOWLIST_FILENAME",
+        source_ref="storage/allowed.py ALLOWLIST_FILENAME",
         face="store",
         namespace="config",
         anchor="knowledge-root",
         path="wiki/_pii-allowlist.yml",
         hand_edited=True,
         owners=(
-            "storage/allowed.py:PII_ALLOWLIST_FILENAME",
+            "storage/allowed.py:ALLOWLIST_FILENAME",
         ),
     ),
     ArtifactDeclaration(

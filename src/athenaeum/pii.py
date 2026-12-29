@@ -215,13 +215,11 @@ from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
     ConflictError,
-    PiiAllowlistEntry,
     StorageTargetError,
     append_file,
     dir_view,
     inside_git_repository,
     load_entity_index,
-    parse_pii_allowlist,
     route_for,
     scan_checks,
     surface_read_permitted,
@@ -230,13 +228,14 @@ from athenaeum.storage import (
     vault_page_roots,
     vault_route_for_page_type,
 )
+from athenaeum.storage import AllowlistEntry as PiiAllowlistEntry
 from athenaeum.storage import local as _local
 
 # The allowlist is read by the storage seam too (athenaeum#4002); its names stay here.
-PII_ALLOWLIST_FILENAME = storage.PII_ALLOWLIST_FILENAME
+PII_ALLOWLIST_FILENAME = storage.ALLOWLIST_FILENAME
 allowlist_matches = storage.allowlist_matches
 allowlist_reason = storage.allowlist_reason
-stored_pii_allowlist = storage.stored_pii_allowlist
+stored_pii_allowlist = storage.stored_allowlist
 
 log = logging.getLogger(__name__)
 
@@ -1088,7 +1087,7 @@ def load_pii_allowlist(path: Path) -> tuple[list[PiiAllowlistEntry], list[str]]:
     """
     if not _is_regular_file(path):
         return [], []
-    return parse_pii_allowlist(lambda: _read_file_text(path), str(path))
+    return storage.parse_allowlist(lambda: _read_file_text(path), str(path))
 
 
 def coerce_pii_allowlist(

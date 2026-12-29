@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a person has said is not private: the allowlist and the "not PII" verdicts.
 
-Two records hold it: ``wiki/_pii-allowlist.yml`` (:func:`stored_pii_allowlist`) and the
+Two records hold it: ``wiki/_pii-allowlist.yml`` (:func:`stored_allowlist`) and the
 verdicts of :mod:`athenaeum.pii_verdicts`. :func:`allowed_values` reads both. The decision
 step (athenaeum#3999) and the check before a page is written (athenaeum#4002) ask it, so
 they cannot disagree. An entry that cannot be read allows nothing.
@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from athenaeum.pii_classification_decision import NOT_PII_CLASSES
+from athenaeum.pii_classification_decision import CLEARING_CLASSES
 from athenaeum.privacy_rules import PrivacyRule, detect
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
@@ -32,13 +32,13 @@ StorageFacade = Any
 
 __all__ = [
     "Allowed",
-    "PII_ALLOWLIST_FILENAME",
-    "PiiAllowlistEntry",
+    "ALLOWLIST_FILENAME",
+    "AllowlistEntry",
     "allowed_values",
     "allowlist_matches",
     "allowlist_reason",
-    "parse_pii_allowlist",
-    "stored_pii_allowlist",
+    "parse_allowlist",
+    "stored_allowlist",
 ]
 
 _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
@@ -53,11 +53,11 @@ def _text(data: bytes) -> str:
 #: Conventional filename of the adjudicated allowlist, resolved under the wiki
 #: root. `_`-prefixed so it sorts with the corpus's other bookkeeping files;
 #: overridable via ``lint-pii --allowlist`` (athenaeum#936 / athenaeum#437).
-PII_ALLOWLIST_FILENAME = "_pii-allowlist.yml"
+ALLOWLIST_FILENAME = "_pii-allowlist.yml"
 
 
 @dataclass(frozen=True)
-class PiiAllowlistEntry:
+class AllowlistEntry:
     """One adjudicated entry: "this token (or shape of token) is not PII".
 
     Exactly one of ``value``/``pattern`` is set (issue athenaeum#2007) — never
@@ -75,21 +75,21 @@ class PiiAllowlistEntry:
     pattern: str | None = None
 
 
-def stored_pii_allowlist(
+def stored_allowlist(
     store: StorageFacade, *, location: str | None = None
-) -> tuple[list[PiiAllowlistEntry], list[str]]:
+) -> tuple[list[AllowlistEntry], list[str]]:
     """What :func:`athenaeum.pii.load_pii_allowlist` gives, for the allowlist of *store*."""
-    name = f"wiki/{PII_ALLOWLIST_FILENAME}"
+    name = f"wiki/{ALLOWLIST_FILENAME}"
     if store.config.meta(name, location=location) is None:
         return [], []
-    return parse_pii_allowlist(
+    return parse_allowlist(
         lambda: _text(store.config.read(name, location=location)), name
     )
 
 
-def parse_pii_allowlist(
+def parse_allowlist(
     read: Callable[[], str], path: str
-) -> tuple[list[PiiAllowlistEntry], list[str]]:
+) -> tuple[list[AllowlistEntry], list[str]]:
     """The entries of the allowlist text *read* gives; *path* names it in the errors."""
     import yaml
 
@@ -105,7 +105,7 @@ def parse_pii_allowlist(
             f"{path}: top-level YAML must be a list of entries, got {type(raw).__name__}"
         ]
 
-    entries: list[PiiAllowlistEntry] = []
+    entries: list[AllowlistEntry] = []
     seen_values: set[str] = set()
     seen_patterns: set[str] = set()
     for i, item in enumerate(raw):
@@ -138,7 +138,7 @@ def parse_pii_allowlist(
                 errors.append(f"{where} ({value!r}): duplicate value")
                 continue
             seen_values.add(value)
-            entries.append(PiiAllowlistEntry(value=value, reason=reason.strip()))
+            entries.append(AllowlistEntry(value=value, reason=reason.strip()))
         else:
             assert isinstance(pattern, str)  # narrowed by has_pattern, for mypy
             if pattern in seen_patterns:
@@ -150,11 +150,11 @@ def parse_pii_allowlist(
                 errors.append(f"{where} ({pattern!r}): invalid regex -- {exc}")
                 continue
             seen_patterns.add(pattern)
-            entries.append(PiiAllowlistEntry(pattern=pattern, reason=reason.strip()))
+            entries.append(AllowlistEntry(pattern=pattern, reason=reason.strip()))
     return entries, errors
 
 
-def allowlist_reason(value: str, allowlist: Iterable[PiiAllowlistEntry]) -> str | None:
+def allowlist_reason(value: str, allowlist: Iterable[AllowlistEntry]) -> str | None:
     """The adjudicating entry's reason for *value*, or ``None`` if unadjudicated.
 
     Shared lookup behind :func:`allowlist_matches`: an exact-``value`` entry
@@ -175,7 +175,7 @@ def allowlist_reason(value: str, allowlist: Iterable[PiiAllowlistEntry]) -> str 
     return None
 
 
-def allowlist_matches(value: str, allowlist: Iterable[PiiAllowlistEntry]) -> bool:
+def allowlist_matches(value: str, allowlist: Iterable[AllowlistEntry]) -> bool:
     """True when *value* is adjudicated by any entry in *allowlist* (issue athenaeum#2007).
 
     An exact-``value`` entry matches by equality only — no case-folding, no
@@ -197,7 +197,7 @@ class Allowed:
     """``pairs`` are ``(page, value)``; ``patterns`` are entries that name no one value."""
 
     pairs: frozenset[tuple[str, str]]
-    patterns: tuple[PiiAllowlistEntry, ...]
+    patterns: tuple[AllowlistEntry, ...]
     #: How many entries of the allowlist cannot be used.
     unusable: int = 0
 
@@ -216,11 +216,11 @@ class Allowed:
 
 def allowed_values(store: StorageFacade, *, location: str | None = None) -> Allowed:
     """Everything a person has said is not private in *store*, as it stands now."""
-    entries, errors = stored_pii_allowlist(store, location=location)
+    entries, errors = stored_allowlist(store, location=location)
     pairs = {(ANY_PAGE, e.value) for e in entries if e.value is not None}
     for row in _live_verdicts(store, location=location):
         separator = row.get("separator")
-        if row.get("verdict") not in NOT_PII_CLASSES or not isinstance(separator, list):
+        if row.get("verdict") not in CLEARING_CLASSES or not isinstance(separator, list):
             continue
         if not separator:
             continue
