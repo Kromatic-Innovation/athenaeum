@@ -4441,7 +4441,8 @@ class StorageFacade:
         """Stage compare-and-swap steps across locations; ``commit`` journals and applies them.
 
         Every step is checked with the authorizer (``put`` or ``delete`` on its
-        location) before any backend is touched. Without *lease* the commit takes
+        location) before any backend is touched, a page others may read already when it
+        is staged. Without *lease* the commit takes
         the short ``txn`` lease for its length (never ``run``).
         """
         caller = self._caller()
