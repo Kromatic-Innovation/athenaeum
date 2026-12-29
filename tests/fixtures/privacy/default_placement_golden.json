@@ -1,0 +1,2319 @@
+{
+ "mapped-protect": {
+  "files": {
+   "vault/sensitivity/pii/1649a9f97cf15641a5fad5a03bb28f00.md": "---\nrecord_id: 1649a9f97cf15641a5fad5a03bb28f00\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/28508559ca6257dc896efa8fb74cdfae.md": "---\nrecord_id: 28508559ca6257dc896efa8fb74cdfae\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/7c2763cdfaa5565191b05669c06594a0.md": "---\nrecord_id: 7c2763cdfaa5565191b05669c06594a0\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "vault/sensitivity/pii/838726e95f6e5b65b26930a402f898af.md": "---\nrecord_id: 838726e95f6e5b65b26930a402f898af\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/96a923f1d88d5355b5721202dd1fa172.md": "---\nrecord_id: 96a923f1d88d5355b5721202dd1fa172\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "vault/sensitivity/pii/9a9979e6b2635558ae2d56bae6a45249.md": "---\nrecord_id: 9a9979e6b2635558ae2d56bae6a45249\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/cafb0c82208b5ad3849dcf632b65ea85.md": "---\nrecord_id: cafb0c82208b5ad3849dcf632b65ea85\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/e8194ad6dae4596eae6185dbda593ff7.md": "---\nrecord_id: e8194ad6dae4596eae6185dbda593ff7\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/f0a4a04dbf485a2984eac0c1b1afd007.md": "---\nrecord_id: f0a4a04dbf485a2984eac0c1b1afd007\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach [sensitive:pii:7c2763cdfaa5565191b05669c06594a0 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:28508559ca6257dc896efa8fb74cdfae \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:e8194ad6dae4596eae6185dbda593ff7 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach [sensitive:pii:f0a4a04dbf485a2984eac0c1b1afd007 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:9a9979e6b2635558ae2d56bae6a45249 \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:1649a9f97cf15641a5fad5a03bb28f00 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach [sensitive:pii:96a923f1d88d5355b5721202dd1fa172 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:838726e95f6e5b65b26930a402f898af \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:cafb0c82208b5ad3849dcf632b65ea85 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach [sensitive:pii:2494088ca2895df6af51c28b1c6b280b \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:95ec20ad9f6e54198a69ac377eb98e94 \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:03f560b447ef52d0807c3959d0a03ebc \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [
+    [
+     "record",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "value_class",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "phones"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "former_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "alt_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ]
+   ],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    "vault"
+   ]
+  }
+ },
+ "mapped-readable": {
+  "files": {
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [
+    [
+     "record",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "value_class",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "phones"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "former_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "alt_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ]
+   ],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    "vault"
+   ]
+  }
+ },
+ "mapped-unset": {
+  "files": {
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [
+    [
+     "record",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "value_class",
+     [
+      "pii"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "any"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "phones"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "former_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ],
+    [
+     "field",
+     [
+      "*",
+      "alt_emails"
+     ],
+     "vault",
+     "storage.mapping.pii",
+     "written"
+    ]
+   ],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    "vault",
+    "storage.mapping.pii",
+    "all-types field",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    "vault"
+   ]
+  }
+ },
+ "unmapped-protect": {
+  "files": {
+   "vault/sensitivity/pii/1649a9f97cf15641a5fad5a03bb28f00.md": "---\nrecord_id: 1649a9f97cf15641a5fad5a03bb28f00\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/28508559ca6257dc896efa8fb74cdfae.md": "---\nrecord_id: 28508559ca6257dc896efa8fb74cdfae\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/7c2763cdfaa5565191b05669c06594a0.md": "---\nrecord_id: 7c2763cdfaa5565191b05669c06594a0\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "vault/sensitivity/pii/838726e95f6e5b65b26930a402f898af.md": "---\nrecord_id: 838726e95f6e5b65b26930a402f898af\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/96a923f1d88d5355b5721202dd1fa172.md": "---\nrecord_id: 96a923f1d88d5355b5721202dd1fa172\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "vault/sensitivity/pii/9a9979e6b2635558ae2d56bae6a45249.md": "---\nrecord_id: 9a9979e6b2635558ae2d56bae6a45249\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n+1 (555) 010-2030\n",
+   "vault/sensitivity/pii/cafb0c82208b5ad3849dcf632b65ea85.md": "---\nrecord_id: cafb0c82208b5ad3849dcf632b65ea85\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:project.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:project.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/e8194ad6dae4596eae6185dbda593ff7.md": "---\nrecord_id: e8194ad6dae4596eae6185dbda593ff7\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:company.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:company.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\n123 Maple Street, Springfield, IL 62704\n",
+   "vault/sensitivity/pii/f0a4a04dbf485a2984eac0c1b1afd007.md": "---\nrecord_id: f0a4a04dbf485a2984eac0c1b1afd007\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: pages:person.md\ncreated: '2026-12-28'\n---\n\nSensitive value routed off raw intake 'pages:person.md' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nada@example.com\n",
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach [sensitive:pii:7c2763cdfaa5565191b05669c06594a0 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:28508559ca6257dc896efa8fb74cdfae \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:e8194ad6dae4596eae6185dbda593ff7 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach [sensitive:pii:f0a4a04dbf485a2984eac0c1b1afd007 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:9a9979e6b2635558ae2d56bae6a45249 \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:1649a9f97cf15641a5fad5a03bb28f00 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach [sensitive:pii:96a923f1d88d5355b5721202dd1fa172 \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:838726e95f6e5b65b26930a402f898af \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:cafb0c82208b5ad3849dcf632b65ea85 \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach [sensitive:pii:2494088ca2895df6af51c28b1c6b280b \u2014 value withheld; read this page with include_sensitive=true to resolve] or [sensitive:pii:95ec20ad9f6e54198a69ac377eb98e94 \u2014 value withheld; read this page with include_sensitive=true to resolve].\nThe office is at [sensitive:pii:03f560b447ef52d0807c3959d0a03ebc \u2014 value withheld; read this page with include_sensitive=true to resolve].\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [
+    [
+     "value_class",
+     [
+      "pii"
+     ],
+     "vault",
+     "access.contact_details.protect",
+     "any"
+    ]
+   ],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    "vault"
+   ]
+  }
+ },
+ "unmapped-readable": {
+  "files": {
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    null
+   ]
+  }
+ },
+ "unmapped-unset": {
+  "files": {
+   "wiki/company.md": "---\nuid: aaaa0002\ntype: company\nname: Acme Example\nemails:\n- hello@example.com\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/person.md": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/project.md": "---\nuid: aaaa0003\ntype: project\nname: Bridge Example\nphones:\n- +1 (555) 010-4050\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+   "wiki/reference.md": "---\nuid: aaaa0004\ntype: reference\nname: Style Guide\n---\n\nPlain notes with no contact values.\n"
+  },
+  "intake": "---\nuid: aaaa0001\ntype: person\nname: Ada Example\nemails:\n- ada@example.com\nphones:\n- +1 (555) 010-2030\nnickname: countess\n---\n\nReach ada@example.com or +1 (555) 010-2030.\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
+  "placements": {
+   "None.None": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "None.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null
+   ],
+   "company.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "company.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "company.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "entries": [],
+   "person.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "person.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "person.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "project.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "project.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.None": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [
+     "wiki-markdown-embedded"
+    ],
+    null,
+    false
+   ],
+   "reference.addresses": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.alt_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.former_emails": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.nickname": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "reference.phones": [
+    null,
+    null,
+    "page",
+    null,
+    null,
+    [],
+    null,
+    false
+   ],
+   "value_class": [
+    null
+   ]
+  }
+ }
+}
