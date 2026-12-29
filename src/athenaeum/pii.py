@@ -4229,7 +4229,9 @@ def mark_bounced(
         return target, False
 
     body = existing_body or (
-        f"Contact record for {identifier!r} — marked non-deliverable (hard "
+        # The address is in the frontmatter only: where no private location is set, this
+        # record is a page, whose text may not have one nobody cleared (athenaeum#4002).
+        "Contact record for the address in `identifier` — marked non-deliverable (hard "
         "bounce, issue athenaeum#765). A historical identifier: present, not "
         "deleted.\n"
     )
