@@ -119,7 +119,12 @@ For most users:
   on hold.
 - Nothing new calls a model unless you turn it on: `triage.researcher`,
   `triage.auto_settle` and a higher `librarian.classify_note_chars` are all
-  opt-in.
+  opt-in. With the page reader on, `athenaeum triage run` makes up to one model
+  call for each item it reads, and by default stops at 50 items or $1.00 a run
+  (a run can pass $1.00 by the cost of one call). `athenaeum triage measure`,
+  which automatic settling needs first, calls the model under the same limits.
+  No figure for how often the page reader agrees with a person on a real store
+  has been published yet.
 - Security: this release is security-relevant for anyone who ran
   `athenaeum dedupe persons --apply`, or who serves a store to a reader who may
   see only part of it. See `### Security`.
