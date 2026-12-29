@@ -1476,8 +1476,13 @@ def scrub_compiled_contact_tokens(
     context: AttributionContext,
     target_name: str | None = None,
     target_type: str | None = None,
+    exempt: frozenset[str] = frozenset(),
 ) -> tuple[str, list[str]]:
     """Remove every contact token from tier-3 compiled output (design §10.2).
+
+    *exempt* names the values a recorded decision lets stay (athenaeum#3999), normalised
+    with :func:`athenaeum.contact_patterns.normalize_identifier`. They are kept, also
+    where another token is a part of one of them, and are neither logged nor parked.
 
     Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
     write an address or phone number mentioned in a note into the body of
@@ -1548,6 +1553,8 @@ def scrub_compiled_contact_tokens(
     tagged_tokens = [(t, "emails") for t in email_tokens] + [
         (t, "phones") for t in phone_tokens
     ]
+    kept = [t for t, _ in tagged_tokens if contact_patterns.normalize_identifier(t) in exempt]
+    tagged_tokens = [(t, f) for t, f in tagged_tokens if t not in kept]
     if not tagged_tokens:
         return body, []
 
@@ -1573,7 +1580,7 @@ def scrub_compiled_contact_tokens(
                 decision = None
             if decision is not None and decision.discarded:
                 note_discard(decision.rule)
-                scrubbed = scrubbed.replace(token, "")
+                scrubbed = _without_token(scrubbed, token, kept)
                 continue
         verdict = check_contact_attribution(
             token,
@@ -1620,10 +1627,19 @@ def scrub_compiled_contact_tokens(
                 source_ref=source_ref,
                 shadow=shadow,
             )
-        scrubbed = scrubbed.replace(token, "")
+        scrubbed = _without_token(scrubbed, token, kept)
         removed.append(token)
 
     return scrubbed, removed
+
+
+def _without_token(text: str, token: str, kept: list[str]) -> str:
+    """*text* without *token*, except where it is part of one of the *kept* tokens."""
+    if not kept:
+        return text.replace(token, "")
+    longest_first = sorted(kept, key=len, reverse=True)
+    pattern = "|".join(re.escape(t) for t in [*longest_first, token])
+    return re.sub(pattern, lambda m: "" if m.group(0) == token else m.group(0), text)
 
 
 # ---------------------------------------------------------------------------
