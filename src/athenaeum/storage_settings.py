@@ -665,6 +665,19 @@ def default_field_rules(
     )
 
 
+def resolve_privacy_block(config: dict[str, Any] | None) -> Any:
+    """The ``privacy`` block, as written (athenaeum#3998); ``None`` when there is none.
+
+    ``privacy.rules`` holds the privacy rules. ``athenaeum.storage.load_config`` adds
+    one rule for each ``privacy-rules/*.yaml`` file of the knowledge root.
+    :mod:`athenaeum.privacy_rules` validates the block.
+
+    Precedence: yaml ``privacy`` > code default (no written rules; the shipped rule
+    still applies). No environment variable.
+    """
+    return config.get("privacy") if isinstance(config, dict) else None
+
+
 def class_shorthand_rules(
     config: dict[str, Any] | None,
 ) -> tuple[tuple[str, str, str], ...]:

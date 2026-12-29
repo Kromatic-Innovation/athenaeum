@@ -478,6 +478,7 @@ KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
         "person_registry",
         "pii",
         "pricing",
+        "privacy",
         "push_budget",
         "push_metrics",
         "recall",

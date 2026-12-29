@@ -1,0 +1,517 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Privacy rules: schema, refusals, the shipped rule and detection (athenaeum#3998)."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from athenaeum import privacy_rules, sensitivity
+from athenaeum.doctor import check_class_route_deprecation
+from athenaeum.privacy_rules import (
+    Hit,
+    PrivacyRuleError,
+    active_rules,
+    detect,
+    parse_rules,
+)
+from athenaeum.storage import (
+    PlacementConflictError,
+    StorageConfigError,
+    compile_placement,
+    configured_routes,
+    facade_for,
+    load_config,
+    placement_for,
+    route_for,
+)
+from tests.storage.test_placement import _contact_names_in_code
+
+OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
+ON = {"embedded": True, "recallable": True, "merge_eligible": True}
+
+
+def _vault(root: str, *, sensitive: bool = True, corpus: Any = OFF) -> dict[str, Any]:
+    return {
+        "backing_store": "markdown",
+        "surface_root": root,
+        "sensitive": sensitive,
+        "corpus_policy": corpus,
+    }
+
+
+ADAPTERS = {
+    "vault": _vault("vault"),
+    "vault2": _vault("vault2"),
+    "team-wiki": _vault("team", sensitive=False, corpus=ON),
+    "archive": _vault("archive", sensitive=False),
+}
+
+
+def _rule(name: str = "health", **over: Any) -> dict[str, Any]:
+    rule: dict[str, Any] = {
+        "name": name,
+        "description": "A person's health. A company selling health products is not.",
+        "to": {"field": "health_notes", "in": "vault"},
+    }
+    rule.update(over)
+    return {k: v for k, v in rule.items() if v is not ...}
+
+
+def _cfg(*rules: Any, **top: Any) -> dict[str, Any]:
+    storage = {"history": "none", "adapters": ADAPTERS, **top.pop("storage", {})}
+    return {"storage": storage, "privacy": {"rules": list(rules)}, **top}
+
+
+def _load(root: Path, cfg: dict[str, Any], files: dict[str, str] | None = None) -> dict[str, Any]:
+    """Load *cfg* from disk the way a command does, location checks included."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    if files:
+        (root / "privacy-rules").mkdir(exist_ok=True)
+        for name, text in files.items():
+            (root / "privacy-rules" / name).write_text(text, encoding="utf-8")
+    loaded = load_config(root)
+    configured_routes(loaded)
+    return loaded
+
+
+@pytest.fixture(autouse=True)
+def _fresh_warnings() -> None:
+    privacy_rules._warn_once.cache_clear()
+
+
+# --- a good rule -------------------------------------------------------------
+
+
+def test_a_rule_with_description_detectors_and_one_destination_loads(tmp_path: Path) -> None:
+    cfg = _load(tmp_path, _cfg(_rule(detectors=["email"])))
+    (rule,) = parse_rules(cfg)
+    assert (rule.name, rule.detectors, rule.field, rule.location) == (
+        "health",
+        ("email",),
+        "health_notes",
+        "vault",
+    )
+    placed = placement_for(cfg, page_type="company", field="health_notes")
+    assert (placed.location, placed.rule) == ("vault", "privacy.rules[0] ('health')")
+    # Readers of the routes see it too, not only the table.
+    assert route_for("company", "health_notes", config=cfg).targets == ("vault",)
+    assert [r.to for r in configured_routes(cfg)] == [("vault",)]
+
+
+def test_a_rule_file_is_one_rule_and_is_merged(tmp_path: Path) -> None:
+    text = yaml.safe_dump(_rule("from-file"))
+    cfg = _load(tmp_path, _cfg(_rule()), {"from-file.yaml": text})
+    assert [r.name for r in parse_rules(cfg)] == ["health", "from-file"]
+    assert parse_rules(cfg)[1].source == "privacy-rules/from-file.yaml"
+    # A store opened from the merged configuration does not add the file twice.
+    assert facade_for(tmp_path, cfg) is not None
+    (tmp_path / "privacy-rules" / "from-file.yaml").write_text(
+        yaml.safe_dump(_rule("renamed")), encoding="utf-8"
+    )
+    assert [r.name for r in parse_rules(load_config(tmp_path))] == ["health", "renamed"]
+
+
+def test_a_rule_file_without_athenaeum_yaml_counts(tmp_path: Path) -> None:
+    (tmp_path / "privacy-rules").mkdir()
+    (tmp_path / "privacy-rules" / "a.yaml").write_text(
+        yaml.safe_dump(_rule(to={"field": "notes", "in": "excluded"})), encoding="utf-8"
+    )
+    assert [r.name for r in parse_rules(load_config(tmp_path))] == ["health"]
+
+
+@pytest.mark.parametrize("text", ["name: [unclosed", "", "- a\n- b\n"])
+def test_a_rule_file_that_cannot_be_used_refuses_the_load(tmp_path: Path, text: str) -> None:
+    (tmp_path / "privacy-rules").mkdir()
+    (tmp_path / "privacy-rules" / "bad.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(PrivacyRuleError, match=r"privacy-rules/bad\.yaml"):
+        load_config(tmp_path)
+
+
+def test_a_rule_file_that_cannot_be_read_refuses_the_load(tmp_path: Path) -> None:
+    (tmp_path / "privacy-rules").mkdir()
+    (tmp_path / "privacy-rules" / "gone.yaml").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(PrivacyRuleError, match="gone.yaml could not be read"):
+        load_config(tmp_path)
+
+
+# --- the refusals ------------------------------------------------------------
+
+GRAMMAR = [
+    pytest.param(["health"], "privacy.rules[0] must be a mapping, got str.", id="M1"),
+    pytest.param([_rule(name=...)], "privacy.rules[0] needs a name", id="M2-missing"),
+    pytest.param([_rule("Bad_Name")], "privacy.rules[0] needs a name", id="M2-bad"),
+    pytest.param([_rule("stricter-note")], "'stricter-note' is reserved", id="M2b-reserved"),
+    pytest.param(
+        [_rule(), _rule()],
+        "Two privacy rules are named 'health' (privacy.rules[0] and privacy.rules[1]).",
+        id="M3",
+    ),
+    pytest.param([_rule(dest=1)], "has unknown key(s) ['dest']. A rule takes name", id="M4"),
+    pytest.param(
+        [_rule(description=...)],
+        "privacy.rules[0] ('health') has no description. The librarian reads it",
+        id="M5",
+    ),
+    pytest.param([_rule(to=...)], "('health') has no destination. Add one", id="M6"),
+    pytest.param([_rule(to={})], "has no destination. Add one", id="M6-empty"),
+    pytest.param([_rule(to={"in": "vault"})], "has destination 'in'", id="M8-in-alone"),
+    pytest.param(
+        [_rule(to={"field": "a", "page_type": "b"})],
+        "names 2 destinations (field, page_type). One piece of information has one place.",
+        id="M7",
+    ),
+    pytest.param(
+        [_rule(to=[{"field": "a"}, {"page_type": "b"}])], "names 2 destinations", id="M7-list"
+    ),
+    pytest.param(
+        [_rule(to="vault")],
+        "has destination 'vault'. A destination is one of: field, page_type.",
+        id="M8",
+    ),
+    pytest.param([_rule(select={"label": "personal"})], "does not support it yet", id="M9-select"),
+    pytest.param([_rule(to={"store": "vault"})], "does not support it yet", id="M9-store"),
+    pytest.param(
+        [_rule(detectors=["emial"])],
+        "names detector 'emial', which is not registered. Known detectors: email, phone, "
+        "street-address.",
+        id="M10",
+    ),
+    pytest.param([_rule(detectors="email")], "Write a list of names", id="detectors-shape"),
+]
+
+
+@pytest.mark.parametrize(("rules", "message"), GRAMMAR)
+def test_a_bad_rule_is_refused_by_load_config(
+    tmp_path: Path, rules: list[Any], message: str
+) -> None:
+    (tmp_path / "athenaeum.yaml").write_text(yaml.safe_dump(_cfg(*rules)), encoding="utf-8")
+    with pytest.raises(PrivacyRuleError) as caught:
+        load_config(tmp_path)
+    assert message in str(caught.value)
+    assert isinstance(caught.value, StorageConfigError)
+
+
+def test_labels_are_refused_until_whole_page_rules_exist(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg["privacy"]["labels"] = {"order": ["open"]}
+    with pytest.raises(PrivacyRuleError, match="does not support it yet"):
+        _load(tmp_path, cfg)
+
+
+def test_a_misspelt_block_key_is_not_silently_ignored(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg["privacy"] = {"rule": [_rule()]}
+    with pytest.raises(PrivacyRuleError, match=r"unknown key\(s\) \['rule'\]"):
+        _load(tmp_path, cfg)
+
+
+def test_a_duplicate_across_config_and_file_names_both(tmp_path: Path) -> None:
+    with pytest.raises(PrivacyRuleError) as caught:
+        _load(tmp_path, _cfg(_rule()), {"health.yaml": yaml.safe_dump(_rule())})
+    assert "(privacy.rules[0] and privacy-rules/health.yaml). Rename one." in str(caught.value)
+
+
+PLACES = [
+    pytest.param(
+        _cfg(_rule(to={"field": "health_notes"})),
+        "sends matches to field 'health_notes', but no setting keeps that field off the page",
+        id="M11-field",
+    ),
+    pytest.param(
+        _cfg(
+            _rule(to={"field": "health_notes"}),
+            storage={
+                "routes": [{"page_type": "person", "fields": ["health_notes"], "to": "vault"}]
+            },
+        ),
+        "would stay public",
+        id="M11-one-type-is-not-enough",
+    ),
+    pytest.param(
+        _cfg(_rule(to={"page_type": "client-confidential"})),
+        "sends matches to page type 'client-confidential', but no setting keeps",
+        id="M11-page-type",
+    ),
+    pytest.param(
+        _cfg(_rule(to={"field": "health_notes", "in": "team-wiki"})),
+        "sends matches to location 'team-wiki', which is searchable.",
+        id="M12-field",
+    ),
+    pytest.param(
+        _cfg(
+            _rule(to={"page_type": "memo"}),
+            storage={"mapping": {"memo": "team-wiki"}},
+        ),
+        "which is searchable",
+        id="M12-page-type",
+    ),
+    pytest.param(
+        _cfg(_rule(to={"field": "health_notes", "in": "archive"})),
+        "which is not marked sensitive: true",
+        id="M12-unmarked",
+    ),
+    pytest.param(
+        _cfg(_rule(to={"field": "health_notes", "in": "privat-vault"})),
+        "names unknown location 'privat-vault'. Known locations: ",
+        id="M13",
+    ),
+    pytest.param(
+        _cfg(
+            _rule(),
+            storage={"routes": [{"page_type": "*", "fields": ["health_notes"], "to": "vault2"}]},
+        ),
+        "privacy.rules[0] ('health') places it at 'vault'",
+        id="M14",
+    ),
+    pytest.param(
+        _cfg(_rule(), _rule("money", to={"field": "salary", "in": "vault2"})),
+        "share one location",
+        id="two-field-locations",
+    ),
+    pytest.param(
+        _cfg(
+            _rule("secret"),
+            sensitivity={"classes": {"secret": {"read_policy": {"access": "open"}}}},
+            storage={"mapping": {"secret": "vault2"}},
+        ),
+        "Privacy rule 'secret' has the name of a sensitivity class stored in 'vault2', but "
+        "sends matches to 'vault'.",
+        id="M2b",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cfg", "message"), PLACES)
+def test_a_rule_without_one_private_place_is_refused(
+    tmp_path: Path, cfg: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(PrivacyRuleError) as caught:
+        _load(tmp_path, cfg)
+    assert message in str(caught.value)
+
+
+def test_a_placement_clash_is_still_a_placement_conflict(tmp_path: Path) -> None:
+    cfg = _cfg(
+        _rule(to={"field": "contact_details", "in": "vault"}),
+        storage={"mapping": {"pii": "vault2"}},
+    )
+    with pytest.raises(PlacementConflictError, match="Nothing was moved"):
+        _load(tmp_path, cfg)
+
+
+def test_a_bad_location_stops_the_store_opening(tmp_path: Path) -> None:
+    cfg = _cfg(_rule(to={"field": "health_notes"}))
+    with pytest.raises(PrivacyRuleError):
+        facade_for(tmp_path, cfg)
+
+
+def test_detector_routed_two_ways_is_refused_at_load(tmp_path: Path) -> None:
+    cfg = _cfg(
+        _rule(detectors=["email"]),
+        sensitivity={"routing": {"enabled": True}},
+        storage={"routes": [{"sensitivity_class": "pii", "to": "vault2"}]},
+    )
+    with pytest.raises(PrivacyRuleError) as caught:
+        _load(tmp_path, cfg)
+    assert (
+        "Detector 'email' is routed by sensitivity class 'pii' to 'vault2' and by "
+        "privacy.rules[0] ('health') to 'vault'."
+    ) in str(caught.value)
+
+
+@pytest.mark.parametrize("routed_to", ["vault", "vault2"])
+def test_the_shipped_rule_never_clashes_with_a_class_route(tmp_path: Path, routed_to: str) -> None:
+    cfg = _cfg(
+        _rule(),
+        sensitivity={"routing": {"enabled": True}},
+        storage={"routes": [{"sensitivity_class": "pii", "to": routed_to}]},
+    )
+    _load(tmp_path, cfg)
+
+
+# --- the shipped rule --------------------------------------------------------
+
+
+@pytest.mark.parametrize("contact", [None, "readable", {"protect": "excluded"}])
+def test_the_shipped_rule_is_on_whatever_the_contact_choice(contact: Any) -> None:
+    cfg: dict[str, Any] = {}
+    if contact is not None:
+        cfg["access"] = {"version": 2, "contact_details": contact}
+    (rule,) = active_rules(cfg)
+    assert (rule.name, rule.field, rule.shipped) == ("contact-details", "contact_details", True)
+    assert rule.detectors == ("email", "phone", "street-address")
+    assert rule.detectors == tuple(sensitivity.available_classes({})["pii"].recognizers)
+    assert "email address" in rule.description
+
+
+def test_the_shipped_rule_adds_nothing_to_the_placement_table() -> None:
+    assert compile_placement({}).entries == ()
+
+
+def test_redefining_the_shipped_rule_replaces_it_and_can_turn_it_off(tmp_path: Path) -> None:
+    off = _rule("contact-details", to={"field": "contact_details"}, detectors=[])
+    cfg = _load(tmp_path, _cfg(off))
+    (rule,) = active_rules(cfg)
+    assert (rule.shipped, rule.detectors) == (False, ())
+    assert detect(active_rules(cfg), "ada@example.com") == []
+
+
+def test_a_contact_field_group_with_a_location_expands(tmp_path: Path) -> None:
+    cfg = _load(tmp_path, _cfg(_rule(to={"field": "contact_details", "in": "vault"})))
+    for name in ("emails", "phones", "former_emails", "alt_emails"):
+        assert placement_for(cfg, page_type="company", field=name).location == "vault"
+    assert placement_for(cfg, page_type="company", field="contact_details").stays_on_page
+
+
+def test_a_rule_without_in_uses_the_setting_that_keeps_the_field(tmp_path: Path) -> None:
+    routes = [{"page_type": "*", "fields": ["health_notes"], "to": "vault"}]
+    _load(tmp_path, _cfg(_rule(to={"field": "health_notes"}), storage={"routes": routes}))
+
+
+# --- detection flags and nothing else -----------------------------------------
+
+TEXT = "Write to ada@example.com or visit 123 Maple Street."
+
+
+def test_detect_reports_every_rule_that_flags_a_span() -> None:
+    cfg = _cfg(_rule(detectors=["email"]))
+    hits = detect(active_rules(cfg), TEXT)
+    start = TEXT.index("ada@")
+    span = (start, start + len("ada@example.com"))
+    assert [h for h in hits if h.span == span] == [
+        Hit("contact-details", "email", span),
+        Hit("health", "email", span),
+    ]
+
+
+def test_a_detector_that_raises_is_flagged_not_clean(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Broken:
+        name = "broken"
+
+        def detect(self, *, text: str, frontmatter: Any) -> list[Any]:
+            raise RuntimeError(text)
+
+    monkeypatch.setattr(
+        sensitivity, "_REGISTERED_RECOGNIZERS", dict(sensitivity._REGISTERED_RECOGNIZERS)
+    )
+    sensitivity.register_recognizer(Broken())
+    rules = parse_rules(_cfg(_rule(detectors=["broken"])))
+    assert detect(rules, TEXT) == [Hit("health", "broken", None)]
+    assert "ada@" not in caplog.text
+
+
+def test_detector_match_without_decision_changes_nothing(tmp_path: Path) -> None:
+    cfg = _load(tmp_path, _cfg(_rule(detectors=["email", "phone", "street-address"])))
+    (tmp_path / "wiki").mkdir()
+    page = f"---\nuid: aaaa0001\ntype: person\nname: Ada Example\n---\n\n{TEXT}\n"
+    store = facade_for(tmp_path, cfg)
+    store.pages.put("ada.md", page.encode("utf-8"), page_type="person")
+    assert detect(active_rules(cfg), page)
+    assert (tmp_path / "wiki" / "ada.md").read_text(encoding="utf-8") == page
+    assert not list((tmp_path / "vault").rglob("*.md"))
+
+
+def test_a_rule_without_detectors_says_so_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _load(tmp_path, _cfg(_rule()))
+        load_config(tmp_path)
+    assert caplog.text.count("has no detectors, so nothing is flagged for it automatically") == 1
+
+
+# --- routing by sensitivity class is deprecated -------------------------------
+
+
+def _class_route_cfg(**top: Any) -> dict[str, Any]:
+    return {
+        "storage": {
+            "history": "none",
+            "adapters": ADAPTERS,
+            "routes": [{"sensitivity_class": "pii", "to": "vault"}],
+        },
+        "sensitivity": {"routing": {"enabled": True}},
+        **top,
+    }
+
+
+def test_class_route_warns_and_still_routes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        cfg = _load(tmp_path, _class_route_cfg())
+        (tmp_path / "wiki").mkdir()
+        store = facade_for(tmp_path, cfg)
+        store.pages.put("n.md", f"---\nuid: aaaa0001\ntype: note\n---\n\n{TEXT}\n".encode())
+        configured_routes(cfg)
+    written = (tmp_path / "wiki" / "n.md").read_text(encoding="utf-8")
+    assert "ada@example.com" not in written and "[sensitive:pii:" in written
+    assert list((tmp_path / "vault").rglob("*.md"))
+    assert caplog.text.count("sensitivity class 'pii' routes values found in text") == 1
+    assert "will be refused in 0.42.0. Use a privacy rule instead" in caplog.text
+    (row,) = check_class_route_deprecation(cfg)
+    assert row.status == "warn" and "'pii'" in row.detail
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {},
+        {"storage": {"mapping": {"pii": "excluded"}}},
+        _class_route_cfg(access={"version": 2, "contact_details": "readable"}),
+    ],
+)
+def test_no_deprecation_warning_without_value_routing(
+    tmp_path: Path, cfg: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _load(tmp_path, cfg)
+    assert "deprecated" not in caplog.text
+    assert check_class_route_deprecation(cfg) == []
+
+
+def test_protect_is_told_what_it_will_mean(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = {"access": {"version": 2, "contact_details": {"protect": "excluded"}}}
+    with caplog.at_level(logging.WARNING):
+        _load(tmp_path, cfg)
+    assert "will mean this privacy rule instead" in caplog.text
+
+
+@pytest.mark.parametrize("class_name", ["pii", "trade_secret"])
+def test_the_printed_replacement_rule_loads(tmp_path: Path, class_name: str) -> None:
+    old = _class_route_cfg()
+    old["storage"]["routes"] = [{"sensitivity_class": class_name, "to": "vault"}]
+    if class_name != "pii":
+        old["sensitivity"] = {
+            "routing": {"enabled": True, "classes": {"pii": {"action": "off"}}},
+            "classes": {class_name: {"read_policy": {"access": "open"}}},
+        }
+    table = compile_placement(old)
+    (message,) = privacy_rules.deprecation_notices(
+        old, lambda name: table.placement_for(value_class=name)
+    )
+    printed = yaml.safe_load(message.split("instead: \n")[1].split("\nValues already")[0])
+    new = {
+        "storage": {"history": "none", "adapters": ADAPTERS, **printed.get("storage", {})},
+        "privacy": printed["privacy"],
+    }
+    _load(tmp_path, new)
+
+
+# --- no contact literal in the placement policy -------------------------------
+
+
+def test_no_contact_literal_in_storage_placement() -> None:
+    root = Path(__file__).parents[1] / "src/athenaeum/storage"
+    for name in ("placement.py", "place.py", "routing.py"):
+        assert _contact_names_in_code(root / name) == [], name

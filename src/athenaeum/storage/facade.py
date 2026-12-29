@@ -101,6 +101,7 @@ from athenaeum.storage.routing import (
     Ref,
     StorageAdapter,
     available_adapters,
+    configured_routes,
     corpus_policy_for_class,
     location_for_class,
     main_store_backend,
@@ -585,6 +586,9 @@ def open_store(
         resolve_storage_history,
     )
 
+    if config and config.get("privacy") is not None:
+        # A privacy rule with no private place is refused before anything is written.
+        configured_routes(config)
     root = Path(knowledge_root)
     # Fixed here, so that everything this store writes, and a reopened one too, follows
     # one directory when the environment changes afterwards (athenaeum#3181).

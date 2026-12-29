@@ -29,6 +29,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum import privacy_rules
 from athenaeum.config import check_extra_intake_roots
 from athenaeum.config_core import parse_config
 from athenaeum.models import (
@@ -41,6 +42,7 @@ from athenaeum.models import (
     underscore_segment_excluded,
 )
 from athenaeum.pass_memo import once
+from athenaeum.privacy_rules import PrivacyRuleError
 from athenaeum.spend_settings import check_spend_per_day_needs_ledger
 from athenaeum.storage import paths
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
@@ -52,6 +54,10 @@ __all__ = [
     "load_entity_index",
     "load_schema_list",
 ]
+
+
+#: The folder of one-rule files under the knowledge root (athenaeum#3998).
+_RULES_FOLDER = "privacy-rules"
 
 
 def load_config(
@@ -68,12 +74,16 @@ def load_config(
     (athenaeum#3544), and for a per-day spending limit set while
     ``spend.ledger_enabled`` is false (athenaeum#3373). ``athenaeum doctor`` passes
     ``enforce_spend_ledger=False`` so it can report that case instead of stopping.
+    Each ``privacy-rules/*.yaml`` file is added to ``privacy.rules``, and a bad
+    privacy rule raises :class:`~athenaeum.privacy_rules.PrivacyRuleError`
+    (athenaeum#3998).
     """
     if knowledge_root is None:
         knowledge_root = Path.home() / "knowledge"
 
     config_path = knowledge_root / "athenaeum.yaml"
     text: str | None = None
+    from_memory = False
 
     if config_path.is_file():
         try:
@@ -87,15 +97,71 @@ def load_config(
         opened_with = None if facade is None else facade._memory_config(knowledge_root)
         if opened_with is not None:
             text = yaml.safe_dump(opened_with, sort_keys=False)
+            from_memory = True
 
     # One answer pass reads the same file many times over.
     config = copy.deepcopy(
         once(("config", str(knowledge_root), text), lambda: parse_config(text, knowledge_root))
     )
     check_extra_intake_roots(config)
+    # A memory-kept configuration was merged when its store was opened.
+    if not from_memory:
+        _merge_rule_files(config, knowledge_root)
+    # The checks that need storage locations are made by ``configured_routes``.
+    if config.get("privacy") is not None:
+        privacy_rules.warn_rules_without_detectors(config)
     if enforce_spend_ledger:
         check_spend_per_day_needs_ledger(config)
     return config
+
+
+def _read_rule_file(path: Path, name: str) -> Any:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise PrivacyRuleError(
+            f"{name} could not be read ({type(exc).__name__}). Fix or remove the file; "
+            "nothing was written."
+        ) from exc
+
+
+def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
+    """Add one rule per ``privacy-rules/*.yaml`` file to ``config["privacy"]["rules"]``.
+
+    ``privacy.rule_files`` records which positions came from which file, for messages.
+    A file that cannot be read refuses the load: it is never treated as no rule.
+    """
+    block = config.get("privacy")
+    if isinstance(block, dict):
+        block.pop("rule_files", None)
+    folder = knowledge_root / _RULES_FOLDER
+    if not folder.exists() and not folder.is_symlink():
+        return
+    try:
+        paths_found = sorted(
+            p for p in folder.iterdir() if p.suffix == ".yaml" and not p.name.startswith(".")
+        )
+    except OSError as exc:
+        raise PrivacyRuleError(
+            f"{_RULES_FOLDER}/ could not be read ({type(exc).__name__})."
+        ) from exc
+    if not paths_found:
+        return
+    if block is None:
+        block = config["privacy"] = {}
+    rules = block.get("rules") if isinstance(block, dict) else None
+    if not isinstance(block, dict) or not (rules is None or isinstance(rules, list)):
+        raise PrivacyRuleError(
+            f"privacy.rules must be a list before the files of {_RULES_FOLDER}/ can be added."
+        )
+    merged = list(rules or [])
+    files: dict[str, str] = {}
+    for path in paths_found:
+        name = f"{_RULES_FOLDER}/{path.name}"
+        files[str(len(merged))] = name
+        merged.append(_read_rule_file(path, name))
+    block["rules"] = merged
+    block["rule_files"] = files
 
 
 def load_entity_index(

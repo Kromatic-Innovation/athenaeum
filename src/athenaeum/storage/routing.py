@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import athenaeum.storage.registry as _registry
+from athenaeum import privacy_rules
 from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError
@@ -86,11 +87,13 @@ from athenaeum.storage.filestore import (
 )
 from athenaeum.storage.placement import (
     Placement,
+    PlacementConflictError,
     PlacementTable,
     build_placement_table,
 )
 from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME, RawHold, make_raw_hold
 from athenaeum.storage_settings import (
+    ALL_PAGE_TYPES,
     HISTORY_VALUES,
     PREVIOUS_READ_MAPPING,
     class_shorthand_rules,
@@ -1111,7 +1114,9 @@ def _locations_named_by_rules(config: dict[str, Any] | None) -> set[str]:
     """Every location a ``storage.routes`` rule names."""
     named: set[str] = set()
     for route in configured_routes(config):
-        named.update(route.to)
+        # A privacy rule's ``in:`` says nothing about which fields a mapping keeps.
+        if route.setting is None:
+            named.update(route.to)
     return named
 
 
@@ -1202,6 +1207,8 @@ class StorageRoute:
     sensitivity_class: str | None = None
     fields: tuple[str, ...] | None = None
     index: int = 0
+    #: The setting a rule compiled from elsewhere (a privacy rule) comes from.
+    setting: str | None = None
 
     @property
     def discard(self) -> bool:
@@ -1210,7 +1217,7 @@ class StorageRoute:
     @property
     def rule_name(self) -> str:
         """The name a discard decision and its counter carry."""
-        return f"storage.routes[{self.index}]"
+        return self.setting or f"storage.routes[{self.index}]"
 
 
 def _route_error(index: int, message: str) -> StorageConfigError:
@@ -1319,11 +1326,13 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     ``storage.excluded_read_mapping``, is set (athenaeum#3173).
     """
     refuse_removed_routing_keys(config)
+    rules = privacy_rules.parse_rules(config)
     raw = resolve_storage_routes(config)
-    if not raw:
+    if not raw and not rules:
         # No rules, but the other settings can still disagree with each other.
-        build_placement_table((), config)
+        _warn_class_routes(build_placement_table((), config), config)
         return ()
+    raw = raw or []
     if not isinstance(raw, list):
         raise StorageConfigError(
             f"storage.routes must be a list of rules, got {type(raw).__name__}"
@@ -1380,8 +1389,65 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
                 "location; a page type's field rules share one target"
             )
     # Last, so every older refusal keeps its message: two settings placing one thing apart.
-    build_placement_table(routes, config)
+    if rules:
+        routes = _with_privacy_routes(routes, rules, config, adapters)
+    _warn_class_routes(build_placement_table(routes, config), config)
     return routes
+
+
+def _warn_class_routes(table: PlacementTable, config: dict[str, Any] | None) -> None:
+    """Say once that routing by sensitivity class is deprecated (athenaeum#3998)."""
+    privacy_rules.warn_deprecated(
+        privacy_rules.deprecation_notices(
+            config, lambda name: table.placement_for(value_class=name)
+        )
+    )
+
+
+class _PrivacyRuleConflict(privacy_rules.PrivacyRuleError, PlacementConflictError):
+    """A placement conflict one side of which is a privacy rule."""
+
+
+def _with_privacy_routes(
+    routes: tuple[StorageRoute, ...],
+    rules: tuple[privacy_rules.PrivacyRule, ...],
+    config: dict[str, Any] | None,
+    adapters: Mapping[str, StorageAdapter],
+) -> tuple[StorageRoute, ...]:
+    """*routes* plus one all-types field route for each privacy rule with an ``in:``.
+
+    Adding them here, not to the table alone, shows them to every reader of the
+    routes. A rule without ``in:`` places nothing of its own.
+    """
+    privacy_rules.check_locations(rules, adapters)
+    added = tuple(
+        StorageRoute(
+            to=(rule.location,),
+            page_type=ALL_PAGE_TYPES,
+            fields=rule.fields,
+            setting=rule.source,
+        )
+        for rule in rules
+        if rule.location is not None
+    )
+    every = routes + added
+    try:
+        table = build_placement_table(every, config)
+    except PlacementConflictError as exc:
+        raise _PrivacyRuleConflict(str(exc)) from exc
+    shared: StorageRoute | None = None
+    for route in every:
+        if route.page_type != ALL_PAGE_TYPES or route.fields is None or route.discard:
+            continue
+        shared = shared or route
+        if route.to != shared.to:
+            raise privacy_rules.PrivacyRuleError(
+                f"{route.rule_name} keeps a field of every page type in {route.to[0]!r}, but "
+                f"{shared.rule_name} keeps one in {shared.to[0]!r}. Fields kept for every "
+                "page type share one location. Point both at the same location."
+            )
+    privacy_rules.check_destinations(rules, config=config, table=table, adapters=adapters)
+    return every
 
 
 def rule_target_names(
@@ -1450,7 +1516,7 @@ def _route_tables(
             continue
         surface = _route_surface_class(route.page_type)
         mapping[surface] = route.to[0]
-        fields[surface] = fields.get(surface, ()) + route.fields
+        fields[surface] = tuple(dict.fromkeys(fields.get(surface, ()) + route.fields))
         read_mapping[route.page_type] = surface
     return mapping, fields, read_mapping
 

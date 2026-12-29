@@ -2347,6 +2347,33 @@ def check_trust_policy(config: dict) -> CheckResult:
     )
 
 
+def check_class_route_deprecation(config: dict) -> list[CheckResult]:
+    """One WARN row when a sensitivity class routes values on a pattern match alone.
+
+    No row otherwise (athenaeum#3998).
+    """
+    from athenaeum import privacy_rules
+    from athenaeum.storage import StorageConfigError, compile_placement
+
+    try:
+        table = compile_placement(config)
+    except StorageConfigError:
+        return []  # the storage checks report it
+    notices = privacy_rules.deprecation_notices(
+        config, lambda name: table.placement_for(value_class=name)
+    )
+    if not notices:
+        return []
+    return [
+        CheckResult(
+            "class_value_routing",
+            "warn",
+            " ".join(" ".join(notice.split()) for notice in notices),
+            fix="replace the class route with the privacy rule printed by the load warning",
+        )
+    ]
+
+
 def check_placement_conflicts(config: dict) -> CheckResult:
     """FAIL when two settings place the same information in different locations.
 
@@ -3108,6 +3135,7 @@ def _checks_without_store(
             check_spend_limits(config),
             check_trust_policy(config),
             check_placement_conflicts(config),
+            *check_class_route_deprecation(config),
             check_unmarked_vault_locations(config),
         ]
     )
@@ -3368,6 +3396,7 @@ def run_checks(
         check_spend_limits(config),
         check_trust_policy(config),
         check_placement_conflicts(config),
+        *check_class_route_deprecation(config),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

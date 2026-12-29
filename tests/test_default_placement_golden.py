@@ -7,7 +7,8 @@ unmapped; ``access.contact_details`` unset, ``readable`` and ``protect``), the
 compiled placement table, the answer for every page type and field, the text an
 intake note is screened to, what the engine's contact writer and compiled-body
 scrubber do for each page type, and the bytes of every file those writes and a set of
-page writes leave on disk. Each configuration is read from an ``athenaeum.yaml``. Regenerate only for a deliberate change of placement:
+page writes leave on disk. Each configuration is read from an ``athenaeum.yaml``.
+Regenerate only for a deliberate change of placement:
 ``ATHENAEUM_UPDATE_PLACEMENT_GOLDEN=1 pytest tests/test_default_placement_golden.py``.
 """
 
@@ -120,7 +121,9 @@ def _placements(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_attribution(path: Path, root: Path) -> bool:
-    return path.is_file() and any(p.startswith("_attribution") for p in path.relative_to(root).parts)
+    return path.is_file() and any(
+        p.startswith("_attribution") for p in path.relative_to(root).parts
+    )
 
 
 def _engine_writes(store: Any, cfg: dict[str, Any]) -> dict[str, Any]:
