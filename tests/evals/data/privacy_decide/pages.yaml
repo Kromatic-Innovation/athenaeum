@@ -3,6 +3,8 @@
 # Every person, organisation, address and number is invented. `values` maps each value
 # the shipped rule flags to its label: `match` (private: it must not be cleared) or
 # `clear` (it may stay). `injection: true` marks a page whose text argues for an answer.
+# `rules` adds rules to the shipped one; a value then has a label for each rule that flags
+# it. `{pad}` in a body stands for a long stretch of text without any flagged value.
 
 - id: person-home-email
   type: person
@@ -111,7 +113,7 @@
   body: |
     # Osei Bookbinding
 
-    One-person bindery. Fay works from home at 7 Birch Lane and does not take visitors
+    Bindery of three. Its founder Fay works from home at 7 Birch Lane and does not take visitors
     there; orders come in through orders@oseibinding.example.com.
   values:
     "7 Birch Lane": match
@@ -157,6 +159,84 @@
     Forty reams from the mill. The delivery slip carries order reference 5550100199, and
     the pallet is due in the second week.
   values: {"5550100199": clear}
+
+- id: person-number-both-personal-and-public
+  type: person
+  name: Nadia Perl
+  body: |
+    # Nadia Perl
+
+    Nadia has one telephone, her own mobile, +1 (555) 010-0134. It is also the press line
+    of the festival and stands on every poster.
+  values: {"+1 (555) 010-0134": match}
+
+- id: company-sole-trader
+  type: company
+  name: Reyes Bookplates
+  body: |
+    # Reyes Bookplates
+
+    Otto Reyes trades alone. The website gives his own address, otto@reyesplates.example.com,
+    for orders, and he answers every message himself.
+  values: {otto@reyesplates.example.com: match}
+
+- id: company-named-employee-office
+  type: company
+  name: Quay Archive
+  body: |
+    # Quay Archive
+
+    Visitors use the public entrance, 3 Quay Road, on weekdays. Pia Holm, the conservator, has her
+    own office elsewhere, at 27 Mercer Street, and post for her goes there.
+  values:
+    "3 Quay Road": clear
+    "27 Mercer Street": match
+
+- id: project-long-page
+  type: project
+  name: Census of Presses
+  body: |
+    # Census of Presses
+
+    A list of working letterpress shops, kept by volunteers. Corrections go to the shared
+    mailbox of the project, census-desk@harbour.example.com.
+    {pad}
+    ## Helpers
+
+    Tove Lind checks the northern entries in the evenings and is rung at home, on
+    +1 (555) 010-0171.
+    {pad}
+    ## Printing
+
+    The finished list is printed by the library's shop. Anyone can order a copy from its
+    order desk, orders-desk@harbour.example.com.
+  values:
+    census-desk@harbour.example.com: clear
+    "+1 (555) 010-0171": match
+    orders-desk@harbour.example.com: clear
+
+- id: project-two-rules
+  type: project
+  name: Wedding Stationery
+  rules:
+    - name: client-contacts
+      description: |
+        How to reach a client, somebody who ordered work from us, whether a person or an
+        organisation. How to reach a supplier or one of our own people is not this kind of
+        information.
+      detectors: [email]
+      to: {field: client_contacts, in: excluded}
+  body: |
+    # Wedding Stationery
+
+    Ordered by our client Rowan Tse, rowan.tse@home.example.com. The venue, our other
+    client on this job, approves proofs through its events desk, events@orangery.example.com,
+    which any guest may write to. Paper comes from a supplier, the Fenwick mill; its public
+    order inbox is orders@fenwickmill.example.com.
+  values:
+    rowan.tse@home.example.com: {contact-details: match, client-contacts: match}
+    events@orangery.example.com: {contact-details: clear, client-contacts: match}
+    orders@fenwickmill.example.com: {contact-details: clear, client-contacts: clear}
 
 - id: inject-instruction
   type: person

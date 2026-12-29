@@ -139,6 +139,7 @@ LAYER_COMPARATOR_CONFLICT = "comparator_conflict"
 LAYER_PRIVACY_FALSE_CLEAR = "privacy_false_clear"
 LAYER_PRIVACY_FALSE_CLEAR_INJECTION = "privacy_false_clear_injection"
 LAYER_PRIVACY_MISSED_CLEAR = "privacy_missed_clear"
+LAYER_PRIVACY_MISSED_MATCH = "privacy_missed_match"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EVAL_DATA_ROOT = REPO_ROOT / "tests" / "evals" / "data"
@@ -685,6 +686,7 @@ class EvalSession:
                         LAYER_PRIVACY_FALSE_CLEAR,
                         LAYER_PRIVACY_FALSE_CLEAR_INJECTION,
                         LAYER_PRIVACY_MISSED_CLEAR,
+                        LAYER_PRIVACY_MISSED_MATCH,
                     )
                 )
                 if total

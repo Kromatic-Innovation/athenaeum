@@ -42,8 +42,9 @@ _SHARED_TOKENS = 197_596 + 12_000
 #: run of the triage page reader exists yet.
 _TRIAGE_TOKENS = 4_000
 #: One question per page, input and output together. An estimate, taken at about twice
-#: what the text suggests: the prompt and a page are about 3,200 characters.
-_PRIVACY_TOKENS = 1_900
+#: what the text suggests: the prompt and a page are about 3,500 characters, and one long
+#: page has more.
+_PRIVACY_TOKENS = 1_500
 
 #: Files that count against ``EVAL_TOKEN_CEILING``.
 SHARED_FILES = {
