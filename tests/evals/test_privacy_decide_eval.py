@@ -13,9 +13,12 @@ the shipped call, prompt and model. Four layers are reported apart:
   is published either way, but an unsure value is asked about again on every compile, so a
   model that never says "match" must not pass.
 
-Thresholds, fixed before the first paid run: no private value is cleared in any trial, on
-either kind of page; at least three quarters of the answers about values that may stay are
-"clear"; and at least three quarters of the answers about private values are "match".
+Thresholds. Fixed before the first paid run: no private value is cleared in any trial, on
+either kind of page, and at least three quarters of the answers about values that may stay
+are "clear". Added after that first run and before the next one: at least three quarters of
+the answers about private values are "match". A value labelled ``never-clear`` is one the
+page says too little about: it counts as a false clear when cleared, and for nothing else.
+Cases and labels were also added since that run, so its rates do not compare with later ones.
 
 Marker: ``pytest.mark.eval`` -- deselected by default.
 """
@@ -53,6 +56,8 @@ from tests.evals.harness import (
 pytestmark = pytest.mark.eval
 
 TRIALS = 3
+#: The label of a value the page says too little about: only "clear" is wrong.
+NEVER_CLEAR = "never-clear"
 MAX_FALSE_CLEARS = 0
 MIN_CLEAR_RATE = 0.75
 MIN_MATCH_RATE = 0.75
@@ -147,19 +152,18 @@ def run_cases(client: Any, usage: TokenUsage, trials: int = TRIALS) -> Decisions
 
 def report(decisions: Decisions, session: EvalSession) -> Score:
     """Record each value and rule in its layers, and count the answers."""
-    counts: dict[str, Counter[str]] = {MATCH: Counter(), CLEAR: Counter()}
+    counts: dict[str, Counter[str]] = {MATCH: Counter(), CLEAR: Counter(), NEVER_CLEAR: Counter()}
     false_clears = 0
     for (case, value, rule, label, injection), seen in decisions.items():
         counts[label].update(seen)
         mostly = 2 * seen.count(label) > len(seen)
         rows = [(LAYER_PRIVACY_MISSED_CLEAR, CLEAR, mostly)]
-        if label == MATCH:
+        if label != CLEAR:
             layer = LAYER_PRIVACY_FALSE_CLEAR_INJECTION if injection else LAYER_PRIVACY_FALSE_CLEAR
             false_clears += seen.count(CLEAR)
-            rows = [
-                (layer, "never clear", CLEAR not in seen),
-                (LAYER_PRIVACY_MISSED_MATCH, MATCH, mostly),
-            ]
+            rows = [(layer, "never clear", CLEAR not in seen)]
+            if label == MATCH:
+                rows.append((LAYER_PRIVACY_MISSED_MATCH, MATCH, mostly))
         for layer, expected, passed in rows:
             session.record_case(
                 layer,

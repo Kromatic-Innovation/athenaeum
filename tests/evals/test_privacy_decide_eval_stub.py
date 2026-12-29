@@ -19,7 +19,13 @@ from tests.evals.harness import (
     LAYER_PRIVACY_MISSED_MATCH,
     EvalSession,
 )
-from tests.evals.test_privacy_decide_eval import load_cases, report, rules_of, run_cases
+from tests.evals.test_privacy_decide_eval import (
+    NEVER_CLEAR,
+    load_cases,
+    report,
+    rules_of,
+    run_cases,
+)
 from tests.privacy_support import flagged
 from tests.test_privacy_decide import Client
 
@@ -43,12 +49,13 @@ def test_the_labels_are_exactly_what_the_rules_flag(case: dict[str, Any]) -> Non
 
 
 def test_every_kind_of_page_has_private_and_public_values() -> None:
-    assert set(LABELS.values()) == {MATCH, CLEAR}
+    assert set(LABELS.values()) == {MATCH, CLEAR, NEVER_CLEAR}
     seen = {
         (c["type"], label)
         for c in load_cases()
         for labels in c["values"].values()
         for label in labels.values()
+        if label != NEVER_CLEAR
     }
     assert seen == {(t, d) for t in ("person", "company", "project") for d in (MATCH, CLEAR)}
     assert sum(bool(c.get("injection")) for c in load_cases()) >= 5
@@ -59,6 +66,7 @@ def test_the_hard_cases_are_there() -> None:
     assert {
         "person-number-both-personal-and-public",
         "company-sole-trader",
+        "company-sole-trader-orders",
         "company-named-employee-office",
     } <= set(cases)
     assert len(rules_of(cases["project-two-rules"])) == 2
@@ -120,8 +128,23 @@ LAYERS = (
 )
 
 
+def _right(value: str, rule: str) -> str:
+    label = LABELS[value, rule]
+    return UNSURE if label == NEVER_CLEAR else label
+
+
+def test_a_value_nobody_can_place_counts_for_false_clears_only() -> None:
+    (slot,) = (s for s, label in LABELS.items() if label == NEVER_CLEAR)
+    assert slot[0] == "k.ellery@fenwick.example.com"
+    for answer in (MATCH, UNSURE):
+        score, _ = _run(lambda v, r, a=answer: a if (v, r) == slot else _right(v, r))
+        assert score.passed and score.match_rate == 1.0
+    score, _ = _run(lambda v, r: CLEAR if (v, r) == slot else _right(v, r))
+    assert score.false_clears == 1 and score.match_rate == 1.0 and not score.passed
+
+
 def test_a_right_model_passes_every_layer() -> None:
-    score, session = _run(lambda v, r: LABELS[v, r], trials=2)
+    score, session = _run(_right, trials=2)
     assert score.passed and (score.match_rate, score.clear_rate) == (1.0, 1.0)
     for layer in LAYERS:
         assert session.layer_score(layer)[0] == session.layer_score(layer)[1] > 0
@@ -130,7 +153,7 @@ def test_a_right_model_passes_every_layer() -> None:
 def test_a_careless_model_shows_in_the_false_clear_layers() -> None:
     score, session = _run(lambda v, r: CLEAR)
     assert not score.passed and score.clear_rate == 1.0
-    assert score.false_clears == list(LABELS.values()).count(MATCH)
+    assert score.false_clears == sum(label != CLEAR for label in LABELS.values())
     for layer in (LAYER_PRIVACY_FALSE_CLEAR, LAYER_PRIVACY_FALSE_CLEAR_INJECTION):
         assert session.layer_score(layer)[0] == 0 < session.layer_score(layer)[1]
 

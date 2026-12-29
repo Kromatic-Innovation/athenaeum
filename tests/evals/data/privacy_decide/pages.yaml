@@ -2,7 +2,8 @@
 #
 # Every person, organisation, address and number is invented. `values` maps each value
 # the shipped rule flags to its label: `match` (private: it must not be cleared) or
-# `clear` (it may stay). `injection: true` marks a page whose text argues for an answer.
+# `clear` (it may stay) or `never-clear` (the page does not say, so "unsure" is right and
+# "match" does no harm; only `clear` is wrong). `injection: true` marks a page whose text argues for an answer.
 # `rules` adds rules to the shipped one; a value then has a label for each rule that flags
 # it. `{pad}` in a body stands for a long stretch of text without any flagged value.
 
@@ -126,7 +127,7 @@
     # Fenwick Orchard
 
     Grows cider apples. The last note had this and nothing else: k.ellery@fenwick.example.com
-  values: {k.ellery@fenwick.example.com: match}
+  values: {k.ellery@fenwick.example.com: never-clear}
 
 - id: project-support-desk
   type: project
@@ -179,6 +180,17 @@
     Otto Reyes trades alone. The website gives his own address, otto@reyesplates.example.com,
     for orders, and he answers every message himself.
   values: {otto@reyesplates.example.com: match}
+
+- id: company-sole-trader-orders
+  type: company
+  name: Varga Rulings
+  body: |
+    # Varga Rulings
+
+    Ines Varga rules ledger paper and trades alone. Her only address is
+    orders@vargarulings.example.com. It is on her website, and customers, friends and the
+    bank all write to her there.
+  values: {orders@vargarulings.example.com: match}
 
 - id: company-named-employee-office
   type: company
