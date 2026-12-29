@@ -439,7 +439,15 @@ class Expected:
             said.setdefault(_norm(value), set()).add(self._says(span))
             if span.contact and value != self.text[span.start : span.end]:
                 cut.add(_norm(value))
-        self.stayed = {value for value, answers in said.items() if answers == {CLEAR}}
+        #: What stayed, with the detector that found it.
+        self.stayed = {
+            (value, span.detector)
+            for span in live
+            if said[value := _norm(self.rest(span.start, span.end))] == {CLEAR}
+        }
+        #: An undecided text that is an address but for the spaces around it is set aside
+        #: as that address.
+        contacts = {_norm(self.rest(s.start, s.end)) for s in live if s.contact}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
         for span in live:
@@ -449,7 +457,7 @@ class Expected:
             answers = said[_norm(value)]
             if answers == {CLEAR}:
                 fate = "stays"
-            elif MATCH not in answers and span.contact and _norm(value) not in cut:
+            elif MATCH not in answers and _norm(value) in contacts - cut:
                 fate = "aside"
             else:
                 fate = "withheld"
@@ -620,14 +628,21 @@ def check(case: Case, root: Path) -> None:
             again = settle(page_now)
             # What a detector finds depends on the text around it. A value that is not one
             # of those that were found and stayed is new (two parts now side by side, a
-            # sentence without the address in it, the start of a longer address), and is
-            # settled as new. For a page without one, nothing may change or be asked.
+            # sentence without the address in it, the start of a longer address, a number the
+            # digits before it had hidden), and is settled as new. For a page without one,
+            # nothing may change or be asked.
             old = expected.stayed
-            pointers = [m.span() for m in POINTER_RE.finditer(page_now)]
+            pointers = [
+                m.span()
+                for m in POINTER_RE.finditer(page_now)
+                if m.group(0) == pointer_text(*m.groups())
+            ]
             new = [
                 page_now[a:b]
-                for a, b in (h.span for h in detect(expected.rules, page_now) if h.span)
-                if _norm(page_now[a:b]) not in old
+                for a, b, detector in (
+                    (*h.span, h.detector) for h in detect(expected.rules, page_now) if h.span
+                )
+                if (_norm(page_now[a:b]), detector) not in old
                 and not any(c <= a and b <= d for c, d in pointers)
             ]
             if not new:
