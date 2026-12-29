@@ -1418,7 +1418,9 @@ def warn_class_routes(config: dict[str, Any] | None) -> None:
     """
     privacy_rules.warn_deprecated(
         privacy_rules.deprecation_notices(
-            config, lambda name: compile_placement(config).placement_for(value_class=name)
+            config,
+            lambda name: compile_placement(config).placement_for(value_class=name),
+            lambda name: route_for_sensitivity_class(name, config) is not None,
         )
     )
 

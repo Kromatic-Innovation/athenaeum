@@ -596,20 +596,23 @@ def _equivalent_rule(
     return yaml.safe_dump(printed, sort_keys=False).strip()
 
 
-#: Said with every printed rule: following it today would stop values being moved.
-_FLAGS_ONLY = (
-    "A detector match moves nothing yet, so keep the class route until a release says "
-    "rules act on matches. 'in:' already applies to the named frontmatter field of new "
-    "notes."
-)
+def _flags_only(keep: str) -> str:
+    """Said with every printed rule: following it today would stop values being moved."""
+    return (
+        f"A detector match moves nothing yet, so keep {keep} until a release says rules "
+        "act on matches. 'in:' already applies to the named frontmatter field of new notes."
+    )
 
 
 def deprecation_notices(
-    config: dict[str, Any] | None, placement_of: Callable[[str], Any]
+    config: dict[str, Any] | None,
+    placement_of: Callable[[str], Any],
+    has_route: Callable[[str], bool],
 ) -> list[str]:
     """One message for each sensitivity class that routes values on a pattern match.
 
-    *placement_of* answers where a class goes (a ``Placement``). Empty when value
+    *placement_of* answers where a class goes (a ``Placement``), *has_route* whether a
+    class route (rather than ``storage.mapping`` alone) sends it there. Empty when value
     routing is off. Settings that cannot be read give no message here: they are
     refused where they are used.
     """
@@ -641,7 +644,11 @@ def deprecation_notices(
                 keep_mapping=name == CONTACT_DETAILS_CLASS and not as_protect,
             )
             off = f'sensitivity.routing.classes.{name}.action: "off"'
+            # A class placed by storage.mapping alone has no route to keep or remove.
+            routed_by_rule = has_route(name)
+            keep = "the class route" if routed_by_rule else f"storage.mapping.{name}"
             if as_protect:
+                keep = "access.contact_details"
                 head = (
                     f"{lead}. From {CLASS_ROUTE_REMOVED_IN}, access.contact_details: protect "
                     "will mean this privacy rule instead"
@@ -650,18 +657,24 @@ def deprecation_notices(
             else:
                 head = f"{lead}: {refused}. Use a privacy rule instead"
                 if name == CONTACT_DETAILS_CLASS:
+                    remove = " and remove the class route" if routed_by_rule else ""
                     tail = (
                         "When you switch, merge all of the above into your existing privacy and "
-                        f"storage sections, set {off} and remove the class route. Values already "
-                        "stored are found through storage.mapping."
+                        f"storage sections and set {off}{remove}. Values already stored are "
+                        "found through storage.mapping."
                     )
-                else:
+                elif routed_by_rule:
                     tail = (
                         f"Write the description before using it. When you switch, set {off} and "
                         "keep the class route: switched off, it only says where values already "
                         "stored are."
                     )
-            out.append(f"{head}: \n{rule}\n{_FLAGS_ONLY} {tail}")
+                else:
+                    tail = (
+                        f"Write the description before using it. When you switch, set {off} and "
+                        f"keep storage.mapping.{name}: values already stored are found through it."
+                    )
+            out.append(f"{head}: \n{rule}\n{_flags_only(keep)} {tail}")
         return out
     except (SensitivityConfigError, ValueError, StorageConfigError):
         return []
