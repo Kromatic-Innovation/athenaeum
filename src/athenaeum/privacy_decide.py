@@ -678,17 +678,6 @@ class _Group:
 _CONTACT = replace(default_rule(), detectors=tuple(sorted(_SCRUBBED_DETECTORS)))
 
 
-def _flagged(
-    rules: Sequence[PrivacyRule],
-    text: str,
-    page_type: str | None,
-    config: dict[str, Any] | None,
-) -> tuple[list[Flagged], bool]:
-    """The values of *text* to decide about, and whether a detector failed on it."""
-    reading = _Reading(rules, text, page_type, config, cut=True)
-    return reading.items, reading.failed
-
-
 # ---------------------------------------------------------------------------
 # Settling
 # ---------------------------------------------------------------------------
