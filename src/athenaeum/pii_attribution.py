@@ -94,7 +94,7 @@ import os
 import re
 import uuid
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -138,6 +138,7 @@ from athenaeum.privacy_rules import (
     MATCH,
     UNSURE,
     active_rules,
+    default_rule,
     detect,
 )
 from athenaeum.prompt_safety import fence_untrusted
@@ -158,7 +159,6 @@ from athenaeum.storage import (
     local,
     note_discard,
     read_file,
-    route_for,
 )
 from athenaeum.vault_declaration import require_declared_vault_data
 
@@ -509,7 +509,7 @@ class AttributionContext:
     #: is true for today and which it is not.
     enforced_classes: frozenset[str] = frozenset()
     #: The resolved config this context was built from. Read only to ask
-    #: :func:`athenaeum.storage.route_for` whether a field is discarded
+    #: :func:`athenaeum.storage.discard_setting` whether a field is discarded
     #: (athenaeum#3168); ``None`` for a context built without one.
     config: dict[str, Any] | None = field(default=None, repr=False)
     #: The place the store issued for the contacts surface, when this context was
@@ -704,7 +704,7 @@ def build_attribution_context(
     idx = (
         excluded_index
         if excluded_index is not None
-        else pii.ExcludedRecordIndex(resolved_contacts_root)
+        else pii.ExcludedRecordIndex(resolved_contacts_root, filing=True)
     )
     resolved_wiki_root = store.directory("wiki")
     ent_idx = entity_index
@@ -1483,13 +1483,13 @@ def scrub_compiled_contact_tokens(
     context: AttributionContext,
     target_name: str | None = None,
     target_type: str | None = None,
-    exempt: frozenset[str] = frozenset(),
+    spans: Sequence[tuple[int, int, str]] | None = None,
 ) -> tuple[str, list[str]]:
     """Remove every contact token from tier-3 compiled output (design §10.2).
 
-    *exempt* names the values a recorded decision lets stay (athenaeum#3999), normalised
-    with :func:`athenaeum.contact_patterns.normalize_identifier`. They are kept, also
-    where another token is a part of one of them, and are neither logged nor parked.
+    *spans* are the tokens to remove, as ``(start, end, field)`` in *body*, when the caller
+    has looked at the text already (athenaeum#3999): exactly those places are cut, and any
+    other token is one that a recorded decision lets stay. ``None`` looks for them here.
 
     Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
     write an address or phone number mentioned in a note into the body of
@@ -1555,13 +1555,18 @@ def scrub_compiled_contact_tokens(
       suspect non-shadow because every class is enforced here by
       construction).
     """
-    email_tokens = contact_patterns.find_inline_emails(body)
-    phone_tokens = pii.find_inline_phones(body)
-    tagged_tokens = [(t, "emails") for t in email_tokens] + [
-        (t, "phones") for t in phone_tokens
-    ]
-    kept = [t for t, _ in tagged_tokens if contact_patterns.normalize_identifier(t) in exempt]
-    tagged_tokens = [(t, f) for t, f in tagged_tokens if t not in kept]
+    if spans is None:
+        tagged_tokens = [(t, "emails") for t in contact_patterns.find_inline_emails(body)]
+        tagged_tokens += [(t, "phones") for t in pii.find_inline_phones(body)]
+    else:
+        tagged_tokens = list(
+            dict.fromkeys(
+                (body[start:end], name)
+                for name in ("emails", "phones")
+                for start, end, field_name in sorted(spans)
+                if field_name == name
+            )
+        )
     if not tagged_tokens:
         return body, []
 
@@ -1571,8 +1576,8 @@ def scrub_compiled_contact_tokens(
     # Issue athenaeum#2220: see the docstring's "all-or-nothing gate" above.
     full_enforce = context.enforced_classes == frozenset(QUESTION_CLASSES)
 
-    scrubbed = body
     removed: list[str] = []
+    dropped: list[str] = []
     for token, record_field in tagged_tokens:
         if token in name_pii_values:
             continue
@@ -1580,15 +1585,16 @@ def scrub_compiled_contact_tokens(
         # nothing is attributed, filed, logged or parked for it (each of those
         # carries a key derived from the value). The token is still removed
         # from the compiled body, as for every other token.
-        if target_type is not None:
-            try:
-                decision = route_for(target_type, record_field, config=context.config)
-            except StorageConfigError:
-                decision = None
-            if decision is not None and decision.discarded:
-                note_discard(decision.rule)
-                scrubbed = _without_token(scrubbed, token, kept)
-                continue
+        try:
+            nowhere = storage.discard_setting(
+                default_rule(), record_field, target_type, context.config
+            )
+        except StorageConfigError:
+            nowhere = None
+        if nowhere is not None:
+            note_discard(nowhere)
+            dropped.append(token)
+            continue
         verdict = check_contact_attribution(
             token,
             target_uid=subject_uid,
@@ -1598,8 +1604,9 @@ def scrub_compiled_contact_tokens(
             writer=WRITER_PROSE_COMPILE,
             context=context,
         )
+        filed = False
         if full_enforce and verdict.disposition == DISPOSITION_PASS:
-            pii.record_contact_value(
+            written = pii.record_contact_value(
                 context.contacts_place,
                 token,
                 uid=subject_uid,
@@ -1617,7 +1624,9 @@ def scrub_compiled_contact_tokens(
                     else None
                 ),
             )
-        else:
+            filed = written.path is not None
+        if not filed:
+            # A write the surface declined is parked too, so the token is not lost.
             # Not fully enforced: unconditional shadow=True, byte-identical
             # to this writer's pre-athenaeum#2220 behaviour (the design's
             # "every token is parked as a shadow entry" in observe mode).
@@ -1634,22 +1643,18 @@ def scrub_compiled_contact_tokens(
                 source_ref=source_ref,
                 shadow=shadow,
             )
-        scrubbed = _without_token(scrubbed, token, kept)
         removed.append(token)
 
+    gone = {*removed, *dropped}
+    if spans is not None:
+        cut = [range(a, b) for a, b, _ in spans if body[a:b] in gone]
+        out = {i for places in cut for i in places}
+        return "".join(c for i, c in enumerate(body) if i not in out), removed
+    scrubbed = body
+    for token, _ in tagged_tokens:
+        if token in gone:
+            scrubbed = scrubbed.replace(token, "")
     return scrubbed, removed
-
-
-def _without_token(text: str, token: str, kept: list[str]) -> str:
-    """*text* without *token*, except where it is part of one of the *kept* tokens.
-
-    The longest token is tried first, so a kept one that *token* starts with does not
-    stand in its way.
-    """
-    if not kept:
-        return text.replace(token, "")
-    pattern = "|".join(re.escape(t) for t in sorted([*kept, token], key=len, reverse=True))
-    return re.sub(pattern, lambda m: "" if m.group(0) == token else m.group(0), text)
 
 
 # ---------------------------------------------------------------------------
@@ -3461,10 +3466,6 @@ class AttributionMergeProposal:
 class EscalationOutcome:
     """What :func:`escalate_contact_attribution_suspect` did for one suspect.
 
-    ``decision`` is the same answer in the words of the default privacy rule
-    (athenaeum#3999): match, clear or unsure, see :func:`outcome_of`. ``None`` when
-    nothing was asked.
-
     ``escalated`` is ``False`` only when the verdict was not ``suspect`` --
     design §6.1's "a ``pass`` or ``non-personal`` verdict makes no model
     call". Everything else (including a fail-closed ``unclear``) escalated.
@@ -3495,7 +3496,6 @@ class EscalationOutcome:
     merge_proposal: AttributionMergeProposal | None = None
     suspect_id: str | None = None
     reason: str = ""
-    decision: str | None = None
 
 
 def outcome_of(judgement: AttributionJudgement, *, settled: bool) -> str:
@@ -3920,7 +3920,6 @@ def escalate_contact_attribution_suspect(
             queue_items=(item,),
             suspect_id=resolved_suspect_id,
             reason="escalation raised; fail-closed to the human queue (design §6.3)",
-            decision=UNSURE,
         )
 
 
@@ -4035,8 +4034,7 @@ def _escalate_suspect_inner(
             f"class's threshold ({threshold:.3f}) (design §8.1)"
         )
 
-    decision = outcome_of(judgement, settled=queue_reason is None)
-    if apply and decision == CLEAR:
+    if apply and outcome_of(judgement, settled=queue_reason is None) == CLEAR:
         _record_clear(context, value, verdict.value_key, judgement, target_uid)
 
     placement: "pii.ContactPlacement | None" = None
@@ -4187,7 +4185,6 @@ def _escalate_suspect_inner(
         merge_proposal=merge_proposal,
         suspect_id=suspect_id,
         reason=queue_reason or "at or above threshold; handed to the placement executor",
-        decision=decision,
     )
 
 

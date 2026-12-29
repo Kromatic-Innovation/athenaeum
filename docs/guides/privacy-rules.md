@@ -73,6 +73,15 @@ description and the page, and decides:
   email address or phone number is set aside as before; any other value gets a pointer.
   It is asked about again when it turns up again.
 
+When two flagged values share text, for example a number that runs into a house number,
+and one of them leaves the page, the other leaves with it, also when it was clear. Only
+what a detector flags is decided about. When a value leaves the page, the same text leaves
+the other places on the page where it stands, whether a detector flagged it there or not.
+It stays where it is only a part of a longer word or number: taking out `flu` does not
+harm `fluent`, nor `12 Harbour Road` the text `212 Harbour Roadway`. An email address or
+phone number leaves every place, inside a word too. Text that no detector flags anywhere on
+the page stays, unless it lies inside something that leaves.
+
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
 it, for example in a run without a model. Nothing is lost: the pointer's record holds the
@@ -81,8 +90,13 @@ back on the page by itself.
 
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case it
-is kept in a record of its own, in the rule's private location: where the rule's field or
-page type is kept, or the built-in `excluded` location when no setting names one.
+is kept in a record of its own. The place is that of the value's own field: the `emails`
+of `contact_details` for an address, `phones` for a number, and the rule's field or page type
+for any other rule. A value with no field of its own, such as a street address flagged by
+`contact-details`, goes to the built-in `excluded` location, and so does one whose field no
+setting keeps in a private place. That holds for street addresses also when
+`storage.mapping.pii` names another location. To keep them there, write the rule yourself
+with `to: {field: contact_details, in: <location>}`.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
@@ -94,8 +108,15 @@ a person's address. The new pointer's record then holds the line with the older 
 it, and `include_sensitive=true` shows both values. When you remove or rename a rule, its
 pointers stay on the pages, and only the owner of the install can still resolve them.
 
-A record that cannot be read is passed over with a warning that names its file, and is left
-as it is.
+A pointer inside a withheld value is followed as well, at most 100 of them for one page;
+the rest stay pointers.
+
+A record that is not text is passed over with a warning that names its file, and is left
+as it is. A contact record that is not text is passed over in the same way when a run files
+values. If a new contact record is then made, a warning says that one of the unread files
+may be for the same person. Do-not-email and bounce marks in such a file are not applied, so
+a read that could say whether somebody may be contacted stops with an error until the
+file is repaired.
 
 An email address or number whose owner is not clear is also set aside as a suspect, as
 before, so for now it is stored in two private places.
@@ -110,9 +131,14 @@ when a note brings it in again. If the file is damaged, no
 clear in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
-decision, and none for any other. That is one call for a page, or two when a merge could
-not be applied as asked and the text it left over is kept for you to read. Each call counts against the run's spend limits. Set
-`models.privacy` to choose its model. Without it the call uses the built-in small model,
+decision, and none for any other. That is one call for a page. When a merge raises a
+question for you instead, the question text goes through the same step, and so does the
+page text the model returned with it, with at most one call each. A sentence that was
+clear and lost a private value inside it is asked about once more. One call covers at
+most 40 values, about 8,000 characters of values and about 12,000 characters of the
+page: its start and the text around each value. A value that does not fit is unsure this
+time. Each call counts against the run's spend limits. Set `models.privacy` to choose
+its model. Without it the call uses the built-in small model,
 `claude-haiku-4-5-20251001`; `models.classify` does not change it.
 
 This applies to pages the librarian compiles from notes, to notes that are taken in as
@@ -150,6 +176,35 @@ nothing, so it holds nothing.
 
 The check reads the text under the frontmatter, not the frontmatter, and not the lists of
 questions and merges. Pages that arrive by git, through a pull or a sync, are not checked.
+
+## Values that are not kept at all
+
+A `storage.routes` entry with `to: []` stores a field nowhere. A flagged value whose field is
+stored nowhere for that page is **discarded**: it is cut before the model is asked,
+nothing keeps it, nobody is asked about it, and the run summary counts it. A page the
+librarian writes is not held for it; one written in another way is. One such rule is enough, also when another rule that flags the
+same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
+
+```yaml
+privacy:
+  rules:
+    - name: badge-numbers
+      description: The number on a visitor's badge.
+      detectors: [badge-number]
+      to: {field: badge_numbers}
+
+storage:
+  routes:
+    - {page_type: "*", fields: [badge_numbers], to: []}
+```
+
+**Everything the detectors of such a rule flag is lost for good, look-alikes included.** The
+rule's description is not used, because no model reads it, and there is no pointer to
+follow. Use a precise detector: a loose one deletes ordinary text from your pages. To have
+each value decided first, give the field a private location instead.
+
+A pointer inside discarded text stays on the page, because the value it leads to was kept by
+another decision.
 
 ## Where a field goes
 

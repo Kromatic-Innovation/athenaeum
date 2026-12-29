@@ -35,7 +35,12 @@ from athenaeum.clock import now_iso
 from athenaeum.config_core import StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.privacy_rules import PrivacyRule, active_rules, awake_rules
+from athenaeum.privacy_rules import (
+    SCRUBBED_DETECTORS,
+    PrivacyRule,
+    active_rules,
+    awake_rules,
+)
 from athenaeum.sensitivity import SensitivityConfigError
 from athenaeum.storage import local
 from athenaeum.storage.allowed import allowed_values, allowlist_matches
@@ -54,7 +59,7 @@ from athenaeum.storage.clears import (
     read_clears,
     rule_revision,
 )
-from athenaeum.storage.flagged import SCRUBBED_DETECTORS, flagged_spans
+from athenaeum.storage.flagged import flagged_spans
 from athenaeum.storage.routing import available_adapters, resolve_adapter_for_class
 from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey, open_value_key
@@ -190,8 +195,8 @@ def _public_values(
     if parts is None:
         return set()
     meta, body = parts
-    hits, _, _ = flagged_spans(rules, body, None, config)
-    return {_identity(body[a:b], detector) for a, b, _rule, detector in hits}
+    spans = flagged_spans(rules, body, None, config).spans
+    return {_identity(body[s.start : s.end], s.detector) for s in spans}
 
 
 def uncleared(
@@ -226,35 +231,35 @@ def uncleared(
             if routed
             else tuple(rule for rule in active_rules(config) if rule.detectors)
         )
-        hits, discarded, failed = flagged_spans(
-            rules, body, resolve_page_type(dict(meta)) or None, config
-        )
-        public = _public_values(rules, stored, config) if hits or discarded else set()
+        flags = flagged_spans(rules, body, resolve_page_type(dict(meta)) or None, config)
+        public = _public_values(rules, stored, config) if flags.spans else set()
     except _READ_ERRORS:
         return _shown(ref, ()), unreadable
     held: list[Held] = []
-    if failed:
+    if flags.failed:
         held.append(Held(UNREADABLE, UNREADABLE))
     spellings: dict[tuple[str, str, tuple[bool, str]], list[str]] = {}
-    for start, end, rule, detector in hits:
-        text = body[start:end]
-        same = _identity(text, detector)
-        if same not in public:
-            spellings.setdefault((rule, detector, same), []).append(text)
+    for span in flags.spans:
+        text = body[span.start : span.end]
+        same = _identity(text, span.detector)
+        if span.rule is not None and span.dropped is None and same not in public:
+            spellings.setdefault((span.rule, span.detector, same), []).append(text)
     values = [
         _Value(rule, detector, tuple(dict.fromkeys(texts)))
         for (rule, detector, _), texts in spellings.items()
     ]
     # A setting stores these nowhere, so no clear lets them stay, of whichever rule.
-    dropped = {normalize_identifier(body[a:b]) for a, b, _ in discarded}
-    dropped -= {text for normalised, text in public if normalised}
+    dropped = {
+        same
+        for s in flags.spans
+        if s.dropped is not None
+        and (same := _identity(body[s.start : s.end], s.detector)) not in public
+    }
     decided = _Decided.load(store, config, rules, ref, meta) if values else None
     open_values = [
         v
         for v in values
-        if decided is None
-        or any(normalize_identifier(s) in dropped for s in v.spellings)
-        or not decided.lets_stay(v)
+        if decided is None or not decided.lets_stay(v)
     ]
     counts = Counter((v.rule, v.detector) for v in open_values)
     if dropped:
@@ -355,8 +360,11 @@ class _Decided:
 
     def _is_the_name(self, rule: PrivacyRule, value: _Value) -> bool:
         """Whether the page still has *value* as its name, which is what the row rests on."""
-        hits, _, _ = flagged_spans([rule], self._names, None, self._config)
-        named = {_identity(self._names[a:b], detector) for a, b, _rule, detector in hits}
+        named = {
+            _identity(self._names[s.start : s.end], s.detector)
+            for s in flagged_spans([rule], self._names, None, self._config).spans
+            if s.rule is not None
+        }
         return _identity(value.spellings[0], value.detector) in named
 
     def _is_withheld(self, rule: PrivacyRule, value: _Value) -> bool:
@@ -365,9 +373,7 @@ class _Decided:
         The decision step then takes it off the page, so a clear does not let it back on.
         """
         try:
-            location = card_location(rule, self._config)
-            if location is None:
-                return False
+            location = card_location(rule, rule.field_of(value.detector), self._config)
             adapter = available_adapters(self._config)[location]
             files = dir_view(adapter.resolve_root(self._store.directory())).files
             folder = f"{VAULT_RECORD_DIR}/{rule.name}/"

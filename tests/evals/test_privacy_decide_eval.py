@@ -131,7 +131,7 @@ def run_cases(client: Any, usage: TokenUsage, trials: int = TRIALS) -> Decisions
     out: Decisions = defaultdict(list)
     for case in load_cases():
         rules = rules_of(case)
-        items, _failed = privacy_decide._flagged(rules, case["body"], case["type"], None)
+        items = privacy_decide._Reading(rules, case["body"], case["type"], None, cut=True).items
         for _ in range(trials):
             answers = privacy_decide.decide_values(
                 items,

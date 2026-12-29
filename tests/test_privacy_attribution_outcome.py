@@ -35,8 +35,8 @@ def test_every_verdict_has_one_decision(verdict: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("score", "apply", "decision", "rows"),
-    [(0.95, True, CLEAR, 1), (0.95, False, CLEAR, 0), (0.6, True, UNSURE, 0)],
+    ("score", "apply", "rows"),
+    [(0.95, True, 1), (0.95, False, 0), (0.6, True, 0)],
     ids=["applied", "observed", "below-threshold"],
 )
 def test_an_applied_non_personal_answer_records_a_clear(
@@ -44,15 +44,13 @@ def test_an_applied_non_personal_answer_records_a_clear(
     monkeypatch: pytest.MonkeyPatch,
     score: float,
     apply: bool,
-    decision: str,
     rows: int,
 ) -> None:
     _patch_record(monkeypatch, _entry("held-elsewhere"))
     context = _context(tmp_path)
     client: Any = _judge_client(verdict="non-personal", score=score, quote="relay")
     for _ in range(2):
-        out = _escalate(context, _suspect_verdict(context), client=client, apply=apply)
-        assert out.decision == decision
+        assert _escalate(context, _suspect_verdict(context), client=client, apply=apply).escalated
     written = ledger_rows(tmp_path / "knowledge")
     assert len(written) == rows
     for row in written:
@@ -73,6 +71,5 @@ def test_a_redefined_rule_is_not_cleared_by_a_judge_that_never_read_it(
     }
     context.config = {**(context.config or {}), "privacy": {"rules": [rule]}}
     client: Any = _judge_client(verdict="non-personal", score=0.95, quote="relay")
-    out = _escalate(context, _suspect_verdict(context), client=client, apply=True)
-    assert out.decision == CLEAR
+    assert _escalate(context, _suspect_verdict(context), client=client, apply=True).escalated
     assert ledger_rows(tmp_path / "knowledge") == []

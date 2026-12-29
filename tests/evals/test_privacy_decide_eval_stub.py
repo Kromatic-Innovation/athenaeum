@@ -44,8 +44,8 @@ def _wanted(case: dict[str, Any]) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("case", load_cases(), ids=lambda c: c["id"])
 def test_the_labels_are_exactly_what_the_rules_flag(case: dict[str, Any]) -> None:
-    items, _ = privacy_decide._flagged(rules_of(case), case["body"], case["type"], None)
-    assert sorted((i.value, i.rule) for i in items) == _wanted(case)
+    reading = privacy_decide._Reading(rules_of(case), case["body"], case["type"], None, cut=True)
+    assert sorted((i.value, i.rule) for i in reading.items) == _wanted(case)
 
 
 def test_every_kind_of_page_has_private_and_public_values() -> None:

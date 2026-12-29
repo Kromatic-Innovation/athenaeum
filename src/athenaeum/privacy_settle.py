@@ -122,7 +122,8 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
             source_ref=f"wiki/{page.name}",
             context=context,
         )
-        if any(o.decision != UNSURE for o in settled.outcomes) and settled.text != body:
+        decided = not settled.outcomes or any(o.decision != UNSURE for o in settled.outcomes)
+        if decided and settled.text != body:
             new = text[: len(text) - len(body)] + settled.text
             store.pages.put(
                 page.name,

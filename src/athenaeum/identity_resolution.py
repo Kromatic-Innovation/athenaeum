@@ -756,6 +756,7 @@ def prepare_excluded_index(
     cache_dir: Path | None,
     surface_class: str | None = None,
     uid_only: bool = False,
+    filing: bool = False,
 ) -> ExcludedRecordIndex:
     """The contacts-surface index a handle lookup resolves email handles through.
 
@@ -771,6 +772,9 @@ def prepare_excluded_index(
     HMAC-keyed cache in :mod:`athenaeum.contact_index_cache` instead of a
     fresh ``iter_contact_records`` scan + frontmatter parse of every record.
     ``None`` keeps the fresh, lazy, uncached build.
+
+    *filing*, for an uncached build only: the index is for a run that files values, so it
+    passes over a record that is not text (athenaeum#3999). A served read must not.
     """
     from athenaeum import pii
 
@@ -778,7 +782,7 @@ def prepare_excluded_index(
         store, config, surface_class=surface_class or pii.PII_ENTITY_CLASS
     )
     if cache_dir is None:
-        return pii.ExcludedRecordIndex(contacts_root)
+        return pii.ExcludedRecordIndex(contacts_root, filing=filing)
 
     from athenaeum.config_core import StorageConfigError
     from athenaeum.contact_index_cache import load_with_stats

@@ -170,6 +170,7 @@ Five pieces, in the order the issue settles them:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -1950,14 +1951,21 @@ class ExcludedRecordIndex:
     athenaeum#884 adds exactly that).
     """
 
-    def __init__(self, contacts_root: Path) -> None:
+    def __init__(self, contacts_root: Path, *, filing: bool = False) -> None:
         self.contacts_root = Path(contacts_root)
+        self._filing = filing
         self._by_uid: dict[str, list[Path]] = {}
         self._by_identifier: dict[str, list[Path]] = {}
         # athenaeum#3995: which keys each path is listed under, so a rewrite can
         # drop the keys it removed without walking every key.
         self._keys_of: dict[Path, set[tuple[bool, str]]] = {}
+        self._unreadable: list[Path] = []
         self._loaded = False
+
+    def unreadable(self) -> list[Path]:
+        """The records the scan passed over because they are not text (athenaeum#3999)."""
+        self._ensure_loaded()
+        return list(self._unreadable)
 
     def _ensure_loaded(self) -> None:
         """Scan the surface once, on first use. Idempotent."""
@@ -1966,6 +1974,16 @@ class ExcludedRecordIndex:
         # Set BEFORE indexing so a re-entrant call (a log handler that reads
         # the index, say) cannot trigger a second scan mid-load.
         self._loaded = True
+        try:
+            self._scan()
+        except BaseException:
+            # A part of a surface is no answer: the next lookup scans, and fails, again.
+            self._loaded = False
+            for found in (self._by_uid, self._by_identifier, self._keys_of, self._unreadable):
+                found.clear()
+            raise
+
+    def _scan(self) -> None:
         began = time.monotonic(), time.process_time()
         once: dict[Any, Any] = {}
         for path in iter_contact_records(self.contacts_root):
@@ -1986,7 +2004,11 @@ class ExcludedRecordIndex:
         Append-only per key: the first path seen for a key stays first, which
         is what makes first-match-wins survive a mid-batch :meth:`register`.
         """
-        for by_uid, key in self._record_keys(read_bounce_record(path)):
+        meta = _scanned_record(path, filing=self._filing)
+        if meta is None:
+            self._unreadable.append(path)
+            return
+        for by_uid, key in self._record_keys(meta):
             self._append(self._by_uid if by_uid else self._by_identifier, key, path)
             self._keys_of.setdefault(path, set()).add((by_uid, key))
         # A slug-keyed bounce record carries its address in `identifier:`
@@ -2233,6 +2255,7 @@ def resolve_contact_records(
     identifier: str,
     *,
     index: "ExcludedRecordIndex | None" = None,
+    filing: bool = False,
 ) -> list[Path]:
     """EVERY record listing *identifier*, in :func:`iter_contact_records` order.
 
@@ -2253,6 +2276,7 @@ def resolve_contact_records(
             instead of a fresh scan. When supplied this is
             :meth:`ExcludedRecordIndex.all_by_identifier` — a different read of
             an index the caller already has, not a second scan of the surface.
+        filing: Pass over a record that is not text (see :func:`_scanned_record`).
     """
     if index is not None:
         return index.all_by_identifier(identifier)
@@ -2261,7 +2285,7 @@ def resolve_contact_records(
     return [
         path
         for path in iter_contact_records(contacts_root)
-        if record_lists_identifier(read_bounce_record(path), identifier)
+        if record_lists_identifier(_scanned_record(path, filing=filing) or {}, identifier)
     ]
 
 
@@ -2281,6 +2305,42 @@ def uid_on_record(record_path: Path) -> str | None:
     """
     uid = str(read_bounce_record(record_path).get("uid", "")).strip()
     return uid or None
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unreadable(record_path: Path) -> None:
+    log.warning(
+        "contact record %s cannot be read as text and is passed over when values are "
+        "filed; do-not-email and bounce marks in it are not applied. Repair it",
+        record_path.name,
+    )
+
+
+def _scanned_record(record_path: Path, *, filing: bool) -> dict[str, Any] | None:
+    """:func:`read_bounce_record` for a scan of a whole surface.
+
+    With *filing*, ``None`` when the file is not text, and one warning that names it: one
+    damaged file must not stop every page a run writes. For filing a value only. A read
+    that may answer whether somebody can be contacted must not take the marks in such a
+    file for absent, so without *filing* it raises.
+    """
+    try:
+        return read_bounce_record(record_path)
+    except UnicodeDecodeError:
+        if not filing:
+            raise
+        _warn_unreadable(record_path)
+        return None
+
+
+def _unreadable_records(
+    contacts_root: Path, index: "ExcludedRecordIndex | None"
+) -> list[Path]:
+    """The records of a surface a scan for filing passes over."""
+    if index is not None:
+        return index.unreadable()
+    records = iter_contact_records(contacts_root)
+    return [path for path in records if _scanned_record(path, filing=True) is None]
 
 
 def read_bounce_record(record_path: Path) -> dict[str, Any]:
@@ -3065,6 +3125,9 @@ OBSERVED_CONTACT_RECORD_WITHOUT_UID = "record-without-uid"
 #: Nothing to do: a blank address or a blank uid. Never an error — the
 #: caller is a compile-time observer, and an absent field is the common case.
 OBSERVED_CONTACT_SKIPPED = "skipped"
+#: The record the value belongs in is there and is not text (athenaeum#3999). Writing it
+#: would destroy what is in it, so nothing is written.
+OBSERVED_CONTACT_UNREADABLE = "unreadable-record"
 
 
 @dataclass(frozen=True)
@@ -3355,7 +3418,7 @@ def record_contact_value(
         return ObservedContactWrite(outcome=OBSERVED_CONTACT_SKIPPED)
 
     wanted_uid = str(uid).strip()
-    records = resolve_contact_records(contacts_root, identifier, index=index)
+    records = resolve_contact_records(contacts_root, identifier, index=index, filing=True)
 
     if records:
         found_uids: list[str] = []
@@ -3405,8 +3468,21 @@ def record_contact_value(
         target = default_bounce_record_path(contacts_root, identifier)
     else:
         target = resolve_contact_record_for_uid(
-            contacts_root, wanted_uid
+            contacts_root, wanted_uid, filing=True
         ) or default_uid_record_path(contacts_root, wanted_uid)
+    if unreadable := _unreadable_records(contacts_root, index):
+        if target in unreadable:
+            log.warning(
+                "contact record %s cannot be read, so nothing is written to it", target.name
+            )
+            return ObservedContactWrite(outcome=OBSERVED_CONTACT_UNREADABLE)
+        if not _present(target):
+            log.warning(
+                "a new contact record is made, but %d record(s) cannot be read and one of "
+                "them may be for the same person or value: %s",
+                len(unreadable),
+                ", ".join(path.name for path in unreadable),
+            )
     existing_meta = read_bounce_record(target)
     existing_body = ""
     if _present(target):
@@ -4658,7 +4734,9 @@ def _normalize_frontmatter_uid(raw: Any) -> str:
     return str(raw).strip()
 
 
-def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None:
+def resolve_contact_record_for_uid(
+    contacts_root: Path, uid: str, *, filing: bool = False
+) -> Path | None:
     """Find the existing contact record whose frontmatter ``uid`` equals *uid*.
 
     The ``uid``-keyed sibling of :func:`resolve_contact_record` (which
@@ -4681,6 +4759,8 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     but VALUELESS (YAML ``None``): normalized to ``""``, same as an
     explicit ``uid: ""``, so it is treated as absent rather than matching a
     lookup for the literal string ``"None"`` (issue athenaeum#878).
+
+    With *filing*, a record that is not text is passed over (:func:`_scanned_record`).
     """
     wanted = _normalize_frontmatter_uid(uid)
     if not wanted:
@@ -4694,7 +4774,7 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     with internal_listing():
         for path in records:
             with scan_checks(once):
-                meta = read_bounce_record(path)
+                meta = _scanned_record(path, filing=filing) or {}
             if _normalize_frontmatter_uid(meta.get("uid")) == wanted:
                 matches.append(path)
     if not matches:

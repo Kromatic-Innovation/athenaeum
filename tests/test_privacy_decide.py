@@ -12,9 +12,17 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution, privacy_decide, sensitivity
+from athenaeum import (
+    bounce_join,
+    contact_index_cache,
+    pii,
+    pii_attribution,
+    privacy_decide,
+    sensitivity,
+    tiers,
+)
 from athenaeum.corrections import process_correction_record
-from athenaeum.models import TokenUsage, parse_frontmatter
+from athenaeum.models import EntityAction, TokenUsage, parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context, scrub_compiled_contact_tokens
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
@@ -27,6 +35,7 @@ from athenaeum.storage.runlock import RunLock
 from tests.privacy_support import (
     COMPANY_UID,
     MAPPED,
+    PERSON_PAGE,
     PERSON_UID,
     UNMAPPED,
     files_holding,
@@ -40,6 +49,7 @@ from tests.store_support import wiki_index
 
 EMAIL = "ada.quill@home.example.com"
 GENERAL = "hello@larkspur.example.com"
+EMAIL_2 = "ada@cottage.example.com"
 STREET = "123 Maple Street, Springfield, IL 62704"
 BODY = f"Write to {EMAIL} about it."
 
@@ -53,6 +63,11 @@ def decisions(answers: dict[str, str]) -> Callable[[list[dict[str, Any]]], str]:
         return json.dumps({"decisions": entries})
 
     return reply
+
+
+def _left(settled: Settled) -> tuple[Any, ...]:
+    """What a settled text says apart from what the scrubber is to take out."""
+    return settled.text, settled.outcomes, settled.cleared
 
 
 class Client:
@@ -104,6 +119,20 @@ class Store:
             return run()
         with deciding(client, self.config, usage, may_ask=may_ask):
             return run()
+
+    def step(self, text: str, client: Any) -> str:
+        """*text* after the settling and the scrubbing, as a compile does them."""
+        with deciding(client, self.config, None):
+            out = tiers._scrub_prose_compile_body(
+                text,
+                subject_uid=PERSON_UID,
+                target_name="Ada Quill",
+                target_type="person",
+                source_ref="sessions/note.md",
+                attribution_context=self.context(),
+            )
+        assert out is not None
+        return out
 
     def company(self, text: str, client: Any = None, **kwargs: Any) -> Settled:
         return self.settle(
@@ -203,7 +232,7 @@ def test_an_undecided_address_or_number_is_removed_and_parked_as_before(store: S
     settled = store.settle(BODY)
     scrubbed, removed = scrub_compiled_contact_tokens(
         settled.text, subject_uid=PERSON_UID, source_ref="s", context=context,
-        exempt=settled.cleared,
+        spans=settled.undecided,
     )
     assert EMAIL not in scrubbed and removed == [EMAIL]
 
@@ -215,7 +244,7 @@ def test_an_undecided_street_address_is_withheld_not_lost(store: Store, reply: s
     assert POINTER_RE.search(settled.text)
     (held,) = files_holding(store.root, STREET)
     meta, _ = parse_frontmatter((store.root / held).read_text(encoding="utf-8"))
-    assert (held.split("/")[0], meta["state"]) == ("vault", "unsure")
+    assert (held.split("/")[0], meta["state"]) == ("excluded", "unsure")
 
 
 def test_an_undecided_value_is_asked_again(store: Store) -> None:
@@ -276,6 +305,17 @@ def test_a_value_the_model_cannot_be_shown_is_undecided(store: Store) -> None:
     assert all(value in shown for value in settled.cleared)
 
 
+def test_only_values_with_their_surroundings_in_view_are_asked_about(store: Store) -> None:
+    many = " ".join(f"p{n}@example.com is note{n}. " + "x " * 500 for n in range(30))
+    client = Client(decisions({}))
+    settled = store.settle(many, client)
+    (question,) = (r["messages"][0]["content"] for r in client.requests)
+    seen = question.split("<page_text>")[1]
+    asked = [i["value"] for i in flagged(question)]
+    assert 0 < len(asked) < 30 and sum(o.asked for o in settled.outcomes) == 30
+    assert all(f"{value} is note{value[1:].split('@')[0]}. x" in seen for value in asked)
+
+
 def test_the_call_is_counted_under_its_own_knob(store: Store) -> None:
     usage = TokenUsage()
     store.settle(BODY, Client(decisions({EMAIL: CLEAR})), usage=usage)
@@ -326,7 +366,7 @@ def test_a_recorded_clear_counts_outside_a_run(store: Store) -> None:
     store.settle(BODY, Client(decisions({EMAIL: CLEAR})))
     assert store.settle(BODY, ambient=False).cleared == {EMAIL}
     other = "Write to someone.else@example.com."
-    assert store.settle(other, ambient=False) == Settled(other)
+    assert _left(store.settle(other, ambient=False)) == (other, (), frozenset())
 
 
 # -- matches --------------------------------------------------------------------------
@@ -371,8 +411,8 @@ def test_a_run_that_stopped_before_the_page_was_written_does_not_ask_again(store
 
 
 def test_the_index_of_the_cards_is_rebuilt(store: Store) -> None:
-    client = Client(decisions({EMAIL: MATCH, STREET: MATCH}))
-    text = f"{BODY} She lives at {STREET}."
+    client = Client(decisions({EMAIL: MATCH, GENERAL: MATCH}))
+    text = f"{BODY} Or to {GENERAL}."
     first = store.settle(text, client)
     (index,) = store.root.rglob("sensitivity/contact-details/_index.jsonl")
     index.write_text("{damaged", encoding="utf-8")
@@ -387,12 +427,8 @@ def test_a_value_inside_a_longer_one_does_not_harm_it(store: Store) -> None:
     client = Client(decisions({short: MATCH, long: CLEAR}))
     settled = store.settle(f"{short} and {long}.", client)
     assert settled.text.endswith(f"] and {long}.")
-
-    scrubbed, _ = scrub_compiled_contact_tokens(
-        f"{short} and {long}.", subject_uid=PERSON_UID, source_ref="s", context=store.context(),
-        exempt=frozenset({long}),
-    )
-    assert scrubbed == f" and {long}."
+    text = f"{short} and {long}."
+    assert store.step(text, Client(decisions({long: CLEAR}))).endswith(f" and {long}.")
 
 
 def test_a_page_named_by_the_address_keeps_it_without_a_question(store: Store) -> None:
@@ -423,7 +459,7 @@ def test_readable_does_not_turn_the_rule_off(make: Callable[[dict[str, Any]], St
 def test_a_detector_routed_by_pattern_sleeps(make: Callable[[dict[str, Any]], Store]) -> None:
     store = make({**UNMAPPED, "access": {"version": 2, "contact_details": {"protect": "excluded"}}})
     client = Client(decisions({EMAIL: CLEAR}))
-    assert store.settle(BODY, client) == Settled(BODY)
+    assert _left(store.settle(BODY, client)) == (BODY, (), frozenset())
     assert client.requests == []
 
 
@@ -462,7 +498,7 @@ def test_a_discarded_field_is_never_settled(make: Callable[[dict[str, Any]], Sto
         }
     )
     client = Client(decisions({EMAIL: CLEAR}))
-    assert store.settle(BODY, client) == Settled(BODY)
+    assert _left(store.settle(BODY, client)) == ("Write to  about it.", (), frozenset())
     assert client.requests == [] and ledger_rows(store.root) == []
 
 
@@ -620,36 +656,30 @@ def test_a_kept_value_does_not_shield_a_longer_undecided_one(
     store: Store, kept: str, undecided: str
 ) -> None:
     text = f"One is {kept}, the other {undecided}, end."
-    scrubbed, removed = scrub_compiled_contact_tokens(
-        text, subject_uid=PERSON_UID, source_ref="s", context=store.context(),
-        exempt=frozenset({kept}),
-    )
-    assert removed == [undecided]
-    assert scrubbed == f"One is {kept}, the other , end."
-
-
-def test_the_scrubber_takes_the_longest_token_first() -> None:
-    kept, token = "555-010-0177", "555-010-01774"
-    out = pii_attribution._without_token(f"a {kept} b {token} c", token, [kept])
-    assert out == f"a {kept} b  c"
+    assert store.step(text, Client(decisions({kept: CLEAR}))) == f"One is {kept}, the other , end."
 
 
 @pytest.mark.parametrize("ambient", [True, False], ids=["in-a-run", "outside"])
 def test_no_rule_clears_a_value_another_rule_discards(
-    make: Callable[[dict[str, Any]], Store], ambient: bool
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch, ambient: bool
 ) -> None:
-    rule = _rule("client", ["email"])
+    from athenaeum.storage.routing import discard_counts
+
+    _register(monkeypatch, "address-too", r"\S+@\S+\.com")
     config = {
         "storage": {
             **MAPPED["storage"],
             "routes": [{"page_type": "person", "fields": ["emails"], "to": []}],
         },
-        "privacy": {"rules": [rule]},
+        "privacy": {"rules": [_rule("client", ["email", "address-too"])]},
     }
     store = make(config)
+    counted = sum(discard_counts().values())
     client = Client(decisions({EMAIL: CLEAR}))
-    assert store.settle(BODY, client, ambient=ambient) == Settled(BODY)
+    settled = store.settle(BODY, client, ambient=ambient)
+    assert settled == Settled("Write to  about it.", undecided=())
     assert client.requests == []
+    assert sum(discard_counts().values()) == counted + 1
 
 
 def _answer(items: list[dict[str, Any]], decision: str) -> str:
@@ -733,7 +763,7 @@ def test_a_real_pointer_is_left_alone(
     pointer = f"[sensitive:health:{'ab' * 16} — value withheld; {ending}"
     text = f"See {pointer} and [sensitive:health — value not stored (discarded)]."
     client = Client(decisions({}))
-    assert store.settle(text, client) == Settled(text)
+    assert _left(store.settle(text, client)) == (text, (), frozenset())
     assert client.requests == []
 
 
@@ -767,7 +797,7 @@ def test_the_pointer_of_a_rule_since_removed_keeps_its_value(
 
     # Nothing of the pointer is flagged: it stays as it is.
     store.config = {**MAPPED, "privacy": {"rules": [_rule("lots", ["lot-number"])]}}
-    assert store.settle(before, client) == Settled(before)
+    assert _left(store.settle(before, client)) == (before, (), frozenset())
 
     # Another rule flags the name of the old one: the whole pointer moves, nothing in it.
     config = {**MAPPED, "privacy": {"rules": [_rule("words", ["lot-word"])]}}
@@ -778,18 +808,14 @@ def test_the_pointer_of_a_rule_since_removed_keeps_its_value(
     with opened(store.root, config) as facade:
         assert "LOT-77" not in after
         assert facade.vault.resolve(after).replace("\u2063", "") == "It is LOT-77."
-    assert store.settle(after) == Settled(after)
+    assert _left(store.settle(after)) == (after, (), frozenset())
 
 
 def test_a_number_in_the_name_of_a_pointer_still_leaves_the_page(store: Store) -> None:
     from athenaeum.storage.markers import pointer_text
 
     text = pointer_text("555-010-0177", "ab" * 16)
-    settled = store.settle(text, Client(decisions({})))
-    scrubbed, _ = scrub_compiled_contact_tokens(
-        settled.text, subject_uid=PERSON_UID, source_ref="s", context=store.context(),
-        exempt=settled.cleared,
-    )
+    scrubbed = store.step(text, Client(decisions({})))
     assert "555-010-0177" not in scrubbed
 
 
@@ -818,6 +844,258 @@ def test_a_discarded_value_inside_a_longer_one_is_stored_nowhere(
     assert sum(discard_counts().values()) == counted + 1
 
 
+PHONE = "5550100177"
+
+
+@pytest.mark.parametrize(
+    ("fields", "text"),
+    [
+        (["phones"], f"{PHONE} 1200 Birch Lane, Springfield, IL 62704"),
+        (["phones"], f"Ring {PHONE} 48 Maple Street, Springfield, IL 62704"),
+        (["emails"], f"{EMAIL} earns 90k."),
+    ],
+    ids=["number-runs-into-the-house", "number-before-an-address", "phrase-around-it"],
+)
+def test_a_value_is_found_although_its_neighbour_is_stored_nowhere(
+    make: Callable[[dict[str, Any]], Store],
+    monkeypatch: pytest.MonkeyPatch,
+    fields: list[str],
+    text: str,
+) -> None:
+    _register(monkeypatch, "earns", r"\S+@\S+ earns \w+")
+    store = make(
+        {
+            "storage": {
+                **MAPPED["storage"],
+                "routes": [{"page_type": "person", "fields": fields, "to": []}],
+            },
+            "privacy": {"rules": [_rule("pay", ["earns"])]},
+        }
+    )
+    client = Client(decisions({}))
+    page = store.step(text, client)
+    assert re.fullmatch(r"(?:Ring )?\s*\[sensitive:[^\]]*\]\.?", page), page
+    assert len(client.requests) == 1
+    shown = store.facade.vault.resolve(page)
+    assert "Springfield, IL 62704" in shown or " earns 90k" in shown
+    for value in (PHONE, EMAIL):
+        assert value not in shown and value not in str(client.requests)
+        assert files_holding(store.root, value) <= {"athenaeum.yaml"}
+
+
+def test_values_that_partly_overlap_leave_together(store: Store) -> None:
+    text = f"{PHONE} 1200 Birch Lane"  # the number pattern takes the "1200" along
+    client = Client(decisions({f"{PHONE} 1200": CLEAR, "1200 Birch Lane": MATCH}))
+    page = store.step(text, client)
+    assert PHONE not in page and "Birch" not in page
+    shown = store.facade.vault.resolve(page)
+    assert f"{PHONE} 1200" in shown and "1200 Birch Lane" in shown
+
+
+def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "id-number", r"\d{3}-\d{2}-\d{4}")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("ids", ["id-number"])]}})
+    address = "123-45-6789ada@home.example.com"
+    page = store.step(f"It is {address}.", Client(decisions({"123-45-6789": MATCH})))
+    assert "ada@" not in page and "6789" not in page
+    assert address in store.facade.vault.resolve(page)
+
+
+# -- reading values inside values ---------------------------------------------------------
+
+
+def _card(store: Store, record_id: str, value: str) -> str:
+    from athenaeum.storage.markers import pointer_text
+
+    folder = store.root / "vault" / "sensitivity" / "contact-details"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{record_id}.md").write_text(
+        f"---\nrecord_id: {record_id}\nsensitivity_class: contact-details\n"
+        f"sensitivity_routed: true\n---\n\nLead.\n\n{value}\n",
+        encoding="utf-8",
+    )
+    return pointer_text("contact-details", record_id)
+
+
+def test_a_value_that_points_to_itself_is_followed_once(store: Store) -> None:
+    first, second = "a" * 32, "b" * 32
+    to_first = _card(store, first, "one")
+    to_second = _card(store, second, f"two, then {to_first}")
+    _card(store, first, f"one, then {to_second}")
+    shown = store.facade.vault.resolve(to_first).replace("\u2063", "")
+    assert shown == f"one, then two, then {to_first}"
+
+
+def test_nested_pointers_do_not_multiply_without_limit(store: Store) -> None:
+    pointer = _card(store, f"{0:032x}", "the last")
+    for level in range(1, 6):
+        pointer = _card(store, f"{level:032x}", " ".join([pointer] * 12))
+    reads: list[str] = []
+    real = type(store.facade.vault).read
+
+    def read(self: Any, *args: Any, **kwargs: Any) -> Any:
+        reads.append(args[1])
+        return real(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(store.facade.vault), "read", read)
+        shown = store.facade.vault.resolve(f"{pointer} and {pointer}")
+    assert len(reads) <= 102 and len(shown) < 300_000
+    assert "the last" in shown and "[sensitive:" in shown
+
+
+# -- the same text in other places ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "want"),
+    [
+        (r"\bgripe\b", "A gripe. The gripefruit, ungripe and _gripe_.", "A <>. The gripefruit, "
+         "ungripe and _<>_."),
+        (r"(?<=code )\d+", "The code 250, 250 of 1,250 or 250.75 and 4250.", "The code <>, <> of "
+         "1,250 or 250.75 and 4250."),
+        (r"^12 Harbour Quay", "12 Harbour Quay, not 212 Harbour Quayside; 12 Harbour Quay.",
+         "<>, not 212 Harbour Quayside; <>."),
+    ],
+    ids=["word", "number", "address"],
+)  # fmt: skip
+@pytest.mark.parametrize("to", [["vault"], []], ids=["kept", "discarded"])
+def test_a_longer_word_or_number_is_not_cut_into(
+    make: Callable[[dict[str, Any]], Store],
+    monkeypatch: pytest.MonkeyPatch,
+    pattern: str,
+    text: str,
+    want: str,
+    to: list[str],
+) -> None:
+    _register(monkeypatch, "special", pattern)
+    routes = [{"page_type": "*", "fields": ["special_notes"], "to": to}]
+    rule = _rule("special", ["special"], field="special_notes")
+    store = make(
+        {"storage": {**MAPPED["storage"], "routes": routes}, "privacy": {"rules": [rule]}}
+    )
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert re.sub(r"\[sensitive:special:[^\]]*\]", "<>", page) == want.replace(
+        "<>", "<>" if to else ""
+    )
+
+
+def test_a_street_address_is_not_cut_out_of_a_longer_one(store: Store) -> None:
+    client = Client(decisions({"12 Harbour Road": MATCH}))
+    page = store.settle("At 12 Harbour Road, not 212 Harbour Roadway.", client).text
+    assert re.fullmatch(r"At \[sensitive:[^\]]*\], not 212 Harbour Roadway\.", page), page
+
+
+def test_an_address_leaves_every_place_also_inside_a_word(store: Store) -> None:
+    text = f"To {PHONE}, x{PHONE}y."
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert PHONE not in page
+
+
+def test_a_discard_leaves_the_pointer_of_another_value(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "salary-line", r"Salary: [^\n]*")
+    config = {
+        "storage": {
+            **MAPPED["storage"],
+            "routes": [{"page_type": "*", "fields": ["pay_notes"], "to": []}],
+        },
+        "privacy": {"rules": [_rule("pay", ["salary-line"], field="pay_notes")]},
+    }
+    store = make(config)
+    pointer = store.settle(EMAIL, Client(decisions({EMAIL: MATCH}))).text
+    page = store.step(f"Salary: 90k, ask {pointer} first.\nDone.", None)
+    assert page == f"{pointer}\nDone."
+    assert EMAIL in store.facade.vault.resolve(page)
+
+
+def test_the_question_does_not_name_a_page_by_a_discarded_value(
+    make: Callable[[dict[str, Any]], Store],
+) -> None:
+    routes = [{"page_type": "*", "fields": ["emails"], "to": []}]
+    store = make({"storage": {"history": "none", "routes": routes}})
+    client = Client(decisions({}))
+    store.settle(f"At {STREET}.", client, name=EMAIL)
+    assert EMAIL not in str(client.requests)
+
+
+def test_a_private_value_is_not_filed_where_a_public_page_type_is_kept(
+    make: Callable[[dict[str, Any]], Store],
+) -> None:
+    public = {"backing_store": "markdown", "surface_root": "people"}
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {"people": public},
+            "mapping": {"person": "people"},
+        }
+    }
+    store = make(config)
+    settled = store.settle(BODY, Client(decisions({EMAIL: MATCH})))
+    (held,) = files_holding(store.root, EMAIL)
+    assert held.startswith("excluded/sensitivity/contact-details/")
+    assert EMAIL in store.facade.vault.resolve(settled.text)
+
+
+def test_a_place_that_is_not_marked_private_stops_no_page(
+    make: Callable[[dict[str, Any]], Store],
+) -> None:
+    policy = {"embedded": False, "recallable": False, "merge_eligible": False}
+    archive = {"backing_store": "markdown", "surface_root": "archive", "corpus_policy": policy}
+    store = make(
+        {
+            "storage": {
+                "history": "none",
+                "adapters": {"archive": archive},
+                "mapping": {"pii": "archive"},
+            }
+        }
+    )
+    settled = store.settle(BODY, Client(decisions({EMAIL: MATCH})))
+    assert EMAIL not in settled.text and EMAIL in store.facade.vault.resolve(settled.text)
+
+
+# -- a question the merge raises -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("length", [10, tiers._MAX_EXISTING_BODY_CHARS], ids=["full", "append"])
+def test_a_question_goes_through_the_step_when_a_merge_falls_back(
+    store: Store, length: int
+) -> None:
+    client = Client(decisions({EMAIL: MATCH}))
+    reply = (
+        f"ESCALATE: is {EMAIL} still hers?\nPAGE_QUOTE: Her old address is {EMAIL}\n"
+        f"NEW_QUOTE: She wrote from {EMAIL}\n---\nWrite to {EMAIL}."
+    )
+    model = SimpleNamespace(
+        messages=SimpleNamespace(create=lambda **params: message(reply, "end_turn"))
+    )
+    action = EntityAction(
+        kind="update", name="Ada Quill", entity_type="", tags=[], access="",
+        observations=f"She wrote from {EMAIL}.", existing_uid=PERSON_UID,
+    )  # fmt: skip
+    with deciding(client, store.config, None):
+        body, question = tiers.tier3_merge_full(
+            action,
+            f"# Ada Quill\n\nHer old address is {EMAIL}\n" + "x " * length,
+            "sessions/note.md",
+            model,
+            config=store.config,
+            attribution_context=store.context(),
+            target_type="person",
+            store=store.facade,
+        )
+    assert body is None and question is not None
+    assert "is [sensitive:contact-details:" in question.description
+    assert question.conflict_type == "principled"  # the quotes were compared as written
+    assert 'Page says: "Her old address is [sensitive:' in question.description
+    assert "Write to [sensitive:contact-details:" in question.conflicting_claims
+    assert EMAIL not in question.description + question.conflicting_claims
+
+
 # -- the files of the cards ----------------------------------------------------------------
 
 
@@ -844,14 +1122,137 @@ def test_a_damaged_card_stops_no_page_and_is_left_as_it_is(
     assert card.name in caplog.text and "Maple" not in caplog.text
 
 
+def test_a_damaged_card_is_named_once_in_a_run(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.settle(f"At {STREET}.")
+    (card,) = _cards_of(store)
+    card.write_bytes(b"\xff")
+    (card.parent / "_index.jsonl").unlink()
+    with deciding(None, store.config, None):
+        for number in range(3, 6):
+            store.settle(f"At {number} Elm Road.", ambient=False)
+    assert caplog.text.count(card.name) == 1
+    store.settle("At 9 Elm Road.")  # the next run says it again
+    assert caplog.text.count(card.name) == 2
+
+
+# -- a contact record that is not text -------------------------------------------------------
+
+
+def test_an_unreadable_contact_record_stops_no_page(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    damaged = store.root / "vault" / "broken-record.md"
+    damaged.write_bytes(b"\xff\xfe " + EMAIL.encode())
+    settled = store.settle(BODY, Client(decisions({EMAIL: MATCH})))
+    assert EMAIL in store.facade.vault.resolve(settled.text)
+    assert damaged.read_bytes() == b"\xff\xfe " + EMAIL.encode()
+    # A record is made, and it is said that there may be another for the same person.
+    assert "may be for the same person or value: broken-record.md" in caplog.text
+    assert EMAIL not in caplog.text and "ada-quill" not in caplog.text
+
+
+def test_an_unreadable_record_that_is_the_place_itself_is_not_written_over(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    place = pii.default_bounce_record_path(store.root / "vault", EMAIL)
+    place.write_bytes(b"\xff\xfe")
+    settled = store.settle(BODY, Client(decisions({EMAIL: MATCH})))
+    assert EMAIL not in settled.text
+    assert EMAIL in store.facade.vault.resolve(settled.text)  # the card holds it
+    assert place.read_bytes() == b"\xff\xfe"
+    assert f"{place.name} cannot be read, so nothing is written to it" in caplog.text
+
+
+def test_a_value_its_contact_record_refuses_is_set_aside(store: Store) -> None:
+    pii.default_bounce_record_path(store.root / "vault", EMAIL).write_bytes(b"\xff\xfe")
+    context = store.context()
+    context.enforced_classes = frozenset(pii_attribution.QUESTION_CLASSES)
+    scrubbed, removed = scrub_compiled_contact_tokens(
+        BODY, subject_uid=PERSON_UID, source_ref="s", context=context,
+        target_name="Ada Quill", target_type="person",
+    )  # fmt: skip
+    assert EMAIL not in scrubbed and removed == [EMAIL]
+    (held,) = files_holding(store.root, EMAIL)
+    assert held.startswith("vault/_attribution/")
+
+
+def _marked_and_damaged(store: Store) -> Path:
+    """The contacts folder, with a do-not-email mark in a record that is not text."""
+    record = store.root / "vault" / "marked.md"
+    record.write_bytes(
+        f"---\nuid: {PERSON_UID}\nemails:\n- {EMAIL}\ndo_not_email: true\n---\n".encode()
+        + b"\xff\n"
+    )
+    return record.parent
+
+
+READS_OF_MARKS: dict[str, Callable[[Store, Path], Any]] = {
+    "join": lambda store, folder: bounce_join.join_identifier(folder, store.facade, EMAIL),
+    "page": lambda store, folder: bounce_join.deliverability_for_page(
+        store.root / "wiki" / PERSON_PAGE, folder
+    ),
+    "entity": lambda store, folder: pii.read_entity(
+        store.facade,
+        store.config,
+        PERSON_UID,
+        reader=store.facade.content_reader(),
+        surface_class="pii",
+    ),
+    "entities": lambda store, folder: list(
+        pii.read_entities(
+            store.facade,
+            store.config,
+            [PERSON_UID],
+            reader=store.facade.content_reader(),
+            surface_class="pii",
+        )
+    ),
+    "address": lambda store, folder: pii.resolve_contact_record(folder, EMAIL),
+    "addresses": lambda store, folder: pii.resolve_contact_records(folder, EMAIL),
+    "uid": lambda store, folder: pii.resolve_contact_record_for_uid(folder, PERSON_UID),
+    "cached": lambda store, folder: contact_index_cache.record_for_uid(
+        folder, PERSON_UID, cache_dir=store.root.parent / "cache"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", READS_OF_MARKS)
+def test_a_read_of_marks_does_not_pass_over_a_record_it_cannot_read(
+    store: Store, name: str
+) -> None:
+    folder = _marked_and_damaged(store)
+    with pytest.raises(UnicodeDecodeError):
+        READS_OF_MARKS[name](store, folder)
+
+
+def test_an_index_for_reads_fails_again_after_it_failed(store: Store) -> None:
+    index = pii.ExcludedRecordIndex(_marked_and_damaged(store))
+    for _ in range(2):
+        with pytest.raises(UnicodeDecodeError):
+            index.by_uid(PERSON_UID)
+
+
+def test_the_warning_says_that_marks_are_not_applied(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    folder = _marked_and_damaged(store)
+    pii._warn_unreadable.cache_clear()
+    index = pii.ExcludedRecordIndex(folder, filing=True)
+    assert index.by_uid(PERSON_UID) is None and index.unreadable() == [folder / "marked.md"]
+    assert "marked.md" in caplog.text
+    assert "do-not-email and bounce marks in it are not applied" in caplog.text
+
+
 @pytest.mark.parametrize("state", ["missing", "damaged", "behind"])
 def test_the_index_is_repaired_once(
     store: Store, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     from athenaeum.storage.cards import Cards
 
-    client = Client(decisions({EMAIL: MATCH, STREET: MATCH}))
-    text = f"{BODY} She lives at {STREET}."
+    client = Client(decisions({EMAIL: MATCH, GENERAL: MATCH}))
+    text = f"{BODY} Or to {GENERAL}."
     first = store.settle(text, client)
     index = _cards_of(store)[0].parent / "_index.jsonl"
     lines = index.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -869,7 +1270,7 @@ def test_the_index_is_repaired_once(
 
     repaired = index.read_bytes()
     read.clear()
-    assert store.settle("At 9 Elm Road.").text.startswith("At [sensitive:")
+    assert EMAIL_2 not in store.settle(f"Or {EMAIL_2}.", Client(decisions({EMAIL_2: MATCH}))).text
     assert read == []  # no card is read to look for a value that has none
     assert index.read_bytes().startswith(repaired)
     assert len(client.requests) == 1
@@ -1011,7 +1412,7 @@ def test_a_rule_named_like_what_its_detector_finds(
         settled.text, subject_uid=PERSON_UID, source_ref="s", context=store.context()
     )
     assert (scrubbed, removed) == (settled.text, [])
-    assert store.settle(settled.text, client) == Settled(settled.text)
+    assert _left(store.settle(settled.text, client)) == (settled.text, (), frozenset())
     assert len(client.requests) == 1
 
 
@@ -1023,7 +1424,7 @@ def test_a_detector_that_flags_every_id_does_not_stop_the_run(
     client = Client(decisions({"deadbeef01": MATCH}))
     settled = store.settle("The code is deadbeef01.", client)
     assert "[sensitive:codes:" in settled.text
-    assert store.settle(settled.text, client) == Settled(settled.text)
+    assert _left(store.settle(settled.text, client)) == (settled.text, (), frozenset())
 
 
 def test_a_detector_that_starts_to_fail_does_not_stop_the_run(

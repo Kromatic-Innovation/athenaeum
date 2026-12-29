@@ -752,3 +752,39 @@ def test_a_contact_record_can_be_made_where_no_private_place_is_set(
     compile_store(root, two_page_model(**{EMAIL: "match"}), monkeypatch)
     assert raw_notes(root) == [] and hold_rows() == []
     assert not any(f.startswith("wiki/") for f in files_holding(root, EMAIL))
+
+
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write to 5550100177@example.com.",  # the number is a part of the address
+        f"Ask joann@example.com, ann@example.com or {EMAIL}, or call {PHONE}.",
+        f"{PHONE} is the desk at 123 Maple Street, Springfield, IL 62704, not {EMAIL}.",
+        f"_{EMAIL}_ and Desk@MossReed.example.com are one.",
+    ],
+)
+def test_what_the_librarian_settled_is_never_held(
+    tmp_path: Path, text: str, verdict: str
+) -> None:
+    from athenaeum.tiers import _scrub_prose_compile_body
+
+    class _All(dict[str, str]):
+        def get(self, _key: str, _default: Any = None) -> Any:
+            return verdict
+
+    root = seed(tmp_path / "k", MAPPED, pages={})
+    config = load_config(root)
+    model = Model(_All())
+    with opened(root) as store, deciding(model.client, config, None):  # type: ignore[arg-type]
+        body = _scrub_prose_compile_body(
+            text,
+            subject_uid="bbbb0001",
+            target_name="Moss and Reed",
+            target_type="company",
+            source_ref="test",
+            attribution_context=build_attribution_context(store, config),
+        )
+        assert (body == text) == (verdict == "clear")
+        store.pages.put("bbbb0001-moss.md", structured("bbbb0001", "Moss", body or "").encode())
+    assert hold_rows() == []

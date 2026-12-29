@@ -7799,7 +7799,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         config=ctx.config,
                         person_registry=person_registry,
                         excluded_index=ExcludedRecordIndex(
-                            _contacts_folder(ctx, Path(ctx.wiki_root).parent)
+                            _contacts_folder(ctx, Path(ctx.wiki_root).parent), filing=True
                         ),
                         location=_batch_wiki.location,
                     )
@@ -7963,7 +7963,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `None` and minting a duplicate record (athenaeum#850) —
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
-                        _contacts_folder(ctx, _compile_root(ctx))
+                        _contacts_folder(ctx, _compile_root(ctx)), filing=True
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
                     # Loaded ONCE per run (mirrors excluded_index above) and

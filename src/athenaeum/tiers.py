@@ -5425,6 +5425,39 @@ def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
         escalation.conflicting_claims = f"{_UNAPPLIED_TEXT_LABEL}\n{text.strip()}"
 
 
+def _settle_escalation(
+    escalation: EscalationItem,
+    action: EntityAction,
+    *,
+    target_type: str | None,
+    source_ref: str,
+    attribution_context: AttributionContext | None,
+) -> None:
+    """Put a question and the model text kept with it through the privacy step.
+
+    Call it when the quotes in the question have been compared: that needs the text as the
+    model wrote it.
+    """
+
+    def settled(text: str) -> str:
+        out = _scrub_prose_compile_body(
+            text,
+            subject_uid=action.existing_uid or "",
+            target_name=action.name,
+            target_type=target_type,
+            source_ref=source_ref,
+            attribution_context=attribution_context,
+        )
+        return out or ""
+
+    # A line with nothing left on it would end the field in the queue file.
+    question = settled(escalation.description).splitlines()
+    escalation.description = "\n".join(line for line in question if line.strip())
+    kept = escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
+    escalation.conflicting_claims = ""
+    _keep_unapplied_text(escalation, settled(kept) if kept else "")
+
+
 def refuse_merge_that_drops_page(
     current_page: str | None,
     new_page: str,
@@ -5523,7 +5556,7 @@ def _scrub_prose_compile_body(
         context=attribution_context,
         target_name=target_name,
         target_type=target_type,
-        exempt=settled.cleared,
+        spans=settled.undecided,
     )
     return scrubbed
 
@@ -7434,17 +7467,14 @@ def parse_merge_ops_response(
         escalation, body = _model_escalation(
             head, action, source_ref, existing_body, usage, after_separator=after
         )
-        returned = "\n\n".join(part for part in (preamble, body) if part)
-        if returned:
-            kept = _scrub_prose_compile_body(
-                returned,
-                subject_uid=action.existing_uid or "",
-                target_name=action.name,
-                target_type=target_type,
-                source_ref=source_ref,
-                attribution_context=attribution_context,
-            )
-            _keep_unapplied_text(escalation, kept or "")
+        _keep_unapplied_text(escalation, "\n\n".join(p for p in (preamble, body) if p))
+        _settle_escalation(
+            escalation,
+            action,
+            target_type=target_type,
+            source_ref=source_ref,
+            attribution_context=attribution_context,
+        )
         return None, escalation, False
 
     obj = extract_json_object(stripped)
@@ -7529,15 +7559,14 @@ def parse_merge_ops_response(
             texts = "\n\n".join(
                 str(op.get("text") or "") for op in edits if isinstance(op, dict)
             )
-            kept = _scrub_prose_compile_body(
-                texts.strip(),
-                subject_uid=action.existing_uid or "",
-                target_name=action.name,
+            _keep_unapplied_text(escalation, texts)
+            _settle_escalation(
+                escalation,
+                action,
                 target_type=target_type,
                 source_ref=source_ref,
                 attribution_context=attribution_context,
             )
-            _keep_unapplied_text(escalation, kept or "")
             return None, escalation, False
 
         # Issue athenaeum#1463: read BEFORE ops shape validation — when the
@@ -7935,6 +7964,14 @@ def tier3_merge_full(
             stop_reason=append_stop_reason,
             usage=usage,
         )
+        if append_escalation is not None:
+            _settle_escalation(
+                append_escalation,
+                action,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
         append_body = _scrub_prose_compile_body(
             append_body,
             subject_uid=action.existing_uid or "",
@@ -8001,20 +8038,13 @@ def tier3_merge_full(
         stop_reason=full_stop_reason,
         usage=usage,
     )
-    if full_escalation is not None and full_escalation.conflicting_claims:
-        kept = full_escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
-        full_escalation.conflicting_claims = ""
-        _keep_unapplied_text(
+    if full_escalation is not None:
+        _settle_escalation(
             full_escalation,
-            _scrub_prose_compile_body(
-                kept,
-                subject_uid=action.existing_uid or "",
-                target_name=action.name,
-                target_type=target_type,
-                source_ref=source_ref,
-                attribution_context=attribution_context,
-            )
-            or "",
+            action,
+            target_type=target_type,
+            source_ref=source_ref,
+            attribution_context=attribution_context,
         )
     full_body = _scrub_prose_compile_body(
         full_body,
