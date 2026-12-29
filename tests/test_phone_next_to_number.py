@@ -82,7 +82,7 @@ def test_the_masked_excerpt_keeps_the_house_number() -> None:
     assert excerpt.endswith(" 12 Harbour Road")
 
 
-@pytest.mark.parametrize(("start", "piece"), [("+", "1234 "), ("", "555-010-0177 ")])
+@pytest.mark.parametrize(("start", "piece"), [("+2", "1234 "), ("", "555-010-0177 ")])
 def test_time_grows_with_the_text_and_not_with_its_square(start: str, piece: str) -> None:
     # 0.1 s on a laptop; checking each piece against the whole line took minutes.
     text = start + piece * (200_000 // len(piece))

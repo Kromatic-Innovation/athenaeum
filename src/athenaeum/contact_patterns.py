@@ -42,7 +42,6 @@ __all__ = [
     "has_labeled_identifier_prefix",
     "is_decimal_number",
     "is_embedded_bare_digit_run",
-    "is_embedded_slug_digit_run",
     "is_excluded_phone_shape",
     "is_pii_flagged",
     "is_port_range",
@@ -493,7 +492,7 @@ def _has_epoch_millis_group(candidate: str) -> bool:
     from starting at the prefix digits when they are themselves preceded by
     whitespace rather than a letter) — same false-positive this issue closes,
     just without the letter that routes ``kromatic5164.1600000000000`` through
-    :func:`has_date_group`'s sibling slug-embedding check instead. Shares
+    :func:`is_embedded_bare_digit_run` instead. Shares
     :func:`has_date_group`'s gate (no ``+``/parens/whitespace) at the call
     site, so a formatted phone is never affected.
     """
@@ -518,66 +517,6 @@ def has_date_group(candidate: str) -> bool:
     """
     groups = re.split(r"[-.]", candidate)
     return any(_is_yyyymmdd(g) for g in groups)
-
-
-def is_embedded_slug_digit_run(source: str, start: int, end: int) -> bool:
-    """True when the digit-group token ``source[start:end]`` is glued via a
-    ``-`` onto a letter-containing slug segment (issue athenaeum#2027).
-
-    Narrower than :func:`is_embedded_bare_digit_run` in two ways, so it adds
-    a new false-positive class without touching that function's existing
-    contract (its docstring promises a URL-embedded *formatted* phone is
-    unaffected, and a test asserts that):
-
-    * Only the ``-`` joiner counts here, not the full
-      :data:`_EMBEDDED_IDENTIFIER_JOINERS` set — so ``example.com/555-123-4567``
-      (joined via ``/``) is untouched.
-    * Only applies when the token itself contains no ``+``, parens, or
-      whitespace — i.e. it is a bare or hyphen/dot-grouped digit run, never a
-      formatted phone (``+1-555-0100``, ``(555) 010-0100``) — so AC(d)'s
-      labeled/parenthesized/plus-prefixed phones can never trip it.
-    * Only applies when the token ITSELF also looks like a slug/id shape —
-      carries a ``YYYYMMDD`` date group (:func:`has_date_group`) or an
-      epoch-millis group (:func:`_has_epoch_millis_group`) — never merely
-      because it sits next to a lettered segment. Without this gate a
-      genuine hyphen-formatted phone (``555-123-4567``) glued onto an
-      ordinary label (``sales-555-123-4567``) would be suppressed outright,
-      a false-NEGATIVE on real PII — the opposite failure from the one
-      athenaeum#2027 closes (caught by Seer finding 17625842 on this PR).
-
-    Catches a lane/job slug (``deploy-alpha-back-709-20250101``): the
-    captured token ``709-20250101`` sits directly against a ``-`` whose other
-    side (``...-back-``) contains letters, AND ``20250101`` is itself a
-    ``YYYYMMDD`` group.
-    """
-    token = source[start:end]
-    if any(ch in token for ch in "+() \t\n\r"):
-        return False
-    if not (has_date_group(token) or _has_epoch_millis_group(token)):
-        return False
-
-    def _segment_has_letter(seg_start: int, seg_end: int) -> bool:
-        return any(ch.isalpha() for ch in source[seg_start:seg_end])
-
-    def _is_slug_char(ch: str) -> bool:
-        return ch.isalnum() or ch in "-_"
-
-    if start > 0 and source[start - 1] == "-":
-        pos = start - 1
-        while pos > 0 and _is_slug_char(source[pos - 1]):
-            pos -= 1
-        if _segment_has_letter(pos, start - 1):
-            return True
-
-    if end < len(source) and source[end] == "-":
-        n = len(source)
-        pos = end + 1
-        while pos < n and _is_slug_char(source[pos]):
-            pos += 1
-        if _segment_has_letter(end + 1, pos):
-            return True
-
-    return False
 
 
 def normalize_phone_token(token: str) -> str:
