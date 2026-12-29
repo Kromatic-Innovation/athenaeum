@@ -445,28 +445,32 @@ def decide_values(
 # ---------------------------------------------------------------------------
 
 
-def _discarded(
+def _nowhere(
     rule: PrivacyRule, detector: str, page_type: str | None, config: dict[str, Any] | None
-) -> bool:
-    """Whether a setting stores the contact values of *detector* on this page nowhere."""
+) -> str | None:
+    """The setting that stores the contact values of *detector* on this page nowhere, if any."""
     name = rule.field_of(detector)
     if detector not in _SCRUBBED_DETECTORS or page_type is None or name is None:
-        return False
+        return None
     try:
-        return route_for(page_type, name, config=config).discarded
+        decision = route_for(page_type, name, config=config)
     except StorageConfigError:
-        return False
+        return None
+    return (decision.rule or "") if decision.discarded else None
 
 
 @dataclass(frozen=True)
 class _Span:
-    """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it."""
+    """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it.
+
+    ``dropped`` names the setting that stores the value nowhere.
+    """
 
     start: int
     end: int
     rule: str | None
     detector: str
-    dropped: bool = False
+    dropped: str | None = None
 
     @property
     def contact(self) -> bool:
@@ -516,7 +520,7 @@ class _Reading:
     ``spans`` are the places of flagged values and of every address and number, and
     ``places`` has for each every place its text stands, flagged there or not. With *cut*,
     the values a setting stores nowhere are taken out: ``text`` and all positions are those
-    of what is left, and ``dropped`` names the values' fields.
+    of what is left, and ``dropped`` has the setting for each such value.
     """
 
     def __init__(
@@ -533,15 +537,17 @@ class _Reading:
         self._kept = [(a, b) for a, b, name in placeholders if name in known]
         self.failed = False
         found = self._detected(rules, text, page_type, config, placeholders, known)
-        nowhere = {_norm(text[s.start : s.end]) for s in found if s.dropped}
-        found = [replace(s, dropped=_norm(text[s.start : s.end]) in nowhere) for s in found]
+        nowhere = {
+            _norm(text[s.start : s.end]): s.dropped for s in found if s.dropped is not None
+        }
+        found = [replace(s, dropped=nowhere.get(_norm(text[s.start : s.end]))) for s in found]
         places = {s: self._places(text, s, found) for s in found}
 
         gone = [False] * len(text)
         self.dropped: dict[str, str] = {}
         for span in found if cut else ():
-            if span.dropped:
-                self.dropped[text[span.start : span.end]] = str(_CONTACT.field_of(span.detector))
+            if span.dropped is not None:
+                self.dropped[text[span.start : span.end]] = span.dropped
                 for a, b in places[span]:
                     gone[a:b] = [True] * (b - a)
         at = [0]
@@ -555,7 +561,7 @@ class _Reading:
         self.cut: set[_Span] = set()
         for span in found:
             start, end = at[span.start], at[span.end]
-            if (cut and span.dropped) or not re.search(r"\w", self.text[start:end]):
+            if (cut and span.dropped is not None) or not re.search(r"\w", self.text[start:end]):
                 continue
             new = replace(span, start=start, end=end)
             self.spans.append(new)
@@ -586,7 +592,7 @@ class _Reading:
             contact = hit.detector in _SCRUBBED_DETECTORS
             span = _widened(*hit.span, contact, placeholders, known)
             if span is not None and span[0] < span[1]:
-                dropped = _discarded(rule or _CONTACT, hit.detector, page_type, config)
+                dropped = _nowhere(rule or _CONTACT, hit.detector, page_type, config)
                 found[_Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
         # The number in ``5550100177@example.com`` is a part of the address, not a value.
         longest = {
@@ -620,7 +626,7 @@ class _Reading:
         """The flagged values to decide about; one for each value, rule and detector."""
         slots: dict[tuple[str, str, str, bool], list[tuple[int, int]]] = {}
         for span in self.spans:
-            if span.rule is not None and not span.dropped:
+            if span.rule is not None and span.dropped is None:
                 slot = (self.norm(span), span.rule, span.detector, span not in self.cut)
                 slots.setdefault(slot, []).append((span.start, span.end))
         return [
@@ -643,7 +649,7 @@ class _Reading:
         for norm, spans in by_norm.items():
             items = [i for i in self.items if i.norm == norm]
             answers = {decided.get(i.id, UNSURE) for i in items}
-            if any(s.rule is None or s.dropped for s in spans):
+            if any(s.rule is None or s.dropped is not None for s in spans):
                 answers.add(UNSURE)
             decision = MATCH if MATCH in answers else CLEAR if answers == {CLEAR} else UNSURE
             chosen = [i for i in items if decided.get(i.id, UNSURE) == decision] or items
@@ -1162,8 +1168,8 @@ def settle_text(
         return Settled(text, (), _cleared(groups), _rewritten(text, {}, aside)[1])
     if reading.failed:
         raise UndecidedText("a privacy detector failed, so the page was not written")
-    for name in reading.dropped.values():
-        note_discard(route_for(page_type, name, config=context.config).rule)
+    for setting in reading.dropped.values():
+        note_discard(setting)
     decided: dict[str, str] = {}
     asked: frozenset[str] = frozenset()
     stand_ins: dict[tuple[int, int], str] = {}

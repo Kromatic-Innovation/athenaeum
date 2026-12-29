@@ -640,21 +640,25 @@ def test_a_kept_value_does_not_shield_a_longer_undecided_one(
 
 @pytest.mark.parametrize("ambient", [True, False], ids=["in-a-run", "outside"])
 def test_no_rule_clears_a_value_another_rule_discards(
-    make: Callable[[dict[str, Any]], Store], ambient: bool
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch, ambient: bool
 ) -> None:
-    rule = _rule("client", ["email"])
+    from athenaeum.storage.routing import discard_counts
+
+    _register(monkeypatch, "address-too", r"\S+@\S+\.com")
     config = {
         "storage": {
             **MAPPED["storage"],
             "routes": [{"page_type": "person", "fields": ["emails"], "to": []}],
         },
-        "privacy": {"rules": [rule]},
+        "privacy": {"rules": [_rule("client", ["email", "address-too"])]},
     }
     store = make(config)
+    counted = sum(discard_counts().values())
     client = Client(decisions({EMAIL: CLEAR}))
     settled = store.settle(BODY, client, ambient=ambient)
     assert _left(settled) == ("Write to  about it." if ambient else BODY, (), frozenset())
     assert client.requests == []
+    assert sum(discard_counts().values()) == counted + ambient
     if not ambient:  # the scrubber takes it out
         assert settled.undecided == ((9, 9 + len(EMAIL), "emails"),)
 

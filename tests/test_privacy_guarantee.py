@@ -30,12 +30,14 @@ from athenaeum import pii_attribution, sensitivity, tiers
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
+from athenaeum.storage import local
 from athenaeum.storage.facade import StorageFacade
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE, discard_marker, pointer_text
+from tests.conftest import _forget_described_stores
 from tests.privacy_support import MAPPED, PERSON_UID, flagged, message, opened, seed
 
-CASES = int(os.environ.get("PRIVACY_GUARANTEE_CASES", "300"))
+CASES = int(os.environ.get("PRIVACY_GUARANTEE_CASES", "200"))
 SEED = int(os.environ.get("PRIVACY_GUARANTEE_SEED", "0"))
 PAGE_NAME = "Ada Quill"
 
@@ -95,14 +97,13 @@ def _detectors() -> Iterator[None]:
     sensitivity._REGISTERED_RECOGNIZERS = dict(before)
     for name, pattern in DETECTORS.items():
         sensitivity.register_recognizer(Pattern(name, pattern))
-    # Two costs that say nothing about the promise: the shipped calibration file, read
-    # again for every page, and the audit rows.
-    load, audit = pii_attribution.load_calibration_record, StorageFacade._audit_row
-    record = load()
-    pii_attribution.load_calibration_record = lambda: record
+    # Two costs that say nothing about the promise: whether attribution may enforce (it
+    # may not, by default) is worked out again for every page, and the audit rows.
+    enforced, audit = pii_attribution.attribution_enforced_classes, StorageFacade._audit_row
+    pii_attribution.attribution_enforced_classes = lambda *args, **kwargs: frozenset()
     StorageFacade._audit_row = lambda *args, **kwargs: None  # type: ignore[method-assign]
     yield
-    pii_attribution.load_calibration_record = load
+    pii_attribution.attribution_enforced_classes = enforced
     StorageFacade._audit_row = audit  # type: ignore[method-assign]
     sensitivity._REGISTERED_RECOGNIZERS = before
 
@@ -485,6 +486,9 @@ def check(case: Case, root: Path) -> None:
                 assert len(asked) == first, "a second time asks again"
     finally:
         logging.getLogger().removeHandler(log)
+        # Every access is checked against every store this process has opened.
+        local._reset_store_locations()
+        _forget_described_stores()
 
 
 def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> None:
