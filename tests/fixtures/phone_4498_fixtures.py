@@ -77,6 +77,9 @@ FOUND: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("two on two lines", "555-010-0177\n555-010-0178", ("555-010-0177", "555-010-0178")),
     ("number between", "555-010-0177 12 555-010-0178", ("555-010-0177", "555-010-0178")),
     ("the same phone twice", "555-010-0177 555-010-0177", ("555-010-0177", "555-010-0177")),
+    # Not found before athenaeum#4500, which reads the French grouping exactly.
+    ("pair-grouped +33", "+33 1 23 45 67 89", ("+33 1 23 45 67 89",)),
+    ("pair-grouped +33 then a number", "+33 1 23 45 67 89 12", ("+33 1 23 45 67 89",)),
 )
 
 #: (label, text) pairs that must report nothing.
@@ -122,8 +125,6 @@ NOT_FOUND: tuple[tuple[str, str], ...] = (
     ("+49, nine digits, then short groups", "+49 30 12345 67 89"),
     ("+49, ten digits, then short groups", "+49 30 231250 17 78"),
     ("+44, hyphens and one space, then a number", "+44-1632-960 177 48"),
-    ("pair-grouped +33", "+33 1 23 45 67 89"),
-    ("pair-grouped +33 then a number", "+33 1 23 45 67 89 12"),
 )
 
 #: (label, text, value). Known limits, pinned so that a change is noticed: the

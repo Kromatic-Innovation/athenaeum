@@ -383,39 +383,72 @@ def is_embedded_bare_digit_run(source: str, start: int, end: int) -> bool:
       closed) — a bare run inside backticks is call-out/example formatting
       (an id, a command argument), not prose carrying a phone number.
     """
-    if not source[start:end].isdigit():
-        return False
+    return _SurroundingText(source).embeds_bare_run(start, end)
 
-    def _is_joiner_or_alnum(ch: str) -> bool:
-        return ch.isalnum() or ch in _EMBEDDED_IDENTIFIER_JOINERS
 
-    # Preceding side: digit run sits directly against a joiner at
-    # `start - 1`. Walk left from just before that joiner, through any run
-    # of alphanumerics/joiners, to find the far edge of the adjacent token.
-    if start > 0 and source[start - 1] in _EMBEDDED_IDENTIFIER_JOINERS:
-        pos = start - 1
-        while pos > 0 and _is_joiner_or_alnum(source[pos - 1]):
-            pos -= 1
-        if any(ch.isalpha() for ch in source[pos : start - 1]):
-            return True
+class _SurroundingText:
+    """Answers :func:`is_embedded_bare_digit_run` for many runs of one text.
 
-    # Trailing side: digit run sits directly against a joiner at `end`.
-    # Walk right from just after that joiner to find the far edge.
-    if end < len(source) and source[end] in _EMBEDDED_IDENTIFIER_JOINERS:
-        n = len(source)
-        pos = end + 1
-        while pos < n and _is_joiner_or_alnum(source[pos]):
-            pos += 1
-        if any(ch.isalpha() for ch in source[end + 1 : pos]):
-            return True
+    Remembers the last identifier token and the backticks counted so far, so
+    asking about every number on a line, left to right, reads the line once and
+    not once per number (athenaeum#4500). Any other order gives the same
+    answers, only slower.
+    """
 
-    # Inline code span: an odd number of backticks precede `start` on the
-    # same line means a span opened earlier on the line and has not closed.
-    line_start = source.rfind("\n", 0, start) + 1
-    if source[line_start:start].count("`") % 2 == 1:
-        return True
+    def __init__(self, source: str) -> None:
+        self._source = source
+        # The last token walked, and its first and last letter (-1: none).
+        self._token = (0, 0)
+        self._letters = (-1, -1)
+        # Backticks between the start of the line and `_counted_to`.
+        self._counted_to = 0
+        self._backticks = 0
 
-    return False
+    def embeds_bare_run(self, start: int, end: int) -> bool:
+        source = self._source
+        if not source[start:end].isdigit():
+            return False
+        # A joiner directly at the run, and a letter on the other side of it.
+        if start > 0 and source[start - 1] in _EMBEDDED_IDENTIFIER_JOINERS:
+            first, _ = self._letters_around(start)
+            if 0 <= first < start:
+                return True
+        if end < len(source) and source[end] in _EMBEDDED_IDENTIFIER_JOINERS:
+            _, last = self._letters_around(start)
+            if last >= end:
+                return True
+        # Inline code span: an odd number of backticks precede `start` on the
+        # same line means a span opened earlier on the line and has not closed.
+        return self._backticks_before(start) % 2 == 1
+
+    def _letters_around(self, at: int) -> tuple[int, int]:
+        """First and last letter of the alphanumeric-or-joiner token around *at*."""
+        left, right = self._token
+        if not left <= at < right:
+            source = self._source
+
+            def in_token(ch: str) -> bool:
+                return ch.isalnum() or ch in _EMBEDDED_IDENTIFIER_JOINERS
+
+            left = right = at
+            while left > 0 and in_token(source[left - 1]):
+                left -= 1
+            while right < len(source) and in_token(source[right]):
+                right += 1
+            self._token = (left, right)
+            letters = [i for i in range(left, right) if source[i].isalpha()]
+            self._letters = (letters[0], letters[-1]) if letters else (-1, -1)
+        return self._letters
+
+    def _backticks_before(self, start: int) -> int:
+        if start < self._counted_to:
+            self._counted_to = self._backticks = 0
+        line_start = self._source.rfind("\n", self._counted_to, start) + 1
+        if line_start:
+            self._counted_to, self._backticks = line_start, 0
+        self._backticks += self._source.count("`", self._counted_to, start)
+        self._counted_to = start
+        return self._backticks
 
 
 def _is_isbn13(candidate: str) -> bool:
@@ -624,6 +657,9 @@ def is_excluded_phone_shape(token: str) -> bool:
       (athenaeum#732: ``410-414-416-412``, ``2018-05-06-07``, ``2026-04-23 05``).
       A lower bound with no upper limit, so a 5-/6-group list stays closed.
     * **More than four groups** — a list even with a ``+`` (athenaeum#720).
+      The exact numbers these two group rules turn away (``1-555-010-0177``,
+      ``+33 1 23 45 67 89``) are recognised by :func:`iter_phone_spans`, not
+      here (athenaeum#4500).
     * **Short unprefixed grouped run** — a 2-3 group separator-joined sequence
       with no ``+`` and fewer than a full national number's digits (10) is an
       issue-number / reference list, not a phone (``256-257-280`` = 9 digits).
@@ -635,8 +671,9 @@ def is_excluded_phone_shape(token: str) -> bool:
       a port number below 65536 (:func:`is_port_range`, athenaeum#2031).
       Same gate as the date/epoch-group checks.
 
-    None of these can be a genuine phone, so applying the rule on the egress
-    path removes false positives without dropping any real number.
+    Apart from those numbers, and one whose parentheses the capture cut
+    (``(555-010-0177``), which :func:`iter_phone_spans` also finds, none of these
+    can be a genuine phone.
     """
     if any(ch in token for ch in "\r\n\t"):
         return True
@@ -692,8 +729,9 @@ def is_excluded_phone_shape(token: str) -> bool:
     # (3 groups) and `+1-555-234-5678` (has '+') are kept.
     if len(groups) >= 4 and not has_plus:
         return True
-    # More than four groups is a list even WITH a '+' — a phone never exceeds
-    # four groups (retains athenaeum#720's upper-count guard for the +-prefixed case).
+    # More than four groups is a list even WITH a '+' (retains athenaeum#720's
+    # upper-count guard for the +-prefixed case; for the exceptions see
+    # _MANY_GROUPS).
     if len(groups) > 4:
         return True
     # A short separator-joined run with no '+' and fewer than a national
@@ -720,8 +758,10 @@ def is_excluded_phone_shape(token: str) -> bool:
 _INLINE_SPACE = r"[^\S\r\n\t]"
 _PHONE_SEP = rf"(?:[-.]|{_INLINE_SPACE})"
 
-#: Starts at whitespace or at the start of the capture.
-_PART_START = r"(?<!\S)"
+#: Starts at whitespace or at the start of the capture, or just inside a
+#: parenthesis that does: ``PHONE_RE`` takes the ``(`` of ``(555-010-0177)`` and
+#: often not the ``)``, and neither belongs to the number (athenaeum#4500).
+_PART_START = r"(?:(?<!\S)|(?<=\A\()|(?<=\s\())"
 #: Ends at whitespace or at the end of the capture; closing punctuation may
 #: stand between (``555-010-0177. 12 people``) and is not part of the number.
 _PART_END = r"(?=[-.)]*(?!\S))"
@@ -743,6 +783,18 @@ _NATIONAL = (
     rf"|\(\d{{3}}\){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
 )
 
+#: Numbers with more groups than :func:`is_excluded_phone_shape` lets through,
+#: so that rule is not asked about them (athenaeum#4500). Each is one exact
+#: grouping, because nothing else tells it from a list: ``1-555-010-0177`` with
+#: one separator throughout, ``1-(555) 010-0177``, and a French number in pairs,
+#: ``+33 1 23 45 67 89`` or ``+33 (0)1 23 45 67 89``. The length of a number in
+#: other countries varies, so ``+`` and any pairs would cut some short.
+_MANY_GROUPS = (
+    r"1(?P<sep>[-.])[2-9]\d{2}(?P=sep)\d{3}(?P=sep)\d{4}"
+    rf"|1[-.]\([2-9]\d{{2}}\){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
+    rf"|\+33{_PHONE_SEP}?(?:\(0\){_PHONE_SEP}?)?[1-9](?:{_PHONE_SEP}\d{{2}}){{4}}"
+)
+
 #: The start of a capture that is a phone shape as a whole, but holds a
 #: complete number and then more digits (``5550100177 48``).
 _LEADING_PHONE_RE = re.compile(
@@ -751,15 +803,17 @@ _LEADING_PHONE_RE = re.compile(
 )
 
 #: A complete number anywhere in a capture that is not a phone as a whole.
-#: ``plain`` marks the two shapes that only digits and spaces make up. They are
+#: ``plain`` marks the shapes that digits and spaces alone can make up. They are
 #: also what ids and table cells look like, so they count only in a short
 #: capture (:data:`_PLAIN_PART_MAX_NUMBERS`); a run must start with 2-9, as an
-#: area code does, and a spaced number must have its line to itself.
+#: area code does, and a spaced number must have its line or a pair of
+#: parentheses to itself.
 _PHONE_PART_RE = re.compile(
-    rf"{_PART_START}(?:{_PLUS_ONE}|{_PLUS_OTHER}|{_NATIONAL}"
+    rf"{_PART_START}(?:(?P<many>{_MANY_GROUPS})|{_PLUS_ONE}|{_PLUS_OTHER}|{_NATIONAL}"
     rf"|(?P<plain>[2-9]\d{{9}}"
     rf"|(?<![^\r\n\t])\d{{3}}{_INLINE_SPACE}\d{{3}}{_INLINE_SPACE}\d{{4}}"
-    rf"(?={_INLINE_SPACE}*(?:[\r\n\t]|\Z))))"
+    rf"(?={_INLINE_SPACE}*(?:[\r\n\t]|\Z))"
+    rf"|(?<=\()[2-9]\d{{2}}{_PHONE_SEP}\d{{3}}{_PHONE_SEP}\d{{4}}(?=\)|\Z)))"
     rf"{_PART_END}"
 )
 
@@ -786,7 +840,7 @@ def _plus_prefix_end(token: str) -> int | None:
         return None
     line_end = re.search(r"[\r\n\t]|\Z", token)
     assert line_end is not None
-    # Only the first pieces can matter: a number has at most four groups.
+    # Only the first pieces can matter: is_excluded_phone_shape allows four groups.
     pieces = islice(re.compile(r"\S+").finditer(token, 0, line_end.start()), 4)
     for piece in reversed(list(pieces)):
         part = token[: piece.end()]
@@ -814,7 +868,7 @@ def _phone_parts(token: str) -> Iterator[tuple[int, int]]:
         plain = m.group("plain")
         if plain and numbers - len(plain.split()) > _PLAIN_PART_MAX_NUMBERS:
             continue
-        if not is_excluded_phone_shape(m.group()):
+        if m.group("many") or not is_excluded_phone_shape(m.group()):
             yield m.span()
 
 
@@ -845,8 +899,13 @@ def _trimmed_phone_spans(token: str) -> Iterator[tuple[int, int]]:
 _LABEL_WINDOW = 200
 
 
-def _is_other_identifier(source: str, start: int, end: int) -> bool:
-    """True when the text around ``source[start:end]`` says it is not a phone."""
+def _is_other_identifier(
+    source: str, start: int, end: int, surroundings: _SurroundingText
+) -> bool:
+    """True when the text around ``source[start:end]`` says it is not a phone.
+
+    *surroundings* holds *source*, and what earlier calls read of it.
+    """
     token = source[start:end]
     preceding = source[max(0, start - _LABEL_WINDOW) : start]
     # `QBO realm 1008563730`, GA4 `stream 5139685489`, `ISBN 978…` (athenaeum#732).
@@ -868,7 +927,7 @@ def _is_other_identifier(source: str, start: int, end: int) -> bool:
     # A bare run glued onto a URL, path or filename, or inside backticks
     # (athenaeum#2006). A slug segment with a date in it (athenaeum#2027) never
     # gets here: is_excluded_phone_shape drops it for the date.
-    return is_embedded_bare_digit_run(source, start, end)
+    return surroundings.embeds_bare_run(start, end)
 
 
 def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
@@ -891,18 +950,19 @@ def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
     48 Maple Street`` the word "job" must not hide the phone. Missing a phone is
     worse than reporting an id.
     """
+    surroundings = _SurroundingText(source)
     for m in PHONE_RE.finditer(source):
         token = m.group(1)
         if not has_enough_digits(token):
             continue
         offset = m.start(1)
         if not is_excluded_phone_shape(token):
-            if not _is_other_identifier(source, offset, m.end(1)):
+            if not _is_other_identifier(source, offset, m.end(1), surroundings):
                 for start, end in _trimmed_phone_spans(token):
                     yield offset + start, offset + end
             continue
         for start, end in _phone_parts(token):
-            if not _is_other_identifier(source, offset + start, offset + end):
+            if not _is_other_identifier(source, offset + start, offset + end, surroundings):
                 yield offset + start, offset + end
 
 
