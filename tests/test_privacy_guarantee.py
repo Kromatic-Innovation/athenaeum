@@ -318,8 +318,13 @@ class Expected:
     def _settle(self) -> None:
         live = [s for s in self.spans if not s.dropped]
         said: dict[str, set[str]] = {}
+        #: Values that stand somewhere with a part taken out: one fate for all their places.
+        cut = set()
         for span in live:
-            said.setdefault(_norm(self.rest(span.start, span.end)), set()).add(self._says(span))
+            value = self.rest(span.start, span.end)
+            said.setdefault(_norm(value), set()).add(self._says(span))
+            if span.contact and value != self.text[span.start : span.end]:
+                cut.add(_norm(value))
         self.stayed = {value for value, answers in said.items() if answers == {CLEAR}}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
@@ -328,10 +333,9 @@ class Expected:
             if not re.search(r"\w", value):
                 continue
             answers = said[_norm(value)]
-            whole = value == self.text[span.start : span.end]
             if answers == {CLEAR}:
                 fate = "stays"
-            elif MATCH not in answers and span.contact and whole:
+            elif MATCH not in answers and span.contact and _norm(value) not in cut:
                 fate = "aside"
             else:
                 fate = "withheld"
