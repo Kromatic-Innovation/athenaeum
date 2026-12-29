@@ -53,10 +53,10 @@ files and files named `README*` are ignored.
 ## Where a field goes
 
 - `to: {field: F, in: L}` keeps the frontmatter field `F` of every page type in `L`.
-  A new note that has `F` is taken in with the value withheld. A page already
-  written is not changed, and writing a page directly keeps the field on it.
   All rules and `storage.routes` entries that keep fields for every page type must
-  name the same location.
+  name the same location. A new note that has `F` is taken in with the value
+  withheld. A page already written is not changed, and writing a page directly keeps
+  the field on it.
 - `to: {field: F}` needs another setting that keeps `F` off the page on every page
   type, such as a `storage.routes` rule with `page_type: "*"`.
 - `to: {field: contact_details, in: L}` stands for the fields `emails`, `phones`,
