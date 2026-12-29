@@ -306,7 +306,7 @@ person_hints 6 routines
 person_registry 4 records
 pii 4 records
 pii_attribution 6 routines
-pii_classification_decision 4 records
+pii_classification_decision 2 policy
 pii_hazard_classifier 6 routines
 pii_restore 6 routines
 pii_verdicts 4 records
@@ -408,6 +408,7 @@ spend 3 provider
 spend_settings 1 settings
 status 7 orchestration
 storage 3 storage
+storage.allowed 3 storage
 storage.authz 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage
@@ -420,6 +421,7 @@ storage.clears 3 storage
 storage.conformance 3 storage
 storage.facade 3 storage
 storage.filestore 3 storage
+storage.flagged 3 storage
 storage.intake_roots 3 storage
 storage.lease 3 storage
 storage.ledger_bounds 3 storage

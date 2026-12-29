@@ -215,11 +215,13 @@ from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
     ConflictError,
+    PiiAllowlistEntry,
     StorageTargetError,
     append_file,
     dir_view,
     inside_git_repository,
     load_entity_index,
+    parse_pii_allowlist,
     route_for,
     scan_checks,
     surface_read_permitted,
@@ -229,6 +231,12 @@ from athenaeum.storage import (
     vault_route_for_page_type,
 )
 from athenaeum.storage import local as _local
+
+# The allowlist is read by the storage seam too (athenaeum#4002); its names stay here.
+PII_ALLOWLIST_FILENAME = storage.PII_ALLOWLIST_FILENAME
+allowlist_matches = storage.allowlist_matches
+allowlist_reason = storage.allowlist_reason
+stored_pii_allowlist = storage.stored_pii_allowlist
 
 log = logging.getLogger(__name__)
 
@@ -1003,31 +1011,6 @@ def scan_corpus_pii(
 # an entry matching nothing is surfaced as STALE so the artifact cannot rot
 # into a permanent blanket over values that have since left the corpus.
 
-#: Conventional filename of the adjudicated allowlist, resolved under the wiki
-#: root. `_`-prefixed so it sorts with the corpus's other bookkeeping files;
-#: overridable via ``lint-pii --allowlist`` (athenaeum#936 / athenaeum#437).
-PII_ALLOWLIST_FILENAME = "_pii-allowlist.yml"
-
-
-@dataclass(frozen=True)
-class PiiAllowlistEntry:
-    """One adjudicated entry: "this token (or shape of token) is not PII".
-
-    Exactly one of ``value``/``pattern`` is set (issue athenaeum#2007) — never
-    both, never neither; :func:`load_pii_allowlist` enforces this at parse
-    time and :func:`allowlist_matches` is the single place that interprets
-    either form. ``value`` is the original exact-match form (equality only,
-    no case-folding, no substring match). ``pattern`` is a regex matched via
-    ``re.fullmatch`` against a whole candidate token — e.g. a domain-level
-    entry like ``[^@]+@example\\.invalid`` adjudicates every localpart at
-    that domain with one entry instead of one per address.
-    """
-
-    reason: str
-    value: str | None = None
-    pattern: str | None = None
-
-
 @dataclass(frozen=True)
 class PiiAdjudicatedFinding:
     """A corpus finding split into its adjudicated and unexplained halves.
@@ -1105,124 +1088,7 @@ def load_pii_allowlist(path: Path) -> tuple[list[PiiAllowlistEntry], list[str]]:
     """
     if not _is_regular_file(path):
         return [], []
-    return _parsed_pii_allowlist(lambda: _read_file_text(path), str(path))
-
-
-def stored_pii_allowlist(
-    store: storage.StorageFacade, *, location: str | None = None
-) -> tuple[list[PiiAllowlistEntry], list[str]]:
-    """:func:`load_pii_allowlist` for the allowlist of *store*, read through the store."""
-    name = f"wiki/{PII_ALLOWLIST_FILENAME}"
-    if store.config.meta(name, location=location) is None:
-        return [], []
-    return _parsed_pii_allowlist(
-        lambda: _as_text(store.config.read(name, location=location)), name
-    )
-
-
-def _parsed_pii_allowlist(
-    read: Callable[[], str], path: str
-) -> tuple[list[PiiAllowlistEntry], list[str]]:
-    """The entries of the allowlist text *read* gives; *path* names it in the errors."""
-    import yaml
-
-    errors: list[str] = []
-    try:
-        raw = yaml.safe_load(read())
-    except (yaml.YAMLError, *_STORAGE_ERRORS, UnicodeDecodeError) as exc:
-        return [], [f"{path}: unreadable or malformed YAML -- {exc}"]
-    if raw is None:
-        return [], errors
-    if not isinstance(raw, list):
-        return [], [
-            f"{path}: top-level YAML must be a list of entries, got {type(raw).__name__}"
-        ]
-
-    entries: list[PiiAllowlistEntry] = []
-    seen_values: set[str] = set()
-    seen_patterns: set[str] = set()
-    for i, item in enumerate(raw):
-        where = f"{path}: entry {i}"
-        if not isinstance(item, dict):
-            errors.append(f"{where}: must be a mapping, got {type(item).__name__}")
-            continue
-        value = item.get("value")
-        pattern = item.get("pattern")
-        reason = item.get("reason")
-        has_value = isinstance(value, str) and bool(value.strip())
-        has_pattern = isinstance(pattern, str) and bool(pattern.strip())
-        if has_value and has_pattern:
-            errors.append(
-                f"{where}: entry must have exactly one of 'value'/'pattern', got both"
-            )
-            continue
-        if not has_value and not has_pattern:
-            errors.append(f"{where}: missing a non-empty 'value' or 'pattern'")
-            continue
-        if not isinstance(reason, str) or not reason.strip():
-            # A value cannot be tolerated by omission: an entry with no stated
-            # reason adjudicates nothing, so its value stays unexplained.
-            label = value if has_value else pattern
-            errors.append(f"{where} ({label!r}): missing a non-empty 'reason'")
-            continue
-        if has_value:
-            assert isinstance(value, str)  # narrowed by has_value, for mypy
-            if value in seen_values:
-                errors.append(f"{where} ({value!r}): duplicate value")
-                continue
-            seen_values.add(value)
-            entries.append(PiiAllowlistEntry(value=value, reason=reason.strip()))
-        else:
-            assert isinstance(pattern, str)  # narrowed by has_pattern, for mypy
-            if pattern in seen_patterns:
-                errors.append(f"{where} ({pattern!r}): duplicate pattern")
-                continue
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                errors.append(f"{where} ({pattern!r}): invalid regex -- {exc}")
-                continue
-            seen_patterns.add(pattern)
-            entries.append(PiiAllowlistEntry(pattern=pattern, reason=reason.strip()))
-    return entries, errors
-
-
-def allowlist_reason(value: str, allowlist: Iterable[PiiAllowlistEntry]) -> str | None:
-    """The adjudicating entry's reason for *value*, or ``None`` if unadjudicated.
-
-    Shared lookup behind :func:`allowlist_matches`: an exact-``value`` entry
-    matches by equality only — no case-folding, no substring match — and a
-    ``pattern`` entry matches via ``re.fullmatch`` against the WHOLE value
-    (issue athenaeum#2007). Exposed separately (not just the boolean) because a
-    caller that reports *why* a value was skipped — ``migrate-pii``'s
-    per-page allowlist-skip report, :func:`recompare.identify_pii_hazards`'s
-    hazard exclusion — needs the matched reason, not only whether a match
-    occurred.
-    """
-    for entry in allowlist:
-        if entry.value is not None:
-            if entry.value == value:
-                return entry.reason
-        elif entry.pattern is not None and re.fullmatch(entry.pattern, value):
-            return entry.reason
-    return None
-
-
-def allowlist_matches(value: str, allowlist: Iterable[PiiAllowlistEntry]) -> bool:
-    """True when *value* is adjudicated by any entry in *allowlist* (issue athenaeum#2007).
-
-    An exact-``value`` entry matches by equality only — no case-folding, no
-    substring match, mirroring :func:`adjudicate_corpus_pii`'s pre-existing
-    contract. A ``pattern`` entry matches via ``re.fullmatch`` against the
-    WHOLE value — a pattern that only matches a prefix or suffix of *value*
-    is not a match. Single source of truth for "is this token adjudicated"
-    so every caller that consults the allowlist — :func:`lint-pii`'s
-    :func:`adjudicate_corpus_pii`, ``migrate-pii``'s
-    :func:`athenaeum.storage_migrate.plan_pii_migration`, and
-    :func:`athenaeum.recompare.identify_pii_hazards` (issue athenaeum#2042) —
-    can never disagree about what counts.
-    """
-    return allowlist_reason(value, allowlist) is not None
+    return parse_pii_allowlist(lambda: _read_file_text(path), str(path))
 
 
 def coerce_pii_allowlist(

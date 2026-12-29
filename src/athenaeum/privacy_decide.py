@@ -43,7 +43,6 @@ from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
 from athenaeum.models import TokenUsage, cache_usage_counts
 from athenaeum.pii_attribution import AttributionContext
-from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
@@ -51,7 +50,6 @@ from athenaeum.privacy_rules import (
     PrivacyRule,
     active_rules,
     awake_rules,
-    detect,
 )
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
 from athenaeum.provider import (
@@ -61,15 +59,14 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
-from athenaeum.sensitivity import available_classes
 from athenaeum.storage import (
-    ANY_PAGE,
     BY_ALLOWLIST,
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
+    SCRUBBED_DETECTORS,
     STATE_MATCHED,
     STATE_UNSURE,
     AccessDenied,
@@ -80,21 +77,20 @@ from athenaeum.storage import (
     ConflictError,
     DiscardedPlacement,
     HeldIn,
-    StorageConfigError,
     ValueKey,
+    allowed_values,
     append_clears,
     discard_marker,
     field_destination,
+    flagged_spans,
     local,
     note_discard,
     open_value_key,
-    placeholder_spans,
     read_clears,
     reconcile_allowlist,
     route_for,
     rule_revision,
 )
-from athenaeum.verdicts import iter_live_entries
 
 if TYPE_CHECKING:
     from athenaeum.provider import MessageParam, ThinkingConfigParam
@@ -128,10 +124,6 @@ _LEAD_CHARS = 600
 _WINDOW_CHARS = 400
 _TEXT_MAX_CHARS = 12_000
 _VALUES_MAX_CHARS = 8_000
-#: Detectors whose values :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens`
-#: takes off the page when they stay undecided.
-_SCRUBBED_DETECTORS = frozenset({"email", "phone"})
-
 
 class UndecidedText(Exception):
     """A text has something undecided that cannot be kept apart, so it is not written.
@@ -153,7 +145,7 @@ class Flagged:
     @property
     def exact(self) -> bool:
         """Whether only the same text is the same value: so for all but an address or number."""
-        return self.detector not in _SCRUBBED_DETECTORS
+        return self.detector not in SCRUBBED_DETECTORS
 
     @property
     def norm(self) -> str:
@@ -427,81 +419,6 @@ def decide_values(
 # ---------------------------------------------------------------------------
 
 
-def _discarded(
-    rule: PrivacyRule, detector: str, page_type: str | None, config: dict[str, Any] | None
-) -> bool:
-    """Whether a setting stores the contact values of *detector* on this page nowhere.
-
-    The scrubber drops such a value without a trace; settling it would leave one.
-    """
-    name = rule.field_of(detector)
-    if detector not in _SCRUBBED_DETECTORS or page_type is None or name is None:
-        return False
-    try:
-        return route_for(page_type, name, config=config).discarded
-    except StorageConfigError:
-        return False
-
-
-def _widened(
-    start: int,
-    end: int,
-    detector: str,
-    placeholders: Sequence[tuple[int, int, str]],
-    known: set[str],
-) -> tuple[int, int] | None:
-    """The span to settle for a hit at *start*, *end*; ``None`` when it needs none.
-
-    A hit inside a pointer or a discard marker is part of our own text. One that reaches
-    over a pointer's edge takes the whole pointer along, so what it withholds still leads
-    to the pointer's value. A name nobody knows may be a value, or a rule since removed: a
-    hit in such a pointer moves it whole. Address and number patterns cannot reach over an
-    edge, and the scrubber looks for exactly what they match, so theirs stay as they are.
-    """
-    for a, b, name in placeholders:
-        if end <= a or b <= start:
-            continue
-        if a <= start and end <= b and name in known:
-            return None
-        if detector not in _SCRUBBED_DETECTORS:
-            start, end = min(start, a), max(end, b)
-    return start, end
-
-
-def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
-    """What a pointer may name: the rules in effect and the sensitivity classes."""
-    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
-
-
-def _hits(
-    rules: Sequence[PrivacyRule],
-    text: str,
-    page_type: str | None,
-    config: dict[str, Any] | None,
-) -> tuple[list[tuple[int, int, str, str]], list[tuple[int, int, str]], bool]:
-    """``(start, end, rule, detector)`` of what *rules* flag in *text*; the places of what
-    a setting stores nowhere, with the detector's field; and whether a detector failed."""
-    placeholders = placeholder_spans(text)
-    known = _known_names(rules, config) if placeholders else set()
-    by_name = {rule.name: rule for rule in rules}
-    hits: list[tuple[int, int, str, str]] = []
-    discarded: list[tuple[int, int, str]] = []
-    failed = False
-    for hit in detect(rules, text):
-        if hit.span is None:
-            failed = True
-            continue
-        span = _widened(*hit.span, hit.detector, placeholders, known)
-        if span is None or span[1] <= span[0]:
-            continue
-        rule = by_name[hit.rule]
-        if _discarded(rule, hit.detector, page_type, config):
-            discarded.append((*span, str(rule.field_of(hit.detector))))
-        else:
-            hits.append((*span, hit.rule, hit.detector))
-    return hits, discarded, failed
-
-
 def _without_discarded(
     rules: Sequence[PrivacyRule], text: str, page_type: str | None, config: dict[str, Any] | None
 ) -> str:
@@ -509,7 +426,7 @@ def _without_discarded(
 
     The scrubber drops such a value from the page, but the longer one is stored first.
     """
-    hits, discarded, _failed = _hits(rules, text, page_type, config)
+    hits, discarded, _failed = flagged_spans(rules, text, page_type, config)
     others = {(start, end) for start, end, *_rest in hits}
     if not any(
         a < end and start < b and (a, b) != (start, end)
@@ -533,7 +450,7 @@ def _flagged(
     A value a setting stores nowhere is not among them, whichever other rule flags it too:
     it is left to the scrubber, which drops it.
     """
-    hits, dropped, failed = _hits(rules, text, page_type, config)
+    hits, dropped, failed = flagged_spans(rules, text, page_type, config)
     discarded = {contact_patterns.normalize_identifier(text[a:b]) for a, b, _ in dropped}
     spans: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
     for start, end, rule, detector in hits:
@@ -624,24 +541,6 @@ class _Page:
         return True
 
 
-def _allowed_values(context: AttributionContext) -> tuple[set[tuple[str, str]], list[Any]]:
-    """The ``(page, value)`` pairs settled as not private elsewhere, and the pattern entries."""
-    assert context.store is not None
-    entries, errors = pii.stored_pii_allowlist(context.store, location=context.location)
-    if errors:
-        log.warning("privacy: %d allowlist entries cannot be used", len(errors))
-    pairs = {(ANY_PAGE, e.value) for e in entries if e.value is not None}
-    for _, verdict in iter_live_entries(context.store, location=context.location):
-        if verdict.verdict not in NOT_PII_CLASSES or not verdict.separator:
-            continue
-        value = str(verdict.separator[0])
-        # The pair is ``<page>+<value>`` in sorted order (athenaeum.verdicts.make_pair_key).
-        page = verdict.pair.removeprefix(f"{value}+").removesuffix(f"+{value}")
-        if page and page != verdict.pair:
-            pairs.add((page, value))
-    return pairs, [e for e in entries if e.pattern is not None]
-
-
 def _open_page(
     context: AttributionContext,
     *,
@@ -659,15 +558,15 @@ def _open_page(
         assert context.store is not None
         try:
             clears = read_clears(context.store, location=context.location)
-            allowed, patterns = _allowed_values(context)
-            wanted = {
-                (page, rule.name, key.of(value)): rule_revision(rule)
-                for page, value in allowed
-                for rule in rules.values()
-                if detect([rule], value)
-            }
+            allowed = allowed_values(context.store, location=context.location)
+            if allowed.unusable:
+                log.warning("privacy: %d allowlist entries cannot be used", allowed.unusable)
+            patterns = list(allowed.patterns)
             clears = reconcile_allowlist(
-                context.store, clears, wanted, location=context.location
+                context.store,
+                clears,
+                allowed.wanted(rules.values(), key),
+                location=context.location,
             )
         except AccessDenied:
             raise
@@ -989,7 +888,7 @@ def settle_text(
             chosen, card_state = matched, STATE_MATCHED
         elif all(decided[i.id] == CLEAR for i in same):
             continue
-        elif any(i.detector in _SCRUBBED_DETECTORS for i in same):
+        elif any(i.detector in SCRUBBED_DETECTORS for i in same):
             continue
         else:
             chosen = next(i for i in same if decided[i.id] == UNSURE)

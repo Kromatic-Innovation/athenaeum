@@ -52,6 +52,17 @@ __all__ = [
     "read_clears",
     "reconcile_allowlist",
     "rule_revision",
+    # athenaeum#4002
+    "Allowed",
+    "PII_ALLOWLIST_FILENAME",
+    "PiiAllowlistEntry",
+    "SCRUBBED_DETECTORS",
+    "allowed_values",
+    "allowlist_matches",
+    "allowlist_reason",
+    "flagged_spans",
+    "parse_pii_allowlist",
+    "stored_pii_allowlist",
     "ANY",
     "ARTIFACT_REGISTRY",
     "BUILTIN_BACKING_STORES",
@@ -568,6 +579,23 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "Cards",
         ),
         ("athenaeum.storage.cards", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "Allowed",
+            "PII_ALLOWLIST_FILENAME",
+            "PiiAllowlistEntry",
+            "allowed_values",
+            "allowlist_matches",
+            "allowlist_reason",
+            "parse_pii_allowlist",
+            "stored_pii_allowlist",
+        ),
+        ("athenaeum.storage.allowed", ""),
+    ),
+    **dict.fromkeys(
+        ("SCRUBBED_DETECTORS", "flagged_spans"),
+        ("athenaeum.storage.flagged", ""),
     ),
     # athenaeum#3526: the generic placement entry points and the places they issue.
     **dict.fromkeys(
