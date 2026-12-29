@@ -2376,14 +2376,6 @@ class VaultSpace:
             return None
         if authorized is not None and not authorized(sensitivity_class):
             return None
-        targets = self.locations(sensitivity_class)
-        if not targets or targets[0] not in facade._locations:
-            return None
-        location = targets[0]
-        try:
-            facade._gate(caller, "read", [location])
-        except AccessDenied:
-            return None
         keys = []
         if owner is not None:
             try:
@@ -2391,14 +2383,21 @@ class VaultSpace:
             except _screen.ScreeningError:
                 pass  # an id the owned layout does not hold: the unowned key only
         keys.append(_screen.unowned_record_key(sensitivity_class, record_id))
-        backend = facade._locations[location].backend
         raw = None
-        for key in keys:
+        for location in self._read_order(sensitivity_class):
             try:
-                raw = backend.read(key)
-                break
-            except (OSError, KeyError, ValueError):
+                facade._gate(caller, "read", [location])
+            except AccessDenied:
                 continue
+            backend = facade._locations[location].backend
+            for key in keys:
+                try:
+                    raw = backend.read(key)
+                    break
+                except (OSError, KeyError, ValueError):
+                    continue
+            if raw is not None:
+                break
         if raw is None:
             return None
         try:
@@ -2414,6 +2413,24 @@ class VaultSpace:
         if "held_in" in meta:
             return self._held_value(caller, meta)
         return _screen.value_from_vault_body(body)
+
+    def _read_order(self, name: str) -> list[str]:
+        """The locations one record of *name* is looked for in, in order.
+
+        A class has one. A name that is no class came from a privacy rule, which may have
+        moved or gone since: its own location is tried first, then every other private one
+        (athenaeum#3999).
+        """
+        facade = self._facade
+        first = [n for n in self.locations(name)[:1] if n in facade._locations]
+        if _withheld.is_class(name, facade._config):
+            return first
+        rest = (
+            n
+            for n, loc in facade._locations.items()
+            if loc.adapter.sensitive and not loc.adapter.corpus_policy.in_corpus
+        )
+        return list(dict.fromkeys([*first, *sorted(rest)]))
 
     def _held_value(self, caller: RequestContext, card: Mapping[str, Any]) -> str | None:
         """The value of a card whose contact record holds it (athenaeum#3999), or ``None``.
@@ -2708,9 +2725,13 @@ class StorageFacade:
             sensitivity_class, self._config, unrestricted=unrestricted
         ):
             return True
-        # A privacy rule with no class of its name has no read policy: like a built-in
-        # class, the grant on its location decides (athenaeum#3999).
-        return _withheld.is_rule_only(sensitivity_class, self._config)
+        if _withheld.is_class(sensitivity_class, self._config):
+            return False
+        # A privacy rule has no read policy: like a built-in class, the grant on its
+        # location decides. A name that is neither, a rule since removed, is for the
+        # install's owner (athenaeum#3999).
+        owner = caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        return owner or _withheld.rule_named(sensitivity_class, self._config) is not None
 
     def _sensitive(self, location: str) -> bool:
         return self._locations[location].adapter.sensitive

@@ -37,9 +37,11 @@ __all__ = [
     "Clear",
     "Clears",
     "ClearsUnreadable",
+    "OUTCOME_CLEAR",
+    "OUTCOME_REVOKED",
     "append_clears",
-    "carry",
-    "page_ref",
+    "carry_clears",
+    "clear_page_ref",
     "read_clears",
     "reconcile_allowlist",
     "rule_revision",
@@ -116,7 +118,7 @@ def rule_revision(rule: PrivacyRule) -> str:
     return hashlib.sha256(seen.encode("utf-8")).hexdigest()
 
 
-def page_ref(uid: object, stem: str = "") -> str:
+def clear_page_ref(uid: object, stem: str = "") -> str:
     """How a row names a page: its uid, else ``name:<file stem>``; empty when it has neither."""
     text = str(uid or "").strip()
     return text or (f"name:{stem}" if stem else "")
@@ -184,7 +186,7 @@ def append_clears(
         )
 
 
-def carry(
+def carry_clears(
     store: StorageFacade, sources: Iterable[str], target: str, *, location: str | None = None
 ) -> int:
     """Copy the standing clears of the pages *sources* to *target*; how many were copied.

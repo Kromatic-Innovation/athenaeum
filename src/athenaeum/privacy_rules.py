@@ -599,8 +599,9 @@ def _equivalent_rule(
 def _flags_only(keep: str) -> str:
     """Said with every printed rule: following it today would stop values being moved."""
     return (
-        f"A detector match moves nothing yet, so keep {keep} until a release says rules "
-        "act on matches. 'in:' already applies to the named frontmatter field of new notes."
+        f"Rules act only on pages the librarian compiles so far, so keep {keep} until a "
+        "release says rules cover every page write. 'in:' already applies to the named "
+        "frontmatter field of new notes."
     )
 
 

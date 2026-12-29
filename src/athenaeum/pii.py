@@ -1103,13 +1103,32 @@ def load_pii_allowlist(path: Path) -> tuple[list[PiiAllowlistEntry], list[str]]:
     would have covered stays unexplained and the gate still fails. `yaml.safe_load`
     only — an allowlist is DATA, never executed.
     """
+    if not _is_regular_file(path):
+        return [], []
+    return _parsed_pii_allowlist(lambda: _read_file_text(path), str(path))
+
+
+def stored_pii_allowlist(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> tuple[list[PiiAllowlistEntry], list[str]]:
+    """:func:`load_pii_allowlist` for the allowlist of *store*, read through the store."""
+    name = f"wiki/{PII_ALLOWLIST_FILENAME}"
+    if store.config.meta(name, location=location) is None:
+        return [], []
+    return _parsed_pii_allowlist(
+        lambda: _as_text(store.config.read(name, location=location)), name
+    )
+
+
+def _parsed_pii_allowlist(
+    read: Callable[[], str], path: str
+) -> tuple[list[PiiAllowlistEntry], list[str]]:
+    """The entries of the allowlist text *read* gives; *path* names it in the errors."""
     import yaml
 
     errors: list[str] = []
-    if not _is_regular_file(path):
-        return [], errors
     try:
-        raw = yaml.safe_load(_read_file_text(path))
+        raw = yaml.safe_load(read())
     except (yaml.YAMLError, *_STORAGE_ERRORS, UnicodeDecodeError) as exc:
         return [], [f"{path}: unreadable or malformed YAML -- {exc}"]
     if raw is None:

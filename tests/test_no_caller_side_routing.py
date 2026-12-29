@@ -435,3 +435,63 @@ def test_the_scan_bites_on_a_reintroduced_offending_call(tmp_path: Path) -> None
     }
     assert {name for _, _, name in loops} == {"apply_to_targets", "targets-loop", "targets-slice"}
     assert all(path == "librarian.py" for path, _, _ in loops)
+
+
+#: Names and text that only the storage package uses to say where a private value is
+#: (athenaeum#3999).
+VAULT_PATH_NAMES = frozenset(
+    {
+        "VAULT_RECORD_DIR",
+        "OWNED_RECORD_DIR",
+        "vault_record_key",
+        "unowned_record_key",
+        "owner_record_key",
+        "card_location",
+    }
+)
+
+
+def _vault_paths(tree: ast.Module) -> set[str]:
+    """The names of :data:`VAULT_PATH_NAMES` and the ``sensitivity/`` paths *tree* uses."""
+    docs = {
+        node.body[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+    }
+    found = set()
+    for node in ast.walk(tree):
+        name = getattr(node, "id", None) or getattr(node, "attr", None)
+        if isinstance(node, ast.alias):
+            name = node.name
+        if name in VAULT_PATH_NAMES:
+            found.add(name)
+        if isinstance(node, ast.Constant) and node not in docs and isinstance(node.value, str):
+            if node.value.startswith("sensitivity/") or "/sensitivity/" in node.value:
+                found.add(node.value)
+    return found
+
+
+def test_no_vault_path_outside_storage() -> None:
+    """The librarian hands a private value to the store; it never says where it is kept."""
+    modules = _modules_outside_storage(SRC)
+    found = {rel: hits for rel, tree in modules if (hits := _vault_paths(tree))}
+    # ``doctor`` counts the records under a class's folder; it writes none.
+    assert found.pop("doctor.py") == {"sensitivity/"}
+    assert found == {}
+
+
+def test_the_vault_path_scan_sees_a_path() -> None:
+    tree = ast.parse('path = root / f"sensitivity/{rule}/{name}.md"\nkey = vault_record_key(a)\n')
+    assert _vault_paths(tree) == {"sensitivity/", "vault_record_key"}
+
+
+def test_the_decision_step_joins_no_path() -> None:
+    tree = ast.parse((SRC / "privacy_decide.py").read_text(encoding="utf-8"))
+    joins = [
+        ast.unparse(node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+    ]
+    assert joins == []

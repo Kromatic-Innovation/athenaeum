@@ -24,6 +24,7 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 | Reasoning tier 2 | `ATHENAEUM_REASONING_T2_MODEL` | `models.reasoning_t2` | `claude-opus-4-8` | Escalation model for the reasoning-tier chain. |
 | Rule proposals | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `models.rule_proposals` | `claude-opus-4-8` | Rule-proposal drafting call. |
 | Triage page reader | `ATHENAEUM_TRIAGE_MODEL` | `models.triage` | `claude-sonnet-5` | `athenaeum triage run` with `triage.researcher: page-reader`. |
+| Privacy decisions | `ATHENAEUM_PRIVACY_MODEL` | `models.privacy` | `claude-haiku-4-5-20251001` | Whether a value a privacy rule flagged on a compiled page is private. |
 
 ## `access`
 
@@ -7048,6 +7049,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PRINCIPALS` | `src/athenaeum/config.py` |
+| `ATHENAEUM_PRIVACY_MAX_TOKENS` | `src/athenaeum/privacy_decide.py` |
+| `ATHENAEUM_PRIVACY_MODEL` | `src/athenaeum/privacy_decide.py` |
+| `ATHENAEUM_PRIVACY_THINKING` | `src/athenaeum/privacy_decide.py` |
 | `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/run_settings.py` |

@@ -38,7 +38,7 @@ __all__ = [
     "card_from",
     "card_location",
     "held_value",
-    "is_rule_only",
+    "is_class",
     "read_locations",
     "rule_named",
 ]
@@ -118,12 +118,12 @@ def rule_named(name: str, config: dict[str, Any] | None) -> PrivacyRule | None:
         return None
 
 
-def is_rule_only(name: str, config: dict[str, Any] | None) -> bool:
-    """Whether *name* is a privacy rule and no sensitivity class has the same name."""
+def is_class(name: str, config: dict[str, Any] | None) -> bool:
+    """Whether *name* is a sensitivity class; so is any name while they cannot be read."""
     try:
-        return name not in available_classes(config) and rule_named(name, config) is not None
+        return name in available_classes(config)
     except (SensitivityConfigError, ValueError):
-        return False
+        return True
 
 
 def card_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
@@ -137,11 +137,7 @@ def card_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | Non
         StorageConfigError: the location is unknown or is not private.
     """
     name: str | None
-    try:
-        is_class = rule.name in available_classes(config)
-    except (SensitivityConfigError, ValueError) as exc:
-        raise StorageConfigError(f"the sensitivity settings cannot be read: {exc}") from exc
-    if is_class:
+    if is_class(rule.name, config):
         name = next(iter(vault_read_targets(rule.name, config)), None)
     elif rule.location is not None:
         name = rule.location
@@ -168,7 +164,7 @@ def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     *name* is a sensitivity class or a privacy rule; a class comes first.
     """
     rule = rule_named(name, config)
-    if rule is None or not is_rule_only(name, config):
+    if rule is None or is_class(name, config):
         return vault_read_targets(name, config)
     try:
         location = card_location(rule, config)
@@ -223,7 +219,7 @@ def held_value(
     record_id = str(meta.get("record_id") or "")
     if not isinstance(held, dict):
         return None
-    field, check = held.get("field"), held.get("check")
+    field, check = str(held.get("field") or ""), held.get("check")
 
     def value_in(name: str) -> str | None:
         raw = read(name)

@@ -2372,6 +2372,26 @@ def check_sensitivity_routing(config: dict) -> list[CheckResult]:
     return []
 
 
+def check_sleeping_privacy_rules(config: dict) -> list[CheckResult]:
+    """One INFO-level row naming the privacy rules that do not act, and why (athenaeum#3999)."""
+    from athenaeum import privacy_rules
+    from athenaeum.storage import StorageConfigError
+
+    try:
+        rules = privacy_rules.active_rules(config)
+    except StorageConfigError:
+        return []  # the store does not open on it, which says more
+    asleep = privacy_rules.sleeping_detectors(config)
+    lines = [
+        f"'{rule.name}' does not act on {detector}: sensitivity class "
+        f"'{asleep[detector]}' routes those values by pattern"
+        for rule in rules
+        for detector in rule.detectors
+        if detector in asleep
+    ]
+    return [CheckResult("privacy_rules", "ok", "; ".join(lines))] if lines else []
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -3169,6 +3189,7 @@ def _checks_without_store(
             check_placement_conflicts(config),
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
+            *check_sleeping_privacy_rules(config),
             check_unmarked_vault_locations(config),
         ]
     )
@@ -3431,6 +3452,7 @@ def run_checks(
         check_placement_conflicts(config),
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
+        *check_sleeping_privacy_rules(config),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

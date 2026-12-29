@@ -133,6 +133,14 @@ from athenaeum.models import (
     render_frontmatter,
     resolve_page_type,
 )
+from athenaeum.privacy_rules import (
+    CLEAR,
+    DEFAULT_RULE_NAME,
+    MATCH,
+    UNSURE,
+    active_rules,
+    detect,
+)
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import (
     LLMBackend,
@@ -3451,6 +3459,10 @@ class AttributionMergeProposal:
 class EscalationOutcome:
     """What :func:`escalate_contact_attribution_suspect` did for one suspect.
 
+    ``decision`` is the same answer in the words of the default privacy rule
+    (athenaeum#3999): match, clear or unsure, see :func:`outcome_of`. ``None`` when
+    nothing was asked.
+
     ``escalated`` is ``False`` only when the verdict was not ``suspect`` --
     design §6.1's "a ``pass`` or ``non-personal`` verdict makes no model
     call". Everything else (including a fail-closed ``unclear``) escalated.
@@ -3481,6 +3493,48 @@ class EscalationOutcome:
     merge_proposal: AttributionMergeProposal | None = None
     suspect_id: str | None = None
     reason: str = ""
+    decision: str | None = None
+
+
+def outcome_of(judgement: AttributionJudgement, *, settled: bool) -> str:
+    """*judgement* as a decision of the default privacy rule: match, clear or unsure.
+
+    The attribution judge asks whose a contact value is. Whoever it is, a value that
+    belongs to someone is what the rule describes (match); a value that belongs to nobody
+    in particular is not (clear). *settled* says the answer was complete and its
+    calibrated probability reached the class's threshold; anything less is unsure.
+    """
+    if not settled or judgement.verdict == JUDGEMENT_UNCLEAR:
+        return UNSURE
+    return CLEAR if judgement.verdict == JUDGEMENT_NON_PERSONAL else MATCH
+
+
+def _record_clear(
+    context: AttributionContext,
+    value: str,
+    value_key: str,
+    judgement: AttributionJudgement,
+    target_uid: str,
+) -> None:
+    """Record that *value* may stay on the page of *target_uid* (athenaeum#3999)."""
+    store = context.store
+    rule = next((r for r in active_rules(context.config) if r.name == DEFAULT_RULE_NAME), None)
+    if store is None or rule is None or not target_uid or not detect([rule], value):
+        return
+    row = storage.Clear(
+        page=target_uid,
+        rule=rule.name,
+        rev=storage.rule_revision(rule),
+        key=value_key,
+        model=judgement.model,
+        prompt=judgement.prompt_sha256,
+    )
+    try:
+        last = storage.read_clears(store, location=context.location).last(*row.slot)
+        if last is None or (last.by != storage.BY_OPERATOR and last.rev != row.rev):
+            storage.append_clears(store, [row], location=context.location)
+    except storage.ClearsUnreadable as exc:
+        log.warning("pii_attribution: a clear was not recorded: %s", exc)
 
 
 def _entity_brief_for_uid(context: AttributionContext, uid: str) -> EntityBrief:
@@ -3860,6 +3914,7 @@ def escalate_contact_attribution_suspect(
             queue_items=(item,),
             suspect_id=resolved_suspect_id,
             reason="escalation raised; fail-closed to the human queue (design §6.3)",
+            decision=UNSURE,
         )
 
 
@@ -3973,6 +4028,10 @@ def _escalate_suspect_inner(
             f"the calibrated probability ({calibrated_p:.3f}) is below this "
             f"class's threshold ({threshold:.3f}) (design §8.1)"
         )
+
+    decision = outcome_of(judgement, settled=queue_reason is None)
+    if apply and decision == CLEAR:
+        _record_clear(context, value, verdict.value_key, judgement, target_uid)
 
     placement: "pii.ContactPlacement | None" = None
     merge_proposal: AttributionMergeProposal | None = None
@@ -4122,6 +4181,7 @@ def _escalate_suspect_inner(
         merge_proposal=merge_proposal,
         suspect_id=suspect_id,
         reason=queue_reason or "at or above threshold; handed to the placement executor",
+        decision=decision,
     )
 
 

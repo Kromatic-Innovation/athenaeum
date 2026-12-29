@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from athenaeum import librarian, pii, spend, storage
 from athenaeum.models import parse_frontmatter
+from athenaeum.request_context import RequestContext
 from athenaeum.storage.markers import POINTER_RE
 from tests.privacy_support import (
     COMPANY_PAGE,
@@ -119,3 +122,91 @@ def test_the_pointer_resolves_to_the_value(
     with opened(root) as store:
         shown = store.vault.resolve(text_of(root, PERSON_PAGE))
     assert PRIVATE_EMAIL in shown
+
+
+def test_a_failed_filing_writes_no_page_and_keeps_the_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    two_notes(root)
+    before = text_of(root, PERSON_PAGE)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the private location took no write")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(pii, "record_contact_value", refuse)
+        compile_store(root, two_page_model(), monkeypatch)
+    assert text_of(root, PERSON_PAGE) == before
+    assert len(list((root / "raw" / "sessions").glob("*.md"))) == 1
+
+    # The failed note waits its turn; another one about her files the value.
+    note(root, 2, "Ada Quill gave her address once more.\n")
+    compile_store(root, two_page_model(), monkeypatch)
+    assert POINTER_RE.search(text_of(root, PERSON_PAGE))
+
+
+@TRANSPORTS
+def test_the_run_budget_stops_the_question_and_the_value_leaves_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    two_notes(root)
+    monkeypatch.setattr(spend, "ceiling_tripped", lambda *a, **kw: None)
+    monkeypatch.setattr(librarian, "_may_ask_privacy", lambda ctx: False)
+    model = two_page_model()
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert model.asked == []
+    assert GENERAL_EMAIL not in text_of(root, COMPANY_PAGE)
+    assert PRIVATE_EMAIL not in text_of(root, PERSON_PAGE)
+
+
+def test_the_limits_of_the_run_cover_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = SimpleNamespace(
+        max_api_calls=10,
+        usage=SimpleNamespace(api_calls=9),
+        deadline_exceeded=lambda: False,
+        provider="api",
+        config=None,
+    )
+    monkeypatch.setattr(librarian, "run_wiki", lambda ctx: SimpleNamespace(store=None))
+    monkeypatch.setattr(spend, "ceiling_tripped", lambda *a, **kw: None)
+    assert librarian._may_ask_privacy(ctx)
+    ctx.usage.api_calls = 10
+    assert not librarian._may_ask_privacy(ctx)
+    ctx.usage.api_calls = 0
+    ctx.deadline_exceeded = lambda: True
+    assert not librarian._may_ask_privacy(ctx)
+    ctx.deadline_exceeded = lambda: False
+    monkeypatch.setattr(spend, "ceiling_tripped", lambda *a, **kw: "per-run limit")
+    assert not librarian._may_ask_privacy(ctx)
+
+
+def test_who_may_read_the_value_behind_a_pointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = seed(tmp_path / "k", UNMAPPED)
+    two_notes(root)
+    compile_store(root, two_page_model(), monkeypatch)
+    text = text_of(root, PERSON_PAGE)
+    with opened(root) as store:
+        for name in ("librarian", "scheduled"):
+            with storage.acting_as(RequestContext.system(name)):
+                assert store.vault.resolve(text) == text
+        removed = {
+            **UNMAPPED,
+            "privacy": {
+                "rules": [
+                    {
+                        "name": "contact-details",
+                        "description": "Any.",
+                        "detectors": ["email"],
+                        "to": {"field": "contact_details", "in": "vault"},
+                    }
+                ]
+            },
+            "storage": MAPPED["storage"],
+        }
+    # The rule now keeps its values elsewhere; a card made before is still found.
+    with opened(root, removed) as store:
+        assert PRIVATE_EMAIL in store.vault.resolve(text)

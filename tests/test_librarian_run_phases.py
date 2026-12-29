@@ -618,6 +618,7 @@ class TestPerKnobProviderOverridesAreEffective:
             "resolve": "api",
             "reasoning_t1": "api",
             "reasoning_t2": "api",
+            "privacy": "api",
         }
         # ``write`` is on a DIFFERENT provider -> a DIFFERENT client object.
         assert ctx.write_client is not ctx.classify_client

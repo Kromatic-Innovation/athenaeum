@@ -66,6 +66,7 @@ src/athenaeum/name_collisions.py::resolve_name_collisions
 src/athenaeum/page_description.py::describe_pages
 src/athenaeum/page_recompile_plan.py::_call_model
 src/athenaeum/pii_attribution.py::judge_contact_attribution
+src/athenaeum/privacy_decide.py::decide_values
 src/athenaeum/provider.py::_AnthropicMessagesBoundary.create
 src/athenaeum/query_topics.py::extract_topics
 src/athenaeum/reasoning_tiers.py::run_t1_tier
@@ -104,6 +105,7 @@ src/athenaeum/page_recompile_plan.py::PAGE_RECOMPILE_LABEL_SYSTEM
 src/athenaeum/page_recompile_plan.py::PAGE_RECOMPILE_PLAN_SYSTEM
 src/athenaeum/page_recompile_plan.py::PAGE_RECOMPILE_VERIFY_SYSTEM
 src/athenaeum/pii_attribution.py::CONTACT_ATTRIBUTION_JUDGE_SYSTEM
+src/athenaeum/privacy_decide.py::PRIVACY_DECIDE_SYSTEM
 src/athenaeum/query_topics.py::_SYSTEM_PROMPT
 src/athenaeum/query_topics.py::_USER_TEMPLATE
 src/athenaeum/query_topics.py::_CONTEXT_USER_TEMPLATE
@@ -158,6 +160,7 @@ src/athenaeum/page_recompile_plan.py::_get_label_model
 src/athenaeum/page_recompile_plan.py::_get_page_recompile_model
 src/athenaeum/page_recompile_plan.py::_get_verify_model
 src/athenaeum/pii_attribution.py::_get_attribution_model
+src/athenaeum/privacy_decide.py::get_privacy_model
 src/athenaeum/prompt_registry.py::_META_ROWS
 src/athenaeum/provider.py::resolve_max_tokens
 src/athenaeum/provider.py::resolve_thinking
@@ -259,6 +262,10 @@ src/athenaeum/tiers.py::parse_tier3_merge
 src/athenaeum/tiers.py::parse_tier3_merge_append
 # parses the merge-ops response
 src/athenaeum/tiers.py::parse_merge_ops_response
+# reads the answers about flagged values: what counts as a clear (athenaeum#3999)
+src/athenaeum/privacy_decide.py::parse_decision
+# decides which flagged values a model is asked about and what its answer does (athenaeum#3999)
+src/athenaeum/privacy_decide.py::settle_text
 
 # --- hand-curated: R3/R5 — tier gating and request building in `tiers.py`. These decide
 # whether a model is asked at all, and with which candidates. ---

@@ -90,11 +90,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- When the librarian compiles a page, it now decides about each email address, phone
+  number and street address on it instead of taking out every address and number. A
+  general contact address can stay on a company's page; a private one moves to its
+  private place and leaves a pointer that `include_sensitive=true` resolves. A value it
+  cannot decide about does not stay on the page, and this now includes street addresses.
+  The first compile of a page with such values costs one more model call, counted
+  against the run's spend limits; `models.privacy` sets the model. An older release does
+  not resolve these pointers. See [Privacy rules](docs/guides/privacy-rules.md)
+  (athenaeum#3999).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
   `athenaeum doctor` shows the same. From 0.42.0, routing values on a pattern
-  match is refused. Keep the route for now: a detector match moves nothing yet
+  match is refused. Keep the route for now: rules act only on compiled pages so far
   (athenaeum#3998).
 - `sensitivity.routing.classes.<name>.action` written as an unquoted `off`, `no`
   or `false` is now refused. It was ignored until now and the class was still
@@ -108,10 +117,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
   `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule
-  ships, `contact-details`, and it places nothing differently. A detector match
-  moves nothing yet. A rule's `in:` already applies to the named frontmatter field
+  ships, `contact-details`. A rule's `in:` already applies to the named frontmatter field
   of new notes. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3998).
+- `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
+  page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
+  not act because a sensitivity class routes the same values (athenaeum#3999).
+- Eval harness: a layer for privacy decisions that reports how often a private value is
+  wrongly cleared apart from everything else (athenaeum#3999).
 
 ## [0.39.0] - 2026-12-28
 

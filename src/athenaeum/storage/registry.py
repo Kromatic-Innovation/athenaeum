@@ -255,6 +255,7 @@ OUT_OF_STORE_LEDGERS: frozenset[str] = frozenset(
         "_attribution_observe_report_acks.jsonl",
         "_attribution_observe_reports.jsonl",
         "_contact_record_retirements.jsonl",
+        "_index.jsonl",
         "_last_turn_topics.jsonl",
         "_ledger.jsonl",
         "_observation_supersessions.jsonl",

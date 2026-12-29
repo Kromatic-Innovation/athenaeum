@@ -34,11 +34,11 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum import contact_patterns, pii, pii_attribution, spend_settings, storage
+from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import TokenUsage, cache_usage_counts
@@ -53,7 +53,7 @@ from athenaeum.privacy_rules import (
     awake_rules,
     detect,
 )
-from athenaeum.prompt_safety import fence_untrusted
+from athenaeum.prompt_safety import defang_tag, fence_untrusted
 from athenaeum.provider import (
     LLMBackend,
     resolve_max_tokens,
@@ -61,26 +61,38 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
-from athenaeum.storage import StorageConfigError, local, note_discard, route_for
-from athenaeum.storage.cards import Cards
-from athenaeum.storage.clears import (
+from athenaeum.storage import (
     ANY_PAGE,
     BY_ALLOWLIST,
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
+    OUTCOME_CLEAR,
+    OUTCOME_REVOKED,
+    STATE_MATCHED,
+    STATE_UNSURE,
+    AccessDenied,
+    Cards,
     Clear,
     Clears,
     ClearsUnreadable,
+    ConflictError,
+    DiscardedPlacement,
+    HeldIn,
+    StorageConfigError,
+    ValueKey,
     append_clears,
+    discard_marker,
+    field_destination,
+    local,
+    note_discard,
+    open_value_key,
+    pointer_pattern,
     read_clears,
     reconcile_allowlist,
+    route_for,
     rule_revision,
 )
-from athenaeum.storage.markers import discard_marker, pointer_pattern
-from athenaeum.storage.place import DiscardedPlacement, field_destination
-from athenaeum.storage.value_key import ValueKey, open_value_key
-from athenaeum.storage.withheld import STATE_MATCHED, STATE_UNSURE, HeldIn
 from athenaeum.verdicts import iter_live_entries
 
 if TYPE_CHECKING:
@@ -102,7 +114,9 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 #: The decision step's system prompt; the text is in ``prompts/privacy_decide.md``.
-PRIVACY_DECIDE_SYSTEM: str = local.resource("athenaeum.prompts", "privacy_decide.md").decode("utf-8")
+PRIVACY_DECIDE_SYSTEM: str = local.resource(
+    "athenaeum.prompts", "privacy_decide.md"
+).decode("utf-8")
 
 _PROMPT_SHA256 = hashlib.sha256(PRIVACY_DECIDE_SYSTEM.encode("utf-8")).hexdigest()
 
@@ -234,6 +248,13 @@ def _excerpt(text: str, items: Sequence[Flagged]) -> tuple[str, frozenset[str]]:
     return parts + ("\n..." if windows[-1][1] < len(text) else ""), frozenset(seen)
 
 
+def _fenced(text: str, tag: str, max_chars: int) -> str:
+    """*text* in the fence *tag*, unable to close it or to open another of the question's."""
+    for other in ("page", "flagged_values", "page_text"):
+        text = defang_tag(text, other)
+    return fence_untrusted(text, tag=tag, max_chars=max_chars)
+
+
 def _user_message(
     items: Sequence[Flagged],
     excerpt: str,
@@ -254,11 +275,11 @@ def _user_message(
         [
             *lines,
             "",
-            fence_untrusted(page, tag="page", max_chars=1_000),
+            _fenced(page, "page", 1_000),
             "",
-            fence_untrusted(values, tag="flagged_values", max_chars=2 * _VALUES_MAX_CHARS),
+            _fenced(values, "flagged_values", 2 * _VALUES_MAX_CHARS),
             "",
-            fence_untrusted(excerpt, tag="page_text", max_chars=2 * _TEXT_MAX_CHARS),
+            _fenced(excerpt, "page_text", 2 * _TEXT_MAX_CHARS),
         ]
     )
 
@@ -465,20 +486,21 @@ class _Page:
         """Write *rows*; ``False`` when they could not be written, so do not count."""
         try:
             append_clears(self.store, rows, location=self.context.location)
-        except (OSError, storage.ConflictError) as exc:
+        except AccessDenied:
+            raise
+        except (OSError, ConflictError) as exc:
             log.warning("privacy: clears could not be recorded (%s)", type(exc).__name__)
             return False
         return True
 
 
-def _allowed_values(context: AttributionContext) -> tuple[dict[tuple[str, str], None], list[Any]]:
+def _allowed_values(context: AttributionContext) -> tuple[set[tuple[str, str]], list[Any]]:
     """The ``(page, value)`` pairs settled as not private elsewhere, and the pattern entries."""
     assert context.store is not None
-    root = context.store.directory("wiki", location=context.location)
-    entries, errors = pii.load_pii_allowlist(Path(root) / pii.PII_ALLOWLIST_FILENAME)
+    entries, errors = pii.stored_pii_allowlist(context.store, location=context.location)
     if errors:
         log.warning("privacy: %d allowlist entries cannot be used", len(errors))
-    pairs = {(ANY_PAGE, e.value): None for e in entries if e.value is not None}
+    pairs = {(ANY_PAGE, e.value) for e in entries if e.value is not None}
     for _, verdict in iter_live_entries(context.store, location=context.location):
         if verdict.verdict not in NOT_PII_CLASSES or not verdict.separator:
             continue
@@ -486,7 +508,7 @@ def _allowed_values(context: AttributionContext) -> tuple[dict[tuple[str, str], 
         # The pair is ``<page>+<value>`` in sorted order (athenaeum.verdicts.make_pair_key).
         page = verdict.pair.removeprefix(f"{value}+").removesuffix(f"+{value}")
         if page and page != verdict.pair:
-            pairs[(page, value)] = None
+            pairs.add((page, value))
     return pairs, [e for e in entries if e.pattern is not None]
 
 
@@ -517,7 +539,9 @@ def _open_page(
             clears = reconcile_allowlist(
                 context.store, clears, wanted, location=context.location
             )
-        except (ClearsUnreadable, OSError, storage.ConflictError) as exc:
+        except AccessDenied:
+            raise
+        except (ClearsUnreadable, OSError, ConflictError) as exc:
             log.warning("privacy: recorded decisions cannot be used: %s", type(exc).__name__)
             clears, patterns = None, []
     # Without the store's key a card is still made, under a key nothing is looked up by.
@@ -539,8 +563,8 @@ def _standing_clears(
 ) -> dict[str, str]:
     """The items with a recorded clear, for a caller outside :func:`deciding`.
 
-    Reads only. An allowlist row is left out: only :func:`_open_page` checks that the
-    entry it stands for still exists.
+    Reads only. A row from the allowlist or the page's name is left out: what it rests on
+    may have changed, and only :func:`_decide` checks that.
     """
     key = open_value_key(lambda: context.value_key_secret)
     if key is None or context.store is None:
@@ -553,18 +577,28 @@ def _standing_clears(
     found = {
         i.id: clears.standing(uid, i.rule, key.of(i.value), revs[i.rule]) for i in items
     }
-    return {i: CLEAR for i, row in found.items() if row is not None and row.by != BY_ALLOWLIST}
+    return {
+        i: CLEAR
+        for i, row in found.items()
+        if row is not None and row.by not in (BY_ALLOWLIST, BY_NAME_FIELD)
+    }
 
 
 def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
-    """The decisions *items* already have: a recorded clear, or a value held for this page."""
+    """The decisions *items* already have: a recorded clear, or a value held for this page.
+
+    A clear given because the page has the value as its name counts only while it has
+    (see :func:`_decide`).
+    """
     out: dict[str, str] = {}
     for item in items:
         standing = None
         if page.clears is not None:
             rev = rule_revision(page.rules[item.rule])
             standing = page.clears.standing(page.uid, item.rule, page.key.of(item.value), rev)
-        if standing is not None and standing.by in (BY_OPERATOR, BY_NAME_FIELD):
+        if standing is not None and standing.by == BY_NAME_FIELD:
+            standing = None
+        if standing is not None and standing.by == BY_OPERATOR:
             out[item.id] = CLEAR
         elif page.held(item):
             # A clear that came along with a merge does not undo a match on this page.
@@ -592,10 +626,14 @@ def _decide(
             continue
         if item.value in named:
             decided[item.id] = CLEAR
-            rows[item.id] = page.clear_of(item, by=BY_NAME_FIELD)
+            row = page.clear_of(item, by=BY_NAME_FIELD)
+            if page.clears.standing(row.page, row.rule, row.key, row.rev) is None:
+                rows[item.id] = row
         elif item.id not in decided and pii.allowlist_matches(item.value, patterns):
             decided[item.id] = CLEAR  # a pattern has no one value a row could name
-    open_items = [i for i in items if i.id not in decided]
+    # What one rule matched is off the page, whatever another rule would say of it.
+    matched = {i.norm for i in items if decided.get(i.id) == MATCH}
+    open_items = [i for i in items if i.id not in decided and i.norm not in matched]
     asked: frozenset[str] = frozenset()
     if open_items and decider.client is not None and decider.may_ask():
         asked = frozenset(i.id for i in open_items)
@@ -613,11 +651,17 @@ def _decide(
         for item in open_items:
             if item.id in answers:
                 decided[item.id] = answers[item.id]
+                row = page.clear_of(item, by=BY_LIBRARIAN, model=model)
+                last = page.clears.last(*row.slot)
                 if answers[item.id] == CLEAR:
-                    rows[item.id] = page.clear_of(item, by=BY_LIBRARIAN, model=model)
+                    rows[item.id] = row
+                elif last is not None and last.outcome == OUTCOME_CLEAR:
+                    # An older clear that no longer counts here must not count elsewhere.
+                    rows[item.id] = replace(row, outcome=OUTCOME_REVOKED)
     if rows and not page.record(list(rows.values())):
-        for item_id in rows:
-            decided[item_id] = UNSURE
+        for item_id, row in rows.items():
+            if row.outcome == OUTCOME_CLEAR:
+                decided[item_id] = UNSURE
     return {i.id: decided.get(i.id, UNSURE) for i in items}, asked
 
 
