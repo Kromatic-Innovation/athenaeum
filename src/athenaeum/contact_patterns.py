@@ -657,9 +657,9 @@ def is_excluded_phone_shape(token: str) -> bool:
       (athenaeum#732: ``410-414-416-412``, ``2018-05-06-07``, ``2026-04-23 05``).
       A lower bound with no upper limit, so a 5-/6-group list stays closed.
     * **More than four groups** — a list even with a ``+`` (athenaeum#720).
-      The exact numbers these two group rules turn away (``1-555-010-0177``,
-      ``+33 1 23 45 67 89``) are recognised by :func:`iter_phone_spans`, not
-      here (athenaeum#4500).
+      These two group rules also turn away some real numbers. The exact shapes
+      in ``_MANY_GROUPS`` (``1-555-010-0177``, ``+33 1 23 45 67 89``) are
+      recognised by :func:`iter_phone_spans`, not here (athenaeum#4500).
     * **Short unprefixed grouped run** — a 2-3 group separator-joined sequence
       with no ``+`` and fewer than a full national number's digits (10) is an
       issue-number / reference list, not a phone (``256-257-280`` = 9 digits).
@@ -671,9 +671,10 @@ def is_excluded_phone_shape(token: str) -> bool:
       a port number below 65536 (:func:`is_port_range`, athenaeum#2031).
       Same gate as the date/epoch-group checks.
 
-    Apart from those numbers, and one whose parentheses the capture cut
-    (``(555-010-0177``), which :func:`iter_phone_spans` also finds, none of these
-    can be a genuine phone.
+    Some genuine numbers are turned away too. :func:`iter_phone_spans` finds the
+    exact shapes named above and a number whose parentheses the capture cut
+    (``(555-010-0177``). Others, such as ``1 555 010 0177`` and
+    ``+45 12 34 56 78``, are still missed.
     """
     if any(ch in token for ch in "\r\n\t"):
         return True
