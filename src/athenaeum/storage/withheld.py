@@ -23,14 +23,13 @@ from typing import Any
 from athenaeum.config_core import StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule
+from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
 from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, pointer_text
 from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_for
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
-from athenaeum.storage_settings import CONTACT_DETAILS_CLASS, resolve_storage_mapping
 
 __all__ = [
     "Card",
@@ -157,10 +156,9 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
 
     A sensitivity class of the same name keeps its own place. Otherwise it is where the
     rule's page type, or *field* on every page type, is placed. A value of the shipped
-    contact rule with no field of its own (a street address) goes where the store keeps its
-    contact details, the ``storage.mapping.pii`` location. A value none of these gives a
-    private place goes to the built-in ``excluded`` location. The page's type does not
-    count, so that a value has one card on all pages.
+    rule with no field of its own goes to :func:`~athenaeum.privacy_rules.default_place`.
+    A value none of these gives a private place goes to the built-in ``excluded``
+    location. The page's type does not count, so that a value has one card on all pages.
 
     Raises:
         StorageConfigError: a class keeps its records in a location that is unknown or not
@@ -176,8 +174,8 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
         name = placement_for(config, page_type=rule.page_type).location
     elif field is not None:
         name = placement_for(config, field=field).location
-    elif rule.uses_default_place:
-        name = resolve_storage_mapping(config).get(CONTACT_DETAILS_CLASS)
+    else:
+        name = default_place(rule, config)
     name = name or EXCLUDED.name
     adapter = available_adapters(config).get(name)
     if adapter is not None and adapter.sensitive and not adapter.corpus_policy.in_corpus:

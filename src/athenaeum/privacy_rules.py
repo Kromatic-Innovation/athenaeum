@@ -36,6 +36,7 @@ from athenaeum.storage_settings import (
     resolve_contact_details,
     resolve_privacy_rules,
     resolve_sensitivity_routing,
+    resolve_storage_mapping,
 )
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "UNSURE",
     "active_rules",
     "awake_rules",
+    "default_place",
     "detect",
     "parse_rules",
     "sleeping_detectors",
@@ -330,6 +332,17 @@ def default_rule() -> PrivacyRule:
         source=f"the shipped rule '{DEFAULT_RULE_NAME}'",
         shipped=True,
     )
+
+
+def default_place(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """Where a value of *rule* goes that has no field of its own, such as a street address.
+
+    For the shipped rule, or one that keeps its destination, it is where the store keeps
+    its contact details, the ``storage.mapping.pii`` location. ``None``: no setting says.
+    """
+    if not rule.uses_default_place:
+        return None
+    return resolve_storage_mapping(config).get(CONTACT_DETAILS_CLASS)
 
 
 @functools.lru_cache(maxsize=None)
