@@ -638,6 +638,15 @@ SCOPE_ANY = "any"
 PREVIOUS_READ_MAPPING: dict[str, str] = {"person": "pii"}
 
 
+def known_class_fields(surface_class: str) -> tuple[str, ...]:
+    """The fields a mapped class is known to hold; empty for a class with no known list.
+
+    Only the contact class has one (athenaeum#3998). An empty answer means nothing
+    narrower than the whole record can be said to cover the class.
+    """
+    return DEFAULT_CONTACT_RULE_FIELDS if surface_class == CONTACT_DETAILS_CLASS else ()
+
+
 def default_field_rules(
     config: dict[str, Any] | None,
 ) -> tuple[tuple[tuple[str, ...], str, str, str], ...]:
@@ -811,8 +820,13 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
                         action = "route"
                         if isinstance(definition, dict):
                             raw_action = definition.get("action")
-                            if isinstance(raw_action, str) and raw_action.strip():
-                                action = raw_action.strip().lower()
+                            if raw_action is False:
+                                # Unquoted ``off`` is YAML for false (athenaeum#3998).
+                                action = "off"
+                            elif isinstance(raw_action, str):
+                                action = raw_action.strip().lower() or action
+                            elif raw_action is not None:
+                                action = raw_action
                         if action not in VALID_SENSITIVITY_ROUTING_ACTIONS:
                             raise SensitivityRoutingConfigError(
                                 f"sensitivity.routing.classes.{class_name}."

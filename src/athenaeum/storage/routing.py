@@ -97,6 +97,7 @@ from athenaeum.storage_settings import (
     HISTORY_VALUES,
     PREVIOUS_READ_MAPPING,
     class_shorthand_rules,
+    known_class_fields,
     resolve_hold_unscreened_raw,
     resolve_sensitivity_routing,
     resolve_storage_adapters,
@@ -1110,19 +1111,32 @@ class UndeclaredVaultDataError(RuntimeError):
         self.mappings: tuple[UndeclaredMapping, ...] = tuple(mappings)
 
 
-def _locations_named_by_rules(config: dict[str, Any] | None) -> set[str]:
-    """Every location a ``storage.routes`` rule names."""
+def _locations_named_by_rules(
+    config: dict[str, Any] | None,
+) -> tuple[set[str], dict[str, set[str]]]:
+    """Locations a ``storage.routes`` rule names, and the fields privacy rules keep in each.
+
+    A privacy rule says where its own fields go and nothing about the rest of a
+    location, so it is reported by field (athenaeum#3998).
+    """
     named: set[str] = set()
+    kept: dict[str, set[str]] = {}
     for route in configured_routes(config):
-        named.update(route.to)
-    return named
+        if route.setting is None:
+            named.update(route.to)
+            continue
+        for location in route.to:
+            kept.setdefault(location, set()).update(route.fields or ())
+    return named, kept
 
 
 def undeclared_vault_mappings(config: dict[str, Any] | None) -> tuple[UndeclaredMapping, ...]:
     """The ``storage.mapping`` entries whose data no rule declares (athenaeum#3170).
 
     An entry counts when its location is outside the corpus (no corpus
-    capability) and no ``storage.routes`` rule names the location. Pure: reads
+    capability), no ``storage.routes`` rule names the location, and privacy rules
+    do not keep the mapped class's fields there. A class with no known field list
+    is never declared by a privacy rule. Pure: reads
     *config* only. An installation with no location outside the corpus in use
     returns ``()``. A mapping to an unknown location is left to the check that
     already refuses it.
@@ -1131,13 +1145,16 @@ def undeclared_vault_mappings(config: dict[str, Any] | None) -> tuple[Undeclared
     if not mapping:
         return ()
     adapters = available_adapters(config)
-    named = _locations_named_by_rules(config)
+    named, kept = _locations_named_by_rules(config)
     found: list[UndeclaredMapping] = []
     for surface_class, location in mapping.items():
         adapter = adapters.get(location)
         if adapter is None or adapter.corpus_policy.in_corpus:
             continue
         if location in named:
+            continue
+        fields = known_class_fields(str(surface_class))
+        if fields and set(fields) <= kept.get(location, set()):
             continue
         found.append(UndeclaredMapping(str(surface_class), str(location)))
     return tuple(found)

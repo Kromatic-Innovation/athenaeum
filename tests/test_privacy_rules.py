@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from athenaeum import privacy_rules, sensitivity
+from athenaeum import privacy_rules, sensitivity, vault_declaration
 from athenaeum.doctor import check_class_route_deprecation
 from athenaeum.privacy_rules import (
     Hit,
@@ -22,14 +24,18 @@ from athenaeum.privacy_rules import (
 from athenaeum.storage import (
     PlacementConflictError,
     StorageConfigError,
+    UndeclaredVaultDataError,
     compile_placement,
     configured_routes,
     facade_for,
     load_config,
     placement_for,
+    require_declared_for_sensitive_read,
     route_for,
     undeclared_vault_mappings,
 )
+from athenaeum.storage.screen import vault_read_targets
+from athenaeum.storage_settings import SensitivityRoutingConfigError, resolve_sensitivity_routing
 from tests.storage.test_placement import _contact_names_in_code
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
@@ -463,7 +469,7 @@ def test_class_route_warns_and_still_routes(
     assert list((tmp_path / "vault").rglob("*.md"))
     assert caplog.text.count("sensitivity class 'pii' routes values found in text") == 1
     assert "will be refused in 0.42.0. Use a privacy rule instead" in caplog.text
-    assert "only flags a match and moves nothing, so keep the class route" in caplog.text
+    assert "A detector match moves nothing yet, so keep the class route" in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
 
@@ -496,7 +502,7 @@ def test_protect_is_told_what_it_will_mean(
 
 @pytest.mark.parametrize("mapped", [False, True])
 @pytest.mark.parametrize("class_name", ["pii", "trade_secret"])
-def test_following_the_printed_advice_leaves_a_config_that_loads_and_is_quiet(
+def test_following_the_printed_advice_keeps_stored_values_readable(
     tmp_path: Path, class_name: str, mapped: bool
 ) -> None:
     cfg = _class_route_cfg()
@@ -512,13 +518,24 @@ def test_following_the_printed_advice_leaves_a_config_that_loads_and_is_quiet(
     (message,) = privacy_rules.deprecation_notices(
         cfg, lambda name: table.placement_for(value_class=name)
     )
-    printed = yaml.safe_load(message.split("instead: \n")[1].split("\nValues already")[0])
-    # Exactly what the message says: add the rule, drop the route, switch the class off.
+    block, tail = message.split("instead: \n")[1].split("\nA detector match")
+    printed = yaml.safe_load(block)
+    # Exactly what the message says, read as YAML text the way an operator pastes it.
+    off = tail.split("set sensitivity.routing.classes.")[1].split('"off"')[0]
+    assert off == f"{class_name}.action: "
+    switched = yaml.safe_load(f'{class_name}: {{action: "off"}}')
     cfg["privacy"] = printed["privacy"]
-    del cfg["storage"]["routes"]
-    cfg["sensitivity"]["routing"].setdefault("classes", {})[class_name] = {"action": "off"}
+    cfg["sensitivity"]["routing"].setdefault("classes", {}).update(switched)
+    if class_name == "pii":
+        cfg["storage"]["mapping"] = printed["storage"]["mapping"]
+        del cfg["storage"]["routes"]
+    else:
+        with pytest.raises(PrivacyRuleError, match="has no description"):
+            _load(tmp_path / "unwritten", cfg)
+        cfg["privacy"]["rules"][0]["description"] = "Unreleased product plans."
     loaded = _load(tmp_path, cfg)
     assert undeclared_vault_mappings(loaded) == ()
+    assert vault_read_targets(class_name, loaded) == ("vault",)
     table = compile_placement(loaded)
     assert (
         privacy_rules.deprecation_notices(
@@ -526,6 +543,110 @@ def test_following_the_printed_advice_leaves_a_config_that_loads_and_is_quiet(
         )
         == []
     )
+
+
+@pytest.mark.parametrize("written, action", [("off", "off"), ('"off"', "off"), ("", "route")])
+def test_off_written_as_yaml_is_read(written: str, action: str) -> None:
+    cfg = yaml.safe_load(f"sensitivity: {{routing: {{classes: {{pii: {{action: {written}}}}}}}}}")
+    assert resolve_sensitivity_routing(cfg)["classes"]["pii"]["action"] == action
+
+
+@pytest.mark.parametrize("written", ["on", "0", "[off]"])
+def test_an_action_that_is_not_text_is_refused(written: str) -> None:
+    cfg = yaml.safe_load(f"sensitivity: {{routing: {{classes: {{pii: {{action: {written}}}}}}}}}")
+    with pytest.raises(SensitivityRoutingConfigError, match="is invalid"):
+        resolve_sensitivity_routing(cfg)
+
+
+def test_the_printed_advice_quotes_off() -> None:
+    cfg = _class_route_cfg()
+    table = compile_placement(cfg)
+    (message,) = privacy_rules.deprecation_notices(
+        cfg, lambda name: table.placement_for(value_class=name)
+    )
+    assert 'action: "off"' in message
+    assert "already on pages" not in message
+    guide = Path(__file__).parents[1] / "docs" / "guides" / "privacy-rules.md"
+    assert 'action: "off"' in guide.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["health.yml", "health.YAML", "health.Yml"])
+def test_any_yaml_ending_is_read(tmp_path: Path, name: str) -> None:
+    (tmp_path / "privacy-rules").mkdir()
+    (tmp_path / "privacy-rules" / name).write_text(yaml.safe_dump(_rule()), encoding="utf-8")
+    loaded = _load(tmp_path, _cfg())
+    assert "health" in [r.name for r in active_rules(loaded)]
+
+
+@pytest.mark.parametrize(
+    "name", ["health.yaml.bak", "health", "health.json", "team/health.yaml", "a/b/health.txt"]
+)
+def test_a_file_that_would_not_be_read_refuses_the_load(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "privacy-rules" / name
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump(_rule()), encoding="utf-8")
+    with pytest.raises(PrivacyRuleError, match=re.escape(f"privacy-rules/{name}")):
+        _load(tmp_path, _cfg())
+
+
+def test_notes_beside_the_rules_are_ignored(tmp_path: Path) -> None:
+    folder = tmp_path / "privacy-rules"
+    (folder / ".git").mkdir(parents=True)
+    (folder / "empty").mkdir()
+    for name in ("README.md", "readme", ".health.yaml.swp", ".git/config", "empty/README.md"):
+        (folder / name).write_text("not a rule", encoding="utf-8")
+    loaded = _load(tmp_path, _cfg())
+    assert [r.name for r in active_rules(loaded)] == ["contact-details"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any folder")
+def test_an_unreadable_rules_folder_refuses_the_load(tmp_path: Path) -> None:
+    folder = tmp_path / "privacy-rules"
+    folder.mkdir()
+    folder.chmod(0)
+    try:
+        with pytest.raises(PrivacyRuleError, match="privacy-rules/ could not be read"):
+            _load(tmp_path, _cfg())
+    finally:
+        folder.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    "field, class_name, declared",
+    [
+        ("health_notes", "pii", False),
+        ("contact_details", "pii", True),
+        ("contact_details", "trade_secret", False),
+    ],
+)
+def test_a_privacy_rule_declares_only_the_fields_it_keeps(
+    tmp_path: Path, field: str, class_name: str, declared: bool
+) -> None:
+    rule = _rule(name="x", to={"field": field, "in": "vault"})
+    loaded = _load(tmp_path, _cfg(rule, storage={"mapping": {class_name: "vault"}}))
+    assert (undeclared_vault_mappings(loaded) == ()) is declared
+    if not declared:
+        with pytest.raises(UndeclaredVaultDataError):
+            require_declared_for_sensitive_read(loaded)
+
+
+def test_a_rewritten_contact_rule_cannot_send_contacts_somewhere_searchable(
+    tmp_path: Path,
+) -> None:
+    rule = _rule(name="contact-details", detectors=["email"], to={"field": "contact_details"})
+    cfg = _cfg(rule, storage={"mapping": {"pii": "wiki-markdown-embedded"}})
+    with pytest.raises(PrivacyRuleError, match="which is searchable"):
+        configured_routes(_load(tmp_path, cfg))
+
+
+@pytest.mark.parametrize("field", sorted(vault_declaration._PAGE_ONLY_FIELDS))
+def test_a_field_that_belongs_on_the_page_is_refused(tmp_path: Path, field: str) -> None:
+    with pytest.raises(PrivacyRuleError, match=rf"'health'.*'{field}', which belongs on"):
+        _load(tmp_path, _cfg(_rule(to={"field": field, "in": "vault"})))
+
+
+def test_the_page_only_fields_match_the_vault_check() -> None:
+    assert privacy_rules._PAGE_ONLY_FIELDS == vault_declaration._PAGE_ONLY_FIELDS
 
 
 def test_a_field_rule_and_a_type_route_each_keep_their_place(tmp_path: Path) -> None:

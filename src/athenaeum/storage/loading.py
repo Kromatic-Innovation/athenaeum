@@ -22,6 +22,7 @@ load_config``), which imports nothing at module scope.
 from __future__ import annotations
 
 import copy
+import os
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -127,11 +128,52 @@ def _read_rule_file(path: Path, name: str) -> Any:
         ) from exc
 
 
+def _is_note(name: str) -> bool:
+    """Whether *name* is plainly not a rule: a hidden file or a README."""
+    return name.startswith(".") or name.upper().startswith("README")
+
+
+def _not_a_rule(folder: Path, path: Path, why: str) -> PrivacyRuleError:
+    return PrivacyRuleError(
+        f"{_RULES_FOLDER}/{path.relative_to(folder).as_posix()} {why}, so it would not be "
+        f"read as a rule. Put each rule in a .yaml or .yml file directly in "
+        f"{_RULES_FOLDER}/, or move it out of that folder."
+    )
+
+
+def _rule_paths(folder: Path) -> list[Path]:
+    """The rule files of *folder*; refuse anything that could be a rule nobody reads."""
+
+    def stop(exc: OSError) -> None:
+        raise exc
+
+    found: list[Path] = []
+    for path in sorted(folder.iterdir()):
+        if path.name.startswith("."):
+            continue
+        if path.is_dir():
+            if path.is_symlink():
+                raise _not_a_rule(folder, path, "is a link to a folder")
+            for top, folders, files in os.walk(path, onerror=stop):
+                folders[:] = sorted(f for f in folders if not f.startswith("."))
+                for name in sorted(files):
+                    if not _is_note(name):
+                        raise _not_a_rule(folder, Path(top) / name, "is in a subfolder")
+        elif path.suffix.lower() in (".yaml", ".yml"):
+            if not path.name.upper().startswith("README"):
+                found.append(path)
+        elif not _is_note(path.name):
+            raise _not_a_rule(folder, path, "does not end in .yaml or .yml")
+    return found
+
+
 def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
-    """Add one rule per ``privacy-rules/*.yaml`` file to ``config["privacy"]["rules"]``.
+    """Add one rule per file of ``privacy-rules/`` to ``config["privacy"]["rules"]``.
 
     ``privacy.rule_files`` records which positions came from which file, for messages.
     A file that cannot be read refuses the load: it is never treated as no rule.
+    So does any entry that is not a ``.yaml`` or ``.yml`` file, apart from hidden
+    ones and ``README*``, which would otherwise be a rule nobody reads.
     """
     block = resolve_privacy_rules(config)
     if isinstance(block, dict) and "rule_files" in block:
@@ -140,9 +182,7 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     if not folder.exists() and not folder.is_symlink():
         return
     try:
-        paths_found = sorted(
-            p for p in folder.iterdir() if p.suffix == ".yaml" and not p.name.startswith(".")
-        )
+        paths_found = _rule_paths(folder)
     except OSError as exc:
         raise PrivacyRuleError(
             f"{_RULES_FOLDER}/ could not be read ({type(exc).__name__})."

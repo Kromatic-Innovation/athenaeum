@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -166,6 +167,11 @@ def _engine_writes(store: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _undated(text: str) -> str:
+    """*text* with the day a vault record was written replaced, so any day matches."""
+    return re.sub(r"(?m)^created: '\d{4}-\d{2}-\d{2}'$", "created: '<today>'", text)
+
+
 def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     (root / "wiki").mkdir(parents=True)
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
@@ -175,7 +181,7 @@ def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
         store.pages.put(f"{page_type}.md", text.encode("utf-8"), page_type=page_type)
     engine = _engine_writes(store, cfg)
     files = {
-        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        path.relative_to(root).as_posix(): _undated(path.read_text(encoding="utf-8"))
         for top in ("wiki", "vault", "excluded")
         for path in sorted((root / top).rglob("*"))
         if path.is_file()

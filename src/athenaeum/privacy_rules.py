@@ -23,6 +23,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
     SensitivityConfigError,
     available_classes,
@@ -60,6 +61,17 @@ _FIELD_GROUPS: dict[str, tuple[str, ...]] = {_CONTACT_GROUP: DEFAULT_CONTACT_RUL
 #: (a street address) has no field of its own.
 _GROUP_FIELD_OF_DETECTOR: dict[str, str] = {"email": "emails", "phone": "phones"}
 
+#: Fields that stay on the page: a rule for one would take it off every page.
+#: A test holds this equal to the list ``athenaeum.vault_declaration`` uses.
+_PAGE_ONLY_FIELDS = frozenset(WikiBase.model_fields) | {
+    "access",
+    "google_contact",
+    "google_contact_kromatic",
+    "handles_verified",
+    "linkedin",
+    "linkedin_url",
+    "preferred_name",
+}
 _RESERVED_NAMES = frozenset({"stricter-note"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
@@ -220,6 +232,11 @@ def _parse_rule(index: int, raw: Any, filename: str | None) -> PrivacyRule:
     if "select" in raw:
         raise _unsupported(where)
     field, page_type, location = _destination(where, raw.get("to"))
+    if field in _PAGE_ONLY_FIELDS:
+        raise PrivacyRuleError(
+            f"{where} sends matches to field '{field}', which belongs on the page. Name a "
+            "field that holds only this information, for example 'to: {field: health_notes}'."
+        )
     description = _text(raw.get("description"))
     if description is None:
         raise PrivacyRuleError(
@@ -384,19 +401,30 @@ def _unknown_location(
     )
 
 
+def _check_private(rule: PrivacyRule, location: str, adapters: Mapping[str, Any]) -> None:
+    if location not in adapters:
+        raise _unknown_location(rule, location, adapters)
+    if not _is_private(adapters[location]):
+        raise _not_private(rule, location, adapters)
+
+
 def check_locations(rules: Sequence[PrivacyRule], adapters: Mapping[str, Any]) -> None:
     """Every ``in:`` names a known, private location."""
     for rule in rules:
-        if rule.location is None:
-            continue
-        if rule.location not in adapters:
-            raise _unknown_location(rule, rule.location, adapters)
-        if not _is_private(adapters[rule.location]):
-            raise _not_private(rule, rule.location, adapters)
+        if rule.location is not None:
+            _check_private(rule, rule.location, adapters)
 
 
 def _check_has_place(rule: PrivacyRule, table: Any, adapters: Mapping[str, Any]) -> None:
     if rule.uses_default_place:
+        if rule.shipped or not rule.detectors:
+            return
+        # A rewritten rule may leave contact fields on the page, as the shipped one
+        # does, but not send them somewhere anyone can search.
+        for name in rule.fields:
+            location = table.placement_for(field=name).location
+            if location is not None:
+                _check_private(rule, location, adapters)
         return
     if rule.page_type is not None:
         placed = table.placement_for(page_type=rule.page_type)
@@ -422,12 +450,8 @@ def _check_has_place(rule: PrivacyRule, table: Any, adapters: Mapping[str, Any])
             places.append(placed.location)
     for location in places:
         # ``None`` is a discard rule: the value is stored nowhere, so nothing is public.
-        if location is None:
-            continue
-        if location not in adapters:
-            raise _unknown_location(rule, location, adapters)
-        if not _is_private(adapters[location]):
-            raise _not_private(rule, location, adapters)
+        if location is not None:
+            _check_private(rule, location, adapters)
 
 
 def _rule_location(rule: PrivacyRule, detector: str, table: Any) -> str | None:
@@ -505,7 +529,9 @@ def check_destinations(
 # ---------------------------------------------------------------------------
 
 
-def _equivalent_rule(name: str, recognizers: Sequence[str], location: str) -> str:
+def _equivalent_rule(
+    name: str, recognizers: Sequence[str], location: str, *, keep_mapping: bool
+) -> str:
     if name == CONTACT_DETAILS_CLASS:
         rule: dict[str, Any] = {
             "name": DEFAULT_RULE_NAME,
@@ -518,18 +544,23 @@ def _equivalent_rule(name: str, recognizers: Sequence[str], location: str) -> st
         slug = slug if _NAME_RE.match(slug) else f"class-{slug}"[:64]
         rule = {
             "name": slug,
-            "description": f"Say what counts as {name} and what does not.",
+            # Empty on purpose: a rule without a description is refused until one is written.
+            "description": "",
             "to": {"field": slug.replace("-", "_"), "in": location},
         }
         if recognizers:
             rule["detectors"] = list(recognizers)
-    return yaml.safe_dump({"privacy": {"rules": [rule]}}, sort_keys=False).strip()
+    printed: dict[str, Any] = {"privacy": {"rules": [rule]}}
+    if keep_mapping:
+        printed["storage"] = {"mapping": {name: location}}
+    return yaml.safe_dump(printed, sort_keys=False).strip()
 
 
 #: Said with every printed rule: following it today would stop values being moved.
 _FLAGS_ONLY = (
-    "In this version a privacy rule only flags a match and moves nothing, so keep the "
-    "class route until a release says rules act on matches."
+    "A detector match moves nothing yet, so keep the class route until a release says "
+    "rules act on matches. 'in:' already applies to the named frontmatter field of new "
+    "notes."
 )
 
 
@@ -557,15 +588,19 @@ def deprecation_notices(
             if placed.location is None:
                 out.append(
                     f"{lead} and will be refused in {CLASS_ROUTE_REMOVED_IN}. A privacy rule "
-                    "cannot discard a value, so there is no equivalent rule. Values already "
-                    "stored stay readable."
+                    "cannot discard a value, so there is no equivalent rule."
                 )
                 continue
-            rule = _equivalent_rule(name, cls.recognizers, placed.location)
-            moves = f"The rule's 'in:' also moves the '{name}' fields already on pages."
-            if name == CONTACT_DETAILS_CLASS:
-                moves = "The rule's 'in:' also moves contact fields already on pages."
-            if protect and name == CONTACT_DETAILS_CLASS:
+            as_protect = protect and name == CONTACT_DETAILS_CLASS
+            # Records already stored are found through the mapping once the route is gone.
+            rule = _equivalent_rule(
+                name,
+                cls.recognizers,
+                placed.location,
+                keep_mapping=name == CONTACT_DETAILS_CLASS and not as_protect,
+            )
+            off = f'sensitivity.routing.classes.{name}.action: "off"'
+            if as_protect:
                 head = (
                     f"{lead}. From {CLASS_ROUTE_REMOVED_IN}, access.contact_details: protect "
                     "will mean this privacy rule instead"
@@ -576,14 +611,17 @@ def deprecation_notices(
                     f"{lead} and will be refused in {CLASS_ROUTE_REMOVED_IN}. Use a privacy "
                     "rule instead"
                 )
-                tail = (
-                    f"When you switch, remove the class route and set "
-                    f"sensitivity.routing.classes.{name}.action: off."
-                )
-            out.append(
-                f"{head}: \n{rule}\nValues already stored stay readable. {_FLAGS_ONLY} "
-                f"{tail} {moves}"
-            )
+                if name == CONTACT_DETAILS_CLASS:
+                    tail = (
+                        f"When you switch, add all of the above, set {off} and remove the class "
+                        "route. Values already stored are found through storage.mapping."
+                    )
+                else:
+                    tail = (
+                        f"Write the description before using it. When you switch, set {off} and "
+                        "keep the class route: values already stored are found through it."
+                    )
+            out.append(f"{head}: \n{rule}\n{_FLAGS_ONLY} {tail}")
         return out
     except (SensitivityConfigError, ValueError, StorageConfigError):
         return []

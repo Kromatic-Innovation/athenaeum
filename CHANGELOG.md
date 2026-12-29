@@ -94,16 +94,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
   `athenaeum doctor` shows the same. From 0.42.0 a class route is refused. Keep
-  the route for now: in this version a rule only flags a match and moves nothing
-  (athenaeum#3998).
+  the route for now: a detector match moves nothing yet (athenaeum#3998).
+- `sensitivity.routing.classes.<name>.action` written as an unquoted `off` (YAML
+  false) now switches the class off; before, it was ignored and the class stayed
+  routed. Any other value that is not text is refused (athenaeum#3998).
 
 ### Added
 
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
-  `privacy-rules/*.yaml`. A rule has a name, a description, optional detectors and
+  `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule
-  ships, `contact-details`, and it places nothing differently. A detector only
-  flags a match; nothing acts on it yet. See
+  ships, `contact-details`, and it places nothing differently. A detector match
+  moves nothing yet. A rule's `in:` already applies to the named frontmatter field
+  of new notes. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3998).
 
 ## [0.39.0] - 2026-12-28
