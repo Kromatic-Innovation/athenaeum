@@ -73,6 +73,12 @@ description and the page, and decides:
   email address or phone number is set aside as before; any other value gets a pointer.
   It is asked about again when it turns up again.
 
+When two flagged values share text, for example a number that runs into a house number,
+and one of them leaves the page, the other leaves with it, also when it was clear. A
+value a setting stores nowhere (`to: []`) is taken out first: the model does not see it
+and no record holds it. Only what a detector flags is looked at, so a value no detector
+finds stays.
+
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
 it, for example in a run without a model. Nothing is lost: the pointer's record holds the
@@ -94,8 +100,12 @@ a person's address. The new pointer's record then holds the line with the older 
 it, and `include_sensitive=true` shows both values. When you remove or rename a rule, its
 pointers stay on the pages, and only the owner of the install can still resolve them.
 
-A record that cannot be read is passed over with a warning that names its file, and is left
-as it is.
+A pointer inside a withheld value is followed as well, at most 100 of them for one page;
+the rest stay pointers.
+
+A record that is not text is passed over with a warning that names its file, and is left
+as it is. Contact records are treated the same way. If a new contact record is then made,
+a warning says that one of the unread files may be for the same person.
 
 An email address or number whose owner is not clear is also set aside as a suspect, as
 before, so for now it is stored in two private places.
@@ -111,8 +121,9 @@ clear in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
 decision, and none for any other. That is one call for a page, or two when a merge could
-not be applied as asked and the text it left over is kept for you to read. Each call counts against the run's spend limits. Set
-`models.privacy` to choose its model. Without it the call uses the built-in small model,
+not be applied as asked and the text it left over is kept for you to read. A sentence that
+was clear and lost a private value inside it is asked about once more. Each call counts
+against the run's spend limits. Set `models.privacy` to choose its model. Without it the call uses the built-in small model,
 `claude-haiku-4-5-20251001`; `models.classify` does not change it.
 
 This applies to pages the librarian compiles from notes. Notes that are taken in without
