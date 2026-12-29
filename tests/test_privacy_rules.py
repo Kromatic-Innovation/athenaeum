@@ -262,6 +262,11 @@ PLACES = [
         id="M13",
     ),
     pytest.param(
+        _cfg(_rule(to={"page_type": "memo"}), storage={"mapping": {"memo": "nowhere-vault"}}),
+        "names unknown location 'nowhere-vault'",
+        id="M13-from-a-setting",
+    ),
+    pytest.param(
         _cfg(
             _rule(),
             storage={"routes": [{"page_type": "*", "fields": ["health_notes"], "to": "vault2"}]},

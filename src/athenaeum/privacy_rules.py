@@ -52,7 +52,6 @@ log = logging.getLogger(__name__)
 #: The shipped rule. A rule of this name in the configuration replaces it whole.
 DEFAULT_RULE_NAME = "contact-details"
 DEFAULT_RULE_DETECTORS: tuple[str, ...] = ("email", "phone", "street-address")
-_DEFAULT_DESCRIPTION_FILE = "privacy_rule_contact_details.md"
 
 #: A destination field that stands for several fields, all kept in one location.
 _CONTACT_GROUP = "contact_details"
@@ -171,11 +170,9 @@ def _destination(where: str, raw: Any) -> tuple[str | None, str | None, str | No
         raise PrivacyRuleError(
             f"{where} has destination {raw!r}. A destination is one of: field, page_type."
         )
-    if "store" in raw:
-        named = [k for k in _DESTINATION_KEYS if k in raw]
-        if len(named) == 1:
-            raise _unsupported(where)
     named = [k for k in _DESTINATION_KEYS if k in raw]
+    if named == ["store"]:
+        raise _unsupported(where)
     if len(named) > 1:
         raise PrivacyRuleError(
             f"{where} names {len(named)} destinations ({', '.join(named)}). One piece of "
@@ -303,7 +300,7 @@ def default_rule() -> PrivacyRule:
 
 @functools.lru_cache(maxsize=None)
 def _default_description() -> str:
-    data = local.resource("athenaeum.prompts", _DEFAULT_DESCRIPTION_FILE)
+    data = local.resource("athenaeum.prompts", "privacy_rule_contact_details.md")
     return data.decode("utf-8").strip()
 
 
@@ -378,16 +375,22 @@ def _not_private(rule: PrivacyRule, location: str, adapters: Mapping[str, Any]) 
     )
 
 
+def _unknown_location(
+    rule: PrivacyRule, location: str, adapters: Mapping[str, Any]
+) -> PrivacyRuleError:
+    return PrivacyRuleError(
+        f"{rule.source} names unknown location '{location}'. Known locations: "
+        f"{', '.join(sorted(adapters))}."
+    )
+
+
 def check_locations(rules: Sequence[PrivacyRule], adapters: Mapping[str, Any]) -> None:
     """Every ``in:`` names a known, private location."""
     for rule in rules:
         if rule.location is None:
             continue
         if rule.location not in adapters:
-            raise PrivacyRuleError(
-                f"{rule.source} names unknown location '{rule.location}'. Known locations: "
-                f"{', '.join(sorted(adapters))}."
-            )
+            raise _unknown_location(rule, rule.location, adapters)
         if not _is_private(adapters[rule.location]):
             raise _not_private(rule, rule.location, adapters)
 
@@ -419,7 +422,11 @@ def _check_has_place(rule: PrivacyRule, table: Any, adapters: Mapping[str, Any])
             places.append(placed.location)
     for location in places:
         # ``None`` is a discard rule: the value is stored nowhere, so nothing is public.
-        if location is not None and not _is_private(adapters[location]):
+        if location is None:
+            continue
+        if location not in adapters:
+            raise _unknown_location(rule, location, adapters)
+        if not _is_private(adapters[location]):
             raise _not_private(rule, location, adapters)
 
 

@@ -2368,8 +2368,9 @@ def check_class_route_deprecation(config: dict) -> list[CheckResult]:
         CheckResult(
             "class_value_routing",
             "warn",
-            " ".join(" ".join(notice.split()) for notice in notices),
-            fix="replace the class route with the privacy rule printed by the load warning",
+            # Line breaks kept: the printed rule is YAML to paste.
+            "\n".join(notices),
+            fix="replace the class route with the privacy rule shown",
         )
     ]
 

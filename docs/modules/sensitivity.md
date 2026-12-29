@@ -115,7 +115,7 @@ explicitly asks for it via one of the two sanctioned paths below does see it.
 
 ## See also
 
-- Guides — [Daily operation](../guides/daily-operation.md) · [Claude Code integration](../guides/claude-code.md)
+- Guides — [Daily operation](../guides/daily-operation.md) · [Claude Code integration](../guides/claude-code.md) · [Privacy rules](../guides/privacy-rules.md)
 - Modules — [mcp](mcp.md) · [corrections](corrections.md) · [conflicts](conflicts.md)
 - Design — [security posture](../design/security-posture.md) ·
   [sensitivity class vocabulary](../design/sensitivity-class-vocabulary.md) ·

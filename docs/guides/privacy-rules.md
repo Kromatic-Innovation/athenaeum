@@ -1,3 +1,5 @@
+**Reference:** [sensitivity](../modules/sensitivity.md)
+
 # Privacy rules
 
 A privacy rule says what one kind of private information is and the one place it

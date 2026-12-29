@@ -46,6 +46,7 @@ from athenaeum.privacy_rules import PrivacyRuleError
 from athenaeum.spend_settings import check_spend_per_day_needs_ledger
 from athenaeum.storage import paths
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
+from athenaeum.storage_settings import resolve_privacy_rules
 
 __all__ = [
     "PageLocator",
@@ -107,8 +108,9 @@ def load_config(
     # A memory-kept configuration was merged when its store was opened.
     if not from_memory:
         _merge_rule_files(config, knowledge_root)
-    # The checks that need storage locations are made by ``configured_routes``.
-    if config.get("privacy") is not None:
+    if resolve_privacy_rules(config) is not None:
+        # Parses every rule, so a malformed one is refused here. The checks that
+        # need storage locations are made by ``configured_routes``.
         privacy_rules.warn_rules_without_detectors(config)
     if enforce_spend_ledger:
         check_spend_per_day_needs_ledger(config)
@@ -131,7 +133,7 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     ``privacy.rule_files`` records which positions came from which file, for messages.
     A file that cannot be read refuses the load: it is never treated as no rule.
     """
-    block = config.get("privacy")
+    block = resolve_privacy_rules(config)
     if isinstance(block, dict):
         block.pop("rule_files", None)
     folder = knowledge_root / _RULES_FOLDER
@@ -148,7 +150,8 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     if not paths_found:
         return
     if block is None:
-        block = config["privacy"] = {}
+        block = {}
+        config.update(privacy=block)
     rules = block.get("rules") if isinstance(block, dict) else None
     if not isinstance(block, dict) or not (rules is None or isinstance(rules, list)):
         raise PrivacyRuleError(
