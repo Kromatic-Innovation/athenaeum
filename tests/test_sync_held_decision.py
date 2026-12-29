@@ -230,6 +230,32 @@ def test_an_answer_is_refused_when_the_page_moved_or_the_text_is_unusable(env: E
     assert env.h.second.head() == head and env.queue()[0]["disposition"] == "pending"
 
 
+def test_an_answer_with_a_value_nobody_cleared_is_refused(env: Env) -> None:
+    """athenaeum#4002: nothing is written or committed, and the decision stays open."""
+    policy = {"embedded": True, "recallable": True, "merge_eligible": True}
+    env.config["storage"]["adapters"]["pages"]["corpus_policy"] = policy
+    (env.kr / "athenaeum.yaml").write_text(yaml.safe_dump(env.config), encoding="utf-8")
+    env.contested()
+    integrate_remote(env.h.second.root, "main", env.settings())
+    (rec,) = env.queue()
+    head, before = env.h.second.head(), env.pages_text()
+    value = "desk@mossreed.example.com"
+    with pytest.raises(HeldDecisionRefused) as held:
+        answer_held_decision(
+            env.repo_view,
+            env.store,
+            store_id=STORE,
+            decision_id=rec["id"],
+            answer="merged",
+            text=GLOBEX + f"\nWrite to {value}.\n",
+            mounts=resolve_mounts(env.store, env.config),
+            asserter=ME,
+        )
+    assert held.value.code == "held_for_privacy" and value not in str(held.value)
+    assert env.h.second.head() == head and env.pages_text() == before
+    assert env.queue()[0]["disposition"] == "pending"
+
+
 # -- a store that does not grant compile refuses the answer's write (athenaeum#3864) --
 
 

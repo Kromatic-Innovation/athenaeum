@@ -115,8 +115,40 @@ not be applied as asked and the text it left over is kept for you to read. Each 
 `models.privacy` to choose its model. Without it the call uses the built-in small model,
 `claude-haiku-4-5-20251001`; `models.classify` does not change it.
 
-This applies to pages the librarian compiles from notes. Notes that are taken in without
-the model, auto-memory pages and pages written directly are not looked at yet.
+This applies to pages the librarian compiles from notes, to notes that are taken in as
+they are, and to auto-memory pages. A page written in any other way is not decided about,
+but it is checked, as the next section says.
+
+## A page that is held
+
+Just before a page others may read is written, athenaeum checks the text under its
+frontmatter once more. If a rule flags a value there and nobody has decided that it may
+stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
+it had, and what it was to be written from stays where it is.
+
+- A note stays in `raw/` and is tried again on the next run, with the same limits as any
+  other note that fails.
+- An answer stays open, an approved merge is not done, and a correction keeps its batch.
+- A rename, a split or a merge stops before it changes a page.
+
+A value that is already in the text of a page does not hold a later change to that page.
+It does hold the page when its text would go to a new page, as in a rename that changes the
+file name. `athenaeum privacy settle <uid>` has the librarian decide about the values on a
+page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
+the model. With `--dry-run` they count the values and write nothing.
+
+`athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
+counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.
+None of them shows a value. When you know that a value may be public, list it in
+`wiki/_pii-allowlist.yml`; your entry counts for more than what the librarian decided.
+
+When athenaeum cannot tell what was decided, because `wiki/_privacy_clears.jsonl` or its key
+is damaged or missing, it holds each page that has a new flagged value and writes the others.
+There is no setting that turns the check off. A rule whose `detectors` list is empty flags
+nothing, so it holds nothing.
+
+The check reads the text under the frontmatter, not the frontmatter, and not the lists of
+questions and merges. Pages that arrive by git, through a pull or a sync, are not checked.
 
 ## Where a field goes
 
@@ -165,10 +197,10 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** Rules act only on compiled pages so far, so a rule
-in place of the route would leave a value found in text on the page. Keep the route
-until a release says rules cover every page write. `in:` already applies to the named
-frontmatter field of new notes.
+**Do not remove a class route yet.** Rules act only on the text of pages so far. A class
+route also covers other frontmatter fields, raw notes and the lists of questions and
+merges. Keep the route until a release says rules cover those too. `in:` already applies to
+the named frontmatter field of new notes.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them
 YAML reads `off` as false, which is refused:

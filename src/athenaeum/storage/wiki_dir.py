@@ -114,6 +114,9 @@ Privacy (athenaeum#3221)
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
     fails the write (``athenaeum storage privacy-audit`` prints the ledger grouped).
+    The step ends with the check for values nobody cleared (athenaeum#4002,
+    :mod:`athenaeum.storage.hold_net`): a page others may read that would get one is not
+    written, and :class:`~athenaeum.storage.HeldPublicWrite` is raised.
     No public parameter selects, skips or weakens the step, and none may be added.
 
 The module is ``wiki_dir`` and not ``wiki_view`` so that ``storage.wiki_view`` stays

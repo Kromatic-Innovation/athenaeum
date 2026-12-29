@@ -90,6 +90,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **A page with an email address, phone number or street address that nobody decided about
+  is no longer written.** Just before any page others may read is written, its text is
+  checked against the privacy rules. A flagged value that neither the librarian, you nor
+  `wiki/_pii-allowlist.yml` has cleared holds the whole page: nothing is taken out, the page
+  keeps what it had, and the note, answer, merge or correction it came from is kept. Values
+  already in a page's text do not hold later changes to it, but they do hold a rename that
+  changes the file name, a split, or a merge into another page. **Before the first compile
+  after upgrading, run `athenaeum privacy settle --all --dry-run`**, which only counts, to
+  see how many pages have such values; `athenaeum privacy settle --all` has the librarian
+  decide about them, at one or two model calls a page. There is no setting that turns the
+  check off (athenaeum#4002).
+- Notes taken in as they are and auto-memory pages now go through the librarian's privacy
+  decision too, at one model call for each new text with flagged values. A run without a
+  model holds those pages (athenaeum#4002).
 - When the librarian compiles a page, it now decides about each email address, phone
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its
@@ -104,7 +118,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
   `athenaeum doctor` shows the same. From 0.42.0, routing values on a pattern
-  match is refused. Keep the route for now: rules act only on compiled pages so far
+  match is refused. Keep the route for now: rules act only on the text of pages so far
   (athenaeum#3998).
 - `sensitivity.routing.classes.<name>.action` written as an unquoted `off`, `no`
   or `false` is now refused. It was ignored until now and the class was still
@@ -124,6 +138,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
+- `athenaeum privacy settle` has the librarian decide about the flagged values on pages that
+  are already there, and `athenaeum privacy holds` lists the page writes that were held. The
+  run summary counts them and `athenaeum doctor` warns about recent ones. No value is ever
+  shown (athenaeum#4002).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
 

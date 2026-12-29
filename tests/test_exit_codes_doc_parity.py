@@ -99,7 +99,7 @@ class TestLiveTreeParity:
         """Guard against a derivation that degenerates to an empty set (which
         would make the equality check above vacuous)."""
         derived_from_src = _modules_calling_acquire_or_exit(SRC_DIR)
-        assert len(derived_from_src) == 31
+        assert len(derived_from_src) == 32
         assert derived_from_src == {
             "_cmd_access.py",
             "_cmd_attribution.py",
@@ -119,6 +119,7 @@ class TestLiveTreeParity:
             "_cmd_owner.py",
             "_cmd_pending.py",
             "_cmd_pii_restore.py",
+            "_cmd_privacy.py",
             "_cmd_quarantine.py",
             "_cmd_query.py",  # athenaeum#2488: entity rename --apply
             "_cmd_receipts.py",

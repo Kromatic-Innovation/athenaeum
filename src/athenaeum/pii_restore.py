@@ -108,6 +108,7 @@ from athenaeum.pii import (
 )
 from athenaeum.storage import (
     ConflictError,
+    HeldPublicWrite,
     HistoryError,
     Repository,
     dir_view,
@@ -761,6 +762,8 @@ class ApplyResult:
     sites_restored: int
     pre_count: int
     post_count: int
+    #: Pages left as they are: a token to put back is flagged and nobody cleared it.
+    pages_held: int = 0
 
 
 def assert_excluded_population_unchanged(before: int, after: int) -> None:
@@ -819,24 +822,30 @@ def apply_restore_plan(
         _classify_or_refuse(r.token, method=r.method, safe_email_exact_set=allowlist)
         by_page.setdefault(r.hit.page_relpath, []).append(r)
 
-    pages_changed = 0
+    pages_changed = pages_held = sites_restored = 0
     for relpath, restorations in by_page.items():
         page_path = repo_root / relpath
         if _is_excluded_path(page_path, contacts_root):
             raise PiiRestoreSafetyError(
                 f"refusing to write under the excluded surface: {page_path}"
             )
-        _rewrite_page(store, relpath, restorations)
+        try:
+            _rewrite_page(store, relpath, restorations)
+        except HeldPublicWrite:
+            pages_held += 1  # athenaeum#4002: the store has said which and why
+            continue
         pages_changed += 1
+        sites_restored += len(restorations)
 
     post_count = len(iter_contact_records(contacts_root))
     assert_excluded_population_unchanged(pre_count, post_count)
 
     return ApplyResult(
         pages_changed=pages_changed,
-        sites_restored=len(plan.restorations),
+        sites_restored=sites_restored,
         pre_count=pre_count,
         post_count=post_count,
+        pages_held=pages_held,
     )
 
 

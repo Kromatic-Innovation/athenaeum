@@ -86,6 +86,7 @@ from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
     DirView,
+    HeldPublicWrite,
     HistoryError,
     PushFailureReason,
     PushResult,
@@ -1374,8 +1375,9 @@ class HeldDecisionRefused(ValueError):
     """A held-page decision could not be answered; nothing was written.
 
     ``code`` is one of ``no_decision``, ``not_pending``, ``not_allowed``,
-    ``bad_answer``, ``stale``, ``unavailable``, ``invalid_text`` or ``no_compile``
-    (the store does not grant this install compile, so its page is not written from here).
+    ``bad_answer``, ``stale``, ``unavailable``, ``invalid_text``,
+    ``held_for_privacy`` (the text has a value nobody cleared) or ``no_compile`` (the store
+    does not grant this install compile, so its page is not written from here).
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -1616,6 +1618,8 @@ def _answer_held_decision(
         pages.put(rel, data)
     except AccessDenied as exc:
         raise _refused_for_grant(exc, store_id, decision_id) from exc
+    except HeldPublicWrite as exc:
+        raise HeldDecisionRefused("held_for_privacy", str(exc)) from exc
     message = (
         f"athenaeum sync: settle held page {detail.get('uid')} ({answer})\n\n"
         f"Athenaeum-Decision: {decision_id} answer={answer} "

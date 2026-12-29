@@ -184,6 +184,13 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
             return 1
         print(render_report(plan, applied=True, result=result))
         _post_apply_index_step(args, opened, config)
+        if result.pages_held:
+            print(
+                f"{result.pages_held} page(s) were left as they are: a value to put back is "
+                "flagged by a privacy rule and nobody cleared it. See 'athenaeum privacy holds'.",
+                file=sys.stderr,
+            )
+            return 1
     finally:
         lock.release()
     return 0
