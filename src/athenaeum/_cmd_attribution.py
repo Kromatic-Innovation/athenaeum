@@ -93,7 +93,12 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import Destination, facade_for
+from athenaeum.storage import (
+    Destination,
+    attribution_place,
+    attribution_roots_for_read,
+    facade_for,
+)
 from athenaeum.storage import local as _local_storage
 from athenaeum.storage import read_file as _read_file
 
@@ -171,6 +176,19 @@ def _parse_as_form(raw: str) -> tuple[str, str | None, str | None]:
 def _root_path(place: "Destination | Path") -> Path:
     """The directory of a place: a store-issued destination's root, or the path itself."""
     return place.root if isinstance(place, Destination) else place
+
+
+def _attribution_root(
+    store: "StorageFacade", config: dict[str, Any] | None, contacts_place: "Destination | Path"
+) -> Path:
+    """Where the parked values are, after moving any an earlier version left in ``wiki/``."""
+    from athenaeum.pii import PII_ENTITY_CLASS
+
+    return _root_path(
+        attribution_place(
+            store, config, surface_class=PII_ENTITY_CLASS, given=contacts_place
+        )
+    )
 
 
 def _resolve_roots(
@@ -257,13 +275,23 @@ def cmd_attribution(args: argparse.Namespace) -> int:
 
 
 def _cmd_show(args: argparse.Namespace) -> int:
-    from athenaeum.pii import ExcludedSurfaceUnavailable
+    from athenaeum.pii import PII_ENTITY_CLASS, ExcludedSurfaceUnavailable
     from athenaeum.pii_attribution import SuspectIdError, read_suspect
 
-    _knowledge_root, _config, contacts_place = _resolve_roots(args)
+    knowledge_root, config, contacts_place = _resolve_roots(args)
     contacts_root = _root_path(contacts_place)
+    suspect = None
     try:
-        suspect = read_suspect(contacts_root, args.suspect_id)
+        # Reads the old place too: showing a value moves nothing.
+        for contacts_root in attribution_roots_for_read(
+            facade_for(knowledge_root, config),
+            config,
+            surface_class=PII_ENTITY_CLASS,
+            given=contacts_place,
+        ):
+            suspect = read_suspect(contacts_root, args.suspect_id)
+            if suspect is not None:
+                break
     except SuspectIdError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -294,13 +322,14 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     from athenaeum import pii_attribution
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
-    contacts_root = _root_path(contacts_place)
 
     lock: "RunLock | int" = _acquire_or_exit(facade_for(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
-    facade_for(knowledge_root, config)  # athenaeum#3858: the ack row runs under the store
+    # athenaeum#3858: the ack row runs under the store
+    store = facade_for(knowledge_root, config)
     try:
+        contacts_root = _attribution_root(store, config, contacts_place)
         try:
             ack = pii_attribution.acknowledge_attribution_observe_report(
                 contacts_root, args.report_id
@@ -426,7 +455,6 @@ def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum.storage import content_reader_for, load_entity_index
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
-    contacts_root = _root_path(contacts_place)
     wiki_root = knowledge_root / "wiki"
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
@@ -436,6 +464,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         return refused
     # athenaeum#3858: the record, ledger and attribution-key writes run under the store.
     store = facade_for(knowledge_root, config)
+    contacts_root = _attribution_root(store, config, contacts_place)
 
     try:
         verdict, owner_uid, alias_relation = _parse_as_form(args.as_)

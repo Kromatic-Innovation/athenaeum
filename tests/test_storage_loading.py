@@ -160,11 +160,9 @@ class TestLoadConfig:
         assert config_core.parse_config("a: [unclosed", tmp_path) == defaults
         assert config_core.parse_config("- just\n- a list\n", tmp_path) == defaults
 
-    def test_non_utf8_file_still_raises(self, tmp_path: Path) -> None:
+    def test_non_utf8_file_is_refused_by_name(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_bytes(b"\xff\xfe\x00bad")
-        # Non-UTF-8 bytes raise UnicodeDecodeError (a ValueError), which the
-        # old body did not catch either: the behaviour is unchanged, not widened.
-        with pytest.raises(UnicodeDecodeError):
+        with pytest.raises(config_core.ConfigFileError, match="athenaeum.yaml .*not UTF-8"):
             storage.load_config(tmp_path)
 
     def test_parse_config_does_not_mutate_defaults(self, tmp_path: Path) -> None:

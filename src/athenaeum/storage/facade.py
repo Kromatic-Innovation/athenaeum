@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
+from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -95,6 +96,7 @@ from athenaeum.storage.backends.files import (
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
+from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     Discard,
@@ -105,6 +107,7 @@ from athenaeum.storage.routing import (
     location_for_class,
     main_store_backend,
     note_discard,
+    note_private_root,
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
@@ -689,6 +692,7 @@ def open_store(
             class_read_policy_unrestricted=class_read_policy_unrestricted,
             intake_roots=intake,
         )
+        note_private_root(config, Path(root))
         if store._screening.active and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
@@ -2797,6 +2801,8 @@ class StorageFacade:
         ``check_intake(caller, location)`` to decide that separately from any other
         ``put``; one that does not is asked about the ``put`` as before.
         """
+        if op in WRITE_OPERATIONS:
+            self._require_usable_settings()
         for name in locations:
             if name not in self._locations:
                 raise AccessDenied(op, name, "unknown location")
@@ -2826,6 +2832,17 @@ class StorageFacade:
             self._created_marker = _mark_store_root(self._locations)
             self._marker_tried = True
         return allowed
+
+    def _require_usable_settings(self) -> None:
+        """Refuse a write while the store's ``athenaeum.yaml`` cannot be used, and in a
+        store opened on the defaults that stood in for one: the rules in it may route or
+        hold what is about to be written."""
+        require_usable_config_file(self._knowledge_root)
+        if isinstance(self._config, UnusableConfig):
+            raise ConfigFileError(
+                f"{self._config.reason} when this process started. It can be used now, but "
+                "this process still has the default settings; start it again to write"
+            )
 
     def read_refusal(self, location: str | None = None) -> str | None:
         """Why the ambient caller may not read *location* (the default one), or ``None``.

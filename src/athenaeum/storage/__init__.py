@@ -350,6 +350,13 @@ __all__ = [
     "holding_ledger_lock",
     "is_own_read",
     "page_changes",
+    "AttributionKeyError",
+    "attribution_place",
+    "attribution_roots_for_read",
+    "describe_attribution_files",
+    "move_old_attribution_files",
+    "own_config",
+    "require_usable_config_file",
 ]
 
 
@@ -499,6 +506,19 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ),
         ("athenaeum.storage.markers", ""),
     ),
+    # Where the attribution files are kept, and moving old ones there.
+    **dict.fromkeys(
+        (
+            "AttributionKeyError",
+            "attribution_place",
+            "attribution_roots_for_read",
+            "describe_attribution_files",
+            "move_old_attribution_files",
+            "own_config",
+        ),
+        ("athenaeum.storage.attribution_files", ""),
+    ),
+    "require_usable_config_file": ("athenaeum.storage.config_file", ""),
     # athenaeum#3526: the generic placement entry points and the places they issue.
     **dict.fromkeys(
         (
@@ -683,6 +703,8 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.paths")
     if name == "raw_hold":
         return importlib.import_module("athenaeum.storage.raw_hold")
+    if name == "keep_local":
+        return importlib.import_module("athenaeum.storage.keep_local")
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
         return getattr(importlib.import_module(module), attr or name)

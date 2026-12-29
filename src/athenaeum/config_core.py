@@ -562,25 +562,49 @@ def format_removed_key_notice(key: str, reason: str) -> str:
     )
 
 
+#: Why a file cannot be used, for the two cases that always stopped the command reading it.
+BAD_VALUE = "a value in it cannot be read"
+NEVER_DEFAULTS = frozenset({local.NOT_UTF8, BAD_VALUE})
+
+
+def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
+    """The user's own settings in *text*, and why *text* cannot be used (or ``None``)."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+        return {}, f"it is not valid YAML{where}"
+    except (ValueError, RecursionError):  # such as a date with month 13
+        return {}, BAD_VALUE
+    if raw is None or isinstance(raw, dict):
+        return raw or {}, None
+    return {}, "it is not a list of `key: value` settings"
+
+
 def parse_config(text: str | None, knowledge_dir: Path) -> dict[str, Any]:
-    """Parse athenaeum config *text* into the merged config dict.
+    """:func:`parse_config_checked` without its answer on whether *text* can be used."""
+    return parse_config_checked(text, knowledge_dir)[0]
+
+
+def parse_config_checked(
+    text: str | None, knowledge_dir: Path
+) -> tuple[dict[str, Any], str | None]:
+    """Parse athenaeum config *text* into the merged config dict, and say why it cannot be
+    used (``None``: it can).
 
     *text* is the contents of *knowledge_dir*/athenaeum.yaml, or ``None`` when
     there is no readable file. Returns defaults merged with any values found in
     *text*; text that is not valid YAML, or not a mapping, yields the defaults.
-    Pure: reads nothing (``athenaeum.storage.load_config`` reads the file and
-    calls this). *knowledge_dir* only names the file in log messages.
+    Pure: reads nothing (``athenaeum.storage.load_config`` reads the file and calls
+    this). *knowledge_dir* only
+    names the file in log messages.
     """
     config_path = knowledge_dir / "athenaeum.yaml"
     config: dict[str, Any] = {}
-
+    why: str | None = None
     if text is not None:
-        try:
-            raw = yaml.safe_load(text)
-            if isinstance(raw, dict):
-                config = raw
-        except yaml.YAMLError:
-            pass  # fall back to defaults
+        config, why = settings_in_text(text)
 
     # Merge user config over defaults (one level deep). User keys absent
     # from _DEFAULTS pass through untouched so module-level code defaults
@@ -630,7 +654,49 @@ def parse_config(text: str | None, knowledge_dir: Path) -> dict[str, Any]:
             reason,
         )
 
-    return result
+    return result, why
+
+
+class UnusableConfig(dict[str, Any]):
+    """The defaults standing in for an ``athenaeum.yaml`` that could not be used.
+
+    A store opened with it reads and never writes: the real settings may route or hold
+    what the defaults would not.
+    """
+
+    reason: str = ""
+
+
+def refusal_text(knowledge_dir: Path | str, why: str | None) -> str | None:
+    """The one sentence every refusal over an unusable ``athenaeum.yaml`` opens with."""
+    path = Path(knowledge_dir) / "athenaeum.yaml"
+    return None if why is None else f"{path} cannot be used: {why}"
+
+
+def config_or_stand_in(
+    knowledge_dir: Path, config: dict[str, Any], why: str | None
+) -> dict[str, Any]:
+    """*config*, or the defaults marked as an :class:`UnusableConfig`, with a warning, when
+    *why* says the file it was read from cannot be used.
+
+    *why* comes from the same read as *config* (``athenaeum.storage.local.read_config_checked``,
+    :func:`parse_config_checked`), never from a second look at the file: one saved in
+    between would pass the defaults off as its settings. Raises :class:`ConfigFileError`
+    for a file that no command goes on without (:data:`NEVER_DEFAULTS`).
+    """
+    problem = refusal_text(knowledge_dir, why)
+    if problem is None:
+        return config
+    if why in NEVER_DEFAULTS:
+        raise ConfigFileError(problem)
+    logger.warning(
+        "%s; the default settings are used, and nothing is written to the store or "
+        "committed until it is fixed",
+        problem,
+    )
+    stand_in = UnusableConfig(config)
+    stand_in.reason = problem
+    return stand_in
 
 
 def _load_config_from_disk(knowledge_dir: Path | None = None) -> dict[str, Any]:
@@ -639,15 +705,12 @@ def _load_config_from_disk(knowledge_dir: Path | None = None) -> dict[str, Any]:
     The in-module fallback for the resolvers below that take an optional
     pre-loaded config: this module cannot import ``athenaeum.storage``, so it
     keeps its own copy of the two-step read. Same result as
-    ``athenaeum.storage.load_config``.
+    ``athenaeum.storage.load_config``, for a file that cannot be used too.
     """
     root = knowledge_dir if knowledge_dir is not None else Path.home() / "knowledge"
-    text: str | None = None
-    try:
-        text = local.read_config(root)
-    except OSError:
-        pass  # unreadable, or not a file: fall back to defaults
-    return parse_config(text, root)
+    text, unread = local.read_config_checked(root)
+    config, why = parse_config_checked(text, root)
+    return config_or_stand_in(root, config, unread or why)
 
 
 def _resolve_positive_int_knob(
@@ -826,4 +889,12 @@ class StorageConfigError(ValueError):
     straight into the recalled corpus. Defined here (and re-exported by
     :mod:`athenaeum.storage`) so the config resolvers can raise it without
     importing the storage layer.
+    """
+
+
+class ConfigFileError(StorageConfigError):
+    """An ``athenaeum.yaml`` that is there but cannot be used (``athenaeum.storage.config_file``).
+
+    Raised by a run, a commit and a write to the store: going on with the defaults would
+    turn off every rule in the file.
     """

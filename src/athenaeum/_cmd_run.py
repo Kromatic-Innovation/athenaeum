@@ -380,6 +380,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.wiki_root is None and linked_wiki_refused("run", knowledge_root / "wiki"):
         return 1
     # athenaeum#3919: the run's store, opened from its settings (athenaeum#4109).
+    # Settings nobody can read are not "no settings": stop before anything is written.
+    try:
+        storage.require_usable_config_file(knowledge_root)
+    except storage.StorageConfigError as exc:
+        print(f"error: {exc}. Nothing was compiled, written or committed.", file=sys.stderr)
+        return 1
     store = storage.facade_for(knowledge_root)
     wiki_location: str | None = None
     if args.wiki_root is not None:

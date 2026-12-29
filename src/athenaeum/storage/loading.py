@@ -30,7 +30,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config import check_extra_intake_roots
-from athenaeum.config_core import parse_config
+from athenaeum.config_core import config_or_stand_in, parse_config_checked
 from athenaeum.models import (
     AmbiguousPageUidError,
     ContentReader,
@@ -42,7 +42,7 @@ from athenaeum.models import (
 )
 from athenaeum.pass_memo import once
 from athenaeum.spend_settings import check_spend_per_day_needs_ledger
-from athenaeum.storage import paths
+from athenaeum.storage import local, paths
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
 
 __all__ = [
@@ -62,7 +62,11 @@ def load_config(
     Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
     A *knowledge_root* with no such file that a live store keeps in memory has the
     configuration that store was opened with (athenaeum#3221).
-    Returns defaults merged with any values found in the file. Raises
+    Returns defaults merged with any values found in the file. A file that is there and
+    cannot be read or parsed is a warning, and the defaults come back as an
+    :class:`~athenaeum.config_core.UnusableConfig`: a run, a commit and a write to the
+    store refuse to go on with those. One that is not UTF-8, or holds an impossible value,
+    raises :class:`~athenaeum.config_core.ConfigFileError`. Raises
     :class:`~athenaeum.config_core.StorageConfigError` for a configured absolute
     ``recall.extra_intake_roots`` entry that is missing or is not a directory
     (athenaeum#3544), and for a per-day spending limit set while
@@ -72,15 +76,8 @@ def load_config(
     if knowledge_root is None:
         knowledge_root = Path.home() / "knowledge"
 
-    config_path = knowledge_root / "athenaeum.yaml"
-    text: str | None = None
-
-    if config_path.is_file():
-        try:
-            text = config_path.read_text(encoding="utf-8")
-        except OSError:
-            pass  # fall back to defaults
-    else:
+    text, unread = local.read_config_checked(knowledge_root)
+    if text is None and unread is None:
         # athenaeum#3221: the root of a store kept in memory holds no file; its
         # configuration is the one the live store was opened with.
         facade = sys.modules.get("athenaeum.storage.facade")
@@ -89,9 +86,13 @@ def load_config(
             text = yaml.safe_dump(opened_with, sort_keys=False)
 
     # One answer pass reads the same file many times over.
-    config = copy.deepcopy(
-        once(("config", str(knowledge_root), text), lambda: parse_config(text, knowledge_root))
+    config, why = copy.deepcopy(
+        once(
+            ("config", str(knowledge_root), text),
+            lambda: parse_config_checked(text, knowledge_root),
+        )
     )
+    config = config_or_stand_in(knowledge_root, config, unread or why)
     check_extra_intake_roots(config)
     if enforce_spend_ledger:
         check_spend_per_day_needs_ledger(config)
