@@ -102,8 +102,14 @@ def _outside_storage() -> list[Path]:
 
 def test_no_caller_outside_storage_resolves_a_pointer() -> None:
     sources = {p: p.read_text(encoding="utf-8") for p in sorted(SRC.rglob("*.py"))}
+    # The wording of older pointers names the function. ``markers`` holds that text to
+    # recognise them on pages (athenaeum#3999), once, and calls nothing by the name.
+    older = "resolve via athenaeum.sensitivity_routing.resolve_sensitive_record()]"
+    markers = SRC / "storage" / "markers.py"
+    assert sources[markers].count(older) == 1
+    sources_without = {**sources, markers: sources[markers].replace(older, "")}
     for name in _LEGACY_NAMES:
-        assert [p.name for p, t in sources.items() if name in t] == [], name
+        assert [p.name for p, t in sources_without.items() if name in t] == [], name
 
     found: list[str] = []
     for path in _outside_storage():
