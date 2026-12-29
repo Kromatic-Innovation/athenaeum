@@ -30,6 +30,7 @@ from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_fo
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
+from athenaeum.storage_settings import CONTACT_DETAILS_CLASS, resolve_storage_mapping
 
 __all__ = [
     "Card",
@@ -155,13 +156,15 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
     """The private location that keeps a card of *rule* for a value that belongs in *field*.
 
     A sensitivity class of the same name keeps its own place. Otherwise it is where the
-    rule's page type, or *field* on every page type, is placed. A value with no field of
-    its own, or one no setting gives a private place, goes to the built-in ``excluded``
-    location. The page's type does not count, so that a value has one card on all pages.
+    rule's page type, or *field* on every page type, is placed. A value of the shipped
+    contact rule with no field of its own (a street address) goes where the store keeps its
+    contact details, the ``storage.mapping.pii`` location. A value none of these gives a
+    private place goes to the built-in ``excluded`` location. The page's type does not
+    count, so that a value has one card on all pages.
 
     Raises:
-        StorageConfigError: the location is unknown, or a class keeps its records in one
-            that is not private.
+        StorageConfigError: a class keeps its records in a location that is unknown or not
+            private.
     """
     of_class = kept_by_class(rule.name, config)
     name: str | None = None
@@ -173,15 +176,17 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
         name = placement_for(config, page_type=rule.page_type).location
     elif field is not None:
         name = placement_for(config, field=field).location
+    elif rule.uses_default_place:
+        name = resolve_storage_mapping(config).get(CONTACT_DETAILS_CLASS)
     name = name or EXCLUDED.name
     adapter = available_adapters(config).get(name)
-    if adapter is None:
-        raise StorageConfigError(f"privacy rule {rule.name!r}: unknown location {name!r}")
-    if not adapter.sensitive or adapter.corpus_policy.in_corpus:
-        if not of_class:
-            return EXCLUDED.name
-        raise StorageConfigError(f"privacy rule {rule.name!r}: location {name!r} is not private")
-    return name
+    if adapter is not None and adapter.sensitive and not adapter.corpus_policy.in_corpus:
+        return name
+    if of_class:
+        raise StorageConfigError(
+            f"privacy rule {rule.name!r}: location {name!r} is unknown or not private"
+        )
+    return EXCLUDED.name
 
 
 def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:

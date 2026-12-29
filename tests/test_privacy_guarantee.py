@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii_attribution, sensitivity, tiers
+from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
@@ -60,12 +61,13 @@ DETECTORS = {
     "state-and-next": r"IL \d{5}\W+\S+",
     "illness": r"\bgripe\b",
     "code": r"(?<=code )\d+",
+    "illness-in-asia": r"(?<=病:)流感|(?<=โรค:)ไข้หวัด",
 }
 #: The rules a case may have, with the detector of each.
 RULES = {
     "client": "email", "pay": "salary", "earner": "earns", "halls": "hall", "ids": "id-number",
     "tails": "state-and-next", "places": "street-address", "ill": "illness", "codes": "code",
-    "ring": "phone",
+    "ring": "phone", "asia": "illness-in-asia",
 }  # fmt: skip
 CONTACT = {"email": "emails", "phone": "phones"}
 
@@ -102,6 +104,11 @@ WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
     "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
     "gripe", "a gripe", "code 7215",
+]  # fmt: skip
+#: Text in languages that put no spaces between words.
+UNSPACED = [
+    "病:流感", "他的流感好了", "โรค:ไข้หวัด", "เขาเป็นไข้หวัดแล้ว", "患gripe症", "彼の7215番",
+    "住12 Harbour Road吗",
 ]  # fmt: skip
 SEPARATORS = [" ", " ", " ", "", ", ", "\n", " - ", ". ", "/", " ("]
 
@@ -231,6 +238,7 @@ def make_case(number: int) -> Case:
         lambda: rng.choice(STREETS),
         lambda: rng.choice(WORDS),
         lambda: rng.choice(LONGER),
+        lambda: rng.choice(UNSPACED),
         lambda: _pointer(rng),
     ]
     parts = [rng.choice(pool)()]
@@ -283,9 +291,10 @@ class Expected:
         self.gone = [False] * len(text)
         #: Intervals that leave the page, with what stands there for an entitled reader.
         self.leaving: list[tuple[int, int, str | None]] = []
-        #: Words and numbers; ``1,250.50`` is one number.
+        #: Words and numbers; ``1,250.50`` is one number. Chinese, Japanese and Thai text
+        #: does not show where a word ends, so it has none.
         self.words = [
-            m.span() for m in re.finditer(r"[^\W_]+(?:(?<=\d)[.,](?=\d)[^\W_]+)*", text)
+            m.span() for m in re.finditer(r"[A-Za-z0-9]+(?:(?<=\d)[.,](?=\d)[A-Za-z0-9]+)*", text)
         ]
         self.kept_pointers, self.other_pointers = self._pointers()
         self.spans = self._detected()
@@ -379,6 +388,17 @@ class Expected:
                 ):
                     return not r["to"]
         return False
+
+    def place_of(self, kind: str) -> str:
+        """Where a card of the shipped rule is: a place named for the field on every page
+        type, else where the store keeps its contact details, else the built-in one."""
+        storage = self.case.config["storage"]
+        named = any(
+            r["page_type"] == "*" and kind in r["fields"] and r["to"]
+            for r in storage["routes"]
+            if "fields" in r
+        )
+        return "vault" if named or "mapping" in storage else "excluded"
 
     def _drop(self) -> None:
         values = {
@@ -603,6 +623,11 @@ def check(case: Case, root: Path) -> None:
             held = [store.vault.read(*m.groups()) or "" for m in POINTER_RE.finditer(page_now)]
             for value in expected.withheld:
                 assert any(value in h for h in held), f"{value!r} cannot be read back from {held}"
+
+            for card in root.rglob("sensitivity/contact-details/*.md"):
+                kind = parse_frontmatter(card.read_text(encoding="utf-8"))[0]["rule_field"]
+                place = card.relative_to(root).parts[0]
+                assert place == expected.place_of(kind), f"a card for {kind} is in {place}"
 
             files = "\n".join(
                 p.read_text(encoding="utf-8", errors="replace")

@@ -244,7 +244,7 @@ def test_an_undecided_street_address_is_withheld_not_lost(store: Store, reply: s
     assert POINTER_RE.search(settled.text)
     (held,) = files_holding(store.root, STREET)
     meta, _ = parse_frontmatter((store.root / held).read_text(encoding="utf-8"))
-    assert (held.split("/")[0], meta["state"]) == ("excluded", "unsure")
+    assert (held.split("/")[0], meta["state"]) == ("vault", "unsure")
 
 
 def test_an_undecided_value_is_asked_again(store: Store) -> None:
@@ -986,6 +986,54 @@ def test_a_street_address_is_not_cut_out_of_a_longer_one(store: Store) -> None:
     client = Client(decisions({"12 Harbour Road": MATCH}))
     page = store.settle("At 12 Harbour Road, not 212 Harbour Roadway.", client).text
     assert re.fullmatch(r"At \[sensitive:[^\]]*\], not 212 Harbour Roadway\.", page), page
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "want"),
+    [
+        (r"(?<=病名:)流感", "病名:流感。他的流感好了,流感季节。", "病名:<>。他的<>好了,<>季节。"),
+        (r"(?<=โรค:)ไข้หวัด", "โรค:ไข้หวัด เขาเป็นไข้หวัดแล้ว", "โรค:<> เขาเป็น<>แล้ว"),
+        (r"(?<=番号:)\d+", "番号:7215。彼の7215番、17215番。", "番号:<>。彼の<>番、17215番。"),
+        (r"(?<=ill: )gripe", "ill: gripe. 患gripe症, gripefruit.", "ill: <>. 患<>症, gripefruit."),
+        (r"(?<=병명: )감기", "병명: 감기. 그는 감기가 나았다.", "병명: <>. 그는 <>가 나았다."),
+        (r"(?<=ill: )грипп", "ill: грипп, гриппозный.", "ill: <>, гриппозный."),
+    ],
+    ids=["chinese", "thai", "japanese-number", "latin-in-chinese", "korean", "russian"],
+)
+def test_a_repeat_leaves_where_words_have_no_spaces_between_them(
+    make: Callable[[dict[str, Any]], Store],
+    monkeypatch: pytest.MonkeyPatch,
+    pattern: str,
+    text: str,
+    want: str,
+) -> None:
+    _register(monkeypatch, "special", pattern)
+    store = make({**MAPPED, "privacy": {"rules": [_rule("special", ["special"])]}})
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert re.sub(r"\[sensitive:special:[^\]]*\]", "<>", page) == want
+
+
+@pytest.mark.parametrize(
+    ("location", "want"), [("vault", "vault"), ("open", "excluded"), (None, "excluded")]
+)
+def test_a_street_address_is_kept_where_the_contact_details_are(
+    make: Callable[[dict[str, Any]], Store], location: str | None, want: str
+) -> None:
+    routes = [{"page_type": "person", "fields": ["emails"], "to": []}]
+    storage: dict[str, Any] = {
+        "history": "none",
+        "adapters": {
+            **MAPPED["storage"]["adapters"],
+            "open": {"backing_store": "markdown", "surface_root": "open"},
+        },
+        "routes": routes,
+    }
+    if location is not None:
+        storage["mapping"] = {"pii": location}
+    store = make({"storage": storage})
+    settled = store.settle(f"At {STREET}.", Client(decisions({STREET: MATCH})))
+    assert {f.split("/")[0] for f in files_holding(store.root, STREET)} == {want}
+    assert STREET in store.facade.vault.resolve(settled.text)
 
 
 def test_an_address_leaves_every_place_also_inside_a_word(store: Store) -> None:

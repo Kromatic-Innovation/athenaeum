@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import secrets
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -502,16 +503,33 @@ def _norm(value: str) -> str:
     return contact_patterns.normalize_identifier(value)
 
 
-def _joined_at(text: str, at: int) -> bool:
-    """Whether the characters on both sides of *at* belong to one word or number.
+#: Scripts whose words have spaces between them, as the names of their letters begin. Any
+#: other script counts as one without: Chinese, Japanese and Thai have none, and in Korean
+#: a particle is written onto the word.
+_SPACED_SCRIPTS = (
+    "LATIN ", "GREEK ", "CYRILLIC ", "ARMENIAN ", "GEORGIAN ", "HEBREW ", "ARABIC ",
+    "DEVANAGARI ",
+)  # fmt: skip
 
-    A point or comma between two digits is a part of the number. An underscore is not a
-    part of a word: Markdown puts it around one.
+
+def _in_spaced_word(char: str) -> bool:
+    """Whether *char* is a digit or a letter of a script that puts spaces between words."""
+    return char.isdigit() or (
+        char.isalpha() and unicodedata.name(char, "").startswith(_SPACED_SCRIPTS)
+    )
+
+
+def _joined_at(text: str, at: int) -> bool:
+    """Whether the characters on both sides of *at* surely belong to one word or number.
+
+    Next to a letter of a script without spaces nobody can tell, so the answer is no and
+    the value leaves. A point or comma between two digits is a part of the number. An
+    underscore is not a part of a word: Markdown puts it around one.
     """
     if not 0 < at < len(text):
         return False
     before, after = text[at - 1], text[at]
-    if before.isalnum() and after.isalnum():
+    if _in_spaced_word(before) and _in_spaced_word(after):
         return True
     if after in ".,":
         return before.isdigit() and text[at + 1 : at + 2].isdigit()
