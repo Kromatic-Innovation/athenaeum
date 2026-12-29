@@ -383,14 +383,11 @@ claim incompatible with the `span` field this same section specifies:
 no offsets, so a wrapper over them can never populate `span` and collapses
 repeated occurrences of one value into a single match. athenaeum#989 resolved
 this in favor of `span` (the choice that keeps a future span-consuming
-caller migratable): `_EmailRecognizer`/`_PhoneRecognizer` iterate
-`contact_patterns.EMAIL_RE`/`contact_patterns.PHONE_RE` directly via `.finditer`, applying
-`contact_patterns.is_excluded_phone_shape`, `contact_patterns.has_labeled_identifier_prefix`,
-`contact_patterns.is_embedded_bare_digit_run`, `contact_patterns.is_embedded_slug_digit_run`, and
-`contact_patterns.has_bare_run_id_label_prefix` so the phone false-positive suppression
-`find_inline_phones` already has (athenaeum#500 / athenaeum#683 / athenaeum#720 /
-athenaeum#732 / athenaeum#2006 / athenaeum#2027 / athenaeum#2031) is preserved byte-for-byte, and yielding one
-`SensitivityMatch` — with a real
+caller migratable): `_EmailRecognizer` iterates `contact_patterns.EMAIL_RE`
+directly via `.finditer`, and `_PhoneRecognizer` iterates
+`contact_patterns.iter_phone_spans`, which holds the phone pattern and all its
+false-positive suppression and which `find_inline_phones` shares
+(athenaeum#4498). Each yields one `SensitivityMatch` — with a real
 `(start, end)` span — per occurrence rather than a deduped set.
 `find_inline_emails`/`find_inline_phones` themselves, and every existing
 caller of either, are untouched.

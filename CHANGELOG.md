@@ -112,6 +112,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   to keep it. An unquoted `on`, `yes` or `true` still means `route`. Any other
   value that is not text, which was also ignored, is now refused. `athenaeum
   doctor` fails on a routing setting that cannot be read (athenaeum#3998).
+- A phone number written directly before another number is now found, and the
+  reported value is the phone number alone: `(555) 010-0177 12 Harbour Road` gives
+  `(555) 010-0177`, where nothing was found before, and `5550100177 48 Maple
+  Street` gives `5550100177`, not `5550100177 48`. A house number, year or date
+  before a formatted phone number (`12 555-010-0177`), and a next line that starts
+  with a number, no longer hide it either. Some spellings are still missed, such
+  as `917 555 0177 48`, where nothing but spaces groups the digits. This applies
+  everywhere a phone is detected: compiled pages, `athenaeum storage lint-pii`,
+  `athenaeum outbound-lint` and the privacy rules' `phone` detector. After
+  upgrading, `athenaeum storage lint-pii` can report numbers it missed, and an
+  allowlist entry that holds the old wide value (`5550100177 48`) no longer
+  matches: shorten it to the phone number (athenaeum#4498).
 
 ### Added
 
