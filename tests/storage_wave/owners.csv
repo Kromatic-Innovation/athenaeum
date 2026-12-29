@@ -693,6 +693,7 @@ wa2-models,tests/test_pending_question_id_disambiguation.py
 wb26-ops-health,tests/test_per_claim_provenance.py
 wb12-page-recompile,tests/test_per_type_write_routing.py
 wb03-pii-attribution,tests/test_person_registry.py
+wb02-pii,tests/test_phone_next_to_number.py
 wb03-pii-attribution,tests/test_pii_attribution.py
 wb03-pii-attribution,tests/test_pii_attribution_judge.py
 wb02-pii,tests/test_pii_classification_decision.py
