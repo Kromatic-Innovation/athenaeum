@@ -1823,7 +1823,8 @@ def _perform_merge(
     def take_back() -> None:
         # Nothing of this merge may stay behind when the absorbed page is not removed.
         if written is not None:
-            with contextlib.suppress(ConflictError):
+            # Held (athenaeum#4002): it then keeps the text of both pages, so none is lost.
+            with contextlib.suppress(ConflictError, storage.HeldPublicWrite):
                 canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
 
     for _attempt in range(_REWRITE_ATTEMPTS):

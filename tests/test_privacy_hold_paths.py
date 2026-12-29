@@ -8,6 +8,7 @@ write from is still there, and the next item is still done. A cleared value goes
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -43,6 +44,7 @@ from tests.privacy_support import (
     PERSON_PAGE,
     PERSON_UID,
     PRIVATE_EMAIL,
+    UNMAPPED,
     Model,
     compile_store,
     files_holding,
@@ -262,6 +264,60 @@ def test_an_auto_memory_page_is_held_when_nobody_can_be_asked(tmp_path: Path) ->
     with opened(root) as store:
         assert len(merge_clusters_to_wiki(store, config=load_config(root))) == 1
     assert files_holding(root / "wiki", EMAIL) == set()
+
+
+def test_a_held_memory_is_tried_again_though_its_file_did_not_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later run looks at changed files only, so a held one may not count as compiled."""
+    from tests.test_librarian_auto_memory import _write_am
+
+    config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    _write_am(scope, "feedback_desk.md", name="desk", session="s-1", turn=1, body=LINE)
+    other = "They print by hand."
+    _write_am(scope, "project_print.md", name="print", session="s-2", turn=2, body=other)
+    model = Model({})  # not sure about anything
+    options = {"retire": False}
+    compile_store(root, model, monkeypatch, **options)
+    assert files_holding(root / "wiki", EMAIL) == set()
+    assert "by hand" in "".join(_auto_pages(root).values())
+    asked = len(model.asked)
+
+    model.verdicts[EMAIL] = "clear"
+    compile_store(root, model, monkeypatch, **options)
+    assert len(model.asked) == asked + 1
+    assert LINE in "".join(_auto_pages(root).values())
+    compile_store(root, model, monkeypatch, **options)
+    assert len(model.asked) == asked + 1
+
+
+def test_a_page_named_after_the_value_is_not_named_in_any_report(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import retire
+    from tests.test_librarian_auto_memory import _write_am, _write_clusters
+
+    config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    name = "desk-mossreed-example-com"
+    _write_am(scope, f"{name}.md", name=EMAIL, session="s-1", turn=1, body=LINE)
+    row = {"cluster_id": "home-1", "member_paths": [f"-home-code/{name}.md"]}
+    _write_clusters(root, [{**row, "centroid_score": 1.0, "rationale": "singleton"}])
+    with opened(root) as store:
+        merge_clusters_to_wiki(store, config=load_config(root))
+    report = retire.RetireReport()
+    held = [f"{scope}/{name}.md"]
+    report.moved = list(held)
+    entry: Any = type("E", (), {"filename": f"auto-{name}.md", "cluster_id": "home-1"})()
+    retire._hold_members(report, entry, [Path(held[0])], "has a value nobody cleared")
+    said = "\n".join(r.getMessage() for r in caplog.records if "held" in r.getMessage())
+    said += "".join(str(d.reason) for d in report.dispositions) + json.dumps(hold_rows())
+    assert "home-1" in said and hold_rows()
+    for spelling in (EMAIL, name, name.replace("-", "_")):
+        assert spelling not in said
 
 
 @pytest.mark.parametrize("phase", ["_run_auto_memory_phase", "_run_merge_only_phase"])
@@ -635,3 +691,64 @@ def test_a_preserved_log_is_not_published_with_a_value(tmp_path: Path, public: b
         summary = run_shape_rule_phase(knowledge_store=store, config=load_config(root))
     assert summary["dispositions"] == {"preserve-failed" if public else "preserve": 1}
     assert raw.exists() is public and bool(files_holding(logs, EMAIL)) is not public
+
+
+# -- putting things back after a failure ---------------------------------------------
+
+
+def test_a_rollback_that_is_held_keeps_the_new_pages(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from types import SimpleNamespace
+
+    from athenaeum import page_recompile_apply
+
+    made, other = root / "wiki" / "made.md", root / "wiki" / "other.md"
+    old, new = page("aaaa0001", "company", "Moss", LINE), page("aaaa0001", "company", "Moss")
+    facade_for(root)
+    versions = {p: storage.write_file(p, new.encode()) for p in (made, other)}
+    target: Any = SimpleNamespace(path=other, pre_text=old)
+    page_recompile_apply._rollback_apply([(made, versions[made])], [(target, versions[other])])
+    assert made.exists() and other.read_text("utf-8") == new
+    assert "rollback: not complete" in caplog.text and EMAIL not in caplog.text
+
+
+# -- the check changes nothing -------------------------------------------------------
+
+
+@TRANSPORTS
+def test_the_check_changes_no_byte_of_a_cleared_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """The same run with and without it leaves the same pages."""
+    from athenaeum.storage.facade import StorageFacade
+
+    pages = []
+    for name in ("with", "without"):
+        root = seed(tmp_path / name, MAPPED)
+        note(root, 1, "Larkspur Press published its address and number.\n")
+        note(root, 2, structured("bbbb0001", "Moss and Reed", LINE))
+        model = two_page_model(**{PHONE: "clear", EMAIL: "clear"})
+        model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or call {PHONE}."
+        with monkeypatch.context() as patch:
+            if name == "without":
+                patch.setattr(StorageFacade, "_hold_uncleared", lambda *_a, **_k: None)
+            compile_store(root, model, monkeypatch, batch=batch)
+        found = sorted((root / "wiki").glob("*.md"))
+        clock = re.compile(r"^last_audited: .*$", re.M)  # the time of the run, to the second
+        texts = {p.name: p.read_bytes().decode() for p in found if p.name[0] != "_"}
+        pages.append({n: clock.sub("last_audited: x", text) for n, text in texts.items()})
+    assert pages[0] == pages[1]
+    text = "".join(pages[0].values())
+    assert all(value in text for value in (GENERAL_EMAIL, PHONE, EMAIL))
+
+
+def test_a_contact_record_can_be_made_where_no_private_place_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = seed(tmp_path / "k", UNMAPPED)
+    note(root, 0, structured("bbbb0001", "Ann Moss", LINE, page_type="person"))
+    two_notes(root)
+    compile_store(root, two_page_model(**{EMAIL: "match"}), monkeypatch)
+    assert raw_notes(root) == [] and hold_rows() == []
+    assert not any(f.startswith("wiki/") for f in files_holding(root, EMAIL))

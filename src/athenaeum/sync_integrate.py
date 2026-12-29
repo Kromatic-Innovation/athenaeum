@@ -61,6 +61,7 @@ command itself and imports nothing from :mod:`athenaeum.librarian`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import random
 import re
@@ -1535,6 +1536,16 @@ def answer_held_decision(
         )
 
 
+def _put_back(pages: Any, rel: str, before: bytes) -> None:
+    """Write a page's earlier text again after a failure, which the caller then reports.
+
+    One that is held (athenaeum#4002) stays as answered; its earlier text is the published
+    version in history.
+    """
+    with contextlib.suppress(HeldPublicWrite):
+        pages.put(rel, before)
+
+
 def _answer_held_decision(
     repo_view: DirView,
     store: storage.StorageFacade,
@@ -1629,10 +1640,10 @@ def _answer_held_decision(
     try:
         commit = handle.commit_paths([rel], message, allow_empty=True)
     except HistoryError:
-        pages.put(rel, before)
+        _put_back(pages, rel, before)
         raise
     if commit is None:
-        pages.put(rel, before)
+        _put_back(pages, rel, before)
         raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
     resolve_decision(
         store, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"

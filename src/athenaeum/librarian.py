@@ -9923,6 +9923,10 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
         )
         return ctx.stop_on_deadline(exc.phase)
+    if compiled_snapshot is not None:
+        compiled_snapshot = _without_held(
+            compiled_snapshot, _merge_stats, run_knowledge_store(ctx)
+        )
     if compiled_snapshot is not None and ctx.out_run_stats is not None:
         ctx.out_run_stats["auto_memory_compiled"] = compiled_snapshot
     ctx.run_profile.append(
@@ -9977,7 +9981,10 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             current_snapshot = _auto_memory_hash_snapshot(
                 auto_memory_files, run_knowledge_store(ctx)
             )
-            _write_auto_memory_manifest(auto_memory_manifest_path, current_snapshot)
+            _write_auto_memory_manifest(
+                auto_memory_manifest_path,
+                _without_held(current_snapshot, _merge_stats, run_knowledge_store(ctx)),
+            )
         except Exception as exc:  # noqa: BLE001 — stamp write must not break the run
             log.warning("auto-memory delta baseline write failed (non-fatal): %s", exc)
         if not _delta_taken_out.get("taken", False):
@@ -12509,6 +12516,24 @@ def _auto_memory_hash_snapshot(
             rel = str(am.path)
         snapshot[rel] = hashlib.sha256(data).hexdigest()
     return snapshot
+
+
+def _without_held(
+    snapshot: dict[str, str], stats: dict[str, Any], store: _storage.StorageFacade
+) -> dict[str, str]:
+    """*snapshot* without the files of a cluster whose page was held (athenaeum#4002).
+
+    A file the stamp does not name counts as changed, so the next run tries it again.
+    """
+    held = {resolved_path(path) for path in stats.get("held_members", ())}
+    if not held:
+        return snapshot
+    knowledge_root = root_arg(store, "knowledge_root")
+    return {
+        rel: digest
+        for rel, digest in snapshot.items()
+        if resolved_path(knowledge_root / rel) not in held
+    }
 
 
 def _load_auto_memory_manifest(path: Path) -> dict[str, str] | None:

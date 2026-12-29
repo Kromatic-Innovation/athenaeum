@@ -130,6 +130,7 @@ it had, and what it was to be written from stays where it is.
   other note that fails.
 - An answer stays open, an approved merge is not done, and a correction keeps its batch.
 - A rename, a split or a merge stops before it changes a page.
+- An undo that would bring such a value back restores nothing.
 
 A value that is already in the text of a page does not hold a later change to that page.
 It does hold the page when its text would go to a new page, as in a rename that changes the

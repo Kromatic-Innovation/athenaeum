@@ -1692,6 +1692,7 @@ def merge_clusters_to_wiki(
         # handed, so handing it one that was not written would put that page into ``wiki/``.
         written: list[MergedWikiEntry] = []
         held = 0
+        held_members: list[Path] = []
 
         @functools.cache
         def attribution() -> AttributionContext:
@@ -1722,8 +1723,9 @@ def merge_clusters_to_wiki(
             except (storage.HeldPublicWrite, UndecidedText) as exc:
                 # athenaeum#4002: not written, so its raw is kept and tried again.
                 held += 1
+                held_members += [am.path for am in entry.resolved_members]
                 log.warning("merge: cluster %s is held: %s", entry.cluster_id, exc)
-                write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
+                write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue
             if page_path is not None:
                 written.append(entry)
@@ -1742,6 +1744,8 @@ def merge_clusters_to_wiki(
                 len(entries) - len(written) - refused - held
             )
             out_stats["held_for_privacy"] = held
+            # A caller that remembers which files it compiled must leave these out.
+            out_stats["held_members"] = held_members
 
     if dry_run:
         for entry in entries:

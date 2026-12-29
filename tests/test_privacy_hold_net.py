@@ -679,3 +679,25 @@ def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
     store.put(f"Write to {EMAIL}.", "bbbb0002-other.md", uid="bbbb0002")
     store.clear(EMAIL, by=BY_OPERATOR)
     store.put(f"Write to {EMAIL}.")
+
+
+@pytest.mark.parametrize("strict_first", [True, False])
+def test_every_open_store_of_a_page_is_asked(tmp_path: Path, strict_first: bool) -> None:
+    """Two stores open on one root with different rules: one that holds is enough."""
+    shipped = {"storage": {"history": "none"}}
+    off = {"name": RULE, "description": "Off.", "detectors": [], "to": {"field": "contact_details"}}
+    loose = {**shipped, "privacy": {"rules": [off]}}
+    root = tmp_path / "k"
+    (root / "wiki").mkdir(parents=True)
+    page_path = root / "wiki" / NAME
+    with storage.acting_as(RequestContext.system("cli")):
+        order = [shipped, loose] if strict_first else [loose, shipped]
+        stores = [storage.open_facade(cfg, root, create=True) for cfg in order]
+        try:
+            text = page(UID, "company", "Moss", BODY).encode()
+            with pytest.raises(HeldPublicWrite):
+                storage.dir_view(page_path.parent).pages.put(NAME, text)
+            assert not page_path.exists()
+        finally:
+            for store in stores:
+                storage.close_facade(store)

@@ -252,12 +252,22 @@ def _hold_after_page_conflict(
     report: RetireReport, entry: MergedWikiEntry, members: list[Path]
 ) -> None:
     """Re-classify *entry*'s moved members as held: its wiki page changed under the pass."""
-    _hold_members(report, entry, members, "changed during the pass")
+    _hold_members(
+        report, entry, members, "changed during the pass", page=f"wiki/{entry.filename}"
+    )
 
 
 def _hold_members(
-    report: RetireReport, entry: MergedWikiEntry, members: list[Path], why: str
+    report: RetireReport,
+    entry: MergedWikiEntry,
+    members: list[Path],
+    why: str,
+    *,
+    page: str | None = None,
 ) -> None:
+    """*page* names the entry in the report. Without it the cluster does: a file name may
+    have the value the entry is held for (athenaeum#4002)."""
+    page = page or f"the page of cluster {entry.cluster_id}"
     held = {str(m) for m in members}
     report.moved = [m for m in report.moved if m not in held]
     report.held.extend(sorted(held))
@@ -266,8 +276,8 @@ def _hold_members(
     for disp in report.dispositions:
         if disp.path in held and disp.disposition == MOVE:
             disp.disposition = HOLD
-            disp.reason = f"wiki/{entry.filename} {why} — held, retried next run"
-    log.warning("retire: wiki/%s %s; held %d member(s)", entry.filename, why, len(held))
+            disp.reason = f"{page} {why} — held, retried next run"
+    log.warning("retire: %s %s; held %d member(s)", page, why, len(held))
 
 
 def _move_eligibility(

@@ -256,6 +256,39 @@ def test_an_answer_with_a_value_nobody_cleared_is_refused(env: Env) -> None:
     assert env.queue()[0]["disposition"] == "pending"
 
 
+def test_a_failed_commit_is_reported_though_the_old_text_is_held(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4002: the published text came by git, so it was never checked."""
+    policy = {"embedded": True, "recallable": True, "merge_eligible": True}
+    env.config["storage"]["adapters"]["pages"]["corpus_policy"] = policy
+    (env.kr / "athenaeum.yaml").write_text(yaml.safe_dump(env.config), encoding="utf-8")
+    value = "desk@mossreed.example.com"
+    env.h.first.commit("wiki/jordan.md", GLOBEX + f"\nWrite to {value}.\n")
+    env.h.second.commit("wiki/jordan.md", INITECH)
+    assert push_after_compile(env.h.first.root, "main", SyncSettings()).ok
+    integrate_remote(env.h.second.root, "main", env.settings())
+    (rec,) = env.queue()
+    assert value in env.pages_text()
+
+    def fail(*_args: Any, **_kwargs: Any) -> str:
+        raise storage.HistoryError("the commit failed")
+
+    monkeypatch.setattr(storage.Repository, "commit_paths", fail)
+    with pytest.raises(storage.HistoryError, match="the commit failed"):
+        answer_held_decision(
+            env.repo_view,
+            env.store,
+            store_id=STORE,
+            decision_id=rec["id"],
+            answer="take-local",
+            mounts=resolve_mounts(env.store, env.config),
+            asserter=ME,
+        )
+    assert env.queue()[0]["disposition"] == "pending"
+    assert value in git(env.h.second.root, "show", "HEAD:wiki/jordan.md")
+
+
 # -- a store that does not grant compile refuses the answer's write (athenaeum#3864) --
 
 

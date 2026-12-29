@@ -356,9 +356,15 @@ def _privacy_step(
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
     if store is None:
         return data
-    return store._screen_for_view(
+    screened = store._screen_for_view(
         treatment, namespace, inner, data, access.location, access.caller, chunk=chunk
     )
+    for other, location, layout, rel in access.others:
+        # Stores opened with different settings have different rules; one that holds the
+        # page is enough (athenaeum#4002).
+        owned, name_in_it = _privacy_object(rel, layout)
+        other._hold_for_view(owned, name_in_it, screened, location, access.caller, chunk=chunk)
+    return screened
 
 
 #: The machine-local ledger of :func:`_privacy_audit` (athenaeum#3522).
@@ -1166,6 +1172,9 @@ class _Access:
     #: The facade that owns the name and its innermost location; ``None`` when unbound.
     facade: Any = None
     location: str | None = None
+    #: Each other open store that owns the name: the store, its location, the location's
+    #: layout and the name relative to it.
+    others: tuple[tuple[Any, str, Mapping[str, NamespaceLayout], str], ...] = ()
 
 
 def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
@@ -1640,7 +1649,13 @@ class DirView:
         else:
             engine = _Disk(self._root, self._external, sensitive)
         owners_key = tuple(sorted((s._serial, loc.name) for s, loc, _n in primary))
-        return _Access(engine, caller, owners_key, layout, "/".join(rel), store, location.name)
+        others = tuple(
+            (s, loc.name, loc.layout or SURFACE_LAYOUT, "/".join([*below, *leaf]))
+            for s, loc, below in primary[1:]
+        )
+        return _Access(
+            engine, caller, owners_key, layout, "/".join(rel), store, location.name, others
+        )
 
     # -- listings -------------------------------------------------------------------
 

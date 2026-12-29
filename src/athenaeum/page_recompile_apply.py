@@ -250,6 +250,7 @@ from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     AccessDenied,
     ConflictError,
+    HeldPublicWrite,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     carry_clears,
@@ -365,8 +366,13 @@ def _rollback_apply(
     A page is put back (or removed) only while it is still the version this apply wrote
     there: one that changed since belongs to whoever changed it and is left alone. A
     storage refusal is raised once the rest of the rollback has run.
+
+    A page whose old text is held (athenaeum#4002) keeps the new text, and the pages this
+    apply made then stay too: they may have the only copy of what moved. The old text is
+    in the undo area.
     """
     refusal: AccessDenied | None = None
+    held = False
     for target, version in reversed(restored):
         try:
             _put_page(target.path, target.pre_text, expect=version)
@@ -374,8 +380,13 @@ def _rollback_apply(
             log.warning("page-recompile rollback: %s changed since it was written", target.path)
         except AccessDenied as exc:
             refusal = refusal or exc
+        except HeldPublicWrite:
+            held = True
         except OSError:  # pragma: no cover - defensive
             pass
+    if held:
+        log.error("page-recompile rollback: not complete, because an old page text is held")
+        written = ()
     removed: list[Path] = []
     for path, version in reversed(written):
         try:
@@ -2673,7 +2684,7 @@ def write_apply(
                 return ApplyOutcome(
                     ok=False,
                     reason=(
-                        f"store-boundary: {_path.name} would link to a page on a more "
+                        "store-boundary: a page of this plan would link to a page on a more "
                         "private store or has a value nobody cleared (the log says which); "
                         "nothing was written"
                     ),

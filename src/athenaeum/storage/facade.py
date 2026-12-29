@@ -3339,6 +3339,19 @@ class StorageFacade:
             _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
             raise _hold_net.HeldPublicWrite(page, held)
 
+    def _hold_for_view(
+        self,
+        namespace: str,
+        name: str,
+        data: bytes,
+        location: str,
+        caller: RequestContext,
+        *,
+        chunk: bool | None,
+    ) -> None:
+        """:meth:`_hold_uncleared` for a view of a page that another store owns as well."""
+        self._hold_uncleared(caller, Ref(namespace, name), data, [location], chunk=chunk)
+
     def undecided_values(self, name: str, data: bytes) -> tuple[str, tuple[_hold_net.Held, ...]]:
         """What on the page *name* with *data* nobody has decided about (athenaeum#4002).
 
