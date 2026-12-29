@@ -32,6 +32,7 @@ from athenaeum.storage import (
     placement_for,
     require_declared_for_sensitive_read,
     route_for,
+    route_for_sensitivity_class,
     undeclared_vault_mappings,
 )
 from athenaeum.storage.screen import vault_read_targets
@@ -517,10 +518,7 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
             "routing": {"enabled": True, "classes": {"pii": {"action": "off"}}},
             "classes": {class_name: {"read_policy": {"access": "open"}}},
         }
-    table = compile_placement(cfg)
-    (message,) = privacy_rules.deprecation_notices(
-        cfg, lambda name: table.placement_for(value_class=name)
-    )
+    (message,) = _notices(cfg)
     block, tail = message.split("instead: \n")[1].split("\nA detector match")
     printed = yaml.safe_load(block)
     # Exactly what the message says, read as YAML text the way an operator pastes it.
@@ -539,12 +537,18 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
     loaded = _load(tmp_path, cfg)
     assert undeclared_vault_mappings(loaded) == ()
     assert vault_read_targets(class_name, loaded) == ("vault",)
-    table = compile_placement(loaded)
     assert (
-        privacy_rules.deprecation_notices(
-            loaded, lambda name: table.placement_for(value_class=name)
-        )
+        _notices(loaded)
         == []
+    )
+
+
+def _notices(cfg: dict[str, Any]) -> list[str]:
+    table = compile_placement(cfg)
+    return privacy_rules.deprecation_notices(
+        cfg,
+        lambda name: table.placement_for(value_class=name),
+        lambda name: route_for_sensitivity_class(name, cfg) is not None,
     )
 
 
@@ -601,10 +605,7 @@ def test_advice_for_a_class_placed_only_by_mapping_names_no_route(protect: bool)
     if protect:
         cfg["access"] = {"version": 2, "contact_details": {"protect": "vault"}}
         cfg["sensitivity"]["routing"]["classes"].pop("pii")
-    table = compile_placement(cfg)
-    messages = privacy_rules.deprecation_notices(
-        cfg, lambda name: table.placement_for(value_class=name)
-    )
+    messages = _notices(cfg)
     (message,) = [m for m in messages if m.startswith("sensitivity class 'trade_secret'")]
     assert "class route" not in message
     assert "keep storage.mapping.trade_secret" in message
@@ -617,19 +618,13 @@ def test_advice_for_contacts_placed_only_by_mapping_names_no_route() -> None:
         "storage: {history: none, mapping: {pii: vault}}\nsensitivity: {routing: {enabled: true}}\n"
     )
     cfg["storage"]["adapters"] = ADAPTERS
-    table = compile_placement(cfg)
-    (message,) = privacy_rules.deprecation_notices(
-        cfg, lambda name: table.placement_for(value_class=name)
-    )
+    (message,) = _notices(cfg)
     assert "class route" not in message
 
 
 def test_the_printed_advice_quotes_off() -> None:
     cfg = _class_route_cfg()
-    table = compile_placement(cfg)
-    (message,) = privacy_rules.deprecation_notices(
-        cfg, lambda name: table.placement_for(value_class=name)
-    )
+    (message,) = _notices(cfg)
     assert 'action: "off"' in message
     assert "already on pages" not in message
     guide = Path(__file__).parents[1] / "docs" / "guides" / "privacy-rules.md"

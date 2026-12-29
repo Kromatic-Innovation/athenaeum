@@ -2378,14 +2378,20 @@ def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     No row otherwise (athenaeum#3998).
     """
     from athenaeum import privacy_rules
-    from athenaeum.storage import StorageConfigError, compile_placement
+    from athenaeum.storage import (
+        StorageConfigError,
+        compile_placement,
+        route_for_sensitivity_class,
+    )
 
     try:
         table = compile_placement(config)
     except StorageConfigError:
         return []  # the storage checks report it
     notices = privacy_rules.deprecation_notices(
-        config, lambda name: table.placement_for(value_class=name)
+        config,
+        lambda name: table.placement_for(value_class=name),
+        lambda name: route_for_sensitivity_class(name, config) is not None,
     )
     if not notices:
         return []

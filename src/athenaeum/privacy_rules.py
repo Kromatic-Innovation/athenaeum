@@ -36,7 +36,6 @@ from athenaeum.storage_settings import (
     resolve_contact_details,
     resolve_privacy_rules,
     resolve_sensitivity_routing,
-    resolve_storage_routes,
 )
 
 __all__ = [
@@ -565,19 +564,15 @@ def _flags_only(keep: str) -> str:
     )
 
 
-def _has_class_route(config: dict[str, Any] | None, name: str) -> bool:
-    routes = resolve_storage_routes(config)
-    return isinstance(routes, list) and any(
-        isinstance(route, dict) and route.get("sensitivity_class") == name for route in routes
-    )
-
-
 def deprecation_notices(
-    config: dict[str, Any] | None, placement_of: Callable[[str], Any]
+    config: dict[str, Any] | None,
+    placement_of: Callable[[str], Any],
+    has_route: Callable[[str], bool],
 ) -> list[str]:
     """One message for each sensitivity class that routes values on a pattern match.
 
-    *placement_of* answers where a class goes (a ``Placement``). Empty when value
+    *placement_of* answers where a class goes (a ``Placement``), *has_route* whether a
+    class route (rather than ``storage.mapping`` alone) sends it there. Empty when value
     routing is off. Settings that cannot be read give no message here: they are
     refused where they are used.
     """
@@ -610,7 +605,7 @@ def deprecation_notices(
             )
             off = f'sensitivity.routing.classes.{name}.action: "off"'
             # A class placed by storage.mapping alone has no route to keep or remove.
-            routed_by_rule = _has_class_route(config, name)
+            routed_by_rule = has_route(name)
             keep = "the class route" if routed_by_rule else f"storage.mapping.{name}"
             if as_protect:
                 keep = "access.contact_details"
