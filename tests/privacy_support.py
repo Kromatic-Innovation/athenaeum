@@ -201,7 +201,6 @@ def files_holding(root: Path, value: str) -> set[str]:
         path.relative_to(root).as_posix()
         for path in root.rglob("*")
         if path.is_file()
-        and ".git/" not in path.as_posix()
         and value in path.read_text(encoding="utf-8", errors="replace")
     }
 
