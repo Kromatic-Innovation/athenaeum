@@ -226,6 +226,18 @@ run. With no policy file nothing changes. A policy file that fails validation
 stops the run before any raw is touched rather than silently ignoring a `never`
 rule. The policy applies forward only.
 
+**The search index and `never`.** A raw intake note with any fact marked
+`never` is left out of the search index, so `recall` cannot return it before
+compile drops it. When the policy changes, the next rebuild checks the indexed
+raw notes again, removes what is now `never` and brings back what no longer is.
+If the policy file exists and cannot be read (it fails validation, is not UTF-8
+text or cannot be opened), no raw intake note is indexed until it is fixed,
+because which notes it marks is unknown. Compiled pages are indexed as usual.
+`athenaeum reindex` prints this, and `athenaeum doctor` fails on it
+(`relevance_policy`). A Python caller that builds an index over raw intake
+folders must set a caller (`acting_as`); without one the build raises
+`NoCallerError`.
+
 **Facts that declare nothing.** Most facts carry no `type` or `tags`, so a `never`
 rule keyed on a tag is also enforced after Tier-2 classify. When the policy has
 a `never` rule that names a tag, the classify prompt lists the policy's tags as
